@@ -167,8 +167,14 @@ fn write_token_file(token: &str, socket_path: Option<&str>) {
 }
 
 /// Get the current session token (keyring first, file fallback).
+/// Falls back to the slugless alias when the per-slug entry is missing:
+/// a plain `unlock` stores only the active vault's token, and
+/// `--vault <active-slug>` commands must keep working against it. The
+/// daemon re-verifies every token against the actual target vault, so a
+/// sibling target still fails closed.
 pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
-    if let Some(entry) = token_keyring_entry(socket_path, vault_slug_override()) {
+    let override_slug = vault_slug_override();
+    if let Some(entry) = token_keyring_entry(socket_path, override_slug) {
         if let Ok(token) = entry.get_password() {
             if !token.is_empty() {
                 return Some(token);
@@ -176,7 +182,21 @@ pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
         }
     }
     let path = token_file_path(socket_path);
-    std::fs::read_to_string(&path)
+    if let Ok(token) = std::fs::read_to_string(&path) {
+        if !token.is_empty() {
+            return Some(token);
+        }
+    }
+    override_slug?;
+    // Slugless alias fallback: keyring first, then file.
+    if let Some(entry) = token_keyring_entry(socket_path, None) {
+        if let Ok(token) = entry.get_password() {
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    std::fs::read_to_string(token_file_path_for(socket_path, None))
         .ok()
         .filter(|t| !t.is_empty())
 }
