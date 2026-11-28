@@ -11,8 +11,8 @@ Git-native password manager with padded-bucket encrypted storage, device-identit
 ```
 baluard-core    -> Pure Rust: crypto (AES-256-GCM, Argon2id, HPKE, Ed25519, TOTP), vault format, key lifecycle, sharing, git sync, import/export (incl. the encrypted .bldbak container)
 baluard-runtime -> Shared orchestration runtime: VaultHost, VaultState, auto-sync coordinator, PIN escrow, provider connect, cross-vault copy
-baluard-daemon  -> Background IPC daemon (tokio socket, Protobuf gateway, ~245 actions, thin runtime shell)
-baluard-cli     -> Terminal client: 45 commands - daemon-first with --direct fallback; vault CRUD, search, generator/TOTP/SSH keygen, providers, sharing, contacts, rotation, backups
+baluard-daemon  -> Background IPC daemon (tokio socket, Protobuf gateway, 378 actions, thin runtime shell)
+baluard-cli     -> Terminal client: 46 commands - daemon-first with --direct fallback; vault CRUD, search, generator/TOTP/SSH keygen, providers, sharing, contacts, rotation, backups
 baluard-nmh     -> Native messaging host (browser extension bridge, stdio-JSON <-> varint-protobuf)
 baluard-uniffi  -> UniFFI bindings consumed by the Kotlin Multiplatform mobile app
 baluard-proto   -> Protobuf schema crate shared by daemon, CLI, NMH, and UniFFI
@@ -26,7 +26,7 @@ mobile/        -> Kotlin Multiplatform / Compose app (Android shipped; iOS pendi
 ## Features
 
 - **Encrypted vault as a git repo** - no server; padded buckets (5 tiers) hide metadata; device identity with signed commits and enrollment proofs
-- **All 8 cipher types**, TOTP, SSH keys, passkeys (view/delete), custom fields, attachments, password health
+- **All 9 cipher types**, TOTP, SSH keys, passkeys (view/delete), custom fields, attachments, password health
 - **Sharing & Spaces** - invite-code joins with roles and grants, family Spaces (purpose flag, minors, phrase-only recovery kit, ADR 0064 claim window), merged search/autofill across eligible vaults
 - **Backups** - full-fidelity `baluard.vault` JSON, logins-only CSV, and a passphrase-encrypted `.bldbak` container that restores into any vault
 - **Git providers** - GitHub/GitLab/Codeberg device-flow or PAT connect, repo creation, clone, auto-sync
@@ -88,7 +88,7 @@ baluard --direct list    # list entries
 just desktop-debug       # open in GUI
 ```
 
-Seeds two demo vaults (`baluard-personal` with 100 entries across all 8 cipher types, and `baluard-work`) plus national IDs, folders, and tags. Password for both vaults: `baluard99`. No daemon needed; runs in `--direct` mode. If existing demo vaults are found, offers to replace them before seeding.
+Seeds two demo vaults (`baluard-personal` with 100 entries across all 9 cipher types, and `baluard-work`) plus national IDs, folders, and tags. Password for both vaults: `baluard99`. No daemon needed; runs in `--direct` mode. If existing demo vaults are found, offers to replace them before seeding.
 
 ## Documentation
 

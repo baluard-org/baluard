@@ -82,7 +82,7 @@ vitest `setupFiles` so it exists before any source IIFE runs.
 - Feature flags: `full` (default) = `git-sync` + `passkey-ceremony` + `uri-match` + `p2p`; opt-in: `hw-seal`, `fido2`, `ctap-client`, `e2e-hooks`, `test-cheap-kdf`, `org`, `emergency`
 - `zeroize` crate for all sensitive memory (never `write_bytes`)
 - `proptest` for property-based tests
-- Pre-1.0 WIP: no backward compatibility guarantees yet; break formats, flags, and routes freely, updating call sites together. Crypto invariants stay load-bearing.
+- Public beta (0.9.x): bug-fix releases with no breaking changes to vault formats, flags, or routes. Crypto invariants stay load-bearing.
 
 ### JavaScript/SolidJS
 - ES modules, named exports
