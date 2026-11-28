@@ -425,7 +425,7 @@ fn e2e_cli_org_admin_surface() {
 
     // Groups: create, list, member add, rename.
     let create_out = baluard_daemon(&guard)
-        .args(["groups", "create", "Sitters"])
+        .args(["group", "create", "Sitters"])
         .assert()
         .success()
         .get_output()
@@ -439,7 +439,7 @@ fn e2e_cli_org_admin_surface() {
         .map(|s| s.trim_end_matches('.').to_string())
         .expect("group id from create output");
     baluard_daemon(&guard)
-        .args(["groups", "list"])
+        .args(["group", "list"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Guardians"))
@@ -449,17 +449,17 @@ fn e2e_cli_org_admin_surface() {
     // Policies mirror the space-knob vocabulary (validate_value is the
     // same table space-settings uses).
     baluard_daemon(&guard)
-        .args(["policies", "set", r#"{"join_approval":"code"}"#])
+        .args(["policy", "set", r#"{"join_approval":"code"}"#])
         .assert()
         .success()
         .stdout(predicates::str::contains("Policies updated."));
     baluard_daemon(&guard)
-        .args(["policies", "list"])
+        .args(["policy", "list"])
         .assert()
         .success()
         .stdout(predicates::str::contains("join_approval"));
     baluard_daemon(&guard)
-        .args(["policies", "set", r#"{"bogus_key":1}"#])
+        .args(["policy", "set", r#"{"bogus_key":1}"#])
         .assert()
         .failure()
         .stderr(predicates::str::contains("not a policy"));
@@ -467,7 +467,7 @@ fn e2e_cli_org_admin_surface() {
     // Member bookkeeping: set-email shows in the roster; the owner row
     // refuses the minor flag; a bogus id refuses loudly.
     let out = baluard_daemon(&guard)
-        .args(["members", "list"])
+        .args(["member", "list"])
         .assert()
         .success()
         .get_output()
@@ -483,29 +483,23 @@ fn e2e_cli_org_admin_surface() {
         .expect("member id token")
         .to_string();
     baluard_daemon(&guard)
-        .args([
-            "members",
-            "set-email",
-            &self_id,
-            "--email",
-            "owner@e2e.test",
-        ])
+        .args(["member", "set-email", &self_id, "--email", "owner@e2e.test"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Email updated."));
     baluard_daemon(&guard)
-        .args(["members", "list"])
+        .args(["member", "list"])
         .assert()
         .success()
         .stdout(predicates::str::contains("owner@e2e.test"));
     baluard_daemon(&guard)
-        .args(["members", "set-minor", &self_id, "--minor"])
+        .args(["member", "set-minor", &self_id, "--minor"])
         .assert()
         .failure()
         .stderr(predicates::str::contains("cannot be flagged"));
     baluard_daemon(&guard)
         .args([
-            "members",
+            "member",
             "set-minor",
             "00000000-0000-0000-0000-000000000000",
             "--minor",
@@ -516,12 +510,12 @@ fn e2e_cli_org_admin_surface() {
     // D61 claim surface: nothing pending; the owner row refuses a
     // self-departure until ownership moves.
     baluard_daemon(&guard)
-        .args(["members", "contest-status"])
+        .args(["member", "contest-status"])
         .assert()
         .success()
         .stdout(predicates::str::contains("No ownership claim is pending."));
     baluard_daemon(&guard)
-        .args(["members", "leave"])
+        .args(["member", "leave"])
         .assert()
         .failure()
         .stderr(predicates::str::contains("transfer ownership"));
@@ -542,7 +536,7 @@ fn e2e_cli_org_admin_surface() {
     // Destructive gate: no --yes in a non-interactive run refuses
     // before any request is sent.
     baluard_daemon(&guard)
-        .args(["members", "reset", &self_id])
+        .args(["member", "reset", &self_id])
         .assert()
         .failure()
         .stderr(predicates::str::contains("refusing without confirmation"));
@@ -577,14 +571,14 @@ fn e2e_cli_org_admin_surface() {
     .expect("write member row");
 
     baluard_daemon(&guard)
-        .args(["members", "reset", member_id, "--yes"])
+        .args(["member", "reset", member_id, "--yes"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Member reset. Successor row:"))
         .stdout(predicates::str::contains("Reset code"));
     // The fixture row is now tombstoned; removal of a reset row refuses.
     baluard_daemon(&guard)
-        .args(["members", "remove", member_id, "--yes"])
+        .args(["member", "remove", member_id, "--yes"])
         .assert()
         .failure()
         .stderr(predicates::str::contains("already tombstoned"));
@@ -633,38 +627,38 @@ fn e2e_cli_org_admin_surface() {
     )
     .expect("write member row 2");
     baluard_daemon(&guard)
-        .args(["groups", "add-member", &sitters_id, member2])
+        .args(["group", "add-member", &sitters_id, member2])
         .assert()
         .success()
         .stdout(predicates::str::contains("Member added"));
     baluard_daemon(&guard)
-        .args(["groups", "rename", &sitters_id, "Sitters2"])
+        .args(["group", "rename", &sitters_id, "Sitters2"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Group renamed."));
     baluard_daemon(&guard)
-        .args(["groups", "delete", &sitters_id, "--yes"])
+        .args(["group", "delete", &sitters_id, "--yes"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Group deleted."));
     baluard_daemon(&guard)
-        .args(["groups", "delete", &sitters_id, "--yes"])
+        .args(["group", "delete", &sitters_id, "--yes"])
         .assert()
         .failure();
     baluard_daemon(&guard)
-        .args(["members", "remove", member2, "--yes"])
+        .args(["member", "remove", member2, "--yes"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Removed 1 member(s)."));
 
     // set-email --clear clears the owner's address.
     baluard_daemon(&guard)
-        .args(["members", "set-email", &self_id, "--clear"])
+        .args(["member", "set-email", &self_id, "--clear"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Email cleared."));
     baluard_daemon(&guard)
-        .args(["members", "set-email", &self_id])
+        .args(["member", "set-email", &self_id])
         .assert()
         .failure()
         .stderr(predicates::str::contains("pass --email"));
@@ -684,7 +678,7 @@ fn e2e_cli_org_admin_surface() {
     )
     .expect("rewrite member row 2");
     baluard_daemon(&guard)
-        .args(["members", "leaves"])
+        .args(["member", "leaves"])
         .assert()
         .success()
         .stdout(predicates::str::contains("No pending departures."));
@@ -704,12 +698,12 @@ fn e2e_cli_org_admin_surface() {
     )
     .expect("write leave record");
     baluard_daemon(&guard)
-        .args(["members", "leaves"])
+        .args(["member", "leaves"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Fixture Two"));
     baluard_daemon(&guard)
-        .args(["members", "approve-leave", member2, "--yes"])
+        .args(["member", "approve-leave", member2, "--yes"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Departure executed"))
@@ -942,7 +936,7 @@ fn e2e_ssh_custom_remote_trust_push() {
     // remote, push, pull.
     let out = baluard_daemon(&guard)
         .env("HOME", &home_path)
-        .args(["credentials", "set", "--host", "127.0.0.1", "--key-file"])
+        .args(["credential", "set", "--host", "127.0.0.1", "--key-file"])
         .arg(&client_key)
         .output()
         .expect("credentials set");
@@ -1202,7 +1196,7 @@ fn e2e_custom_remote_https_push_pull() {
     // Store host-bound credentials, wire the custom remote, push and pull.
     baluard_daemon(&guard)
         .args([
-            "credentials",
+            "credential",
             "set",
             "--host",
             "localhost",
@@ -1329,12 +1323,14 @@ fn e2e_multi_device_join_and_sync() {
         .assert()
         .success()
         .stdout(predicates::str::contains("Cloned vault 'baluard-devb'"));
-    // Pre-enrollment reads must point at enrollment, not leak internals.
+    // Pre-enrollment reads must point at enrollment, not leak internals:
+    // the refusal names the recovery-phrase enrollment path (9963b2dc
+    // reworded it from the old subcommand hint to user-facing prose).
     baluard_daemon(&guard)
         .args(["device", "list", "--vault", "baluard-devb"])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("enroll-with-phrase"));
+        .stderr(predicates::str::contains("recovery phrase to enroll"));
     // Enrollment MUST work straight after clone on the locked vault: no
     // prefetch step, no switch (chicken-and-egg regression guard). The
     // slug is pinned so B cannot silently fall back to A's active vault.
@@ -1708,9 +1704,29 @@ fn e2e_search_all_and_explicit_vault() {
         .success()
         .stdout(predicates::str::contains("No matches."));
 
-    // An explicit search of a locked vault fails loudly.
+    // An explicit search of a locked vault auto-unlocks it from the
+    // configured password source (the H11 fix gives BALUARD_PASSWORD a
+    // real value under BALUARD_NO_PROMPT, where the old empty-password
+    // bug made this flow fail instead) and then returns A's rows.
     baluard_daemon(&guard)
         .args(["search", "Alpha", "--vault", "baluard-e2e-sa"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("Alpha Query"));
+
+    // Lock A again: the no-password variant below needs the vault in the
+    // locked state, or ensure_unlocked_daemon returns early and the
+    // search succeeds regardless of the missing password.
+    baluard_daemon(&guard)
+        .args(["--vault", "baluard-e2e-sa", "lock"])
+        .assert()
+        .success();
+
+    // With no password source at all, the same search fails loudly
+    // instead of unlocking nothing and pretending to succeed.
+    baluard_daemon(&guard)
+        .args(["search", "Alpha", "--vault", "baluard-e2e-sa"])
+        .env("BALUARD_PASSWORD", "")
         .assert()
         .failure();
 
@@ -1826,22 +1842,22 @@ fn e2e_cli_parity_generate_totp_ssh_collections_rotation() {
     // G11 phase 1: collections create -> assign by name -> list shows
     // the admin grant table.
     baluard_daemon(&guard)
-        .args(["collections", "create", "Family"])
+        .args(["collection", "create", "Family"])
         .assert()
         .success();
     baluard_daemon(&guard)
-        .args(["collections", "assign", "Totp", "--to", "Family"])
+        .args(["collection", "assign", "Totp", "--to", "Family"])
         .assert()
         .success();
     baluard_daemon(&guard)
-        .args(["collections", "list"])
+        .args(["collection", "list"])
         .assert()
         .success()
         .stdout(predicates::str::contains("Family  (admin)"));
 
     // G11 phase 1: members list marks the self row and the role.
     baluard_daemon(&guard)
-        .args(["members", "list"])
+        .args(["member", "list"])
         .assert()
         .success()
         .stdout(predicates::str::contains("owner"))
@@ -1885,7 +1901,7 @@ fn e2e_members_replace_device() {
 
     // Self row id (the owner device's own member row) from members list.
     let list = baluard_daemon(&guard)
-        .args(["members", "list"])
+        .args(["member", "list"])
         .assert()
         .success()
         .get_output()
@@ -1929,7 +1945,7 @@ fn e2e_members_replace_device() {
     // Happy path: reset + report. No bindings exist for the stolen
     // row, so the revoke leg finds nothing and reports no error.
     let out = baluard_daemon(&guard)
-        .args(["members", "replace-device", &stolen_id.to_string()])
+        .args(["member", "replace-device", &stolen_id.to_string()])
         .assert()
         .success()
         .get_output()
@@ -1960,14 +1976,14 @@ fn e2e_members_replace_device() {
 
     // The row is now tombstoned: a second replace refuses.
     baluard_daemon(&guard)
-        .args(["members", "replace-device", &stolen_id.to_string()])
+        .args(["member", "replace-device", &stolen_id.to_string()])
         .assert()
         .failure()
         .stderr(predicates::str::contains("already gone"));
 
     // Own row: the daemon refuses to lock the actor out.
     baluard_daemon(&guard)
-        .args(["members", "replace-device", &own_id])
+        .args(["member", "replace-device", &own_id])
         .assert()
         .failure()
         .stderr(predicates::str::contains("would lock you out"));
@@ -2130,7 +2146,7 @@ fn seed_vault_keys(f: &AgentFixture) -> (String, String) {
 
 fn wait_pending_request(f: &AgentFixture) -> String {
     for _ in 0..80 {
-        let out = run_cli(f, &["agents", "pending"]);
+        let out = run_cli(f, &["agent", "pending"]);
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         eprintln!("pending poll: {text}");
         if let Some(id) = text
@@ -2275,7 +2291,7 @@ fn e2e_ssh_agent_deny_and_approve_routes() {
         let sock = f.agent_sock.clone();
         let signer = scope.spawn(move || sign_once(&sock));
         let id = wait_pending_request(&f);
-        let out = run_cli(&f, &["agents", "deny", &id]);
+        let out = run_cli(&f, &["agent", "deny", &id]);
         assert!(out.status.success(), "deny failed");
         assert!(!signer.join().unwrap(), "denied sign must fail");
 
@@ -2283,7 +2299,7 @@ fn e2e_ssh_agent_deny_and_approve_routes() {
         let sock = f.agent_sock.clone();
         let signer = scope.spawn(move || sign_once(&sock));
         let id = wait_pending_request(&f);
-        let out = run_cli(&f, &["agents", "approve", &id]);
+        let out = run_cli(&f, &["agent", "approve", &id]);
         assert!(
             out.status.success(),
             "approve failed: {}",
