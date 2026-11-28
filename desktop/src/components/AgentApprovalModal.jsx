@@ -46,7 +46,7 @@ export default function AgentApprovalModal(props) {
               <Button
                 data-testid="agent-approve"
                 disabled={props.busy}
-                onClick={() => props.onApprove?.(request().request_id, isMcpRead() ? duration() : undefined)}
+                onClick={() => props.onApprove?.(request().request_id, isMcpRead() ? duration() * 60 : undefined)}
                 class="flex-1 py-2.5 font-mono text-xs uppercase"
               >{isMcpRead() ? t("agents.approvePlain") : t("agents.approve")}</Button>
             </div>

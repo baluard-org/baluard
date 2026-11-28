@@ -128,12 +128,13 @@ describe("AgentApprovalModal", () => {
     // Default is just this read (0).
     fireEvent.click(document.querySelector('[data-testid="agent-approve"]'));
     await waitFor(() => expect(onApprove).toHaveBeenCalledWith("req-1", 0));
-    // Picking a window sends it through. Solid 2 batches signal writes,
-    // so the picker's update must flush before the approval reads it.
+    // Picking a window sends duration_secs (minutes * 60) through. Solid 2
+    // batches signal writes, so the picker's update must flush before the
+    // approval reads it.
     fireEvent.input(select, { target: { value: "15" } });
     flush();
     fireEvent.click(document.querySelector('[data-testid="agent-approve"]'));
-    await waitFor(() => expect(onApprove).toHaveBeenLastCalledWith("req-1", 15));
+    await waitFor(() => expect(onApprove).toHaveBeenLastCalledWith("req-1", 900));
   });
 
   it("offers batch approval only for multiple pending requests", async () => {

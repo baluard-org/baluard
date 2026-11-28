@@ -5,6 +5,7 @@ Notable user-facing changes per release.
 ## [UNRELEASED]
 
 - All apps: security hardening from the November 28 audit across vault, sync, browser, and agent surfaces.
+- Desktop: the approval duration you pick for an agent read request now lasts as long as shown; it previously expired sixty times faster.
 
 ## 0.9.5 - 2026-11-26
 

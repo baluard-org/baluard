@@ -124,6 +124,29 @@ async fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("read body: {e}"))
 }
 
+fn sig_has_version(sig: &Signature, expected_tag: &str) -> bool {
+    let expected = format!("version:{}", expected_tag.trim().trim_start_matches('v'));
+    sig.trusted_comment()
+        .split_whitespace()
+        .any(|token| token == expected)
+}
+
+fn verify_sums_signature(
+    pubkey: &PublicKey,
+    sums_text: &str,
+    sig_bytes: &[u8],
+    expected_tag: &str,
+) -> Result<(), String> {
+    let sig = decode_signature(sig_bytes)?;
+    pubkey
+        .verify(sums_text.as_bytes(), &sig, true)
+        .map_err(|_| "checksum manifest signature verification failed".to_string())?;
+    if !sig_has_version(&sig, expected_tag) {
+        return Err("checksum manifest signature version does not match release".into());
+    }
+    Ok(())
+}
+
 /// The sums signature is the tauri signer's base64-wrapped minisign text.
 fn decode_signature(sig_bytes: &[u8]) -> Result<Signature, String> {
     let text = std::str::from_utf8(sig_bytes).map_err(|_| "signature is not text".to_string())?;
@@ -207,9 +230,7 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
     let sig = get_bytes(&release.sig_url).await?;
     let pubkey = PublicKey::decode(include_str!("../../../updater.pub"))
         .map_err(|_| "embedded updater public key is invalid".to_string())?;
-    pubkey
-        .verify(sums_text.as_bytes(), &decode_signature(&sig)?, false)
-        .map_err(|_| "checksum manifest signature verification failed".to_string())?;
+    verify_sums_signature(&pubkey, &sums_text, &sig, &release.tag)?;
     let expected = sums_digest_for(&sums_text, ASSET_NAME)?;
 
     // 2. Stream the zip to disk, hashing as bytes arrive: the 440 MB zip
@@ -388,5 +409,20 @@ mod tests {
         let tauri_line = decoded.lines().nth(1).expect("tauri pubkey line 2");
         let repo_line = repo_pub.lines().nth(1).expect("updater.pub line 2");
         assert_eq!(tauri_line.trim(), repo_line.trim());
+    }
+
+    #[test]
+    fn f8_verify_sums_signature_requires_matching_version() {
+        const PK_TEXT: &str = "untrusted comment: test pubkey\nRWRCQkJCQkJCQi+/8nVXMK+8d8FXSaU4TjTOxM/lqNE/nK7OFbaYmTsI\n";
+        const SIG_OK: &str = "untrusted comment: sig\nRWRCQkJCQkJCQuqwe628hq9UPxN5Cq68p0UYdXXkj5Mh/rjutTmI1JmIe2Hr817CfsuIsIugjHKWeAKPReL8HdkZpi92ULmohA0=\ntrusted comment: timestamp:1\tfile:SHA256SUMS\tversion:0.9.5\nzjjU2SvdCv0cdd7JabAKEzydmxt7gSN62JotGeI65+l67iNICQNxYozGRCSE/yyCct0DX0NQGeCrIFb7+HlWBQ==\n";
+        const SIG_UNSTAMPED: &str = "untrusted comment: sig\nRWRCQkJCQkJCQuqwe628hq9UPxN5Cq68p0UYdXXkj5Mh/rjutTmI1JmIe2Hr817CfsuIsIugjHKWeAKPReL8HdkZpi92ULmohA0=\ntrusted comment: timestamp:1\tfile:SHA256SUMS\np7m6Ruvzdn1GCLkRi/9QeRnxTpsfu10PRtYpImtagso2tTVUQEXtqplgAKG8V7mImeLBVSJrCjos7lstbh/WCg==\n";
+
+        let pubkey = PublicKey::decode(PK_TEXT).unwrap();
+        let sums = "deadbeef  Baluard-amd64-portable.zip\n";
+        assert!(verify_sums_signature(&pubkey, sums, SIG_OK.as_bytes(), "0.9.5").is_ok());
+        assert!(verify_sums_signature(&pubkey, sums, SIG_OK.as_bytes(), "v0.9.5").is_ok());
+        assert!(verify_sums_signature(&pubkey, sums, SIG_OK.as_bytes(), "0.9.6").is_err());
+        assert!(verify_sums_signature(&pubkey, sums, SIG_OK.as_bytes(), "0.9").is_err());
+        assert!(verify_sums_signature(&pubkey, sums, SIG_UNSTAMPED.as_bytes(), "0.9.5").is_err());
     }
 }

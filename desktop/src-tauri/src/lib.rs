@@ -565,6 +565,37 @@ async fn daemon_request(
         })
         .unwrap_or_default();
 
+    let payload = if matches!(
+        action.as_str(),
+        "vaults.list_full_all"
+            | "vault.search"
+            | "vaults.switch"
+            | "vaults.set_active"
+            | "vaults.close"
+    ) {
+        let tokens_map: serde_json::Map<String, serde_json::Value> = {
+            let st = match store.lock() {
+                Ok(st) => st,
+                Err(_) => return session_store_unavailable(),
+            };
+            st.tokens
+                .iter()
+                .map(|(k, v)| (k.clone(), serde_json::Value::String(v.as_str().to_owned())))
+                .collect()
+        };
+        let mut obj = if payload.trim().is_empty() {
+            serde_json::Map::new()
+        } else {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&payload)
+                .unwrap_or_default()
+        };
+        obj.entry("tokens".to_string())
+            .or_insert_with(|| serde_json::Value::Object(tokens_map));
+        serde_json::Value::Object(obj).to_string()
+    } else {
+        payload
+    };
+
     // The socket read/write is blocking (up to the 30s read timeout). Running
     // it inline stalls the webview event loop — the spinner SolidJS renders
     // never paints. spawn_blocking moves it to the Tokio blocking pool so the
