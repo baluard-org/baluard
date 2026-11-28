@@ -1,7 +1,7 @@
 # Emergency, org, and identity: how recovery layers fit together
 
 Status: design record + shipped-kit reference. Covers the trusted-contact
-escrow (ADR 0021), the personal identity recovery phrase, and the Space
+escrow, the personal identity recovery phrase, and the Space
 Recovery Kit (power-pack S4-7). Written 2026-09-29 (wave 42).
 
 ## 1. The three layers
@@ -9,7 +9,7 @@ Recovery Kit (power-pack S4-7). Written 2026-09-29 (wave 42).
 | Layer | What it protects | Mechanism | Where |
 |---|---|---|---|
 | Personal identity recovery | One human's vault | 24-word BIP-39 phrase wraps the Root Key (`meta/recovery.json`); recovery resets the device registry and enrolls one fresh device | `recovery.rs` + `device_manager.rs::recover_from_phrase` |
-| Trusted-contact emergency access (ADR 0021) | Delegated access while the owner lives | Contact's X25519 key wraps the Root Key in `meta/emergency.json`; the owner's Ed25519-signed approval gates the release; rotation rewraps | `emergency.rs` (core-wired; routes/CLI/UI deferred) |
+| Trusted-contact emergency access | Delegated access while the owner lives | Contact's X25519 key wraps the Root Key in `meta/emergency.json`; the owner's Ed25519-signed approval gates the release; rotation rewraps | `emergency.rs` (core-wired; routes/CLI/UI deferred) |
 | Space Recovery Kit | A Space whose every admin device is lost | 24-word BIP-39 phrase wraps the Space's Root Key in `meta/recovery-kit.json` (git-tracked, syncs with the repo) | `vault/recovery_kit.rs` (shipped 2026-09-29) |
 
 The registry-reset rule matters: the personal flow resets the device
@@ -53,7 +53,7 @@ the only credential left. Two consequences, both deliberate:
   file). There is no expiry, no request flow, no status machine. A
   removed file and a phrase in a safe are the entire model.
 
-The trusted-contact flow (ADR 0021) keeps its owner-signed approval because
+The trusted-contact flow keeps its owner-signed approval because
 it serves a different scenario: delegated access while the owner is
 alive to approve.
 
