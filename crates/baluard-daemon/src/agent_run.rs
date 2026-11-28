@@ -399,17 +399,17 @@ async fn resolve_item_field(
     let cipher: serde_json::Value =
         serde_json::from_str(&json).map_err(|_| "agent item is malformed".to_string())?;
     let item_type = cipher["type"].as_str().unwrap_or("");
-    if matches!(item_type, "ssh_key" | "signing_key") {
+    if matches!(item_type, "sshKey" | "signingKey") {
         return Err("agent grants may not read SSH or signing key items".into());
     }
     if !matches!(
         item_type,
         "login"
-            | "secure_note"
+            | "secureNote"
             | "card"
             | "identity"
-            | "bank_account"
-            | "drivers_license"
+            | "bankAccount"
+            | "driversLicense"
             | "passport"
     ) {
         return Err(format!("agent grants may not read '{item_type}' items"));
@@ -430,7 +430,7 @@ async fn resolve_item_field(
         }
         f if f.starts_with("custom:") => {
             let wanted = &f[7..];
-            cipher["custom_fields"].as_array().and_then(|fields| {
+            let found = cipher["custom_fields"].as_array().and_then(|fields| {
                 fields
                     .iter()
                     .find(|entry| entry["name"] == wanted)
@@ -439,7 +439,13 @@ async fn resolve_item_field(
                             .as_str()
                             .map(|s| Zeroizing::new(s.to_string()))
                     })
-            })
+            });
+            if let Some(ref val) = found {
+                if baluard_mcp::is_seed_like(wanted, val) {
+                    return Err("agent custom field looks like a TOTP seed or recovery secret".into());
+                }
+            }
+            found
         }
         scalar => cipher
             .get(scalar)

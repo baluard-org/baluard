@@ -34,9 +34,14 @@ unsafe impl Sync for IpcStream {}
 impl IpcStream {
     #[cfg(unix)]
     pub fn connect(path: &Path) -> io::Result<Self> {
-        Ok(Self {
-            inner: std::os::unix::net::UnixStream::connect(path)?,
-        })
+        let inner = std::os::unix::net::UnixStream::connect(path)?;
+        if !unix_peer_matches_euid(&inner)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "socket peer does not belong to this user; refusing to talk to it",
+            ));
+        }
+        Ok(Self { inner })
     }
 
     #[cfg(windows)]
@@ -571,5 +576,62 @@ fn server_is_same_user(pid: u32) -> bool {
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
         let theirs = user.User.Sid;
         EqualSid(own.as_ptr() as *mut _, theirs) != 0
+    }
+}
+
+#[cfg(unix)]
+fn unix_peer_matches_euid(stream: &std::os::unix::net::UnixStream) -> io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    let fd = stream.as_raw_fd();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: ucred is plain data; zeroed memory is valid before getsockopt fills it.
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut cred_len: libc::socklen_t = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: cred_len carries sizeof(ucred); getsockopt writes into cred on a live socket.
+        let ret = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut _ as *mut _,
+                &mut cred_len,
+            )
+        };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: geteuid takes no pointers and cannot fail.
+        Ok(cred.uid == unsafe { libc::geteuid() })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        // SAFETY: getpeereid writes uid/gid into valid writable stack locals for a live socket.
+        let ret = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+        if ret != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: geteuid takes no pointers and cannot fail.
+        Ok(uid == unsafe { libc::geteuid() })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f17_unix_connect_verifies_same_uid_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("test.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let handle = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        let stream = IpcStream::connect(&sock).expect("same-UID unix connect must pass SO_PEERCRED");
+        drop(stream);
+        let _ = handle.join();
     }
 }

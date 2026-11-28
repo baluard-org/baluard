@@ -153,24 +153,25 @@ impl PairingFile {
     /// Atomic write to an explicit path (for tests).
     pub fn save_atomic_to(&self, path: &Path) -> Result<(), PairingError> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| PairingError::Io(e.to_string()))?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
+                use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(parent)
+                    .map_err(|e| PairingError::Io(e.to_string()))?;
                 std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
                     .map_err(|e| PairingError::Io(e.to_string()))?;
             }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(parent).map_err(|e| PairingError::Io(e.to_string()))?;
+            }
         }
         let json = serde_json::to_string(self).map_err(|e| PairingError::Corrupt(e.to_string()))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json.as_bytes()).map_err(|e| PairingError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| PairingError::Io(e.to_string()))?;
-        }
-        std::fs::rename(&tmp, path).map_err(|e| PairingError::Io(e.to_string()))?;
+        crate::secret_file::write_secret_file(path, json.as_bytes())
+            .map_err(|e| PairingError::Io(e.to_string()))?;
         Ok(())
     }
 
@@ -317,5 +318,29 @@ mod tests {
             let hex = secret.to_hex();
             assert_eq!(hex.len(), 64);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn f7_save_atomic_to_replaces_symlink_and_avoids_plain_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pairings.json");
+        let decoy = dir.path().join("decoy");
+        std::fs::write(&decoy, b"untouched").unwrap();
+        // Pre-plant symlinks at .json.tmp AND at target itself.
+        std::os::unix::fs::symlink(&decoy, target.with_extension("json.tmp")).unwrap();
+        std::os::unix::fs::symlink(&decoy, &target).unwrap();
+        let pf = PairingFile::default();
+        pf.save_atomic_to(&target).expect("save_atomic_to");
+        assert_eq!(
+            std::fs::read(&decoy).unwrap(),
+            b"untouched",
+            "F7: save_atomic_to must not write through target or pairings.json.tmp symlinks"
+        );
+        let meta = std::fs::symlink_metadata(&target).unwrap();
+        assert!(!meta.file_type().is_symlink(), "target symlink must be replaced");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(!dir.path().join(".pairings.json.secret.tmp").exists());
     }
 }

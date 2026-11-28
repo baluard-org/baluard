@@ -163,40 +163,7 @@ pub fn set_session_token(token: &str, socket_path: Option<&str>, alias: bool) {
 
 fn write_token_file(token: &str, socket_path: Option<&str>) {
     let path = token_file_path(socket_path);
-
-    // Write atomically: tmp file with 0600, then rename
-    let tmp = path.with_extension("tok.tmp");
-
-    // Remove stale tmp from prior crash
-    let _ = std::fs::remove_file(&tmp);
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // create_new(true): fails if file exists (prevents symlink following)
-        // mode(0o600): created with restrictive perms from the start
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)
-        {
-            if f.write_all(token.as_bytes()).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-                return;
-            }
-        } else {
-            return;
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if std::fs::write(&tmp, token).is_err() {
-            return;
-        }
-    }
-
-    let _ = std::fs::rename(&tmp, &path);
+    let _ = baluard_core::secret_file::write_secret_file(&path, token.as_bytes());
 }
 
 /// Get the current session token (keyring first, file fallback).
@@ -212,6 +179,32 @@ pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
     std::fs::read_to_string(&path)
         .ok()
         .filter(|t| !t.is_empty())
+}
+
+/// Collect available per-slug session tokens for multi-vault daemon routes.
+pub fn session_tokens_for_slugs(
+    socket_path: Option<&str>,
+    slugs: &[String],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    for slug in slugs {
+        if slug.is_empty() {
+            continue;
+        }
+        let tok = token_keyring_entry(socket_path, Some(slug))
+            .and_then(|e| e.get_password().ok())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                let path = token_file_path_for(socket_path, Some(slug));
+                std::fs::read_to_string(path)
+                    .ok()
+                    .filter(|t| !t.is_empty())
+            });
+        if let Some(t) = tok {
+            map.insert(slug.clone(), serde_json::Value::String(t));
+        }
+    }
+    map
 }
 
 /// Clear the session token (called after lock). Removes both stores so a

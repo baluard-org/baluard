@@ -199,38 +199,50 @@ impl ProviderConfig {
     /// fragment components are dropped, so a mistyped instance can never
     /// carry the token in cleartext or to a URL-embedded account.
     pub fn effective_instance_url(&self, provider: Provider) -> String {
-        let default = provider.default_instance_url().to_string();
-        let url = match self.instance_url.as_deref() {
-            None => return default.trim_end_matches('/').to_string(),
+        let default = provider
+            .default_instance_url()
+            .trim_end_matches('/')
+            .to_string();
+        let raw = match self.instance_url.as_deref() {
+            None => return default,
             Some(u) => u.trim().trim_end_matches('/'),
         };
-        if url.is_empty() {
-            return default.trim_end_matches('/').to_string();
+        if raw.is_empty() {
+            return default;
         }
         let insecure = std::env::var("BALUARD_ALLOW_INSECURE_INSTANCE").is_ok();
-        // Strip userinfo, query and fragment: keep scheme://host[:port]/path.
-        let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
-        let authority_path = after_scheme.split(['?', '#']).next().unwrap_or("");
-        // The authority ends at the first '/'; the host is what follows
-        // the LAST '@' (userinfo cannot contain '/').
-        let host_part = authority_path.split('/').next().unwrap_or("");
-        let authority = host_part.rsplit('@').next().unwrap_or("");
-        if authority.is_empty() {
-            return default.trim_end_matches('/').to_string();
-        }
-        // Loopback servers (dev mock APIs, local forges) may stay http:
-        // the traffic never leaves the machine. Anything else is forced
-        // to https unless the debug escape hatch is set.
-        let host_lower = authority.to_ascii_lowercase();
-        let loopback = host_lower.starts_with("localhost")
-            || host_lower.starts_with("127.0.0.1")
-            || host_lower.starts_with("[::1]");
-        let scheme = if (insecure || loopback) && !host_lower.starts_with("https://") {
-            "http://"
+        let has_scheme = raw.contains("://");
+        let explicit_https = raw
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        let candidate = if has_scheme {
+            raw.to_string()
         } else {
-            "https://"
+            format!("https://{raw}")
         };
-        format!("{scheme}{authority}")
+        let Ok(parsed) = url::Url::parse(&candidate) else {
+            return default;
+        };
+        if has_scheme && !matches!(parsed.scheme(), "http" | "https") {
+            return default;
+        }
+        let Some(host) = parsed.host_str() else {
+            return default;
+        };
+        let host_lower = host.to_ascii_lowercase();
+        let loopback = matches!(
+            host_lower.as_str(),
+            "localhost" | "127.0.0.1" | "::1" | "[::1]"
+        );
+        let scheme = if (insecure || loopback) && !explicit_https {
+            "http"
+        } else {
+            "https"
+        };
+        match parsed.port() {
+            Some(port) => format!("{scheme}://{host_lower}:{port}"),
+            None => format!("{scheme}://{host_lower}"),
+        }
     }
 
     /// Effective client_secret for web-flow token exchange: explicit
@@ -1298,6 +1310,71 @@ mod tests {
             split_owner_repo(Provider::GitHub, "https://github.com"),
             None
         );
+    }
+
+    #[test]
+    fn effective_instance_url_prevents_loopback_prefix_downgrade() {
+        let _env = crate::test_support::lock_env();
+        let cfg = |u: &str| ProviderConfig {
+            client_id: None,
+            instance_url: Some(u.to_string()),
+            client_secret: None,
+        };
+        assert_eq!(
+            cfg("http://localhost.evil.com").effective_instance_url(Provider::GitLab),
+            "https://localhost.evil.com"
+        );
+        assert_eq!(
+            cfg("http://127.0.0.1.evil.com:8080/api").effective_instance_url(Provider::GitLab),
+            "https://127.0.0.1.evil.com:8080"
+        );
+        assert_eq!(
+            cfg("http://localhost@evil.com").effective_instance_url(Provider::GitLab),
+            "https://evil.com"
+        );
+        assert_eq!(
+            cfg("http://127.0.0.1.nip.io").effective_instance_url(Provider::GitLab),
+            "https://127.0.0.1.nip.io"
+        );
+        assert_eq!(
+            cfg("localhost:8080").effective_instance_url(Provider::GitLab),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            cfg("HTTP://LOCALHOST:8080/api").effective_instance_url(Provider::GitLab),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            cfg("http://127.1:8080").effective_instance_url(Provider::GitLab),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            cfg("http://localhost:8080/api").effective_instance_url(Provider::GitLab),
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            cfg("http://127.0.0.1:3000").effective_instance_url(Provider::GitLab),
+            "http://127.0.0.1:3000"
+        );
+        assert_eq!(
+            cfg("http://[::1]:8080").effective_instance_url(Provider::GitLab),
+            "http://[::1]:8080"
+        );
+        assert_eq!(
+            cfg("https://localhost:8443").effective_instance_url(Provider::GitLab),
+            "https://localhost:8443"
+        );
+        let prev = std::env::var_os("BALUARD_ALLOW_INSECURE_INSTANCE");
+        unsafe { std::env::set_var("BALUARD_ALLOW_INSECURE_INSTANCE", "1") };
+        assert_eq!(
+            cfg("http://git.example.com").effective_instance_url(Provider::GitLab),
+            "http://git.example.com"
+        );
+        if let Some(v) = prev {
+            unsafe { std::env::set_var("BALUARD_ALLOW_INSECURE_INSTANCE", v) };
+        } else {
+            unsafe { std::env::remove_var("BALUARD_ALLOW_INSECURE_INSTANCE") };
+        }
     }
 }
 

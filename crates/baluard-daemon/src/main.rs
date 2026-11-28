@@ -121,6 +121,7 @@ fn main() -> anyhow::Result<()> {
     // `Err` if no `.env` is present — the expected case in CI / production
     // installs. Real env vars take precedence over the file. The `.env`
     // file is gitignored; `.env.example` documents the variables.
+    #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
 
     init_debug_logging();

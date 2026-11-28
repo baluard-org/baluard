@@ -1846,7 +1846,7 @@ pub fn handle_legacy(
             let fp = data["deploy_key_fingerprint"].as_str().unwrap_or("");
             let url = data["repo_ssh_url"].as_str().unwrap_or("");
             let path = std::env::current_dir()?.join(format!("legacy-kit-{kit_id}.bldlegacy"));
-            std::fs::write(&path, armor)?;
+            baluard_core::secret_file::write_secret_file(&path, armor.as_bytes())?;
             println!("Legacy Contact is armed.");
             println!("The kit letter is saved at {}", path.display());
             println!(
@@ -1914,7 +1914,7 @@ pub fn handle_legacy(
             let kit_id = data["kit_id"].as_str().unwrap_or("kit");
             let armor = data["kit_armor"].as_str().unwrap_or("");
             let path = std::env::current_dir()?.join(format!("legacy-kit-{kit_id}.bldlegacy"));
-            std::fs::write(&path, armor)?;
+            baluard_core::secret_file::write_secret_file(&path, armor.as_bytes())?;
             println!(
                 "The kit letter is saved at {} (identical to the original).",
                 path.display()
@@ -2811,11 +2811,26 @@ pub fn handle_search(
         return Err("search requires daemon mode (multi-vault fan-out); drop --direct".into());
     }
     ensure_unlocked_daemon(socket)?;
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "query": query,
         "all": all,
         "vault_slug": vault_slug.unwrap_or(""),
     });
+    let target_slugs: Vec<String> = if all {
+        baluard_core::vault::registry::VaultRegistry::load_locked()
+            .map(|r| r.list_slugs().into_iter().map(str::to_string).collect())
+            .unwrap_or_default()
+    } else if let Some(s) = vault_slug.filter(|s| !s.is_empty()) {
+        vec![s.to_string()]
+    } else {
+        Vec::new()
+    };
+    if !target_slugs.is_empty() {
+        let tokens = client::session_tokens_for_slugs(socket, &target_slugs);
+        if !tokens.is_empty() {
+            payload["tokens"] = serde_json::Value::Object(tokens);
+        }
+    }
     let resp = client::request_to("vault.search", &payload.to_string(), socket)?;
     if !resp.success {
         return Err(resp.error_message.into());
@@ -4525,7 +4540,7 @@ pub fn now_secs() -> u64 {
 
 pub fn prompt_password(prompt: &str) -> Result<String, Box<dyn std::error::Error>> {
     if std::env::var_os("BALUARD_NO_PROMPT").is_some() {
-        return Ok(String::new());
+        return Err("prompting disabled by BALUARD_NO_PROMPT".into());
     }
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
@@ -6137,7 +6152,13 @@ fn vaults_switch(slug: &str, cli: &Cli) -> Result<(), Box<dyn std::error::Error>
     // Try the daemon switch. If the slug isn't open in the map yet, the
     // daemon returns an error pointing at `baluard unlock --vault <slug>`;
     // we drive that unlock inline so `switch` is one command.
-    let payload = serde_json::json!({ "slug": slug }).to_string();
+    let mut payload_val = serde_json::json!({ "slug": slug });
+    let reg_slugs: Vec<String> = reg.list_slugs().into_iter().map(str::to_string).collect();
+    let tokens = client::session_tokens_for_slugs(cli.socket.as_deref(), &reg_slugs);
+    if !tokens.is_empty() {
+        payload_val["tokens"] = serde_json::Value::Object(tokens);
+    }
+    let payload = payload_val.to_string();
     let resp = client::request_to("vaults.switch", &payload, cli.socket.as_deref())?;
     if resp.success {
         println!("Active vault: {slug}");
@@ -6170,7 +6191,12 @@ fn vaults_switch(slug: &str, cli: &Cli) -> Result<(), Box<dyn std::error::Error>
 /// Remove a vault from the daemon's in-memory map. Keys zeroize once any
 /// in-flight request drains. The vault stays registered for re-opening.
 fn vaults_close(slug: &str, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::json!({ "slug": slug }).to_string();
+    let mut payload_val = serde_json::json!({ "slug": slug });
+    let tokens = client::session_tokens_for_slugs(cli.socket.as_deref(), &[slug.to_string()]);
+    if !tokens.is_empty() {
+        payload_val["tokens"] = serde_json::Value::Object(tokens);
+    }
+    let payload = payload_val.to_string();
     let resp = client::request_to("vaults.close", &payload, cli.socket.as_deref())?;
     if !resp.success {
         return Err(resp.error_message.into());
@@ -6182,7 +6208,15 @@ fn vaults_close(slug: &str, cli: &Cli) -> Result<(), Box<dyn std::error::Error>>
 /// Persist `active_vault` in the registry so the next daemon launch picks
 /// this vault as the default focus.
 fn vaults_set_default(slug: &str, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let payload = serde_json::json!({ "slug": slug }).to_string();
+    let mut payload_val = serde_json::json!({ "slug": slug });
+    let reg_slugs: Vec<String> = baluard_core::vault::registry::VaultRegistry::load_locked()
+        .map(|r| r.list_slugs().into_iter().map(str::to_string).collect())
+        .unwrap_or_default();
+    let tokens = client::session_tokens_for_slugs(cli.socket.as_deref(), &reg_slugs);
+    if !tokens.is_empty() {
+        payload_val["tokens"] = serde_json::Value::Object(tokens);
+    }
+    let payload = payload_val.to_string();
     let resp = client::request_to("vaults.set_active", &payload, cli.socket.as_deref())?;
     if !resp.success {
         return Err(resp.error_message.into());
@@ -6826,5 +6860,19 @@ mod extract_output_tests {
             "id-4_a_b.txt"
         );
         assert_eq!(unique_attachment_name(&mut used, "id-5", ""), "id-5.bin");
+    }
+
+    #[test]
+    fn h11_prompt_password_fails_closed_under_baluard_no_prompt() {
+        let prev = std::env::var_os("BALUARD_NO_PROMPT");
+        // SAFETY: unit test checking BALUARD_NO_PROMPT fail-closed behavior.
+        unsafe { std::env::set_var("BALUARD_NO_PROMPT", "1") };
+        let res = super::prompt_password("Master password: ");
+        if let Some(v) = prev {
+            unsafe { std::env::set_var("BALUARD_NO_PROMPT", v) };
+        } else {
+            unsafe { std::env::remove_var("BALUARD_NO_PROMPT") };
+        }
+        assert!(res.is_err(), "H11: BALUARD_NO_PROMPT must fail closed");
     }
 }

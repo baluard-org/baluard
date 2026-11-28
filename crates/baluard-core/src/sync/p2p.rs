@@ -202,6 +202,9 @@ pub async fn handle_incoming_connection(
                 with_folder_lock(&vp, || {
                     let repo = Repository::open(&vp)
                         .map_err(|e| SyncError::Git(format!("p2p open vault repo: {e}")))?;
+                    if let Err(e) = SyncEngine::enforce_repo_security_config(&repo) {
+                        return Err(SyncError::Git(format!("p2p repo config: {e}")));
+                    }
                     build_pack_for_peer(&repo, &branch, remote_tip.as_deref())
                 })
             })
@@ -320,6 +323,7 @@ pub async fn fetch_and_integrate_from_peer(
             out = Some((|| -> Result<PullResult, BaluardError> {
                 let repo = Repository::open(&vp)
                     .map_err(|e| SyncError::Git(format!("p2p open vault repo: {e}")))?;
+                SyncEngine::enforce_repo_security_config(&repo)?;
                 ingest_pack(&repo, &pack)?;
                 let engine = SyncEngine::new(&vp, &dev, devkey_seal.as_ref());
                 if engine.status(&repo)?.is_dirty() {

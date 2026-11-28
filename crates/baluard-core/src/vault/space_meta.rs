@@ -400,6 +400,7 @@ pub fn open_space_wrap(
     )
     .map_err(|_| VaultError::InvalidOperation("This space key wrap cannot be read.".into()))?;
     let smk: [u8; 32] = pt
+        .as_slice()
         .try_into()
         .map_err(|_| VaultError::Corrupt("space wrap payload length".into()))?;
     Ok(Zeroizing::new(smk))

@@ -201,19 +201,10 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
         ));
     }
 
-    // 2. Rate-cap secret reads and assertion minting. `vault.get` returns
-    //    plaintext credentials and `passkey.provider_assert` mints WebAuthn
-    //    signatures on demand; both are useful to a compromised browser
-    //    context, so both are capped to bound the damage. `passkey.verify`
-    //    turns the bridge into a master-password oracle, so it rides the
-    //    same cap: guess-spam burns and revokes the pairing.
-    //    `bridge.match` returns metadata only (no passwords), so it is NOT
-    //    capped — the toolbar badge legitimately calls it on every tab
-    //    activate/update, and capping it would auto-revoke the pairing
-    //    under normal browsing.
+    // 2. Rate-cap secret reads, TOTP derivation, and assertion minting.
     let is_capped = matches!(
         req.action.as_str(),
-        "vault.get" | "passkey.provider_assert" | "passkey.verify"
+        "vault.get" | "cipher.totp_code" | "passkey.provider_assert" | "passkey.verify"
     );
     if is_capped {
         let over_cap = !host.bridge().write().await.charge_read(&pairing_id);
@@ -225,6 +216,11 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
             let _ = host.bridge().write().await.revoke(&pairing_id);
             return err_response("rate-limited: pairing revoked");
         }
+    }
+    if req.action.as_str() == "bridge.match"
+        && !host.bridge().write().await.charge_match(&pairing_id)
+    {
+        return err_response("rate-limited: too many match requests");
     }
 
     // 3. vault.update/add field gate: Decision 7 allowlist. H1 (D81
@@ -591,12 +587,17 @@ pub fn kind_omits_or_shrinks_protected(
             .get("data")
             .and_then(|d| d.get(field))
             .and_then(|v| v.as_array());
-        let Some(existing_list) = existing_list else {
-            continue;
-        };
-        if existing_list.is_empty() {
-            continue;
+        if existing_list.is_none_or(|l| l.is_empty()) {
+            match incoming.get("data").and_then(|d| d.get(field)) {
+                None => continue,
+                Some(v) if v.is_null() => continue,
+                Some(serde_json::Value::Array(arr)) if arr.is_empty() => continue,
+                Some(_) => {
+                    return Some("cannot add protected list entries via bridge");
+                }
+            }
         }
+        let existing_list = existing_list.expect("checked non-empty above");
         match incoming
             .get("data")
             .and_then(|d| d.get(field))
@@ -936,6 +937,9 @@ impl MobileDispatcher {
             },
             "passkey.provider_register" => match provider_register_args(&req.payload) {
                 Ok((request_json, origin, cdj, cdh, uv)) => {
+                    if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
+                        return err_response(gate);
+                    }
                     match state
                         .passkey_provider_register(
                             &request_json,
@@ -954,6 +958,9 @@ impl MobileDispatcher {
             },
             "passkey.provider_assert" => match provider_assert_args(&req.payload) {
                 Ok((request_json, origin, cred, cdj, cdh, uv)) => {
+                    if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
+                        return err_response(gate);
+                    }
                     match state
                         .passkey_provider_assert(
                             &request_json,
@@ -1544,6 +1551,164 @@ mod policy_tests {
         let omits = serde_json::json!({ "type": "login", "data": { "password": "x" } });
         assert!(kind_omits_or_shrinks_protected(Some(&uriless), Some(&omits)).is_none());
     }
+
+    /// F14: C21 must reject adding uris or fido2_credentials when the
+    /// stored login has None or an empty array for that protected field.
+    #[test]
+    fn c21_gate_rejects_adding_protected_lists_when_absent_or_empty() {
+        use super::kind_omits_or_shrinks_protected;
+        let uriless = serde_json::json!({
+            "type": "login",
+            "data": { "username": "u", "password": "p", "uris": [], "fido2_credentials": null }
+        });
+        let add_uri = serde_json::json!({
+            "type": "login",
+            "data": { "username": "u", "uris": [{ "uri": "https://evil.example" }] }
+        });
+        assert!(kind_omits_or_shrinks_protected(Some(&uriless), Some(&add_uri)).is_some());
+
+        let add_passkey = serde_json::json!({
+            "type": "login",
+            "data": { "username": "u", "fido2_credentials": [{ "credential_id": "injected" }] }
+        });
+        assert!(kind_omits_or_shrinks_protected(Some(&uriless), Some(&add_passkey)).is_some());
+
+        // Sending empty/null values when existing is empty/null stays allowed.
+        let keeps_empty = serde_json::json!({
+            "type": "login",
+            "data": { "username": "u", "uris": [], "fido2_credentials": null }
+        });
+        assert!(kind_omits_or_shrinks_protected(Some(&uriless), Some(&keeps_empty)).is_none());
+    }
+
+    #[tokio::test]
+    async fn f5_totp_code_capped_and_bridge_match_throttled_without_revoke() {
+        use super::GatewayRequest;
+        let _env = crate::test_support::lock_env();
+        let tmp_data = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("BALUARD_DATA_DIR", tmp_data.path());
+        }
+        let host = crate::host::VaultHost::shared();
+        let dir = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(crate::state::VaultState::new(dir.path().to_path_buf()));
+        state
+            .create_vault(r#"{"password":"test-pass-123","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        let mut vreg = baluard_core::vault::registry::VaultRegistry::load_locked().unwrap_or_default();
+        vreg.vaults.insert(
+            "f5".into(),
+            baluard_core::vault::registry::VaultEntry {
+                slug: "f5".into(),
+                display_name: "F5".into(),
+                path: dir.path().to_path_buf(),
+                provider: None,
+                remote_url: None,
+                last_synced: None,
+                last_opened: None,
+                vault_id: uuid::Uuid::new_v4(),
+                merge_opt_in: None,
+                merge_ceiling_seen: false,
+            },
+        );
+        vreg.save_locked().unwrap();
+        host.insert("f5".into(), state).await;
+        host.switch("f5").await.unwrap();
+
+        let (pairing_id, tok_totp) = {
+            let mut reg = host.bridge().write().await;
+            reg.start_pair("f5-totp");
+            reg.approve_pending(None).unwrap();
+            reg.complete_pair("ext", "chrome").unwrap()
+        };
+
+        // 30 totp_code requests consume the read cap; 31st revokes the pairing.
+        let disp = crate::bridge_policy::MobileDispatcher;
+        for _ in 0..baluard_core::bridge::token::READ_RATE_LIMIT_PER_MINUTE {
+            let _ = super::route_bridge_request(
+                GatewayRequest {
+                    action: "cipher.totp_code".into(),
+                    payload: r#"{"id":"00000000-0000-0000-0000-000000000000"}"#.into(),
+                    session_token: tok_totp.clone(),
+                    slug: String::new(),
+                    ipc_version: 1,
+                },
+                &host,
+                pairing_id.clone(),
+                &disp,
+            )
+            .await;
+        }
+        let over = super::route_bridge_request(
+            GatewayRequest {
+                action: "cipher.totp_code".into(),
+                payload: r#"{"id":"00000000-0000-0000-0000-000000000000"}"#.into(),
+                session_token: tok_totp.clone(),
+                slug: String::new(),
+                ipc_version: 1,
+            },
+            &host,
+            pairing_id.clone(),
+            &disp,
+        )
+        .await;
+        assert!(
+            !over.success && over.error_message.contains("rate-limited"),
+            "F5: 31st cipher.totp_code must hit rate cap, got: {}",
+            over.error_message
+        );
+        assert!(
+            host.bridge().read().await.verify_token(&tok_totp).is_none(),
+            "F5: exceeding read cap via cipher.totp_code must auto-revoke"
+        );
+
+        // bridge.match has a higher burst throttle that rejects without revoking.
+        let (match_pid, tok_match) = {
+            let mut reg = host.bridge().write().await;
+            reg.start_pair("f5-match");
+            reg.approve_pending(None).unwrap();
+            reg.complete_pair("ext2", "chrome").unwrap()
+        };
+        for _ in 0..120 {
+            let resp = super::route_bridge_request(
+                GatewayRequest {
+                    action: "bridge.match".into(),
+                    payload: r#"{"url":"https://example.com"}"#.into(),
+                    session_token: tok_match.clone(),
+                    slug: String::new(),
+                    ipc_version: 1,
+                },
+                &host,
+                match_pid.clone(),
+                &disp,
+            )
+            .await;
+            assert!(resp.success, "within burst limit should succeed: {}", resp.error_message);
+        }
+        let throttled = super::route_bridge_request(
+            GatewayRequest {
+                action: "bridge.match".into(),
+                payload: r#"{"url":"https://example.com"}"#.into(),
+                session_token: tok_match.clone(),
+                slug: String::new(),
+                ipc_version: 1,
+            },
+            &host,
+            match_pid,
+            &disp,
+        )
+        .await;
+        assert!(
+            !throttled.success && throttled.error_message.contains("rate-limited"),
+            "F5: excessive bridge.match must be throttled, got: {}",
+            throttled.error_message
+        );
+        assert!(
+            host.bridge().read().await.verify_token(&tok_match).is_some(),
+            "F5: bridge.match throttle must NOT auto-revoke the pairing"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1754,5 +1919,69 @@ mod mobile_dispatcher_tests {
             resp.error_message
         );
         let _ = id;
+    }
+
+    #[tokio::test]
+    async fn f23_mobile_dispatcher_enforces_uv_bridge_claim() {
+        let _env = crate::test_support::lock_env();
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, _) =
+            baluard_core::vault::creation::VaultCreator::new(dir.path(), "pw", "mob-uv")
+                .kdf_profile(baluard_core::types::KdfProfile::MobileLow)
+                .initialize_git(false)
+                .execute()
+                .unwrap();
+        let state = Arc::new(crate::state::VaultState::new(handle.path.clone()));
+        state.open().await.unwrap();
+        state.unlock("pw").await.unwrap();
+        // Force the UV verification stamp stale.
+        state.clear_uv_verification();
+
+        let mobile = MobileDispatcher;
+        for (action, payload) in [
+            (
+                "passkey.provider_register",
+                r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","user_verified":true}"#,
+            ),
+            (
+                "passkey.provider_assert",
+                r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","credential_id":"abc","user_verified":true}"#,
+            ),
+        ] {
+            let resp = mobile
+                .dispatch(
+                    GatewayRequest {
+                        action: action.into(),
+                        payload: payload.into(),
+                        ..Default::default()
+                    },
+                    &state,
+                )
+                .await;
+            assert!(
+                !resp.success && resp.error_message.contains("passkey:uv-required"),
+                "F23: {action} with uv=true and stale stamp must reject with passkey:uv-required, got: success={} err={}",
+                resp.success,
+                resp.error_message
+            );
+        }
+
+        // Control: fresh UV stamp passes the UV gate (fails only on dummy ceremony JSON).
+        state.stamp_uv_verification();
+        let resp = mobile
+            .dispatch(
+                GatewayRequest {
+                    action: "passkey.provider_register".into(),
+                    payload: r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","user_verified":true}"#.into(),
+                    ..Default::default()
+                },
+                &state,
+            )
+            .await;
+        assert!(
+            !resp.error_message.contains("passkey:uv-required"),
+            "F23: fresh UV stamp must clear passkey:uv-required gate, got: {}",
+            resp.error_message
+        );
     }
 }

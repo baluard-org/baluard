@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-No user-facing changes yet.
+- All apps: security hardening from the November 28 audit across vault, sync, browser, and agent surfaces.
 
 ## 0.9.5 - 2026-11-26
 

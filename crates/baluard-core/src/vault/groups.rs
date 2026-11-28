@@ -451,6 +451,7 @@ pub fn open_gkwrap(
     let pt = crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, wrapping_secret, &context)
         .map_err(|_| VaultError::InvalidOperation("That group key wrap cannot be read.".into()))?;
     let gk: [u8; 32] = pt
+        .as_slice()
         .try_into()
         .map_err(|_| VaultError::InvalidOperation("That group key has the wrong length.".into()))?;
     Ok(Zeroizing::new(gk))

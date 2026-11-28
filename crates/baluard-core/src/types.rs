@@ -718,7 +718,7 @@ impl Drop for LoginData {
 }
 
 /// Card-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct CardData {
     #[serde(default)]
     pub cardholder_name: Option<String>,
@@ -732,6 +732,19 @@ pub struct CardData {
     pub exp_year: Option<String>,
     #[serde(default)]
     pub code: Option<String>,
+}
+
+impl std::fmt::Debug for CardData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CardData")
+            .field("cardholder_name", &self.cardholder_name)
+            .field("brand", &self.brand)
+            .field("number", &self.number.as_ref().map(|_| "[REDACTED]"))
+            .field("exp_month", &self.exp_month)
+            .field("exp_year", &self.exp_year)
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl Zeroize for CardData {
@@ -748,7 +761,7 @@ impl Drop for CardData {
 }
 
 /// Identity-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct IdentityData {
     #[serde(default)]
     pub title: Option<String>,
@@ -788,6 +801,28 @@ pub struct IdentityData {
     pub license_number: Option<String>,
 }
 
+impl std::fmt::Debug for IdentityData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityData")
+            .field("title", &self.title)
+            .field("first_name", &self.first_name)
+            .field("middle_name", &self.middle_name)
+            .field("last_name", &self.last_name)
+            .field("username", &self.username)
+            .field("company", &self.company)
+            .field("email", &self.email)
+            .field("phone", &self.phone)
+            .field("city", &self.city)
+            .field("state", &self.state)
+            .field("postal_code", &self.postal_code)
+            .field("country", &self.country)
+            .field("ssn", &self.ssn.as_ref().map(|_| "[REDACTED]"))
+            .field("passport_number", &self.passport_number.as_ref().map(|_| "[REDACTED]"))
+            .field("license_number", &self.license_number.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
 impl Zeroize for IdentityData {
     fn zeroize(&mut self) {
         self.ssn.zeroize();
@@ -803,7 +838,7 @@ impl Drop for IdentityData {
 }
 
 /// SSH Key-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct SshKeyData {
     #[serde(default)]
     pub private_key: Option<String>,
@@ -815,6 +850,17 @@ pub struct SshKeyData {
     /// still gate every sign). Absent means off.
     #[serde(default)]
     pub serve_via_agent: bool,
+}
+
+impl std::fmt::Debug for SshKeyData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshKeyData")
+            .field("private_key", &self.private_key.as_ref().map(|_| "[REDACTED]"))
+            .field("public_key", &self.public_key)
+            .field("key_fingerprint", &self.key_fingerprint)
+            .field("serve_via_agent", &self.serve_via_agent)
+            .finish()
+    }
 }
 
 impl Zeroize for SshKeyData {
@@ -833,7 +879,7 @@ impl Drop for SshKeyData {
 /// key passphrase are password-class: they ride full cipher reads exactly
 /// like a Login password, never appear in metadata or bridge responses,
 /// and zeroize on drop.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct SigningKeyData {
     /// The signing key material: a PEM block, base64 raw bytes, or an
     /// OpenPGP armored key, per `key_format`.
@@ -859,6 +905,22 @@ pub struct SigningKeyData {
     pub subject: Option<String>,
     #[serde(default)]
     pub fingerprint: Option<String>,
+}
+
+impl std::fmt::Debug for SigningKeyData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningKeyData")
+            .field("private_key", &self.private_key.as_ref().map(|_| "[REDACTED]"))
+            .field("passphrase", &self.passphrase.as_ref().map(|_| "[REDACTED]"))
+            .field("public_key", &self.public_key)
+            .field("certificates_len", &self.certificates.len())
+            .field("key_format", &self.key_format)
+            .field("expires_at", &self.expires_at)
+            .field("issuer", &self.issuer)
+            .field("subject", &self.subject)
+            .field("fingerprint", &self.fingerprint)
+            .finish()
+    }
 }
 
 impl Zeroize for SigningKeyData {
@@ -891,7 +953,7 @@ pub enum KeyFormat {
 }
 
 /// Bank Account-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct BankAccountData {
     #[serde(default)]
     pub bank_name: Option<String>,
@@ -915,6 +977,23 @@ pub struct BankAccountData {
     pub bank_contact_phone: Option<String>,
 }
 
+impl std::fmt::Debug for BankAccountData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BankAccountData")
+            .field("bank_name", &self.bank_name)
+            .field("name_on_account", &self.name_on_account)
+            .field("account_type", &self.account_type)
+            .field("account_number", &self.account_number.as_ref().map(|_| "[REDACTED]"))
+            .field("routing_number", &self.routing_number.as_ref().map(|_| "[REDACTED]"))
+            .field("branch_number", &self.branch_number)
+            .field("pin", &self.pin.as_ref().map(|_| "[REDACTED]"))
+            .field("swift_code", &self.swift_code)
+            .field("iban", &self.iban.as_ref().map(|_| "[REDACTED]"))
+            .field("bank_contact_phone", &self.bank_contact_phone)
+            .finish()
+    }
+}
+
 impl Zeroize for BankAccountData {
     fn zeroize(&mut self) {
         self.account_number.zeroize();
@@ -931,7 +1010,7 @@ impl Drop for BankAccountData {
 }
 
 /// Driver's License-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct DriversLicenseData {
     #[serde(default)]
     pub first_name: Option<String>,
@@ -957,6 +1036,19 @@ pub struct DriversLicenseData {
     pub license_class: Option<String>,
 }
 
+impl std::fmt::Debug for DriversLicenseData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriversLicenseData")
+            .field("first_name", &self.first_name)
+            .field("middle_name", &self.middle_name)
+            .field("last_name", &self.last_name)
+            .field("license_number", &self.license_number.as_ref().map(|_| "[REDACTED]"))
+            .field("issuing_country", &self.issuing_country)
+            .field("issuing_state", &self.issuing_state)
+            .finish()
+    }
+}
+
 impl Zeroize for DriversLicenseData {
     fn zeroize(&mut self) {
         self.license_number.zeroize();
@@ -970,7 +1062,7 @@ impl Drop for DriversLicenseData {
 }
 
 /// Passport-specific cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct PassportData {
     #[serde(default)]
     pub surname: Option<String>,
@@ -998,6 +1090,22 @@ pub struct PassportData {
     pub issue_date: Option<String>,
     #[serde(default)]
     pub expiration_date: Option<String>,
+}
+
+impl std::fmt::Debug for PassportData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassportData")
+            .field("surname", &self.surname)
+            .field("given_name", &self.given_name)
+            .field("issuing_country", &self.issuing_country)
+            .field("passport_number", &self.passport_number.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "national_identification_number",
+                &self.national_identification_number.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("passport_type", &self.passport_type)
+            .finish()
+    }
 }
 
 /// FIDO2/WebAuthn passkey data.
@@ -2887,5 +2995,63 @@ mod tests {
 
     fn registrable_domain_test(host: &str) -> Option<String> {
         uri_host(host).and_then(|h| registrable_domain(&h))
+    }
+
+    #[test]
+    fn h6_debug_redacts_secret_cipher_fields() {
+        let mut card = CardData::default();
+        card.cardholder_name = Some("Alice".into());
+        card.brand = Some("Visa".into());
+        card.number = Some("4111222233334444".into());
+        card.code = Some("999".into());
+
+        let mut id = IdentityData::default();
+        id.first_name = Some("Alice".into());
+        id.ssn = Some("123-45-6789".into());
+        id.passport_number = Some("P123456".into());
+        id.license_number = Some("DL987".into());
+
+        let mut ssh = SshKeyData::default();
+        ssh.private_key = Some("PRIVATE-SSH-SECRET".into());
+        ssh.public_key = Some("ssh-ed25519 AAAA".into());
+
+        let mut sign = SigningKeyData::default();
+        sign.private_key = Some("SIGN-KEY-SECRET".into());
+        sign.passphrase = Some("KEY-PASS-SECRET".into());
+
+        let mut bank = BankAccountData::default();
+        bank.account_number = Some("ACC-998877".into());
+        bank.routing_number = Some("RTN-112233".into());
+        bank.pin = Some("4321".into());
+        bank.iban = Some("DE89370400440532013000".into());
+
+        let mut dl = DriversLicenseData::default();
+        dl.license_number = Some("DRV-556677".into());
+
+        let mut pass = PassportData::default();
+        pass.passport_number = Some("PASS-889900".into());
+        pass.national_identification_number = Some("NIN-776655".into());
+
+        let out = format!("{card:?} {id:?} {ssh:?} {sign:?} {bank:?} {dl:?} {pass:?}");
+        for secret in [
+            "4111222233334444",
+            "999",
+            "123-45-6789",
+            "P123456",
+            "DL987",
+            "PRIVATE-SSH-SECRET",
+            "SIGN-KEY-SECRET",
+            "KEY-PASS-SECRET",
+            "ACC-998877",
+            "RTN-112233",
+            "4321",
+            "DE89370400440532013000",
+            "DRV-556677",
+            "PASS-889900",
+            "NIN-776655",
+        ] {
+            assert!(!out.contains(secret), "H6: Debug output leaked {secret}");
+        }
+        assert!(out.contains("[REDACTED]"));
     }
 }

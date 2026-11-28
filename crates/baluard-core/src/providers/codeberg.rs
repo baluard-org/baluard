@@ -32,6 +32,7 @@ impl CodebergProvider {
     pub fn with_config(config: ProviderConfig) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(format!("Baluard/{}", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
             // P8c-2 review: reqwest defaults to NO timeout — a hung forge
             // connection would wedge the caller (sync, seat strikes) forever.
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -973,5 +974,49 @@ mod tests {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~'))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn h9_codeberg_provider_disables_http_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let evil_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let evil_port = evil_listener.local_addr().unwrap().port();
+
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = evil_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                let _ = hit_tx.send(());
+            }
+        });
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{evil_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = ProviderConfig {
+            client_id: None,
+            instance_url: Some(format!("http://127.0.0.1:{port}")),
+            client_secret: None,
+        };
+        let cb = CodebergProvider::with_config(cfg);
+        let tok = ProviderToken::new("cb-test-secret", "api");
+        let res = cb.list_repos(&tok, 1, 20).await;
+        assert!(res.is_err(), "H9: redirect response must not succeed");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), hit_rx)
+                .await
+                .is_err(),
+            "H9: CodebergProvider must not follow HTTP redirects"
+        );
     }
 }

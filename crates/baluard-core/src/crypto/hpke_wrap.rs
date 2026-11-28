@@ -89,7 +89,7 @@ pub fn unwrap_key(
     tag: &[u8; 16],
     recipient_priv: &StaticSecret,
     context: &str,
-) -> Result<Vec<u8>, CryptoError> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CryptoError> {
     if ephemeral_pub_bytes.len() != 32 {
         return Err(CryptoError::InvalidKeyLength {
             expected: 32,
@@ -108,7 +108,7 @@ pub fn unwrap_key(
             .map_err(|e| CryptoError::HpkeFailed(format!("recipient privkey import: {e}")))?;
 
     // Re-assemble ciphertext || tag (hpke expects them appended).
-    let mut ct_with_tag = Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN);
+    let mut ct_with_tag = zeroize::Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
     ct_with_tag.extend_from_slice(ciphertext);
     ct_with_tag.extend_from_slice(tag);
 
@@ -123,7 +123,7 @@ pub fn unwrap_key(
     )
     .map_err(|e| CryptoError::UnwrapFailed(format!("HPKE open: {e}")))?;
 
-    Ok(plaintext)
+    Ok(zeroize::Zeroizing::new(plaintext))
 }
 
 #[cfg(test)]
@@ -140,7 +140,7 @@ mod tests {
         let unwrapped =
             unwrap_key(&eph_pub, &ct, &tag, &priv_key, "keywrap:test:vault:device").unwrap();
 
-        assert_eq!(unwrapped, secret_data);
+        assert_eq!(unwrapped.as_slice(), secret_data);
     }
 
     #[test]

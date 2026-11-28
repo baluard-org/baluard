@@ -6148,6 +6148,7 @@ impl VaultHandle {
                     ))
                 })?;
                 let rk_bytes: [u8; 64] = unwrapped
+                    .as_slice()
                     .try_into()
                     .map_err(|_| VaultError::Corrupt("unwrapped root key not 64 bytes".into()))?;
                 let rk = RootKey::from_bytes(rk_bytes);
@@ -8664,7 +8665,7 @@ impl VaultHandle {
             &format!("keywrap:rotation:{epoch}"),
         )
         .ok()?;
-        let rk_bytes: [u8; 64] = unwrapped.try_into().ok()?;
+        let rk_bytes: [u8; 64] = unwrapped.as_slice().try_into().ok()?;
         let rk = RootKey::from_bytes(rk_bytes);
         self.verify_root_key(&rk).ok()?;
 
@@ -9723,6 +9724,9 @@ impl VaultHandle {
     /// collection dir, a personal cipher to the flat path). Collection
     /// restores need write scope (the path IS the membership).
     pub fn restore_cipher(&self, cipher_id: Uuid) -> Result<(), BaluardError> {
+        if !self.is_unlocked() {
+            return Err(VaultError::Locked.into());
+        }
         if !self.device_manager.writes_allowed() {
             return Err(VaultError::Corrupt("vault is rotating, writes blocked".into()).into());
         }
@@ -9765,8 +9769,8 @@ impl VaultHandle {
                         }
                     }
                 }
-            } else {
-                // Review F6: flat trash restores are admin-surface.
+            } else if self.path.join("meta/members").is_dir() {
+                // Review F6: flat trash restores are admin-surface on shared spaces.
                 let is_admin = matches!(
                     crate::vault::members::member_role_for_device(&self.path, self.device_id),
                     Some(crate::vault::members::MemberRole::Owner)
@@ -12082,19 +12086,6 @@ impl VaultHandle {
         Ok(result)
     }
 
-    /// 1. If multi-device: git push the .txn file
-    /// 2. If single-device: call `finalize_rotation()` immediately
-    ///
-    /// Requires unlocked vault.
-    pub fn initiate_key_rotation(&mut self) -> Result<RootKey, BaluardError> {
-        if !self.is_unlocked() {
-            return Err(VaultError::Locked.into());
-        }
-
-        let (new_root, _tx) = self.device_manager.initiate_rotation(self.device_id)?;
-        Ok(new_root)
-    }
-
     /// Check if there is a pending rotation that needs processing.
     pub fn has_pending_rotation(&self) -> bool {
         self.device_manager.epoch_state() == crate::keys::epoch::EpochState::Rotating
@@ -12154,39 +12145,6 @@ impl VaultHandle {
         };
 
         self.device_manager.record_ack(ack)
-    }
-
-    /// Emergency force evict: removes all other devices, initiates rotation.
-    /// For single-device vaults, commits immediately.
-    ///
-    /// Returns the result of the eviction.
-    pub fn force_evict_and_rotate(
-        &mut self,
-    ) -> Result<crate::device_manager::ForceEvictResult, BaluardError> {
-        if !self.is_unlocked() {
-            return Err(VaultError::Locked.into());
-        }
-        let result = self.device_manager.force_evict_and_rotate(self.device_id)?;
-        // M6 fix: sync registry after eviction
-        self.sync_registry_from_device_manager();
-        Ok(result)
-    }
-
-    /// Recover vault from BIP-39 recovery phrase.
-    /// Resets the device registry and enrolls this device as sole survivor.
-    ///
-    /// Returns the recovered Root Key and new device entry.
-    pub fn recover_from_phrase(
-        &mut self,
-        phrase: &str,
-        device_name: &str,
-    ) -> Result<crate::device_manager::RecoveryResult, BaluardError> {
-        let result = self
-            .device_manager
-            .recover_from_phrase(phrase, device_name)?;
-        // M6 fix: sync registry after recovery
-        self.sync_registry_from_device_manager();
-        Ok(result)
     }
 
     /// Rebuild index.enc from active ciphers on disk.
@@ -22669,5 +22627,42 @@ mod tests {
         let member_id = handle.approve_join(&intro_code).unwrap();
         let row = crate::vault::members::member_file_by_id(&owner, member_id).unwrap();
         assert_eq!(row.transport_username.as_deref(), Some("gituser"));
+    }
+
+    #[test]
+    fn h7_restore_cipher_checks_lock_and_allows_legacy_personal_flat_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let (handle, _) = crate::vault::creation::VaultCreator::new(dir.path(), "pw", "h7")
+            .kdf_profile(crate::types::KdfProfile::MobileLow)
+            .initialize_git(false)
+            .execute()
+            .unwrap();
+        let mut handle = VaultHandle::open(&handle.path).unwrap();
+        handle.unlock("pw").unwrap();
+
+        let id = Uuid::new_v4();
+        let trash_file = handle.path.join("trash").join(format!("{id}.enc"));
+        std::fs::create_dir_all(trash_file.parent().unwrap()).unwrap();
+        std::fs::write(&trash_file, b"cipher-bytes").unwrap();
+
+        // Locked vault must fail before touching trash on disk.
+        handle.lock();
+        let err = handle.restore_cipher(id).unwrap_err();
+        assert!(
+            matches!(err, BaluardError::Vault(VaultError::Locked)),
+            "H7: locked restore_cipher must fail with Locked, got: {err:?}"
+        );
+        assert!(trash_file.exists(), "H7: trash file must stay intact when locked");
+
+        // Re-unlock personal vault without meta/members (legacy shape): flat trash restore works.
+        if handle.path.join("meta/members").exists() {
+            std::fs::remove_dir_all(handle.path.join("meta/members")).unwrap();
+        }
+        handle.unlock("pw").unwrap();
+        assert!(!handle.path.join("meta/members").exists());
+        let active_file = handle.path.join("ciphers").join(format!("{id}.enc"));
+        handle.restore_cipher(id).unwrap();
+        assert!(active_file.exists());
+        assert!(!trash_file.exists());
     }
 }

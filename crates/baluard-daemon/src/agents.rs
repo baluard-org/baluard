@@ -197,7 +197,7 @@ pub async fn handle_agent_route(
                                 .map(String::from)
                         })
                         .unwrap_or_default();
-                    if matches!(kind.as_str(), "ssh_key" | "signing_key") {
+                    if matches!(kind.as_str(), "sshKey" | "signingKey") {
                         return err_response("agents may not read SSH or signing key items");
                     }
                 }
@@ -291,21 +291,57 @@ pub async fn handle_agent_route(
         }
         "agents.pending_summary" => {
             let pending = host.pending_requests().list();
-            let first = pending.first().map(|p| {
-                serde_json::json!({
-                    "claimed_name": p.claimed_name,
-                    "need": p.need,
-                    "vault_slug": p.vault_slug,
-                })
-            });
-            ok_resp(
-                serde_json::json!({
-                    "count": pending.len(),
-                    "first": first,
-                })
-                .to_string(),
-                None,
-            )
+            let authed_slug = if !req.session_token.is_empty() {
+                match target_state(req, host, None).await {
+                    Ok((slug, state))
+                        if state.verify_session_token(&req.session_token).await.is_ok() =>
+                    {
+                        Some(slug)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(slug) = authed_slug {
+                let scoped: Vec<_> = pending
+                    .into_iter()
+                    .filter(|p| p.vault_slug.as_deref().is_none_or(|s| s == slug))
+                    .collect();
+                let first = scoped.first().map(|p| {
+                    serde_json::json!({
+                        "claimed_name": p.claimed_name,
+                        "need": p.need,
+                        "vault_slug": p.vault_slug,
+                    })
+                });
+                ok_resp(
+                    serde_json::json!({
+                        "count": scoped.len(),
+                        "first": first,
+                    })
+                    .to_string(),
+                    None,
+                )
+            } else {
+                // H4: Pre-unlock/unauthenticated callers must not learn
+                // claimed_name, need, or vault_slug of pending agent requests.
+                let first = (!pending.is_empty()).then(|| {
+                    serde_json::json!({
+                        "claimed_name": serde_json::Value::Null,
+                        "need": serde_json::Value::Null,
+                        "vault_slug": serde_json::Value::Null,
+                    })
+                });
+                ok_resp(
+                    serde_json::json!({
+                        "count": pending.len(),
+                        "first": first,
+                    })
+                    .to_string(),
+                    None,
+                )
+            }
         }
         "agents.pending" => {
             let (slug, state) = match target_state(req, host, None).await {

@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use baluard_core::bridge::pairing::{PairingEntry, PairingFile, PairingId, PairingSecret};
 use baluard_core::bridge::token::{
-    BridgeTokenEntry, READ_RATE_LIMIT_PER_MINUTE, READ_RATE_WINDOW_SECONDS, is_allowed,
+    BridgeTokenEntry, MATCH_RATE_LIMIT_PER_MINUTE, READ_RATE_LIMIT_PER_MINUTE,
+    READ_RATE_WINDOW_SECONDS, is_allowed,
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
@@ -429,6 +430,21 @@ impl BridgeRegistry {
         }
         entry.reads_in_window = entry.reads_in_window.saturating_add(1);
         entry.reads_in_window <= READ_RATE_LIMIT_PER_MINUTE
+    }
+
+    /// Charge a `bridge.match` lookup against a higher per-minute burst cap
+    /// without auto-revoking the pairing on limit.
+    pub fn charge_match(&mut self, pairing_id: &PairingId) -> bool {
+        let Some(entry) = self.tokens.get_mut(pairing_id) else {
+            return false;
+        };
+        let now = now_secs();
+        if now.saturating_sub(entry.match_window_started_at) > READ_RATE_WINDOW_SECONDS {
+            entry.match_window_started_at = now;
+            entry.matches_in_window = 0;
+        }
+        entry.matches_in_window = entry.matches_in_window.saturating_add(1);
+        entry.matches_in_window <= MATCH_RATE_LIMIT_PER_MINUTE
     }
 
     /// Is the action allowed for a bridge token? Delegates to the core

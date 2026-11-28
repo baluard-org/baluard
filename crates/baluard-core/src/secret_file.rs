@@ -18,8 +18,9 @@ use std::path::{Path, PathBuf};
 ///   a pre-planted symlink at `path` instead of following it.
 /// * A stale temp file from a prior crash is removed first; if anything re-creates it
 ///   before our `create_new`, the call fails closed with `AlreadyExists`.
-/// * On Windows: same atomic-rename flow, but no explicit DACL yet. TODO(DACL):
-///   user-SID owner-only ACL before the Windows release (audit C24).
+/// * On Windows: creates the temp file via `CreateFileW` with the current user's
+///   SID owner-only DACL (`crate::ipc::user_dacl_security_attributes`) before
+///   writing a byte, failing closed if the DACL cannot be constructed.
 pub fn write_secret_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let tmp = secret_tmp_path(path)?;
     if let Some(parent) = path.parent() {
@@ -38,7 +39,9 @@ pub fn write_secret_file(path: &Path, contents: &[u8]) -> io::Result<()> {
             .mode(0o600)
             .open(&tmp)?
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let mut file = open_secret_tmp_windows(&tmp)?;
+    #[cfg(not(any(unix, windows)))]
     let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
 
     let write_result = file.write_all(contents);
@@ -57,6 +60,43 @@ pub fn write_secret_file(path: &Path, contents: &[u8]) -> io::Result<()> {
         return Err(e);
     }
     fs::rename(&tmp, path)
+}
+
+#[cfg(windows)]
+fn open_secret_tmp_windows(path: &Path) -> io::Result<fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    let mut attrs = crate::ipc::user_dacl_security_attributes().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unable to build user-only DACL for secret file",
+        )
+    })?;
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: wide is NUL-terminated; attrs keeps SD and ACL alive across CreateFileW;
+    // the returned handle is validated before wrapping into File.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            attrs.as_ptr() as *const _,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_handle(handle as RawHandle) })
 }
 
 fn secret_tmp_path(path: &Path) -> io::Result<PathBuf> {

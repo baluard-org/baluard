@@ -124,6 +124,6 @@ mod tests {
             "keywrap:rotation:1",
         )
         .unwrap();
-        assert_eq!(unwrapped, root_key.as_bytes());
+        assert_eq!(unwrapped.as_slice(), root_key.as_bytes());
     }
 }

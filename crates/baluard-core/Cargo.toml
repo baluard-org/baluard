@@ -70,7 +70,7 @@ zip = { version = "2.2", default-features = false, features = ["deflate"] }
 # WebAuthn authenticator ceremony (Phase 1)
 passkey = { workspace = true, optional = true }
 passkey-types = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
+url.workspace = true
 public-suffix = { workspace = true, optional = true }
 regex-lite = { workspace = true, optional = true }
 coset = { workspace = true, optional = true }
@@ -95,7 +95,6 @@ serial_test = "3"
 webauthn-rs = { workspace = true, features = ["danger-allow-state-serialisation"] }
 webauthn-rs-proto.workspace = true
 webauthn-rs-core.workspace = true
-url = "2"
 public-suffix = "0.1"
 
 [features]
@@ -114,10 +113,10 @@ fido2 = ["dep:ctap-hid-fido2", "dep:hidapi", "ctap-client"]
 ctap-client = ["dep:aes", "dep:cbc"]
 default = ["full"]
 full = ["git-sync", "passkey-ceremony", "uri-match", "p2p"]
-passkey-ceremony = ["dep:passkey", "dep:passkey-types", "passkey-types/serialize_bytes_as_base64_string", "dep:url", "dep:public-suffix", "dep:coset", "dep:tokio"]
+passkey-ceremony = ["dep:passkey", "dep:passkey-types", "passkey-types/serialize_bytes_as_base64_string", "dep:public-suffix", "dep:coset", "dep:tokio"]
 # Autofill URI matching (Phase 6): reuses the url + public-suffix deps already
 # pulled by passkey-ceremony; regex-lite is matcher-only.
-uri-match = ["dep:url", "dep:public-suffix", "dep:regex-lite"]
+uri-match = ["dep:public-suffix", "dep:regex-lite"]
 git-sync = ["dep:git2"]
 # Optional P2P sync transport (ADR 0113) using iroh QUIC + relays.
 p2p = ["dep:iroh", "dep:tokio", "git-sync"]

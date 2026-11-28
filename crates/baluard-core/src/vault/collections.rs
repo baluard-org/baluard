@@ -740,7 +740,7 @@ pub fn open_grant_wrap(
         &grant_wrap_context(id, member_id),
     )
     .map_err(|_| VaultError::InvalidOperation("That collection key wrap cannot be read.".into()))?;
-    let ck: [u8; 32] = pt.try_into().map_err(|_| {
+    let ck: [u8; 32] = pt.as_slice().try_into().map_err(|_| {
         VaultError::InvalidOperation("That collection key has the wrong length.".into())
     })?;
     Ok(Zeroizing::new(ck))

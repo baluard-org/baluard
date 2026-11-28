@@ -7,8 +7,6 @@
 //! shallow clone could not verify signatures.
 
 #[cfg(feature = "git-sync")]
-use git2::build::RepoBuilder;
-#[cfg(feature = "git-sync")]
 use git2::{Direction, FetchOptions, Oid, PushOptions, Repository, Signature};
 
 use std::cell::RefCell;
@@ -344,6 +342,7 @@ impl SyncEngine {
                 "failed to set local git user.email: {e}"
             ))));
         }
+        Self::enforce_repo_security_config(&repo)?;
 
         // Write .gitignore
         let gitignore = self.vault_path.join(".gitignore");
@@ -358,10 +357,80 @@ impl SyncEngine {
         Ok(repo)
     }
 
+    /// Enforce security-critical repository git config (`core.symlinks = false`).
+    pub(crate) fn enforce_repo_security_config(repo: &Repository) -> Result<(), BaluardError> {
+        let mut config = repo
+            .config()
+            .map_err(|e| SyncError::Git(format!("open git config: {e}")))?;
+        if config.get_bool("core.symlinks") == Ok(false) {
+            return Ok(());
+        }
+        config
+            .set_bool("core.symlinks", false)
+            .map_err(|e| SyncError::Git(format!("set core.symlinks=false: {e}")))?;
+        Ok(())
+    }
+
+    /// Reject any tree entry carrying a symlink (`0o120000`) or submodule gitlink (`0o160000`).
+    fn reject_unsafe_tree_modes(tree: &git2::Tree<'_>) -> Result<(), BaluardError> {
+        let mut violation: Option<String> = None;
+        let walk_res = tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+            let mode = entry.filemode();
+            if mode == i32::from(git2::FileMode::Link) || mode == i32::from(git2::FileMode::Commit)
+            {
+                let name = entry.name().unwrap_or("<non-utf8>");
+                violation = Some(format!("{dir}{name}"));
+                return 1;
+            }
+            0
+        });
+        if let Some(path) = violation {
+            return Err(SyncError::PolicyViolation {
+                device: "tree".to_string(),
+                path,
+            }
+            .into());
+        }
+        if let Err(e) = walk_res {
+            return Err(SyncError::Git(format!("tree walk: {e}")).into());
+        }
+        Ok(())
+    }
+
+    /// Refuse writing through any existing symlink component from `root` down `rel`.
+    fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<(), BaluardError> {
+        let mut cur = root.to_path_buf();
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::Normal(part) => {
+                    cur.push(part);
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                        if meta.file_type().is_symlink() {
+                            return Err(SyncError::Git(format!(
+                                "refusing to traverse or write symlink at {}",
+                                cur.display()
+                            ))
+                            .into());
+                        }
+                    }
+                }
+                _ => {
+                    return Err(SyncError::Git(format!(
+                        "unsafe path component in {}",
+                        rel.display()
+                    ))
+                    .into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Open an existing repo at the vault path.
     pub fn open_repo(&self) -> Result<Repository, BaluardError> {
         let repo = Repository::open(&self.vault_path)
             .map_err(|e| BaluardError::Sync(SyncError::Git(format!("open: {e}"))))?;
+        Self::enforce_repo_security_config(&repo)?;
         // Heal pre-pin vaults: identity-pins every stored remote URL so
         // ambient insteadOf rewrites cannot swap the transport later.
         if let Ok(remotes) = repo.remotes() {
@@ -730,6 +799,17 @@ impl SyncEngine {
             index
                 .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
                 .map_err(|e| SyncError::Git(format!("add_all: {e}")))?;
+            for entry in index.iter() {
+                if entry.mode == git2::FileMode::Link as i32 as u32
+                    || entry.mode == git2::FileMode::Commit as i32 as u32
+                {
+                    let p = String::from_utf8_lossy(&entry.path).into_owned();
+                    return Err(SyncError::Git(format!(
+                        "refusing to stage symlink or submodule at {p}"
+                    ))
+                    .into());
+                }
+            }
             index
                 .write()
                 .map_err(|e| SyncError::Git(format!("index write: {e}")))?;
@@ -809,6 +889,12 @@ impl SyncEngine {
             }
             let s = entry.status();
             if s.contains(git2::Status::CONFLICTED) {
+                continue;
+            }
+            if !s.intersects(git2::Status::WT_DELETED | git2::Status::INDEX_DELETED)
+                && std::fs::symlink_metadata(self.vault_path.join(path))
+                    .is_ok_and(|m| m.file_type().is_symlink())
+            {
                 continue;
             }
             // Off-main attachment blobs (design: attachment-storage): a
@@ -5184,9 +5270,16 @@ impl SyncEngine {
             let mut conflicts = Vec::new();
             if let Ok(mut iter) = index.conflicts() {
                 while let Some(Ok(entry)) = iter.next() {
-                    if let Some(ours) = &entry.our {
-                        let path_str = String::from_utf8_lossy(&ours.path).to_string();
-                        conflicts.push(path_str);
+                    if let Some(side) = entry
+                        .our
+                        .as_ref()
+                        .or(entry.their.as_ref())
+                        .or(entry.ancestor.as_ref())
+                    {
+                        let path_str = String::from_utf8_lossy(&side.path).to_string();
+                        if !conflicts.contains(&path_str) {
+                            conflicts.push(path_str);
+                        }
                     }
                 }
             }
@@ -5337,18 +5430,107 @@ impl SyncEngine {
         Ok(PullResult::Merged)
     }
 
-    /// Auto-resolve a meta/devices.json merge conflict by registry union:
-    /// union of device entries, max `last_seen_epoch` per id (tie → ours),
-    /// non-empty name preferred. Writes the merged file to the worktree and
-    /// stages it, clearing the conflict. Returns false when the conflict
-    /// cannot be parsed (caller falls back to the standard Conflict flow —
-    /// fail visible, never fail silent).
+    /// 3-way merge of two `DeviceRegistry` snapshots against an optional merge-base.
+    /// Deletions relative to `base` are preserved (revoked devices stay deleted),
+    /// and `last_seen_epoch` bumps never overwrite device keys.
+    fn merge_device_registries(
+        base: Option<&crate::devices::DeviceRegistry>,
+        ours: &crate::devices::DeviceRegistry,
+        theirs: &crate::devices::DeviceRegistry,
+    ) -> Option<crate::devices::DeviceRegistry> {
+        let mut all_ids: std::collections::BTreeSet<uuid::Uuid> = std::collections::BTreeSet::new();
+        all_ids.extend(ours.devices.keys().copied());
+        all_ids.extend(theirs.devices.keys().copied());
+        if let Some(b) = base {
+            all_ids.extend(b.devices.keys().copied());
+        }
+
+        let same_identity = |a: &crate::vault::manifest::DeviceEntry,
+                             b: &crate::vault::manifest::DeviceEntry| {
+            a.encryption_public_key == b.encryption_public_key
+                && a.signing_public_key == b.signing_public_key
+                && a.device_id == b.device_id
+                && a.enrolled_by == b.enrolled_by
+                && a.enrolled_at == b.enrolled_at
+        };
+
+        let mut merged: std::collections::BTreeMap<
+            uuid::Uuid,
+            crate::vault::manifest::DeviceEntry,
+        > = std::collections::BTreeMap::new();
+
+        for id in all_ids {
+            let in_base = base.and_then(|b| b.devices.get(&id));
+            let in_ours = ours.devices.get(&id);
+            let in_theirs = theirs.devices.get(&id);
+            match (in_base, in_ours, in_theirs) {
+                (Some(_), None, _) | (Some(_), _, None) => {
+                    // Revoked/deleted relative to merge base: do not resurrect.
+                }
+                (None, Some(o), None) => {
+                    merged.insert(id, o.clone());
+                }
+                (None, None, Some(t)) => {
+                    merged.insert(id, t.clone());
+                }
+                (None, None, None) => {}
+                (_, Some(o), Some(t)) => {
+                    let mut chosen = if same_identity(o, t) {
+                        let mut c = o.clone();
+                        if let Some(b) = in_base {
+                            let o_changed = o.name != b.name;
+                            let t_changed = t.name != b.name;
+                            if t_changed && !o_changed && !t.name.is_empty() {
+                                c.name = t.name.clone();
+                            } else if o_changed && !t_changed && !o.name.is_empty() {
+                                c.name = o.name.clone();
+                            } else if t.last_seen_epoch > o.last_seen_epoch && !t.name.is_empty() {
+                                c.name = t.name.clone();
+                            } else if c.name.is_empty() && !t.name.is_empty() {
+                                c.name = t.name.clone();
+                            }
+                        } else if t.last_seen_epoch > o.last_seen_epoch && !t.name.is_empty() {
+                            c.name = t.name.clone();
+                        } else if c.name.is_empty() && !t.name.is_empty() {
+                            c.name = t.name.clone();
+                        }
+                        c
+                    } else if let Some(b) = in_base {
+                        if same_identity(o, b) && !same_identity(t, b) {
+                            t.clone()
+                        } else if same_identity(t, b) && !same_identity(o, b) {
+                            o.clone()
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        return None;
+                    };
+                    chosen.last_seen_epoch = o.last_seen_epoch.max(t.last_seen_epoch);
+                    merged.insert(id, chosen);
+                }
+            }
+        }
+
+        let mut out = crate::devices::DeviceRegistry::new();
+        out.version = ours.version.max(theirs.version);
+        out.devices = merged.into_iter().collect();
+        Some(out)
+    }
+
+    /// Auto-resolve a meta/devices.json merge conflict via ancestor-aware
+    /// 3-way merge so deletions relative to the merge base (revocations) are
+    /// preserved and `last_seen_epoch` updates cannot alter device keys.
+    /// Writes the merged file to the worktree and stages it, clearing the
+    /// conflict. Returns false when the conflict cannot be parsed or keys
+    /// conflict (caller falls back to the standard Conflict flow).
     fn union_merge_devices_conflict(
         &self,
         repo: &Repository,
         index: &mut git2::Index,
     ) -> Result<bool, BaluardError> {
         const PATH: &str = "meta/devices.json";
+        let mut base_blob = None;
         let mut ours_blob = None;
         let mut theirs_blob = None;
         if let Ok(mut iter) = index.conflicts() {
@@ -5356,9 +5538,12 @@ impl SyncEngine {
                 let path = entry
                     .our
                     .as_ref()
+                    .or(entry.their.as_ref())
+                    .or(entry.ancestor.as_ref())
                     .map(|e| String::from_utf8_lossy(&e.path).to_string())
                     .unwrap_or_default();
                 if path == PATH {
+                    base_blob = entry.ancestor.as_ref().map(|e| e.id);
                     ours_blob = entry.our.as_ref().map(|e| e.id);
                     theirs_blob = entry.their.as_ref().map(|e| e.id);
                     break;
@@ -5376,36 +5561,21 @@ impl SyncEngine {
         let (Some(ours), Some(theirs)) = (parse_side(ours_id), parse_side(theirs_id)) else {
             return Ok(false);
         };
-
-        // Union with deterministic preference rules.
-        let mut merged: std::collections::BTreeMap<
-            uuid::Uuid,
-            crate::vault::manifest::DeviceEntry,
-        > = std::collections::BTreeMap::new();
-        for (id, entry) in &ours.devices {
-            merged.insert(*id, entry.clone());
-        }
-        for (id, theirs_entry) in &theirs.devices {
-            match merged.get_mut(id) {
-                None => {
-                    merged.insert(*id, theirs_entry.clone());
-                }
-                Some(ours_entry) => {
-                    if theirs_entry.last_seen_epoch > ours_entry.last_seen_epoch {
-                        *ours_entry = theirs_entry.clone();
-                    } else if ours_entry.name.is_empty() && !theirs_entry.name.is_empty() {
-                        ours_entry.name = theirs_entry.name.clone();
-                    }
-                }
-            }
-        }
-        let mut out = crate::devices::DeviceRegistry::new();
-        out.version = ours.version.max(theirs.version);
-        out.devices = merged.into_iter().collect();
+        let base = match base_blob {
+            Some(id) => match parse_side(id) {
+                Some(b) => Some(b),
+                None => return Ok(false),
+            },
+            None => None,
+        };
+        let Some(out) = Self::merge_device_registries(base.as_ref(), &ours, &theirs) else {
+            return Ok(false);
+        };
 
         // Worktree + stage; add_path replaces the conflict stages with a
         // stage-0 entry, marking the path resolved.
         let path = std::path::Path::new(PATH);
+        Self::ensure_no_symlink_components(&self.vault_path, path)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(self.vault_path.join(parent))
                 .map_err(|e| SyncError::Git(format!("create meta dir for devices union: {e}")))?;
@@ -5413,7 +5583,7 @@ impl SyncEngine {
         let json = out
             .to_deterministic_json()
             .map_err(|e| SyncError::Git(format!("serialize devices union: {e}")))?;
-        std::fs::write(self.vault_path.join(path), &json)
+        crate::vault::write_vault_file(&self.vault_path.join(path), json.as_bytes())
             .map_err(|e| SyncError::Git(format!("write devices union: {e}")))?;
         index
             .add_path(path)
@@ -5916,9 +6086,19 @@ impl SyncEngine {
         // 0600, executables 0700).
         let restored = plan.len();
         for (path_str, clean) in &plan {
+            Self::ensure_no_symlink_components(&self.vault_path, Path::new(path_str))?;
             let abs = self.vault_path.join(path_str);
             match clean {
                 Some((blob_id, mode)) => {
+                    if *mode == i32::from(git2::FileMode::Link)
+                        || *mode == i32::from(git2::FileMode::Commit)
+                    {
+                        return Err(SyncError::PolicyViolation {
+                            device: "revocation".to_string(),
+                            path: path_str.clone(),
+                        }
+                        .into());
+                    }
                     let blob = repo
                         .find_blob(*blob_id)
                         .map_err(|e| SyncError::Git(format!("restore blob: {e}")))?;
@@ -5926,14 +6106,13 @@ impl SyncEngine {
                         std::fs::create_dir_all(dir)
                             .map_err(|e| SyncError::Git(format!("restore dir: {e}")))?;
                     }
-                    std::fs::write(&abs, blob.content())
+                    crate::vault::write_vault_file(&abs, blob.content())
                         .map_err(|e| SyncError::Git(format!("restore write: {e}")))?;
                     #[cfg(unix)]
-                    {
+                    if *mode == 0o100755 {
                         use std::os::unix::fs::PermissionsExt;
-                        let perm = if *mode == 0o100755 { 0o700 } else { 0o600 };
                         let _ =
-                            std::fs::set_permissions(&abs, std::fs::Permissions::from_mode(perm));
+                            std::fs::set_permissions(&abs, std::fs::Permissions::from_mode(0o700));
                     }
                 }
                 None => {
@@ -6013,24 +6192,40 @@ impl SyncEngine {
 
     /// Read a file's content from a specific commit's tree.
     /// Used by conflict resolution to load base/local/remote versions.
-    pub fn read_blob_from_commit(
+    pub fn try_read_blob_from_commit(
         repo: &Repository,
         commit_oid: Oid,
         file_path: &str,
-    ) -> Result<Vec<u8>, BaluardError> {
+    ) -> Result<Option<Vec<u8>>, BaluardError> {
         let commit = repo
             .find_commit(commit_oid)
             .map_err(|e| SyncError::Git(format!("find commit: {e}")))?;
         let tree = commit
             .tree()
             .map_err(|e| SyncError::Git(format!("tree: {e}")))?;
-        let entry = tree
-            .get_path(Path::new(file_path))
-            .map_err(|e| SyncError::Git(format!("path '{file_path}' not in tree: {e}")))?;
+        let entry = match tree.get_path(Path::new(file_path)) {
+            Ok(e) => e,
+            Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(
+                    SyncError::Git(format!("path '{file_path}' not in tree: {e}")).into(),
+                );
+            }
+        };
         let blob = repo
             .find_blob(entry.id())
             .map_err(|e| SyncError::Git(format!("blob: {e}")))?;
-        Ok(blob.content().to_vec())
+        Ok(Some(blob.content().to_vec()))
+    }
+
+    pub fn read_blob_from_commit(
+        repo: &Repository,
+        commit_oid: Oid,
+        file_path: &str,
+    ) -> Result<Vec<u8>, BaluardError> {
+        Self::try_read_blob_from_commit(repo, commit_oid, file_path)?.ok_or_else(|| {
+            SyncError::Git(format!("path '{file_path}' not in tree: not found")).into()
+        })
     }
 
     /// Write resolved file contents and create a merge commit.
@@ -6043,6 +6238,17 @@ impl SyncEngine {
         remote_oid: Oid,
         resolved_files: &[(String, Vec<u8>)],
     ) -> Result<Oid, BaluardError> {
+        self.resolve_conflicts_inner(repo, local_oid, remote_oid, resolved_files, &[])
+    }
+
+    fn resolve_conflicts_inner(
+        &self,
+        repo: &Repository,
+        local_oid: Oid,
+        remote_oid: Oid,
+        resolved_files: &[(String, Vec<u8>)],
+        deleted_files: &[String],
+    ) -> Result<Oid, BaluardError> {
         // D22: Verify remote commits before resolving conflicts with their data.
         let merge_base = repo
             .merge_base(local_oid, remote_oid)
@@ -6050,19 +6256,15 @@ impl SyncEngine {
         let remote_new_oids = Self::collect_commit_range(repo, local_oid, merge_base, remote_oid)?;
         self.verify_commit_signatures(repo, &remote_new_oids)?;
 
-        // Write resolved files to working directory (with path traversal protection)
-        // Validate ALL paths before any filesystem side-effects.
+        // Validate ALL paths (updates and deletions) before any filesystem side-effects.
         let canonical_vault = self
             .vault_path
             .canonicalize()
             .map_err(|e| SyncError::Git(format!("canonicalize vault path: {e}")))?;
 
-        for (path, content) in resolved_files {
-            let full_path = self.vault_path.join(path);
-
-            // Canonicalize the parent (must already exist under vault).
-            // Do NOT create dirs before validation — that creates side-effects
-            // outside the vault on traversal paths.
+        let validate_rel_path = |path: &str| -> Result<PathBuf, BaluardError> {
+            let rel = Path::new(path);
+            let full_path = self.vault_path.join(rel);
             let parent = full_path.parent().unwrap_or(Path::new("."));
             let canonical_parent = parent.canonicalize().map_err(|e| {
                 SyncError::Git(format!("path '{}' parent not under vault: {e}", path))
@@ -6082,28 +6284,45 @@ impl SyncEngine {
                 ))
                 .into());
             }
+            Self::ensure_no_symlink_components(&self.vault_path, rel)?;
+            Ok(full_path)
+        };
 
-            // Now safe to create dirs and write
+        for (path, content) in resolved_files {
+            let full_path = validate_rel_path(path)?;
             if let Some(p) = full_path.parent() {
                 std::fs::create_dir_all(p)
                     .map_err(|e| SyncError::Git(format!("create dir: {e}")))?;
             }
-            std::fs::write(&full_path, content)
+            crate::vault::write_vault_file(&full_path, content)
                 .map_err(|e| SyncError::Git(format!("write resolved: {e}")))?;
         }
+        for path in deleted_files {
+            let full_path = validate_rel_path(path)?;
+            match std::fs::remove_file(&full_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(SyncError::Git(format!("remove deleted: {e}")).into()),
+            }
+        }
 
-        // Stage all and create merge commit. The index already holds
-        // the authenticated merge result (repo.merge placed every
-        // unconflicted remote entry there; the resolved files are on
-        // disk) — resetting or filtering here would silently DROP the
-        // remote half of the merge. The P8a residue check at peers is
-        // the governing control for merge commits.
+        // Stage ONLY the explicitly resolved and deleted paths; never use
+        // add_all(["*"]), which sweeps untracked/dirty worktree files.
         let mut index = repo
             .index()
             .map_err(|e| SyncError::Git(format!("index: {e}")))?;
-        index
-            .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
-            .map_err(|e| SyncError::Git(format!("add_all: {e}")))?;
+        for (path, _) in resolved_files {
+            let rel = Path::new(path);
+            let _ = index.conflict_remove(rel);
+            index
+                .add_path(rel)
+                .map_err(|e| SyncError::Git(format!("stage resolved '{path}': {e}")))?;
+        }
+        for path in deleted_files {
+            let rel = Path::new(path);
+            let _ = index.conflict_remove(rel);
+            let _ = index.remove_path(rel);
+        }
 
         let tree_id = index
             .write_tree()
@@ -6171,13 +6390,33 @@ impl SyncEngine {
         remote_oid: Oid,
         files: &[String],
     ) -> Result<Oid, BaluardError> {
-        // For each conflicting file, take the local version's bytes.
+        // For each conflicting file, take the local version's bytes, or
+        // record a local deletion if the path does not exist in local_oid.
+        let local_commit = repo
+            .find_commit(local_oid)
+            .map_err(|e| SyncError::Git(format!("find commit: {e}")))?;
+        let local_tree = local_commit
+            .tree()
+            .map_err(|e| SyncError::Git(format!("tree: {e}")))?;
         let mut resolved: Vec<(String, Vec<u8>)> = Vec::with_capacity(files.len());
+        let mut deleted: Vec<String> = Vec::new();
         for f in files {
-            let bytes = Self::read_blob_from_commit(repo, local_oid, f)?;
-            resolved.push((f.clone(), bytes));
+            match local_tree.get_path(Path::new(f)) {
+                Ok(entry) => {
+                    let blob = repo
+                        .find_blob(entry.id())
+                        .map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+                    resolved.push((f.clone(), blob.content().to_vec()));
+                }
+                Err(e) if e.code() == git2::ErrorCode::NotFound => {
+                    deleted.push(f.clone());
+                }
+                Err(e) => {
+                    return Err(SyncError::Git(format!("path '{f}' lookup: {e}")).into());
+                }
+            }
         }
-        self.resolve_conflicts(repo, local_oid, remote_oid, &resolved)
+        self.resolve_conflicts_inner(repo, local_oid, remote_oid, &resolved, &deleted)
     }
 
     /// Run one full sync cycle: commit local → pull → resolve conflicts → push.
@@ -6285,6 +6524,16 @@ impl SyncEngine {
         pending: &PendingConflictState,
         resolved: &[(String, Vec<u8>)],
     ) -> Result<u32, BaluardError> {
+        self.finalize_conflicts_with_deletions(repo, pending, resolved, &[])
+    }
+
+    pub fn finalize_conflicts_with_deletions(
+        &self,
+        repo: &Repository,
+        pending: &PendingConflictState,
+        resolved: &[(String, Vec<u8>)],
+        deleted: &[String],
+    ) -> Result<u32, BaluardError> {
         // Re-entrancy / double-finalize guard: HEAD must still be at the local
         // tip captured in `pending`. A second finalize (retry after a spurious
         // error, or a UI double-submit before the daemon clears its pending
@@ -6304,7 +6553,13 @@ impl SyncEngine {
             ))
             .into());
         }
-        self.resolve_conflicts(repo, pending.local_oid, pending.remote_oid, resolved)?;
+        self.resolve_conflicts_inner(
+            repo,
+            pending.local_oid,
+            pending.remote_oid,
+            resolved,
+            deleted,
+        )?;
         match self.push(repo, "origin") {
             Ok(_) => Ok(1),
             Err(ref e) if is_network_error(e) => {
@@ -6328,12 +6583,6 @@ impl SyncEngine {
     #[cfg(test)]
     fn clone_unchecked(url: &str, target: &Path) -> Result<Repository, BaluardError> {
         crate::sync::tls::ensure_tls_roots();
-        let mut builder = RepoBuilder::new();
-        builder.remote_create(|repo, name, url| {
-            SyncEngine::pin_remote_url(repo, url)
-                .map_err(|e| git2::Error::from_str(&format!("{e}")))?;
-            repo.remote(name, url)
-        });
         // Wire credential callbacks for clone operations
         let cred_config = CredentialConfig::load(target);
         let mut fetch_opts = FetchOptions::new();
@@ -6387,18 +6636,10 @@ impl SyncEngine {
             }
         });
         fetch_opts.remote_callbacks(callbacks);
-        builder.fetch_options(fetch_opts);
-        let repo = builder.clone(url, target).map_err(|e| {
-            SyncError::Git(crate::sync::credentials::scrub_git_error(&format!(
-                "clone: {e}"
-            )))
-        })?;
-        // P2: verify the fetched history before handing it out. Any failure
-        // must not leave a checked-out unverified copy on disk.
-        if let Err(e) = Self::verify_fetched_history(&repo, ProofMode::Structural, None) {
+        let repo = Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).map_err(|e| {
             let _ = std::fs::remove_dir_all(target);
-            return Err(e);
-        }
+            e
+        })?;
         // S1b-3: rollback detection — a fresh clone is exactly the victim a
         // rollback targets. The gossip channel rides refs/notes, which the
         // clone's wildcard heads fetch does not carry, so fetch it
@@ -6487,142 +6728,14 @@ impl SyncEngine {
         // Declared before the builder so the callbacks' borrow of the
         // hinted config outlives every user of it (drop order is reverse
         // declaration).
-        let hinted;
-        let mut builder = RepoBuilder::new();
-        builder.remote_create(|repo, name, url| {
-            SyncEngine::pin_remote_url(repo, url)
-                .map_err(|e| git2::Error::from_str(&format!("{e}")))?;
-            repo.remote(name, url)
-        });
-        // Custom remotes carry request-time credentials (the target vault
-        // directory does not exist yet, so the vault-file arm of
-        // load_with_hint cannot see them). They ride the shared callback
-        // machinery: in-memory SSH keys, per-type attempt caps,
-        // host-bound tokens, and the hostkey observation stash feeding
-        // the trust flow.
+        let hinted = creds
+            .clone()
+            .unwrap_or_else(|| CredentialConfig::load_with_hint(target, provider))
+            .with_url_hint(url);
         let mut fetch_opts = FetchOptions::new();
         let prog = progress.clone();
         let cancel = cancel_flag.clone();
-        let mut callbacks = match creds.as_ref() {
-            // The port hint must ride the SAME config the callbacks close
-            // over: strict port-scoped pin matching needs the real port,
-            // or a [h]:2222 pin looks unknown and trust writes a wrong
-            // port-22 line.
-            Some(c) => {
-                hinted = c.clone().with_url_hint(url);
-                crate::sync::credentials::build_callbacks(&hinted)
-            }
-            None => {
-                let cred_config = CredentialConfig::load_with_hint(target, provider);
-                let https_token = cred_config.expose_token();
-                let allowed_hosts = cred_config.allowed_hosts.clone();
-                let last_url_ref = std::cell::RefCell::new(url.to_string());
-                let mut cb = git2::RemoteCallbacks::new();
-                cb.credentials(move |_url, username_from_url, allowed_types| {
-                    if allowed_types.contains(git2::CredentialType::SSH_KEY) {
-                        let user = username_from_url.unwrap_or("git");
-                        if let Ok(cred) = git2::Cred::ssh_key_from_agent(user) {
-                            return Ok(cred);
-                        }
-                    }
-                    if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
-                        if let Some(ref token) = https_token {
-                            let user = username_from_url.unwrap_or("git");
-                            // BL0008: _url is the post-redirect target, not the
-                            // configured remote; bind the token release to the
-                            // provider's allowed_hosts, fail-closed on unknown.
-                            if !crate::sync::credentials::token_host_allowed(&allowed_hosts, _url) {
-                                return Err(git2::Error::from_str(&format!(
-                                    "refusing to send provider token to untrusted host: {}",
-                                    crate::sync::credentials::extract_host(_url)
-                                        .unwrap_or_else(|| "<undetermined>".to_string())
-                                )));
-                            }
-                            return git2::Cred::userpass_plaintext(user, token.as_str());
-                        }
-                    }
-                    if allowed_types.contains(git2::CredentialType::DEFAULT) {
-                        return git2::Cred::default();
-                    }
-                    Err(git2::Error::from_str("no credential source available"))
-                });
-                let last_url = last_url_ref.clone();
-                cb.certificate_check(move |cert, host| {
-                    use git2::CertificateCheckStatus;
-                    use git2::cert::SshHostKeyType;
-                    if let Some(hostkey) = cert.as_hostkey() {
-                        let key_type = match hostkey.hostkey_type() {
-                            Some(SshHostKeyType::Ed255219) => "ssh-ed25519",
-                            Some(SshHostKeyType::Rsa) => "ssh-rsa",
-                            Some(SshHostKeyType::Dss) => "ssh-dss",
-                            Some(SshHostKeyType::Ecdsa256) => "ecdsa-sha2-nistp256",
-                            Some(SshHostKeyType::Ecdsa384) => "ecdsa-sha2-nistp384",
-                            Some(SshHostKeyType::Ecdsa521) => "ecdsa-sha2-nistp521",
-                            _ => "",
-                        };
-                        let key = hostkey.hostkey().unwrap_or(&[]);
-                        let obs_port = crate::sync::credentials::port_of(&last_url.borrow());
-                        let verdict = crate::sync::known_hosts::verify_host_key(
-                            host, obs_port, key_type, key,
-                        );
-                        match verdict {
-                            crate::sync::known_hosts::HostKeyResult::Known => {
-                                Ok(CertificateCheckStatus::CertificateOk)
-                            }
-                            crate::sync::known_hosts::HostKeyResult::Unknown
-                            | crate::sync::known_hosts::HostKeyResult::Missing
-                            | crate::sync::known_hosts::HostKeyResult::UnknownOtherType => {
-                                if !key.is_empty() {
-                                    crate::sync::known_hosts::record_observation(
-                                        crate::sync::known_hosts::ObservedHostKey {
-                                            host: host.to_string(),
-                                            port: obs_port,
-                                            key_type: key_type.to_string(),
-                                            key: key.to_vec(),
-                                            fingerprint: crate::sync::known_hosts::fingerprint(key),
-                                            changed: false,
-                                            known_other_type: matches!(
-                                                verdict,
-                                                crate::sync::known_hosts::HostKeyResult::UnknownOtherType
-                                            ),
-                                        },
-                                    );
-                                }
-                                Err(git2::Error::from_str(&format!(
-                                    "SSH host key for {host} is not trusted yet"
-                                )))
-                            }
-                            // A changed key is recorded flagged for the
-                            // warning surface; the trust route refuses it.
-                            crate::sync::known_hosts::HostKeyResult::Mismatch => {
-                                if !key.is_empty() {
-                                    crate::sync::known_hosts::record_observation(
-                                        crate::sync::known_hosts::ObservedHostKey {
-                                            host: host.to_string(),
-                                            port: obs_port,
-                                            key_type: key_type.to_string(),
-                                            key: key.to_vec(),
-                                            fingerprint: crate::sync::known_hosts::fingerprint(key),
-                                            changed: true,
-                                            known_other_type: false,
-                                        },
-                                    );
-                                }
-                                Err(git2::Error::from_str(&format!(
-                                    "SSH host key for {host} changed; if you are sure, remove the old line from your SSH known_hosts file"
-                                )))
-                            }
-                            _ => Err(git2::Error::from_str(&format!(
-                                "SSH host key for {host} not in known_hosts"
-                            ))),
-                        }
-                    } else {
-                        Ok(CertificateCheckStatus::CertificatePassthrough)
-                    }
-                });
-                cb
-            }
-        };
+        let mut callbacks = crate::sync::credentials::build_callbacks(&hinted);
         callbacks.transfer_progress(move |p| {
             if let Some(ref flag) = cancel {
                 if flag.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6639,21 +6752,10 @@ impl SyncEngine {
             true
         });
         fetch_opts.remote_callbacks(callbacks);
-        builder.fetch_options(fetch_opts);
-        let repo = builder.clone(url, target).map_err(|e| {
-            let mut msg = format!("clone: {e}");
-            // Android TLS setup failures are silent by design; this is the
-            // one place their reason reaches a user-visible surface.
-            if let Some(diag) = crate::sync::tls::take_diag() {
-                msg.push_str(&format!(" [tls: {diag}]"));
-            }
-            SyncError::Git(crate::sync::credentials::scrub_git_error(&msg))
-        })?;
-        // P2: verify the fetched history before handing it out.
-        if let Err(e) = Self::verify_fetched_history(&repo, ProofMode::Structural, None) {
+        let repo = Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).map_err(|e| {
             let _ = std::fs::remove_dir_all(target);
-            return Err(e);
-        }
+            e
+        })?;
         // S1b-3: rollback detection on the provider-clone path too. Same
         // contract as the plain clone: the notes fetch rides the clone's
         // own credentials (no inline userinfo in clone URLs), and a
@@ -6704,6 +6806,102 @@ impl SyncEngine {
             let _ = std::fs::remove_dir_all(target);
             return Err(e);
         }
+        Ok(repo)
+    }
+
+    /// Fetch objects into a fresh repo, verify history + tree modes BEFORE
+    /// checking out any working tree files, and enforce `core.symlinks = false`.
+    fn init_fetch_verify_checkout(
+        url: &str,
+        target: &Path,
+        fetch_opts: &mut FetchOptions<'_>,
+    ) -> Result<Repository, BaluardError> {
+        let map_clone_err = |prefix: &str, e: git2::Error| -> BaluardError {
+            let mut msg = format!("{prefix}: {e}");
+            if let Some(diag) = crate::sync::tls::take_diag() {
+                msg.push_str(&format!(" [tls: {diag}]"));
+            }
+            SyncError::Git(crate::sync::credentials::scrub_git_error(&msg)).into()
+        };
+        let repo = Repository::init(target).map_err(|e| map_clone_err("clone", e))?;
+        Self::enforce_repo_security_config(&repo)?;
+        Self::pin_remote_url(&repo, url)?;
+        let mut remote = repo
+            .remote("origin", url)
+            .map_err(|e| map_clone_err("clone", e))?;
+        remote
+            .fetch(&["+refs/heads/*:refs/remotes/origin/*"], Some(fetch_opts), None)
+            .map_err(|e| map_clone_err("clone", e))?;
+
+        let default_branch = remote.default_branch().ok().and_then(|b| {
+            b.as_str()
+                .and_then(|s| s.strip_prefix("refs/heads/"))
+                .map(str::to_string)
+        });
+        drop(remote);
+
+        let branch = default_branch
+            .filter(|b| {
+                repo.find_reference(&format!("refs/remotes/origin/{b}"))
+                    .is_ok()
+            })
+            .or_else(|| {
+                ["main", "master"].into_iter().find_map(|cand| {
+                    repo.find_reference(&format!("refs/remotes/origin/{cand}"))
+                        .ok()
+                        .map(|_| cand.to_string())
+                })
+            })
+            .or_else(|| {
+                repo.references_glob("refs/remotes/origin/*")
+                    .ok()
+                    .and_then(|mut refs| {
+                        refs.find_map(|r| {
+                            r.ok().and_then(|rf| {
+                                rf.name()
+                                    .and_then(|n| n.strip_prefix("refs/remotes/origin/"))
+                                    .filter(|n| *n != "HEAD")
+                                    .map(str::to_string)
+                            })
+                        })
+                    })
+            });
+
+        if let Some(branch) = branch {
+            let remote_ref = repo
+                .find_reference(&format!("refs/remotes/origin/{branch}"))
+                .map_err(|e| map_clone_err("clone", e))?;
+            let tip = remote_ref
+                .peel_to_commit()
+                .map_err(|e| map_clone_err("clone", e))?;
+            let mut local_branch = repo
+                .branch(&branch, &tip, true)
+                .map_err(|e| map_clone_err("clone", e))?;
+            local_branch
+                .set_upstream(Some(&format!("origin/{branch}")))
+                .map_err(|e| map_clone_err("clone", e))?;
+            repo.set_head(&format!("refs/heads/{branch}"))
+                .map_err(|e| map_clone_err("clone", e))?;
+            repo.reference_symbolic(
+                "refs/remotes/origin/HEAD",
+                &format!("refs/remotes/origin/{branch}"),
+                true,
+                "set remote HEAD",
+            )
+            .map_err(|e| map_clone_err("clone", e))?;
+
+            // Verify fetched history and tree modes BEFORE writing any worktree files.
+            Self::verify_fetched_history(&repo, ProofMode::Structural, None)?;
+
+            let mut co = git2::build::CheckoutBuilder::new();
+            co.force();
+            repo.checkout_head(Some(&mut co))
+                .map_err(|e| map_clone_err("clone checkout", e))?;
+        } else {
+            repo.set_head("refs/heads/main")
+                .map_err(|e| map_clone_err("clone", e))?;
+        }
+
         Ok(repo)
     }
 }
@@ -7373,6 +7571,10 @@ impl SyncEngine {
             let commit = repo
                 .find_commit(*oid)
                 .map_err(|e| SyncError::Git(format!("walk: {e}")))?;
+            let commit_tree = commit
+                .tree()
+                .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+            Self::reject_unsafe_tree_modes(&commit_tree)?;
             if let Some(roster) = Self::roster_for_commit(repo, &commit, &mut roster_cache)? {
                 let outcome = Self::verify_commit_against_roster_static(repo, *oid, &roster)
                     .and_then(|signer| {
@@ -8679,6 +8881,7 @@ impl SyncEngine {
             let mut idx = repo
                 .merge_trees(&base_tree, &p1_tree, &p2_tree, None)
                 .map_err(|e| SyncError::Git(format!("recompute merge: {e}")))?;
+            let mut verified_devices_conflict = false;
             if idx.has_conflicts() {
                 let mut conflicted: Vec<std::path::PathBuf> = Vec::new();
                 for entry in idx
@@ -8706,14 +8909,6 @@ impl SyncEngine {
                 }
                 conflicted.sort();
                 conflicted.dedup();
-                // S3-5 review F4: the strip loop authorizes the REMOVAL
-                // of each conflicted path. It previously used the
-                // unscoped authorize(), so a manager resolving a
-                // conflict that touches their collection's def or a
-                // grantee resolving a cipher conflict in a collection
-                // dir would be refused and wedge sync. Build the same
-                // scope the residue pass uses (authority from the first
-                // parent) and authorize removals against it.
                 let strip_parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
                 let strip_scope = Self::collection_scope_for_tree(
                     repo,
@@ -8722,24 +8917,25 @@ impl SyncEngine {
                     member_id,
                 )?;
                 for p in &conflicted {
-                    // Exact removal: remove_all treats its argument as a
-                    // glob/directory pathspec and would also strip
-                    // non-conflicted entries under a conflicted directory.
-                    // A conflicted path has no stage-0 entry to remove.
                     idx.conflict_remove(p.as_path())
                         .map_err(|e| SyncError::Git(format!("strip conflict: {e}")))?;
                 }
                 for p in &conflicted {
-                    // The strip IS a deletion from the expected index, so
-                    // the narrowed per-device set is allowed here for any
-                    // role: an honest merge resolves these conflicts by
-                    // dropping the stale tracked copy, and a kept copy
-                    // resurfaces as an Added/Modified residue delta that
-                    // check_delta_path still refuses for non-admins.
                     let ps = p.to_string_lossy();
-                    // The strip IS a deletion from the expected index, so
-                    // the narrowed per-device set needs no role check here.
                     if is_per_device_tree_path(&ps) {
+                        continue;
+                    }
+                    if ps == "meta/devices.json"
+                        && Self::merged_devices_matches_3way(
+                            repo,
+                            &base_tree,
+                            &p1_tree,
+                            &p2_tree,
+                            &tree,
+                            signer,
+                        )
+                    {
+                        verified_devices_conflict = true;
                         continue;
                     }
                     crate::sync::policy::authorize_scoped(
@@ -8772,6 +8968,15 @@ impl SyncEngine {
                 member_id,
             )?;
             for delta in residue_diff.deltas() {
+                if verified_devices_conflict
+                    && delta
+                        .new_file()
+                        .path()
+                        .or_else(|| delta.old_file().path())
+                        .is_some_and(|p| p == std::path::Path::new("meta/devices.json"))
+                {
+                    continue;
+                }
                 Self::check_delta_path(
                     repo,
                     &delta,
@@ -8786,6 +8991,45 @@ impl SyncEngine {
             }
         }
         Ok(())
+    }
+
+    fn merged_devices_matches_3way(
+        repo: &Repository,
+        base_tree: &git2::Tree<'_>,
+        p1_tree: &git2::Tree<'_>,
+        p2_tree: &git2::Tree<'_>,
+        merged_tree: &git2::Tree<'_>,
+        signer: &str,
+    ) -> bool {
+        let parse_tree = |t: &git2::Tree<'_>| -> Option<crate::devices::DeviceRegistry> {
+            let entry = t.get_path(Path::new("meta/devices.json")).ok()?;
+            let blob = repo.find_blob(entry.id()).ok()?;
+            let s = std::str::from_utf8(blob.content()).ok()?;
+            serde_json::from_str(s).ok()
+        };
+        let (Some(p1), Some(p2), Some(actual)) = (
+            parse_tree(p1_tree),
+            parse_tree(p2_tree),
+            parse_tree(merged_tree),
+        ) else {
+            return false;
+        };
+        let base = parse_tree(base_tree);
+        let Some(expected) = Self::merge_device_registries(base.as_ref(), &p1, &p2) else {
+            return false;
+        };
+        let Ok(exp_json) = expected.to_deterministic_json() else {
+            return false;
+        };
+        let Ok(act_json) = actual.to_deterministic_json() else {
+            return false;
+        };
+        exp_json == act_json
+            || Self::registry_delta_is_own_bump(
+                Some(exp_json.as_bytes()),
+                Some(act_json.as_bytes()),
+                signer,
+            )
     }
 
     /// One diff delta = one path's authorization. `meta/devices.json`
@@ -8809,6 +9053,16 @@ impl SyncEngine {
             return Ok(());
         };
         let path = path.to_string_lossy().to_string();
+        if matches!(
+            delta.new_file().mode(),
+            git2::FileMode::Link | git2::FileMode::Commit
+        ) {
+            return Err(SyncError::PolicyViolation {
+                device: signer.to_string(),
+                path,
+            }
+            .into());
+        }
         // Device-local bookkeeping is inert in trees: peers never check it
         // out (update-set filter) and each device rewrites its own disk
         // copy. A non-admin merge may carry it only as a DELETION — the
@@ -11882,21 +12136,34 @@ mod tests {
         let (_remote, clone_dir, _clone_engine, cloned) =
             make_clone(dir.path(), &engine_a, &repo_a);
 
-        // Owner removes device B's registry entry (revocation flow) and pushes.
+        // Owner enrolls a new device C (and bumps epoch) and pushes.
+        let key_c = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_c = uuid::Uuid::new_v4();
         let mut reg: crate::devices::DeviceRegistry = serde_json::from_str(
             &std::fs::read_to_string(dir.path().join("meta/devices.json")).unwrap(),
         )
         .unwrap();
-        reg.devices.remove(&id_b);
+        reg.devices.insert(
+            id_c,
+            crate::vault::manifest::DeviceEntry {
+                device_id: id_c,
+                name: String::new(),
+                encryption_public_key: hex::encode(key_c.verifying_key().as_bytes()),
+                signing_public_key: hex::encode(key_c.verifying_key().as_bytes()),
+                enrolled_by: Some(id_a),
+                enrolled_at: 1,
+                last_seen_epoch: 8,
+            },
+        );
         std::fs::write(
             dir.path().join("meta/devices.json"),
             reg.to_deterministic_json().unwrap(),
         )
         .unwrap();
-        engine_a.commit_all(&repo_a, "remove device B").unwrap();
+        engine_a.commit_all(&repo_a, "enroll device C").unwrap();
         engine_a.push(&repo_a, "origin").unwrap();
 
-        // Device B (unaware) bumps its own epoch entry and commits. Same file
+        // Device B concurrently bumps its own epoch entry and commits. Same file
         // lines touched on both sides -> text conflict on pull. The clone
         // needs B's private key material (gitignored, never synced).
         enroll_device(clone_dir.path(), &id_b, &key_b);
@@ -11906,7 +12173,7 @@ mod tests {
         std::fs::write(clone_dir.path().join("b.enc"), b"\x02").unwrap();
         engine_b.commit_all(&cloned, "device B epoch bump").unwrap();
 
-        // Pull must auto-resolve via union: Merged, both devices present,
+        // Pull must auto-resolve via 3-way merge: Merged, A, B, and C present,
         // B's bumped epoch intact, merge commit written.
         let result = engine_b.pull(&cloned, "origin").unwrap();
         assert!(matches!(result, PullResult::Merged), "got {result:?}");
@@ -11916,7 +12183,8 @@ mod tests {
         )
         .unwrap();
         assert!(reg_after.devices.contains_key(&id_a), "owner entry kept");
-        assert!(reg_after.devices.contains_key(&id_b), "union keeps B");
+        assert!(reg_after.devices.contains_key(&id_b), "B entry kept");
+        assert!(reg_after.devices.contains_key(&id_c), "new device C kept");
         assert_eq!(reg_after.devices[&id_b].last_seen_epoch, 9);
 
         let head = cloned.head().unwrap().peel_to_commit().unwrap();
@@ -17594,6 +17862,452 @@ mod tests {
         assert!(
             names.iter().any(|_n| survivor.starts_with("msgs/cleanup/")),
             "the survivor rides the merged board: {names:?}"
+        );
+    }
+
+    #[test]
+    fn f3_rejects_symlink_tree_entries_and_sets_core_symlinks_false() {
+        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let id_owner = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id_owner, &key_owner);
+        std::fs::create_dir_all(dir.path().join("ciphers")).unwrap();
+        std::fs::write(dir.path().join("ciphers/seed.enc"), b"\x01").unwrap();
+        let engine =
+            SyncEngine::new(dir.path(), &id_owner.to_string(), None).with_signing_key(key_owner);
+        let repo = engine.init_repo().unwrap();
+
+        // F3: core.symlinks must be false in repo config.
+        let cfg = repo.config().unwrap();
+        assert_eq!(
+            cfg.get_bool("core.symlinks").ok(),
+            Some(false),
+            "F3: init_repo must set core.symlinks = false"
+        );
+
+        // Craft a signed commit containing a FileMode::Link entry under ciphers/.
+        let evil_target = dir.path().join("outside-target");
+        let blob_id = repo
+            .blob(evil_target.to_string_lossy().as_bytes())
+            .unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let head_tree = head.tree().unwrap();
+        let ciphers_oid = head_tree
+            .get_path(std::path::Path::new("ciphers"))
+            .unwrap()
+            .id();
+        let ciphers_tree = repo.find_tree(ciphers_oid).unwrap();
+        let mut ciphers_tb = repo.treebuilder(Some(&ciphers_tree)).unwrap();
+        ciphers_tb
+            .insert("evil.enc", blob_id, git2::FileMode::Link.into())
+            .unwrap();
+        let new_ciphers_oid = ciphers_tb.write().unwrap();
+        let mut root_tb = repo.treebuilder(Some(&head_tree)).unwrap();
+        root_tb
+            .insert("ciphers", new_ciphers_oid, git2::FileMode::Tree.into())
+            .unwrap();
+        let new_tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("Baluard User", "vault@baluard.local").unwrap();
+        let evil_oid = engine
+            .create_signed_commit(&repo, &sig, "plant symlink", &new_tree, &[&head])
+            .unwrap();
+        let main_ref = format!("refs/heads/{}", SyncEngine::resolve_default_branch(&repo));
+        repo.reference(&main_ref, evil_oid, true, "advance")
+            .unwrap();
+        repo.set_head(&main_ref).unwrap();
+
+        // F3: verify_fetched_history must reject FileMode::Link.
+        let verify_res = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None);
+        assert!(
+            verify_res.is_err(),
+            "F3: verify_fetched_history must reject FileMode::Link"
+        );
+
+        // F3: init_fetch_verify_checkout must fail BEFORE materializing the symlink on disk.
+        let direct_clone_dir = tempfile::tempdir().unwrap();
+        let mut fo = FetchOptions::new();
+        let direct_res = SyncEngine::init_fetch_verify_checkout(
+            &format!("file://{}", dir.path().display()),
+            direct_clone_dir.path(),
+            &mut fo,
+        );
+        assert!(direct_res.is_err(), "F3: init_fetch_verify_checkout of symlink commit must fail");
+        assert!(
+            std::fs::symlink_metadata(direct_clone_dir.path().join("ciphers/evil.enc")).is_err(),
+            "F3: symlink must never be materialized in worktree before verification"
+        );
+        let clone_dir = tempfile::tempdir().unwrap();
+        let clone_res = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir.path().display()),
+            clone_dir.path(),
+        );
+        assert!(clone_res.is_err(), "F3: clone of symlink commit must fail");
+        assert!(
+            std::fs::symlink_metadata(clone_dir.path().join("ciphers/evil.enc")).is_err(),
+            "F3: symlink must never be materialized before verification"
+        );
+
+        // F3: resolve_conflicts must refuse writing through a pre-existing symlink.
+        #[cfg(unix)]
+        {
+            let (res_dir, res_engine) = make_test_repo();
+            let res_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+            let res_id = uuid::Uuid::new_v4();
+            enroll_device(res_dir.path(), &res_id, &res_key);
+            std::fs::create_dir_all(res_dir.path().join("ciphers")).unwrap();
+            std::fs::write(res_dir.path().join("ciphers/a.enc"), b"v1").unwrap();
+            let res_eng = SyncEngine::new(res_dir.path(), &res_id.to_string(), None)
+                .with_signing_key(res_key);
+            let res_repo = res_eng.init_repo().unwrap();
+            let head_oid = res_repo.head().unwrap().peel_to_commit().unwrap().id();
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(outside.path(), b"untouched").unwrap();
+            let link_path = res_dir.path().join("ciphers/sym.enc");
+            std::os::unix::fs::symlink(outside.path(), &link_path).unwrap();
+            let resolved = vec![("ciphers/sym.enc".to_string(), b"overwritten".to_vec())];
+            let err = res_eng
+                .resolve_conflicts(&res_repo, head_oid, head_oid, &resolved)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("symlink"),
+                "F3: resolve_conflicts must reject symlink target, got: {err}"
+            );
+            assert_eq!(std::fs::read(outside.path()).unwrap(), b"untouched");
+            let _ = res_engine;
+        }
+    }
+
+    #[test]
+    fn f13_devices_conflict_3way_preserves_revocation_and_non_admin_merge() {
+        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_editor = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_revoked = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let id_owner = uuid::Uuid::new_v4();
+        let id_editor = uuid::Uuid::new_v4();
+        let id_revoked = uuid::Uuid::new_v4();
+        let member_owner = uuid::Uuid::new_v4();
+        let member_editor = uuid::Uuid::new_v4();
+
+        let (dir_owner, _) = make_test_repo();
+        enroll_device(dir_owner.path(), &id_owner, &key_owner);
+        enroll_device(dir_owner.path(), &id_editor, &key_editor);
+        enroll_device(dir_owner.path(), &id_revoked, &key_revoked);
+
+        let mf = |id: uuid::Uuid, name: &str, role: &str| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "display_name": name,
+                "role": role,
+                "trust": "self",
+            })
+        };
+        std::fs::create_dir_all(dir_owner.path().join("meta/members")).unwrap();
+        std::fs::write(
+            dir_owner
+                .path()
+                .join(format!("meta/members/{member_owner}.json")),
+            mf(member_owner, "Owner", "owner").to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir_owner
+                .path()
+                .join(format!("meta/members/{member_editor}.json")),
+            mf(member_editor, "Editor", "editor").to_string(),
+        )
+        .unwrap();
+        for (m, d) in [(member_owner, id_owner), (member_editor, id_editor)] {
+            let p = dir_owner.path().join(format!("meta/members/{m}/devices"));
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(
+                p.join(format!("{d}.json")),
+                serde_json::json!({
+                    "device_id": d.to_string(),
+                    "member_id": m.to_string(),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        let eng_owner = SyncEngine::new(dir_owner.path(), &id_owner.to_string(), None)
+            .with_signing_key(key_owner);
+        let repo_owner = eng_owner.init_repo().unwrap();
+
+        // Editor clones the base state.
+        let dir_editor = tempfile::tempdir().unwrap();
+        let repo_editor = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_owner.path().display()),
+            dir_editor.path(),
+        )
+        .unwrap();
+        let eng_editor = SyncEngine::new(dir_editor.path(), &id_editor.to_string(), None)
+            .with_signing_key(key_editor);
+
+        // Side A (owner): revokes id_revoked from meta/devices.json.
+        {
+            let path = dir_owner.path().join("meta/devices.json");
+            let mut reg: crate::devices::DeviceRegistry =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            reg.devices.remove(&id_revoked);
+            std::fs::write(&path, reg.to_deterministic_json().unwrap()).unwrap();
+            eng_owner.commit_all(&repo_owner, "revoke device").unwrap();
+        }
+
+        // Side B (editor): concurrently bumps its own last_seen_epoch via epoch.json.
+        {
+            std::fs::create_dir_all(dir_editor.path().join("meta")).unwrap();
+            std::fs::write(
+                dir_editor.path().join("meta/epoch.json"),
+                b"{\"epoch\":42}",
+            )
+            .unwrap();
+            std::fs::create_dir_all(dir_editor.path().join("ciphers")).unwrap();
+            std::fs::write(dir_editor.path().join("ciphers/editor.enc"), b"\x02").unwrap();
+            eng_editor
+                .commit_all(&repo_editor, "editor epoch bump")
+                .unwrap();
+        }
+
+        // Editor fetches owner's revocation and merges (non-admin merge with devices.json conflict).
+        let _local_oid = repo_editor.head().unwrap().peel_to_commit().unwrap().id();
+        let mut remote = repo_editor.find_remote("origin").unwrap();
+        remote.fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None).unwrap();
+        let remote_oid = repo_editor
+            .refname_to_id("refs/remotes/origin/main")
+            .unwrap();
+
+        let pull_res = eng_editor
+            .integrate_p2p_tip(&repo_editor, remote_oid)
+            .unwrap();
+        assert!(
+            matches!(pull_res, PullResult::Merged { .. }),
+            "F13: non-admin devices.json merge must succeed, got: {pull_res:?}"
+        );
+
+        let merged_reg: crate::devices::DeviceRegistry = serde_json::from_str(
+            &std::fs::read_to_string(dir_editor.path().join("meta/devices.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !merged_reg.devices.contains_key(&id_revoked),
+            "F13: 3-way merge must NOT resurrect revoked device {id_revoked}"
+        );
+        assert_eq!(
+            merged_reg.devices.get(&id_editor).unwrap().last_seen_epoch,
+            42
+        );
+
+        // Verify the non-admin's merge commit passes verify_fetched_history on peers!
+        SyncEngine::verify_fetched_history(&repo_editor, ProofMode::Structural, None)
+            .expect("F13: peer verification must accept non-admin 3-way devices.json merge");
+    }
+
+    #[test]
+    fn f21_pull_collects_delete_modify_conflict_and_resolve_does_not_sweep_untracked() {
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
+        let eng_a =
+            SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b =
+            SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        // Side A modifies ciphers/x.enc.
+        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
+        eng_a.commit_all(&repo_a, "modify x").unwrap();
+
+        // Side B deletes ciphers/x.enc.
+        std::fs::remove_file(dir_b.path().join("ciphers/x.enc")).unwrap();
+        eng_b.commit_all(&repo_b, "delete x").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let local_oid = repo_b.head().unwrap().peel_to_commit().unwrap().id();
+
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        let files = match pull_res {
+            PullResult::Conflict { files, .. } => files,
+            other => panic!("F21: expected Conflict on delete/modify, got {other:?}"),
+        };
+        assert!(
+            files.contains(&"ciphers/x.enc".to_string()),
+            "F21: PullResult::Conflict must include delete/modify path where ours is None, got: {files:?}"
+        );
+
+        // Place an untracked dirty file and resolve via resolve_conflicts.
+        std::fs::write(
+            dir_b.path().join("ciphers/untracked-dirty.enc"),
+            b"do-not-commit",
+        )
+        .unwrap();
+        let merge_oid = eng_b
+            .resolve_conflicts(
+                &repo_b,
+                local_oid,
+                remote_oid,
+                &[("ciphers/x.enc".to_string(), b"resolved".to_vec())],
+            )
+            .unwrap();
+        let merge_tree = repo_b.find_commit(merge_oid).unwrap().tree().unwrap();
+        assert!(
+            merge_tree
+                .get_path(std::path::Path::new("ciphers/untracked-dirty.enc"))
+                .is_err(),
+            "F21: resolve_conflicts must not sweep unrelated untracked files into the merge commit"
+        );
+    }
+
+    #[test]
+    fn b5_clone_sets_remote_head_for_non_main_default_branch() {
+        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let id = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        std::fs::create_dir_all(dir.path().join("ciphers")).unwrap();
+        std::fs::write(dir.path().join("ciphers/a.enc"), b"\x01").unwrap();
+        let eng = SyncEngine::new(dir.path(), &id.to_string(), None).with_signing_key(key);
+        let src_repo = eng.init_repo().unwrap();
+        let tip = src_repo.head().unwrap().peel_to_commit().unwrap().id();
+        src_repo
+            .reference("refs/heads/trunk", tip, true, "move to trunk")
+            .unwrap();
+        src_repo.set_head("refs/heads/trunk").unwrap();
+        src_repo
+            .find_reference("refs/heads/main")
+            .unwrap()
+            .delete()
+            .unwrap();
+
+        let clone_dir = tempfile::tempdir().unwrap();
+        let cloned = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir.path().display()),
+            clone_dir.path(),
+        )
+        .unwrap();
+        let head_sym = cloned
+            .find_reference("refs/remotes/origin/HEAD")
+            .expect("B5: clone must create refs/remotes/origin/HEAD");
+        assert_eq!(
+            head_sym.symbolic_target(),
+            Some("refs/remotes/origin/trunk")
+        );
+        assert_eq!(
+            SyncEngine::resolve_remote_branch(&cloned, "origin"),
+            "trunk"
+        );
+    }
+
+    #[test]
+    fn g7_merge_device_registries_preserves_revocation_and_rename() {
+        use crate::devices::DeviceRegistry;
+        use crate::vault::manifest::DeviceEntry;
+
+        let id_revoked = uuid::Uuid::new_v4();
+        let id_renamed = uuid::Uuid::new_v4();
+        let entry = |id: uuid::Uuid, name: &str, epoch: u64| DeviceEntry {
+            device_id: id,
+            name: name.to_string(),
+            encryption_public_key: format!("enc-{id}"),
+            signing_public_key: format!("sig-{id}"),
+            enrolled_at: 100,
+            enrolled_by: None,
+            last_seen_epoch: epoch,
+        };
+
+        let mut base = DeviceRegistry::default();
+        base.devices.insert(id_revoked, entry(id_revoked, "Revoked", 1));
+        base.devices.insert(id_renamed, entry(id_renamed, "OldName", 1));
+
+        let mut ours = DeviceRegistry::default();
+        ours.devices.insert(id_renamed, entry(id_renamed, "Laptop", 5));
+
+        let mut theirs = DeviceRegistry::default();
+        theirs.devices.insert(id_revoked, entry(id_revoked, "Revoked", 9));
+        theirs.devices.insert(id_renamed, entry(id_renamed, "OldName", 9));
+
+        let merged = SyncEngine::merge_device_registries(Some(&base), &ours, &theirs)
+            .expect("G7: 3-way merge should succeed");
+        assert!(!merged.devices.contains_key(&id_revoked));
+        let renamed = merged.devices.get(&id_renamed).unwrap();
+        assert_eq!(renamed.name, "Laptop");
+        assert_eq!(renamed.last_seen_epoch, 9);
+    }
+
+    #[test]
+    fn g4_finalize_conflicts_with_deletions_handles_delete_modify() {
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
+        let eng_a =
+            SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b =
+            SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
+        eng_a.commit_all(&repo_a, "modify x").unwrap();
+        std::fs::remove_file(dir_b.path().join("ciphers/x.enc")).unwrap();
+        eng_b.commit_all(&repo_b, "delete x").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let local_oid = repo_b.head().unwrap().peel_to_commit().unwrap().id();
+        let pending = PendingConflictState {
+            files: vec!["ciphers/x.enc".to_string()],
+            local_oid,
+            remote_oid,
+        };
+        assert!(
+            SyncEngine::try_read_blob_from_commit(&repo_b, local_oid, "ciphers/x.enc")
+                .unwrap()
+                .is_none()
+        );
+        let _ = eng_b.finalize_conflicts_with_deletions(
+            &repo_b,
+            &pending,
+            &[],
+            &["ciphers/x.enc".to_string()],
+        );
+        let head_tree = repo_b.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        assert!(
+            head_tree.get_path(std::path::Path::new("ciphers/x.enc")).is_err(),
+            "G4: resolved deletion must remain absent in merge commit tree"
         );
     }
 }

@@ -3254,7 +3254,7 @@ mod tests {
         let root =
             crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, &secret, "recovery-keywrap")
                 .unwrap();
-        crate::keys::hierarchy::RootKey::from_bytes(root.try_into().unwrap())
+        crate::keys::hierarchy::RootKey::from_bytes(root.as_slice().try_into().unwrap())
     }
 
     /// The seal binds EVERY unlock tail: with the token gone, both the

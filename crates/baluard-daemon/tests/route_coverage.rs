@@ -696,10 +696,13 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
         .expect("active vault token");
     let token_b = state_b.get_session_token().await.expect("b token");
 
-    // Happy path: merged rows; unlocked vaults carry envelopes.
+    // Happy path: merged rows; unlocked vaults carry envelopes when authorized.
     let req = GatewayRequest {
         action: "vaults.list_full_all".into(),
-        payload: String::new(),
+        payload: serde_json::json!({
+            "tokens": { "fullall-b": token_b }
+        })
+        .to_string(),
         session_token: token_a.clone(),
         slug: String::new(),
         ipc_version: 1,
@@ -730,6 +733,45 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
         "locked vault carries metadata only"
     );
 
+    // F1 gate: without sibling token in `tokens`, sibling ciphers are withheld.
+    let req = GatewayRequest {
+        action: "vaults.list_full_all".into(),
+        payload: String::new(),
+        session_token: token_a.clone(),
+        slug: String::new(),
+        ipc_version: 1,
+    };
+    let resp = route_host_request(req, &host).await;
+    assert!(resp.success, "err: {}", resp.error_message);
+    let parsed: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+    let rows = parsed["vaults"].as_array().unwrap();
+    let row_b_no_tok = rows.iter().find(|r| r["slug"] == "fullall-b").unwrap();
+    assert!(
+        row_b_no_tok.get("ciphers").is_none(),
+        "sibling ciphers must be omitted without sibling token: {row_b_no_tok:?}"
+    );
+
+    // F1 gate: wrong sibling token also withholds sibling ciphers.
+    let req = GatewayRequest {
+        action: "vaults.list_full_all".into(),
+        payload: serde_json::json!({
+            "tokens": { "fullall-b": "wrong-token" }
+        })
+        .to_string(),
+        session_token: token_a.clone(),
+        slug: String::new(),
+        ipc_version: 1,
+    };
+    let resp = route_host_request(req, &host).await;
+    assert!(resp.success, "err: {}", resp.error_message);
+    let parsed: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+    let rows = parsed["vaults"].as_array().unwrap();
+    let row_b_bad_tok = rows.iter().find(|r| r["slug"] == "fullall-b").unwrap();
+    assert!(
+        row_b_bad_tok.get("ciphers").is_none(),
+        "sibling ciphers must be omitted with wrong sibling token"
+    );
+
     // Gate 1: no token refused.
     let req = GatewayRequest {
         action: "vaults.list_full_all".into(),
@@ -747,7 +789,7 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
     let req = GatewayRequest {
         action: "vaults.list_full_all".into(),
         payload: String::new(),
-        session_token: token_b,
+        session_token: token_b.clone(),
         slug: String::new(),
         ipc_version: 1,
     };
@@ -757,7 +799,11 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
     // Optional exclude_active skips active vault's envelope while keeping siblings.
     let req = GatewayRequest {
         action: "vaults.list_full_all".into(),
-        payload: r#"{"exclude_active":true}"#.into(),
+        payload: serde_json::json!({
+            "exclude_active": true,
+            "tokens": { "fullall-b": token_b }
+        })
+        .to_string(),
         session_token: token_a,
         slug: String::new(),
         ipc_version: 1,
@@ -5180,10 +5226,15 @@ async fn list_full_all_gates_ineligible_spaces() {
     host.insert("g24lo".into(), state_o.clone()).await;
     host.switch("g24lp").await.expect("switch");
 
+    let token_f = state_f.get_session_token().await.expect("f token");
+    let token_o = state_o.get_session_token().await.expect("o token");
     let token = state_p.get_session_token().await.expect("token");
     let req = GatewayRequest {
         action: "vaults.list_full_all".into(),
-        payload: String::new(),
+        payload: serde_json::json!({
+            "tokens": { "g24lf": token_f, "g24lo": token_o }
+        })
+        .to_string(),
         session_token: token,
         slug: String::new(),
         ipc_version: 1,
@@ -5699,6 +5750,7 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
     host.insert("search-org".into(), state_o.clone()).await;
     host.switch("search-b").await.expect("switch to b");
 
+    let token_a = state_a.get_session_token().await.expect("a token");
     let token_b = state_b.get_session_token().await.expect("active token");
     let search_req = |payload: serde_json::Value, token: &str| GatewayRequest {
         action: "vault.search".into(),
@@ -5708,10 +5760,13 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
         ipc_version: 1,
     };
 
-    // all=true: both personal vaults contribute, tagged; the org Space is
-    // absent even though it is unlocked and carries a matching name.
+    // all=true with sibling token: both personal vaults contribute, tagged;
+    // the org Space is absent even though it is unlocked and carries a matching name.
     let resp = route_host_request(
-        search_req(serde_json::json!({"query": "Query", "all": true}), &token_b),
+        search_req(
+            serde_json::json!({"query": "Query", "all": true, "tokens": {"search-a": token_a}}),
+            &token_b,
+        ),
         &host,
     )
     .await;
@@ -5725,6 +5780,45 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
         "rows carry attribution: {rows:?}"
     );
     assert!(rows.iter().all(|r| r["vault_slug"] != "search-org"));
+
+    // F1: all=true WITHOUT sibling token skips sibling search-a.
+    let resp = route_host_request(
+        search_req(serde_json::json!({"query": "Query", "all": true}), &token_b),
+        &host,
+    )
+    .await;
+    assert!(resp.success, "err: {}", resp.error_message);
+    let parsed: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+    let rows = parsed["matches"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "sibling without token skipped: {rows:?}");
+    assert_eq!(rows[0]["vault_slug"], serde_json::json!("search-b"));
+
+    // F1: explicit vault_slug with wrong vault's token must be refused.
+    let resp = route_host_request(
+        search_req(
+            serde_json::json!({"query": "Alpha", "vault_slug": "search-a"}),
+            &token_b,
+        ),
+        &host,
+    )
+    .await;
+    assert!(
+        !resp.success,
+        "searching sibling vault with active vault token alone must be refused"
+    );
+
+    // Explicit vault_slug with target's token succeeds.
+    let resp = route_host_request(
+        search_req(
+            serde_json::json!({"query": "Alpha", "vault_slug": "search-a", "tokens": {"search-a": token_a}}),
+            &token_b,
+        ),
+        &host,
+    )
+    .await;
+    assert!(resp.success, "err: {}", resp.error_message);
+    let parsed: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+    assert_eq!(parsed["matches"].as_array().unwrap().len(), 1);
 
     // Default form: active vault only, no attribution fields.
     let resp = route_host_request(
@@ -6177,14 +6271,34 @@ async fn vault_search_explicit_slug_includes_org_space() {
     host.switch("svp-personal")
         .await
         .expect("switch to personal");
+    let token_o = state_o.get_session_token().await.expect("org token");
     let token = state_p.get_session_token().await.expect("active token");
 
-    // vault_slug=<org>: the explicit "switch vaults" form (plan §4.10). An
-    // organization Space is searchable by explicit choice; no eligibility
-    // gate applies, only the unlock requirement.
+    // Without target token, searching sibling org Space refuses.
     let req = GatewayRequest {
         action: "vault.search".into(),
         payload: serde_json::json!({"query": "Org Secret", "vault_slug": "svp-org"}).to_string(),
+        session_token: token.clone(),
+        slug: String::new(),
+        ipc_version: 1,
+    };
+    let resp = route_host_request(req, &host).await;
+    assert!(
+        !resp.success,
+        "explicit vault_slug without target token must be refused"
+    );
+
+    // vault_slug=<org> with target token: the explicit "switch vaults"
+    // form (plan §4.10). An organization Space is searchable by explicit
+    // choice; no eligibility gate applies, only the unlock + token check.
+    let req = GatewayRequest {
+        action: "vault.search".into(),
+        payload: serde_json::json!({
+            "query": "Org Secret",
+            "vault_slug": "svp-org",
+            "tokens": { "svp-org": token_o }
+        })
+        .to_string(),
         session_token: token,
         slug: String::new(),
         ipc_version: 1,
@@ -7643,4 +7757,633 @@ async fn provider_uv_claim_with_fresh_stamp_passes_the_gate() {
         "gate must pass on a fresh stamp, got: {}",
         resp.error_message
     );
+}
+
+// ── Wave 1 Security Audit Regressions (C1, F1, F11, F12) ────────────────
+
+#[tokio::test]
+async fn c1_exempt_routes_never_return_session_token() {
+    let (_dir, state) = open_unlocked("c1-exempt").await;
+    let host = Arc::new(VaultHost::new());
+    host.insert("c1-exempt".into(), state.clone()).await;
+    host.switch("c1-exempt").await.expect("switch");
+
+    for action in [
+        "vault.info",
+        "vault.biometric_status",
+        "vault.pin_status",
+        "vault.hw_status",
+        "provider.list",
+    ] {
+        let resp = route_host_request(
+            GatewayRequest {
+                action: action.into(),
+                payload: String::new(),
+                session_token: String::new(),
+                slug: "c1-exempt".into(),
+                ipc_version: 1,
+            },
+            &host,
+        )
+        .await;
+        assert!(resp.success, "{action} failed: {}", resp.error_message);
+        assert!(
+            resp.session_token.is_empty(),
+            "C1: exempt route {action} leaked session_token"
+        );
+    }
+}
+
+#[tokio::test]
+async fn f1_vaults_switch_set_active_close_require_token_when_unlocked() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let host = Arc::new(VaultHost::new());
+
+    let (_dir_a, path_a) = make_vault("f1-sw-a");
+    let state_a = Arc::new(VaultState::new(path_a.clone()));
+    state_a.open().await.expect("open a");
+    state_a.unlock(MASTER).await.expect("unlock a");
+    register_in_registry("f1-sw-a", &path_a);
+
+    let (_dir_b, path_b) = make_vault("f1-sw-b");
+    let state_b = Arc::new(VaultState::new(path_b.clone()));
+    state_b.open().await.expect("open b");
+    state_b.unlock(MASTER).await.expect("unlock b");
+    register_in_registry("f1-sw-b", &path_b);
+
+    host.insert("f1-sw-a".into(), state_a.clone()).await;
+    host.insert("f1-sw-b".into(), state_b.clone()).await;
+    host.switch("f1-sw-a").await.expect("switch to a");
+
+    let tok_a = state_a.get_session_token().await.unwrap();
+    let tok_b = state_b.get_session_token().await.unwrap();
+
+    // Unauthenticated vaults.switch / vaults.set_active away from unlocked vault A fail.
+    for action in ["vaults.switch", "vaults.set_active"] {
+        let resp = route_host_request(
+            GatewayRequest {
+                action: action.into(),
+                payload: serde_json::json!({ "slug": "f1-sw-b" }).to_string(),
+                session_token: String::new(),
+                slug: String::new(),
+                ipc_version: 1,
+            },
+            &host,
+        )
+        .await;
+        assert!(!resp.success, "unauthenticated {action} must fail");
+    }
+
+    // Wrong token (B's token trying to switch away from unlocked A) fails for set_active and switch.
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vaults.switch".into(),
+            payload: serde_json::json!({ "slug": "f1-sw-b" }).to_string(),
+            session_token: tok_b.clone(),
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(!resp.success, "switching away from A without A's token must fail");
+
+    // Valid token for A succeeds.
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vaults.set_active".into(),
+            payload: serde_json::json!({ "slug": "f1-sw-b" }).to_string(),
+            session_token: tok_a.clone(),
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(resp.success, "err: {}", resp.error_message);
+
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vaults.switch".into(),
+            payload: serde_json::json!({ "slug": "f1-sw-b" }).to_string(),
+            session_token: tok_a.clone(),
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(resp.success, "err: {}", resp.error_message);
+
+    // Closing unlocked vault A without A's token fails; with A's token succeeds.
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vaults.close".into(),
+            payload: serde_json::json!({ "slug": "f1-sw-a" }).to_string(),
+            session_token: tok_b.clone(),
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(!resp.success, "closing unlocked A with B's token must fail");
+
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vaults.close".into(),
+            payload: serde_json::json!({ "slug": "f1-sw-a" }).to_string(),
+            session_token: tok_a,
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(resp.success, "err: {}", resp.error_message);
+}
+
+#[tokio::test]
+async fn f11_mcp_yolo_disable_kills_live_window() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let (_dir, state) = open_unlocked("f11-yolo").await;
+    let host = Arc::new(VaultHost::new());
+    host.insert("f11-yolo".into(), state.clone()).await;
+    host.switch("f11-yolo").await.expect("switch");
+    let tok = state.get_session_token().await.unwrap();
+
+    let pair_resp = route_host_request(
+        GatewayRequest {
+            action: "mcp.pair".into(),
+            payload: serde_json::json!({ "name": "test-client" }).to_string(),
+            session_token: tok.clone(),
+            slug: "f11-yolo".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(pair_resp.success, "pair failed: {}", pair_resp.error_message);
+    let pair_json: serde_json::Value = serde_json::from_str(&pair_resp.payload).unwrap();
+    let pairing_id = pair_json["pairing"]["id"].as_str().unwrap().to_string();
+
+    let enable_resp = route_host_request(
+        GatewayRequest {
+            action: "mcp.yolo_set".into(),
+            payload: serde_json::json!({
+                "pairing_id": pairing_id,
+                "enabled": true,
+                "duration_secs": 300,
+                "master_password": MASTER,
+            })
+            .to_string(),
+            session_token: tok.clone(),
+            slug: "f11-yolo".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(enable_resp.success, "yolo enable failed: {}", enable_resp.error_message);
+    assert!(
+        baluard_mcp::registry::GLOBAL.yolo_active(&pairing_id),
+        "yolo window must be active after enable"
+    );
+
+    let disable_resp = route_host_request(
+        GatewayRequest {
+            action: "mcp.yolo_set".into(),
+            payload: serde_json::json!({
+                "pairing_id": pairing_id,
+                "enabled": false,
+            })
+            .to_string(),
+            session_token: tok.clone(),
+            slug: "f11-yolo".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(disable_resp.success, "yolo disable failed: {}", disable_resp.error_message);
+    let disable_json: serde_json::Value = serde_json::from_str(&disable_resp.payload).unwrap();
+    assert!(
+        disable_json["yolo_expires_in_secs"].is_null(),
+        "yolo_expires_in_secs must be null after disable: {disable_json}"
+    );
+    assert!(
+        !baluard_mcp::registry::GLOBAL.yolo_active(&pairing_id),
+        "F11: mcp.yolo_set(enabled=false) must kill the live YoloWindow"
+    );
+}
+
+#[tokio::test]
+async fn f12_exempt_and_bridge_requests_do_not_reset_activity_timer() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let (_dir, state) = open_unlocked("f12-idle").await;
+    let host = Arc::new(VaultHost::new());
+    host.insert("f12-idle".into(), state.clone()).await;
+    host.switch("f12-idle").await.expect("switch");
+
+    state
+        .settings_set(r#"{"vault_timeout":"1m"}"#)
+        .await
+        .unwrap();
+    // Wait: backdate activity by setting idle timestamp via test? Wait —
+    // route_coverage is an integration test, so let's sleep 1s after setting
+    // and check seconds_since_activity(), or verify that an exempt call does
+    // not reduce seconds_since_activity() once >= 2s elapsed!
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let before = state.seconds_since_activity();
+    assert!(before >= 2, "expected >= 2s elapsed, got {before}");
+
+    // Unauthenticated exempt call must NOT reset last_activity.
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vault.info".into(),
+            payload: String::new(),
+            session_token: String::new(),
+            slug: "f12-idle".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(resp.success);
+    assert!(
+        state.seconds_since_activity() >= before,
+        "F12: exempt vault.info must not reset idle timer"
+    );
+
+    // Bridge call (through DaemonDispatcher -> route_request) must NOT reset last_activity.
+    let bridge_tok = {
+        let mut reg = host.bridge().write().await;
+        let _pair = reg.start_pair("f12-harness");
+        reg.complete_pair("ext", "chrome").expect("pair").1
+    };
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "sync.autosync_status".into(),
+            payload: String::new(),
+            session_token: bridge_tok,
+            slug: String::new(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(
+        resp.success,
+        "bridge sync.autosync_status failed: {}",
+        resp.error_message
+    );
+    assert!(
+        state.seconds_since_activity() >= before,
+        "F12: bridge request must not reset idle timer"
+    );
+
+    // Authenticated user MUST refresh last_activity.
+    let tok = state.get_session_token().await.unwrap();
+    let resp = route_host_request(
+        GatewayRequest {
+            action: "vault.list".into(),
+            payload: String::new(),
+            session_token: tok,
+            slug: "f12-idle".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(resp.success);
+    assert!(
+        state.seconds_since_activity() < before,
+        "authenticated user route must refresh idle timer"
+    );
+}
+
+#[tokio::test]
+async fn f9_mcp_revoke_rejects_cross_vault_pairing() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let host = Arc::new(VaultHost::new());
+
+    let (_dir_a, state_a) = open_unlocked("f9-a").await;
+    let (_dir_b, state_b) = open_unlocked("f9-b").await;
+    host.insert("f9-a".into(), state_a.clone()).await;
+    host.insert("f9-b".into(), state_b.clone()).await;
+    host.switch("f9-a").await.unwrap();
+
+    let tok_a = state_a.get_session_token().await.unwrap();
+    let tok_b = state_b.get_session_token().await.unwrap();
+
+    let pair_b = route_host_request(
+        GatewayRequest {
+            action: "mcp.pair".into(),
+            payload: serde_json::json!({ "name": "b-client" }).to_string(),
+            session_token: tok_b.clone(),
+            slug: "f9-b".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(pair_b.success, "pair_b failed: {}", pair_b.error_message);
+    let b_id = serde_json::from_str::<serde_json::Value>(&pair_b.payload).unwrap()["pairing"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Vault A token cannot revoke Vault B's pairing.
+    let cross_revoke = route_host_request(
+        GatewayRequest {
+            action: "mcp.revoke".into(),
+            payload: serde_json::json!({ "pairing_id": b_id }).to_string(),
+            session_token: tok_a.clone(),
+            slug: "f9-a".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(
+        !cross_revoke.success,
+        "F9: Vault A token must not revoke Vault B's MCP pairing"
+    );
+
+    // Vault A's mcp.status must not include Vault B's pairing.
+    let status_a = route_host_request(
+        GatewayRequest {
+            action: "mcp.status".into(),
+            payload: String::new(),
+            session_token: tok_a,
+            slug: "f9-a".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(status_a.success);
+    let pairings = serde_json::from_str::<serde_json::Value>(&status_a.payload).unwrap()["pairings"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        pairings.iter().all(|p| p["id"] != b_id),
+        "F9: mcp.status for A leaked B's pairing"
+    );
+
+    // Vault B's own token revokes B's pairing cleanly.
+    let own_revoke = route_host_request(
+        GatewayRequest {
+            action: "mcp.revoke".into(),
+            payload: serde_json::json!({ "pairing_id": b_id }).to_string(),
+            session_token: tok_b,
+            slug: "f9-b".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(own_revoke.success, "own_revoke failed: {}", own_revoke.error_message);
+}
+
+#[tokio::test]
+async fn f18_agents_camel_case_cipher_types_and_custom_seed_filter() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let (_dir, state) = open_unlocked("f18-agents").await;
+    let host = Arc::new(VaultHost::new());
+    host.insert("f18-agents".into(), state.clone()).await;
+    host.switch("f18-agents").await.unwrap();
+
+    // Add an SshKey cipher, a SecureNote cipher, and a Login with a seed-like custom field.
+    let ssh_input = CipherInput {
+        name: "My SSH Key".into(),
+        folder_id: None,
+        collection_id: None,
+        kind: CipherKind::SshKey(baluard_core::types::SshKeyData {
+            private_key: Some("-----BEGIN OPENSSH PRIVATE KEY-----".into()),
+            public_key: Some("ssh-ed25519 AAAA".into()),
+            key_fingerprint: None,
+            serve_via_agent: false,
+        }),
+        favorite: false,
+        notes: None,
+        custom_fields: vec![],
+        created_at: None,
+        password_history: vec![],
+        attachments: vec![],
+        archived: false,
+        reprompt: false,
+        tags: vec![],
+    };
+    let ssh_id = state
+        .add_cipher(&serde_json::to_string(&ssh_input).unwrap())
+        .await
+        .unwrap();
+
+    let note_input = CipherInput {
+        name: "Deploy Note".into(),
+        folder_id: None,
+        collection_id: None,
+        kind: CipherKind::SecureNote,
+        favorite: false,
+        notes: Some("note-body-secret".into()),
+        custom_fields: vec![
+            baluard_core::types::CustomField {
+                name: "totp backup".into(),
+                value: "JBSWY3DPEHPK3PXP".into(),
+                field_type: baluard_core::types::CustomFieldType::Hidden,
+            },
+            baluard_core::types::CustomField {
+                name: "api_env".into(),
+                value: "staging".into(),
+                field_type: baluard_core::types::CustomFieldType::Text,
+            },
+        ],
+        created_at: None,
+        password_history: vec![],
+        attachments: vec![],
+        archived: false,
+        reprompt: false,
+        tags: vec![],
+    };
+    let note_id = state
+        .add_cipher(&serde_json::to_string(&note_input).unwrap())
+        .await
+        .unwrap();
+
+    let peer = real_tree_peer("f18-agent");
+
+    // F18a: agents.request must reject camelCase SshKey items.
+    let req_ssh = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.request".into(),
+            payload: serde_json::json!({
+                "claimed_name": "test-agent",
+                "need": "ssh",
+                "item_ids": [ssh_id],
+            })
+            .to_string(),
+            session_token: String::new(),
+            slug: "f18-agents".into(),
+            ipc_version: 1,
+        },
+        &host,
+        Some(&peer),
+    )
+    .await;
+    assert!(
+        !req_ssh.success && req_ssh.error_message.contains("SSH"),
+        "F18: agents.request must reject SshKey, got: success={} err={}",
+        req_ssh.success,
+        req_ssh.error_message
+    );
+
+    // Mint an agent token directly for note_id to test resolve_item_field via agents.inject.
+    let agent_tok = state.agent_mint(peer.clone(), vec![note_id.clone()], 300);
+
+    // F18b: agents.inject must accept camelCase secureNote (not reject it).
+    let inj_ok = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.inject".into(),
+            payload: serde_json::json!({
+                "template": "env={{ENV}}",
+                "placeholders": [{ "placeholder": "{{ENV}}", "item_id": note_id, "field": "custom:api_env" }],
+            })
+            .to_string(),
+            session_token: agent_tok.clone(),
+            slug: "f18-agents".into(),
+            ipc_version: 1,
+        },
+        &host,
+        Some(&peer),
+    )
+    .await;
+    assert!(
+        inj_ok.success,
+        "F18: secureNote custom field should resolve, got: {}",
+        inj_ok.error_message
+    );
+
+    // F18c: custom:totp backup (seed-like) must be blocked by is_seed_like.
+    let inj_seed = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.inject".into(),
+            payload: serde_json::json!({
+                "template": "s={{SEED}}",
+                "placeholders": [{ "placeholder": "{{SEED}}", "item_id": note_id, "field": "custom:totp backup" }],
+            })
+            .to_string(),
+            session_token: agent_tok,
+            slug: "f18-agents".into(),
+            ipc_version: 1,
+        },
+        &host,
+        Some(&peer),
+    )
+    .await;
+    assert!(
+        !inj_seed.success,
+        "F18: seed-like custom field must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn h4_agents_pending_summary_redacts_pre_token_and_reveals_authed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (handle, _) =
+        baluard_core::vault::creation::VaultCreator::new(dir.path(), "pw", "h4-vault")
+            .kdf_profile(baluard_core::types::KdfProfile::MobileLow)
+            .initialize_git(false)
+            .execute()
+            .unwrap();
+    let state = std::sync::Arc::new(baluard_runtime::state::VaultState::new(handle.path.clone()));
+    state.open().await.unwrap();
+    state.unlock("pw").await.unwrap();
+    let tok = state.get_session_token().await.unwrap();
+
+    let note_input = CipherInput {
+        name: "Agent Note".into(),
+        folder_id: None,
+        collection_id: None,
+        kind: CipherKind::SecureNote,
+        favorite: false,
+        notes: Some("secret-note".into()),
+        custom_fields: vec![],
+        created_at: None,
+        password_history: vec![],
+        attachments: vec![],
+        archived: false,
+        reprompt: false,
+        tags: vec![],
+    };
+    let note_id = state
+        .add_cipher(&serde_json::to_string(&note_input).unwrap())
+        .await
+        .unwrap();
+
+    let host = std::sync::Arc::new(VaultHost::new());
+    host.insert("h4-vault".into(), state).await;
+    host.switch("h4-vault").await.unwrap();
+
+    let peer = baluard_runtime::agents::PeerBinding {
+        pid: std::process::id(),
+        start_ticks: 1,
+        exe_path: "/usr/bin/agent-x".into(),
+    };
+    let req_resp = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.request".into(),
+            payload: serde_json::json!({
+                "claimed_name": "secret-agent",
+                "need": "prod secret",
+                "item_ids": [note_id],
+            })
+            .to_string(),
+            session_token: String::new(),
+            slug: "h4-vault".into(),
+            ipc_version: 1,
+        },
+        &host,
+        Some(&peer),
+    )
+    .await;
+    assert!(req_resp.success, "agents.request failed: {}", req_resp.error_message);
+
+    let unauth = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.pending_summary".into(),
+            payload: "{}".into(),
+            session_token: String::new(),
+            slug: "h4-vault".into(),
+            ipc_version: 1,
+        },
+        &host,
+        None,
+    )
+    .await;
+    assert!(unauth.success);
+    let uval: serde_json::Value = serde_json::from_str(&unauth.payload).unwrap();
+    assert_eq!(uval["count"], 1);
+    assert!(uval["first"]["claimed_name"].is_null());
+    assert!(uval["first"]["need"].is_null());
+    assert!(uval["first"]["vault_slug"].is_null());
+
+    let auth = route_host_request_with_peer(
+        GatewayRequest {
+            action: "agents.pending_summary".into(),
+            payload: "{}".into(),
+            session_token: tok,
+            slug: "h4-vault".into(),
+            ipc_version: 1,
+        },
+        &host,
+        None,
+    )
+    .await;
+    assert!(auth.success);
+    let aval: serde_json::Value = serde_json::from_str(&auth.payload).unwrap();
+    assert_eq!(aval["first"]["claimed_name"], "secret-agent");
+    assert_eq!(aval["first"]["need"], "prod secret");
+    assert_eq!(aval["first"]["vault_slug"], "h4-vault");
 }

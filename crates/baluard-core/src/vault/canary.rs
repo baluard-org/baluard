@@ -40,9 +40,10 @@ pub fn create_rk_canary(
     vault_id: Uuid,
     epoch: u64,
 ) -> Result<Vec<u8>, BaluardError> {
+    let _ = vault_id;
     let canary_key = derive_rk_canary_key(root_key);
 
-    let nonce = crate::crypto::aead::build_nonce(0, vault_id);
+    let nonce = crate::crypto::aead::build_random_nonce();
     let header = EnvelopeHeader {
         version: BALUARD_VERSION,
         alg_id: ALG_AES_256_GCM,
@@ -86,7 +87,8 @@ const KEK_CANARY_AAD: &[u8] = b"baluard-kek-canary-v1";
 /// Encrypts the canary plaintext with the session key derived from KEK.
 /// Returns serialized envelope bytes for `meta/kek-canary.enc`.
 pub fn create_kek_canary(session_key: &[u8; 32], vault_id: Uuid) -> Result<Vec<u8>, BaluardError> {
-    let nonce = crate::crypto::aead::build_nonce(0, vault_id);
+    let _ = vault_id;
+    let nonce = crate::crypto::aead::build_random_nonce();
     let header = EnvelopeHeader {
         version: BALUARD_VERSION,
         alg_id: ALG_AES_256_GCM,
@@ -204,5 +206,27 @@ mod tests {
         assert!(verify_master_password_at(dir.path(), "correct horse").is_ok());
         let err = verify_master_password_at(dir.path(), "wrong password").unwrap_err();
         assert!(err.to_string().contains("master password incorrect"));
+    }
+
+    #[test]
+    fn h2_canaries_use_fresh_random_nonces() {
+        let vault_id = Uuid::new_v4();
+        let key = [42u8; 32];
+        let kek1 = create_kek_canary(&key, vault_id).unwrap();
+        let kek2 = create_kek_canary(&key, vault_id).unwrap();
+        let e_kek1 = crate::vault::envelope::deserialize(&kek1).unwrap();
+        let e_kek2 = crate::vault::envelope::deserialize(&kek2).unwrap();
+        assert_ne!(e_kek1.nonce, e_kek2.nonce);
+        assert!(verify_kek_canary(&key, &kek1).is_ok());
+        assert!(verify_kek_canary(&key, &kek2).is_ok());
+
+        let rk = RootKey::from_bytes([7u8; 64]);
+        let rk1 = create_rk_canary(&rk, vault_id, 1).unwrap();
+        let rk2 = create_rk_canary(&rk, vault_id, 1).unwrap();
+        let e_rk1 = crate::vault::envelope::deserialize(&rk1).unwrap();
+        let e_rk2 = crate::vault::envelope::deserialize(&rk2).unwrap();
+        assert_ne!(e_rk1.nonce, e_rk2.nonce);
+        assert!(verify_rk_canary(&rk, &rk1).is_ok());
+        assert!(verify_rk_canary(&rk, &rk2).is_ok());
     }
 }

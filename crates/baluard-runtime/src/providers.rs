@@ -1046,9 +1046,19 @@ async fn handle_oauth_callback(
     expected_state: String,
     redirect_uri: String,
 ) {
-    // Accept one connection (timeout after 5 minutes).
-    let (mut sock, _) =
-        match tokio::time::timeout(std::time::Duration::from_secs(300), listener.accept()).await {
+    use subtle::ConstantTimeEq as _;
+
+    // Allow stray local requests (browser preconnects, /favicon.ico) without
+    // aborting the session, bounded by an overall 5-minute deadline and attempt cap.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+    let mut attempts = 0u32;
+    let (mut sock, code, state) = loop {
+        if attempts >= 16 {
+            set_oauth_result(provider, Err("too many non-callback requests".into())).await;
+            return;
+        }
+        attempts += 1;
+        let (mut sock, _) = match tokio::time::timeout_at(deadline, listener.accept()).await {
             Ok(Ok(conn)) => conn,
             _ => {
                 set_oauth_result(provider, Err("callback timeout".into())).await;
@@ -1056,52 +1066,54 @@ async fn handle_oauth_callback(
             }
         };
 
-    // Read the HTTP request until the header terminator (\r\n\r\n). M3: a
-    // single read() is not guaranteed to return all data; loop until the
-    // terminator appears or we hit the buffer cap. Each read is bounded:
-    // a stalled browser preconnect must not hold the flow for 300s.
-    let mut buf = vec![0u8; 8192];
-    let mut total = 0;
-    loop {
-        if total >= buf.len() {
-            break; // header too large; proceed with what we have
-        }
-        let n = match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            sock.read(&mut buf[total..]),
-        )
-        .await
-        {
-            Ok(Ok(0)) => break, // EOF
-            Ok(Ok(n)) => n,
-            // Read timeout or error: abandon this connection attempt.
-            _ => {
-                set_oauth_result(provider, Err("callback read timed out".into())).await;
-                return;
+        // Read the HTTP request until the header terminator (\r\n\r\n). M3: a
+        // single read() is not guaranteed to return all data; loop until the
+        // terminator appears or we hit the buffer cap.
+        let mut buf = vec![0u8; 8192];
+        let mut total = 0;
+        let mut read_failed = false;
+        loop {
+            if total >= buf.len() {
+                break;
             }
-        };
-        total += n;
-        if String::from_utf8_lossy(&buf[..total]).contains("\r\n\r\n") {
-            break;
+            let n = match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                sock.read(&mut buf[total..]),
+            )
+            .await
+            {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => n,
+                _ => {
+                    read_failed = true;
+                    break;
+                }
+            };
+            total += n;
+            if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
         }
-    }
-    let request = String::from_utf8_lossy(&buf[..total]);
+        if read_failed || total == 0 {
+            continue;
+        }
+        let request = String::from_utf8_lossy(&buf[..total]);
 
-    // Extract code + state from the request line: GET /callback?code=X&state=Y
-    let (code, state) = match parse_callback_query(&request) {
-        Some(pair) => pair,
-        None => {
+        if let Some((code, state)) = parse_callback_query(&request) {
+            break (sock, code, state);
+        }
+        if let Some(reason) = parse_callback_error(&request) {
             let _ = respond_html(&mut sock, "Missing code or state in callback.").await;
-            // A user-side deny arrives as ?error=access_denied&error_description=...
-            // (no code); surface the real reason instead of the generic line.
-            let reason =
-                parse_callback_error(&request).unwrap_or_else(|| "missing code/state".into());
             set_oauth_result(provider, Err(reason)).await;
             return;
         }
+        // Ignore unrelated browser probes (e.g. /favicon.ico) and wait for the real callback.
+        let _ = sock
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
     };
 
-    if state != expected_state {
+    if !bool::from(state.as_bytes().ct_eq(expected_state.as_bytes())) {
         let _ = respond_html(&mut sock, "CSRF state mismatch. Authentication aborted.").await;
         set_oauth_result(provider, Err("CSRF state mismatch".into())).await;
         return;
@@ -1422,5 +1434,90 @@ mod tests {
         assert!(result.is_err());
         assert!(!target_dir.exists());
         assert!(!target_dir.with_extension("partial").exists());
+    }
+
+    #[tokio::test]
+    async fn h11_oauth_callback_ignores_stray_probe_and_accepts_callback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        {
+            let mut sessions = OAUTH_SESSIONS.lock().await;
+            sessions.insert(
+                Provider::GitHub,
+                OAuthSession {
+                    result: None,
+                    task: None,
+                },
+            );
+        }
+
+        let handle = tokio::spawn(handle_oauth_callback(
+            listener,
+            Provider::GitHub,
+            baluard_core::providers::ProviderConfig::default(),
+            "verifier".into(),
+            "expected-state".into(),
+            format!("http://127.0.0.1:{port}/callback"),
+        ));
+
+        // 1. Stray favicon probe must get 404 without terminating the OAuth session.
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut r1 = vec![0u8; 256];
+        let n = s1.read(&mut r1).await.unwrap();
+        assert!(String::from_utf8_lossy(&r1[..n]).contains("404 Not Found"));
+
+        // 2. Callback with wrong CSRF state fails closed.
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s2.write_all(b"GET /callback?code=abc&state=wrong-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        handle.await.unwrap();
+        let status = web_oauth_status(Provider::GitHub).await.unwrap();
+        assert!(status.contains("CSRF state mismatch"), "got: {status}");
+
+        // 3. Callback with matching CSRF state passes state verification and proceeds to exchange.
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let dead_port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        {
+            let mut sessions = OAUTH_SESSIONS.lock().await;
+            sessions.insert(
+                Provider::GitHub,
+                OAuthSession {
+                    result: None,
+                    task: None,
+                },
+            );
+        }
+        let cfg2 = baluard_core::providers::ProviderConfig {
+            client_id: Some("cid".into()),
+            instance_url: Some(format!("http://127.0.0.1:{dead_port}")),
+            client_secret: Some("csecret".into()),
+        };
+        let handle2 = tokio::spawn(handle_oauth_callback(
+            listener2,
+            Provider::GitHub,
+            cfg2,
+            "verifier".into(),
+            "good-state".into(),
+            format!("http://127.0.0.1:{port2}/callback"),
+        ));
+        let mut s3 = tokio::net::TcpStream::connect(("127.0.0.1", port2)).await.unwrap();
+        s3.write_all(b"GET /callback?code=abc&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        handle2.await.unwrap();
+        let status2 = web_oauth_status(Provider::GitHub).await.unwrap();
+        assert!(
+            !status2.contains("CSRF state mismatch"),
+            "valid state must pass CSRF check and reach exchange, got: {status2}"
+        );
     }
 }

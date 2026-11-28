@@ -60,6 +60,30 @@ pub async fn spawn_server(host: SharedVaultHost) -> Result<u16, String> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot bind mcp endpoint on 127.0.0.1:{port}: {e}"))?;
+    let bound_port = listener
+        .local_addr()
+        .map_err(|e| format!("cannot read bound mcp port: {e}"))?
+        .port();
+    let app = mcp_router(host, bound_port);
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            log::warn!("[mcp] http server stopped: {e}");
+            set_status(ServerStatus {
+                running: false,
+                port: bound_port,
+                error: Some(format!("server stopped: {e}")),
+            });
+        }
+    });
+    set_status(ServerStatus {
+        running: true,
+        port: bound_port,
+        error: None,
+    });
+    Ok(bound_port)
+}
+
+fn mcp_router(host: SharedVaultHost, port: u16) -> axum::Router {
     let session_manager = std::sync::Arc::new(LocalSessionManager::default());
     let service: StreamableHttpService<McpHttpHandler, LocalSessionManager> =
         StreamableHttpService::new(
@@ -70,30 +94,17 @@ pub async fn spawn_server(host: SharedVaultHost) -> Result<u16, String> {
                 ..Default::default()
             },
         );
-    let app = axum::Router::new()
+    axum::Router::new()
         .route_service("/mcp", service)
-        .layer(axum::middleware::from_fn(host_origin_guard));
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
-            log::warn!("[mcp] http server stopped: {e}");
-            set_status(ServerStatus {
-                running: false,
-                port,
-                error: Some(format!("server stopped: {e}")),
-            });
-        }
-    });
-    set_status(ServerStatus {
-        running: true,
-        port,
-        error: None,
-    });
-    Ok(port)
+        .layer(axum::middleware::from_fn_with_state(port, host_origin_guard))
 }
 
-/// DNS-rebinding defense: only loopback Host values pass, and browser
-/// Origins are rejected outright — MCP clients never send Origin.
+/// DNS-rebinding and auth defense: only exact loopback Host values for the
+/// bound port pass, browser Origins are rejected outright, and every MCP HTTP
+/// request (initialize, list_tools, GET/DELETE /mcp, call_tool) must carry a
+/// valid Bearer pairing token before reaching the session manager.
 async fn host_origin_guard(
+    axum::extract::State(port): axum::extract::State<u16>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -105,7 +116,9 @@ async fn host_origin_guard(
         .and_then(|h| h.to_str().ok())
         .map(|h| {
             let h = h.to_ascii_lowercase();
-            h.starts_with("127.0.0.1:") || h.starts_with("localhost:")
+            h == format!("127.0.0.1:{port}")
+                || h == format!("localhost:{port}")
+                || h == format!("[::1]:{port}")
         })
         .unwrap_or(false);
     if !host_ok {
@@ -113,6 +126,19 @@ async fn host_origin_guard(
     }
     if req.headers().contains_key(header::ORIGIN) {
         return (StatusCode::FORBIDDEN, "browser origins are rejected").into_response();
+    }
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let Some(token) = token else {
+        return (StatusCode::UNAUTHORIZED, "missing pairing token").into_response();
+    };
+    if MCP_REGISTRY.verify_pairing(token).is_err() {
+        return (StatusCode::UNAUTHORIZED, "invalid pairing token").into_response();
     }
     next.run(req).await
 }
@@ -219,5 +245,150 @@ impl ServerHandler for McpHttpHandler {
         } else {
             Ok(tool_error(resp.error_message))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn send_http(port: u16, req_str: &str) -> String {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream.write_all(req_str.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        // Read response status + headers (and any immediate body).
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+            loop {
+                let n = stream.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if String::from_utf8_lossy(&buf).contains("\r\n\r\n") {
+                    break;
+                }
+            }
+        })
+        .await;
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn f4_mcp_http_requires_bearer_auth_and_strict_host() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = crate::host::VaultHost::shared();
+        let app = mcp_router(host, port);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Unauthenticated POST /mcp initialize must return 401.
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+        let resp = send_http(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 401"),
+            "F4: unauthenticated POST /mcp must return 401, got:\n{resp}"
+        );
+
+        // Loose Host prefix (localhost:<port>.evil.example) must return 403.
+        let resp = send_http(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: localhost:{port}.evil.example\r\nAuthorization: Bearer bogus\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "F4: suffix-spoofed Host must return 403, got:\n{resp}"
+        );
+
+        // Wrong port in Host must return 403.
+        let wrong_port = port.wrapping_add(1);
+        let resp = send_http(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{wrong_port}\r\nAuthorization: Bearer bogus\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "F4: mismatched port in Host must return 403, got:\n{resp}"
+        );
+
+        // Valid IPv6 [::1]:<port> Host passes Host check and reaches Bearer auth (401 on bogus token).
+        let resp = send_http(
+            port,
+            &format!(
+                "GET /mcp HTTP/1.1\r\nHost: [::1]:{port}\r\nAuthorization: Bearer bogus\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 401"),
+            "F4: [::1]:{port} must pass Host check and reject bogus Bearer with 401, got:\n{resp}"
+        );
+
+        // Browser Origin header is always rejected with 403.
+        let resp = send_http(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nAuthorization: Bearer bogus\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 403"),
+            "F4: browser Origin must return 403, got:\n{resp}"
+        );
+
+        // Unauthenticated DELETE /mcp must return 401.
+        let resp = send_http(
+            port,
+            &format!(
+                "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 401"),
+            "F4: unauthenticated DELETE /mcp must return 401, got:\n{resp}"
+        );
+
+        // Valid Bearer pairing token completes initialize with 200.
+        let tmp_data = tempfile::tempdir().unwrap();
+        let (pairing, token) = MCP_REGISTRY
+            .create_pairing("f4-http-test", "f4-http", tmp_data.path())
+            .unwrap();
+        let resp = send_http(
+            port,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        let _ = MCP_REGISTRY.revoke_pairing(&pairing.id, tmp_data.path());
+        assert!(
+            resp.starts_with("HTTP/1.1 200"),
+            "F4: valid Bearer initialize must return 200, got:\n{resp}"
+        );
+
+        server.abort();
     }
 }

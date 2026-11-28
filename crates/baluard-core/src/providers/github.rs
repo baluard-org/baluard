@@ -102,6 +102,7 @@ impl GitHubProvider {
     pub fn with_config(config: super::types::ProviderConfig) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(format!("Baluard/{}", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
             // P8c-2 review: reqwest defaults to NO timeout — a hung forge
             // connection would wedge the caller (sync, seat strikes) forever.
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -1642,5 +1643,51 @@ mod tests {
         assert!(Provider::GitHub.supports_web_oauth());
         assert!(Provider::Codeberg.supports_web_oauth());
         assert!(!Provider::GitLab.supports_web_oauth());
+    }
+
+    #[tokio::test]
+    async fn h9_github_provider_disables_http_redirects() {
+        use crate::providers::types::{ForgeProvider, ProviderConfig};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let evil_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let evil_port = evil_listener.local_addr().unwrap().port();
+
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = evil_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf).await;
+                let _ = hit_tx.send(());
+            }
+        });
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{evil_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = ProviderConfig {
+            client_id: Some("cid".into()),
+            instance_url: Some(format!("http://127.0.0.1:{port}")),
+            client_secret: Some("csecret".into()),
+        };
+        let gh = GitHubProvider::with_config(cfg);
+        let res = gh
+            .oauth_exchange("code", "verifier", "http://127.0.0.1:1/cb")
+            .await;
+        assert!(res.is_err(), "H9: redirect response must not succeed");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), hit_rx)
+                .await
+                .is_err(),
+            "H9: GitHubProvider must not follow HTTP redirects"
+        );
     }
 }

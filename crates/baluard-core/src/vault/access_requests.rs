@@ -428,6 +428,7 @@ fn open_request(
         &request_wrap_context(&file.id, &requester, &approver),
     )
     .map_err(|_| deny("That request cannot be read."))?
+    .as_slice()
     .try_into()
     .map_err(|_| deny("That request cannot be read."))?;
     let key = Zeroizing::new(key);

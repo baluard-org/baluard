@@ -96,7 +96,7 @@ pub fn path_from_file_url(url: &str) -> Option<PathBuf> {
     }
 }
 
-/// Run `f` while holding an exclusive advisory lock in the local temp dir
+/// Run `f` while holding an exclusive advisory lock in `data_dir/locks`
 /// keyed by `bare_dir` so concurrent local writers (daemon + CLI) serialize
 /// their `pull -> push` without syncing a lockfile into the cloud folder.
 pub fn with_folder_lock<T>(
@@ -106,13 +106,29 @@ pub fn with_folder_lock<T>(
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bare_dir.hash(&mut h);
-    let lock_path =
-        std::env::temp_dir().join(format!("baluard-folder-sync-{:016x}.lock", h.finish()));
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
+    let lock_dir = crate::paths::data_dir().join("locks");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&lock_dir);
+        let _ = std::fs::set_permissions(&lock_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::create_dir_all(&lock_dir);
+    }
+    let lock_path = lock_dir.join(format!("baluard-folder-sync-{:016x}.lock", h.finish()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts
         .open(&lock_path)
         .map_err(|e| SyncError::Git(format!("open folder sync lock: {e}")))?;
     let mut lock = fd_lock::RwLock::new(file);
@@ -138,8 +154,10 @@ pub fn sanitize_folder_remote_conflicts(bare_dir: &Path) -> Result<usize, SyncEr
     let quarantine = bare_dir.join(QUARANTINE_DIR);
     for sub in ["refs", "objects"] {
         let root = bare_dir.join(sub);
-        if root.is_dir() {
-            moved += quarantine_conflicts_in(&root, &quarantine)?;
+        if let Ok(meta) = std::fs::symlink_metadata(&root) {
+            if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
+                moved += quarantine_conflicts_in(&root, &quarantine)?;
+            }
         }
     }
     Ok(moved)
@@ -150,11 +168,17 @@ fn has_icloud_placeholders(dir: &Path) -> bool {
         return false;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         if path.file_name().and_then(|n| n.to_str()) == Some(QUARANTINE_DIR) {
             continue;
         }
-        if path.is_dir() {
+        if ft.is_dir() {
             if has_icloud_placeholders(&path) {
                 return true;
             }
@@ -177,11 +201,17 @@ fn quarantine_conflicts_in(dir: &Path, quarantine: &Path) -> Result<usize, SyncE
     let entries = std::fs::read_dir(dir)
         .map_err(|e| SyncError::Git(format!("scan folder repo {}: {e}", dir.display())))?;
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path.is_dir() {
+        if ft.is_dir() {
             if is_cloud_conflict_name(name) {
                 move_to_quarantine(&path, name, quarantine)?;
                 moved += 1;
@@ -295,5 +325,84 @@ mod tests {
             std::fs::read(dir_b.path().join("note2.txt")).unwrap(),
             b"world"
         );
+    }
+
+    #[test]
+    fn f6_folder_lock_lives_outside_tmp_and_skips_symlinks() {
+        let _env = crate::test_support::lock_env();
+        let tmp_data = tempfile::tempdir().unwrap();
+        let prev_data_dir = std::env::var_os("BALUARD_DATA_DIR");
+        // SAFETY: serialized via test_support::lock_env().
+        unsafe { std::env::set_var("BALUARD_DATA_DIR", tmp_data.path()) };
+        struct EnvReset(Option<std::ffi::OsString>);
+        impl Drop for EnvReset {
+            fn drop(&mut self) {
+                if let Some(ref v) = self.0 {
+                    unsafe { std::env::set_var("BALUARD_DATA_DIR", v) };
+                } else {
+                    unsafe { std::env::remove_var("BALUARD_DATA_DIR") };
+                }
+            }
+        }
+        let _reset = EnvReset(prev_data_dir);
+
+        let bare = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret (conflicted copy)"), b"keep").unwrap();
+        std::fs::create_dir_all(bare.path().join("refs")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path(),
+                bare.path().join("refs/evil-link"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(
+                outside.path(),
+                bare.path().join("objects"),
+            )
+            .unwrap();
+        }
+        let moved = sanitize_folder_remote_conflicts(bare.path()).unwrap();
+        assert_eq!(moved, 0, "F6: must not traverse symlinked dir or root into outside");
+        assert!(
+            outside.path().join("secret (conflicted copy)").exists(),
+            "F6: file inside symlink target must remain untouched"
+        );
+
+        let lock_dir_before = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("baluard-folder-sync-"))
+            .count();
+        let res = with_folder_lock(bare.path(), || Ok(42)).unwrap();
+        assert_eq!(res, 42);
+        let lock_dir_after = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("baluard-folder-sync-"))
+            .count();
+        assert_eq!(
+            lock_dir_after, lock_dir_before,
+            "F6: folder sync lockfile must not be created in /tmp"
+        );
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bare.path().hash(&mut h);
+        let expected_lock = tmp_data
+            .path()
+            .join("locks")
+            .join(format!("baluard-folder-sync-{:016x}.lock", h.finish()));
+        assert!(
+            expected_lock.is_file(),
+            "F6: lockfile {} must be created inside BALUARD_DATA_DIR/locks",
+            expected_lock.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&expected_lock).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "F6: lockfile mode must be 0600");
+        }
     }
 }

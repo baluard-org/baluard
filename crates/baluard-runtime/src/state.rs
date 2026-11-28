@@ -734,6 +734,7 @@ impl VaultState {
             .unwrap_or(false);
         self.session_token_ttl_exempt
             .store(exempt, Ordering::Relaxed);
+        self.touch_activity();
 
         Ok(())
     }
@@ -767,6 +768,7 @@ impl VaultState {
         );
         drop(token_guard);
         self.refresh_session_token_ttl_exempt().await;
+        self.touch_activity();
     }
 
     /// Re-derive whether the wall-clock token TTL is suspended for this
@@ -1134,6 +1136,7 @@ impl VaultState {
         *token_guard = None;
         self.session_token_created.store(0, Ordering::Relaxed);
         self.session_token_generation.store(0, Ordering::Relaxed);
+        self.last_activity.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -8100,18 +8103,19 @@ impl VaultState {
             crate::autosync::SYNC_OP_TIMEOUT,
             tokio::task::spawn_blocking(
                 #[allow(clippy::type_complexity)]
-                move || -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+                move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>), String> {
                     let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
                     let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
                     let merge_base = repo
                         .merge_base(local_oid, remote_oid)
                         .map_err(|e| format!("merge_base: {e}"))?;
-                    let base = SyncEngine::read_blob_from_commit(&repo, merge_base, &fp_for_read)
+                    let base = SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp_for_read)
                         .map_err(|e| format!("read base: {e}"))?;
-                    let local = SyncEngine::read_blob_from_commit(&repo, local_oid, &fp_for_read)
+                    let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
                         .map_err(|e| format!("read local: {e}"))?;
-                    let remote = SyncEngine::read_blob_from_commit(&repo, remote_oid, &fp_for_read)
-                        .map_err(|e| format!("read remote: {e}"))?;
+                    let remote =
+                        SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
+                            .map_err(|e| format!("read remote: {e}"))?;
                     Ok((base, local, remote))
                 },
             ),
@@ -8120,12 +8124,26 @@ impl VaultState {
         .map_err(|_| "conflict blob read timed out".to_string())?
         .map_err(|e| format!("blob read task join: {e}"))??;
 
+        let count = self.autosync.pending_conflict_count().await;
+        let (Some(base_bytes), Some(local_bytes), Some(remote_bytes)) =
+            (base_bytes, local_bytes, remote_bytes)
+        else {
+            return Ok(serde_json::json!({
+                "pending": true,
+                "cross_epoch": true,
+                "delete_modify": true,
+                "detail": "One side deleted this entry while the other side modified it.",
+                "count": count,
+                "cipher_id": cipher_id.to_string(),
+            })
+            .to_string());
+        };
+
         // Phase 2 (inline): decrypt + merge + re-encrypt. Holds the vault
         // handle borrow; these are fast CPU ops (a handful of AEAD/HKDF calls).
         let guard = self.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
 
-        let count = self.autosync.pending_conflict_count().await;
         let cross_epoch_ret = |which: &'static str, detail: String, count: usize| -> String {
             serde_json::json!({
                 "pending": true,
@@ -8346,12 +8364,12 @@ impl VaultState {
         };
         let (local_bytes, remote_bytes) = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
-            tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Vec<u8>), String> {
+            tokio::task::spawn_blocking(move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), String> {
                 let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
                 let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                let local = SyncEngine::read_blob_from_commit(&repo, local_oid, &fp_for_read)
+                let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
                     .map_err(|e| format!("read local: {e}"))?;
-                let remote = SyncEngine::read_blob_from_commit(&repo, remote_oid, &fp_for_read)
+                let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
                     .map_err(|e| format!("read remote: {e}"))?;
                 Ok((local, remote))
             }),
@@ -8359,6 +8377,12 @@ impl VaultState {
         .await
         .map_err(|_| "conflict blob read timed out".to_string())?
         .map_err(|e| format!("blob read task join: {e}"))??;
+        let (Some(local_bytes), Some(remote_bytes)) = (local_bytes, remote_bytes) else {
+            return Err(
+                "keep_both is unavailable when one side deleted the entry; use keep local or keep remote"
+                    .to_string(),
+            );
+        };
 
         // Phase 2 (inline): decrypt remote, re-encrypt under a new UUID.
         let guard = self.inner.read().await;
@@ -8506,17 +8530,24 @@ impl VaultState {
                     Ok(r) => r,
                     Err(e) => return (false, Some(format!("open repo: {e}"))),
                 };
-                // Read each conflicting file's bytes from the chosen side.
+                // Read each conflicting file's bytes from the chosen side; absent
+                // paths in a delete/modify conflict resolve as deletions.
                 let mut resolved: Vec<(String, Vec<u8>)> =
                     Vec::with_capacity(pending_clone.files.len());
+                let mut deleted: Vec<String> = Vec::new();
                 for f in &pending_clone.files {
-                    let bytes = match SyncEngine::read_blob_from_commit(&repo, src_oid, f) {
-                        Ok(b) => b,
+                    match SyncEngine::try_read_blob_from_commit(&repo, src_oid, f) {
+                        Ok(Some(bytes)) => resolved.push((f.clone(), bytes)),
+                        Ok(None) => deleted.push(f.clone()),
                         Err(e) => return (false, Some(format!("read {f}: {e}"))),
-                    };
-                    resolved.push((f.clone(), bytes));
+                    }
                 }
-                match engine.finalize_conflicts(&repo, &pending_clone, &resolved) {
+                match engine.finalize_conflicts_with_deletions(
+                    &repo,
+                    &pending_clone,
+                    &resolved,
+                    &deleted,
+                ) {
                     Ok(_) => (true, None),
                     // Push network failure still leaves the merge commit
                     // written locally; treat as success for queue-draining
@@ -8942,6 +8973,11 @@ impl VaultState {
                 .as_secs(),
             Ordering::Relaxed,
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_uv_verification(&self) {
+        self.uv_verified_at.store(0, Ordering::Relaxed);
     }
 
     /// True while a stamped master-password proof is inside the TTL.
@@ -10706,6 +10742,7 @@ impl VaultState {
                 .as_secs(),
             Ordering::Relaxed,
         );
+        self.touch_activity();
         let mut response = serde_json::json!({
             "vault_id": secrets.vault_id.to_string(),
             "device_id": secrets.device_id.to_string(),
@@ -11329,6 +11366,59 @@ mod session_token_tests {
         let tok2 = state.get_session_token().await.unwrap();
         assert_ne!(tok, tok2, "re-unlock must mint a fresh token");
         state.verify_session_token(&tok2).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn activity_timer_initialized_on_unlock_and_cleared_on_lock() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(VaultState::new(dir.path().to_path_buf()));
+        state
+            .create_vault(r#"{"password":"test-pass-123","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        assert!(
+            state.last_activity.load(Ordering::Relaxed) > 0,
+            "create_vault/unlock must initialize last_activity so idle auto-lock can fire"
+        );
+
+        state.lock().await.unwrap();
+        assert_eq!(
+            state.last_activity.load(Ordering::Relaxed),
+            0,
+            "lock must reset last_activity to 0"
+        );
+
+        state.unlock("test-pass-123").await.unwrap();
+        assert!(
+            state.last_activity.load(Ordering::Relaxed) > 0,
+            "unlock must initialize last_activity"
+        );
+
+        // Backdate last_activity past a 1m timeout without any route_request call.
+        state
+            .settings_set(r#"{"vault_timeout":"1m"}"#)
+            .await
+            .unwrap();
+        let old = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 120;
+        state.last_activity.store(old, Ordering::Relaxed);
+        assert!(
+            state.should_auto_lock().await,
+            "unlocked vault left idle must trigger should_auto_lock"
+        );
+
+        state.mint_session_token().await;
+        assert!(
+            state.last_activity.load(Ordering::Relaxed) > old,
+            "mint_session_token must refresh last_activity"
+        );
     }
 
     /// H6 carve-out: the wall-clock session-token TTL must never override

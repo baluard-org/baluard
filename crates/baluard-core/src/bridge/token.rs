@@ -123,6 +123,9 @@ pub struct BridgeTokenEntry {
     /// `vault.get`). See Decision 5.
     pub reads_in_window: u32,
     pub window_started_at: u64,
+    /// Per-pairing burst throttle for `bridge.match` (non-revoking).
+    pub matches_in_window: u32,
+    pub match_window_started_at: u64,
 }
 
 impl BridgeTokenEntry {
@@ -141,6 +144,8 @@ impl BridgeTokenEntry {
             created: now,
             reads_in_window: 0,
             window_started_at: now,
+            matches_in_window: 0,
+            match_window_started_at: now,
         }
     }
 
@@ -156,6 +161,9 @@ impl BridgeTokenEntry {
 /// (a compromised browser looping `bridge.match` over a domain list then
 /// `vault.get`-ing every hit) trips this and revokes the pairing.
 pub const READ_RATE_LIMIT_PER_MINUTE: u32 = 30;
+
+/// Match-per-minute burst throttle for `bridge.match` (non-revoking).
+pub const MATCH_RATE_LIMIT_PER_MINUTE: u32 = 120;
 
 /// The sliding window length (seconds) for the read cap.
 pub const READ_RATE_WINDOW_SECONDS: u64 = 60;
@@ -251,6 +259,8 @@ mod tests {
             created: long_ago,
             reads_in_window: 0,
             window_started_at: now,
+            matches_in_window: 0,
+            match_window_started_at: now,
         };
         assert!(e.is_expired(), "entry older than TTL must be expired");
     }

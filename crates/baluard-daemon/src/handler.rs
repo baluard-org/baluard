@@ -969,6 +969,7 @@ async fn route_host_request_inner(
             if let Err(e) = active_state.verify_session_token(&req.session_token).await {
                 return err_response(e);
             }
+            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
             // G24 §4.1/§4.2: the merge is eligibility-gated. An
             // ineligible Space (organization ceiling off, member
             // opt-out, never-classified) keeps its metadata row but
@@ -979,10 +980,13 @@ async fn route_host_request_inner(
             // active vault through vault.list_full, so nothing is
             // lost, and the exemption must NOT live in the shared
             // helper (it would leak org items into bridge.match).
-            let exclude_active = serde_json::from_str::<serde_json::Value>(&req.payload)
-                .ok()
+            let exclude_active = payload_val
+                .as_ref()
                 .and_then(|v| v.get("exclude_active").and_then(|b| b.as_bool()))
                 .unwrap_or(false);
+            let tokens_map = payload_val
+                .as_ref()
+                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
             let rows = merge_fanout_rows(host).await;
             let mut merged = Vec::with_capacity(rows.len());
             for row in rows {
@@ -993,6 +997,22 @@ async fn route_host_request_inner(
                     continue;
                 }
                 if let Some(state) = row.state {
+                    let row_slug = obj["slug"].as_str().unwrap_or("");
+                    let authorized = if is_active {
+                        true
+                    } else {
+                        match tokens_map
+                            .and_then(|m| m.get(row_slug))
+                            .and_then(|v| v.as_str())
+                        {
+                            Some(tok) => state.verify_session_token(tok).await.is_ok(),
+                            None => false,
+                        }
+                    };
+                    if !authorized {
+                        merged.push(obj);
+                        continue;
+                    }
                     match state.full_envelope().await {
                         Ok(env) => {
                             if let Some(o) = obj.as_object_mut() {
@@ -1040,6 +1060,26 @@ async fn route_host_request_inner(
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.switch"),
             };
+            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
+            let tokens_map = payload_val
+                .as_ref()
+                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            if let Some(cur_slug) = host.active_slug().await {
+                if let Some(cur_state) = host.get(&cur_slug).await {
+                    if cur_state.is_unlocked().await {
+                        if let Err(e) = verify_vault_token_from_req(
+                            &cur_state,
+                            &cur_slug,
+                            tokens_map,
+                            &req.session_token,
+                        )
+                        .await
+                        {
+                            return err_response(e);
+                        }
+                    }
+                }
+            }
             // If the vault is in the registry but not in the host map (closed), load and open it.
             if host.get(&slug).await.is_none() {
                 if let Ok(reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
@@ -1088,6 +1128,26 @@ async fn route_host_request_inner(
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.set_active"),
             };
+            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
+            let tokens_map = payload_val
+                .as_ref()
+                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            if let Some(cur_slug) = host.active_slug().await {
+                if let Some(cur_state) = host.get(&cur_slug).await {
+                    if cur_state.is_unlocked().await {
+                        if let Err(e) = verify_vault_token_from_req(
+                            &cur_state,
+                            &cur_slug,
+                            tokens_map,
+                            &req.session_token,
+                        )
+                        .await
+                        {
+                            return err_response(e);
+                        }
+                    }
+                }
+            }
             match host.set_active_registry(&slug).await {
                 Ok(()) => return ok_resp(serde_json::json!({"active": slug}).to_string(), None),
                 Err(crate::host::SwitchError::UnknownSlug(s)) => {
@@ -1103,6 +1163,24 @@ async fn route_host_request_inner(
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.close"),
             };
+            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
+            let tokens_map = payload_val
+                .as_ref()
+                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            if let Some(target_state) = host.get(&slug).await {
+                if target_state.is_unlocked().await {
+                    if let Err(e) = verify_vault_token_from_req(
+                        &target_state,
+                        &slug,
+                        tokens_map,
+                        &req.session_token,
+                    )
+                    .await
+                    {
+                        return err_response(e);
+                    }
+                }
+            }
             let removed = host.close(&slug).await;
             return if removed {
                 ok_resp(serde_json::json!({"closed": slug}).to_string(), None)
@@ -2342,17 +2420,28 @@ struct DaemonDispatcher;
 
 impl baluard_runtime::bridge_policy::BridgeDispatcher for DaemonDispatcher {
     async fn dispatch(&self, req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
-        route_request(req, state).await
+        route_request_inner(req, state, false).await
     }
+}
+
+async fn verify_vault_token_from_req(
+    state: &SharedVaultState,
+    slug: &str,
+    tokens_map: Option<&serde_json::Map<String, serde_json::Value>>,
+    fallback_token: &str,
+) -> Result<(), String> {
+    if let Some(tok) = tokens_map.and_then(|m| m.get(slug)).and_then(|v| v.as_str()) {
+        return state.verify_session_token(tok).await;
+    }
+    state.verify_session_token(fallback_token).await
 }
 
 /// vault.search: the CLI's executable spec of the fan-out contract. Three
 /// forms - default searches the active vault, all=true fans out over every
 /// unlocked merge-eligible vault (personal first, plan section 4.11), and
 /// vault_slug=<slug> is the CLI's "switch vaults": one explicit vault, an
-/// organization Space included, which must merely be unlocked. Token-gated
-/// IN PLACE against the ACTIVE vault (same trust as vaults.list_full_all);
-/// bridge pairing tokens never verify.
+/// organization Space included, which must merely be unlocked. Each searched
+/// vault requires its own session token (`tokens` map or `req.session_token`).
 async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) else {
         return err_response("Invalid JSON");
@@ -2363,16 +2452,7 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
     }
     let all = v["all"].as_bool().unwrap_or(false);
     let slug = v["vault_slug"].as_str().unwrap_or("").trim().to_string();
-
-    let Some(active_slug) = host.active_slug().await else {
-        return err_response("No active vault".to_string());
-    };
-    let Some(active_state) = host.get(&active_slug).await else {
-        return err_response("No active vault".to_string());
-    };
-    if let Err(e) = active_state.verify_session_token(&req.session_token).await {
-        return err_response(e);
-    }
+    let tokens_map = v.get("tokens").and_then(|t| t.as_object());
 
     let tag = |mut meta: serde_json::Value, vault_slug: &str, vault_name: &str| {
         if let Some(o) = meta.as_object_mut() {
@@ -2386,6 +2466,11 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
         let Some(target) = host.get(&slug).await else {
             return err_response(format!("vault '{slug}' is not open in the daemon"));
         };
+        if let Err(e) =
+            verify_vault_token_from_req(&target, &slug, tokens_map, &req.session_token).await
+        {
+            return err_response(e);
+        }
         let name = baluard_core::vault::registry::VaultRegistry::load_locked()
             .ok()
             .and_then(|r| r.get(&slug).map(|e| e.display_name.clone()))
@@ -2402,6 +2487,16 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
         };
     }
 
+    let Some(active_slug) = host.active_slug().await else {
+        return err_response("No active vault".to_string());
+    };
+    let Some(active_state) = host.get(&active_slug).await else {
+        return err_response("No active vault".to_string());
+    };
+    if let Err(e) = active_state.verify_session_token(&req.session_token).await {
+        return err_response(e);
+    }
+
     if all {
         let rows = merge_fanout_rows(host).await;
         let mut matches: Vec<serde_json::Value> = Vec::new();
@@ -2416,6 +2511,17 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
             let Some(state) = row.state else {
                 continue;
             };
+            let authorized = if slug == active_slug {
+                true
+            } else {
+                match tokens_map.and_then(|m| m.get(&slug)).and_then(|x| x.as_str()) {
+                    Some(tok) => state.verify_session_token(tok).await.is_ok(),
+                    None => false,
+                }
+            };
+            if !authorized {
+                continue;
+            }
             vault_rank.push((space, slug.clone(), name.clone()));
             let Ok(mut found) = search_state_meta(&state, &query).await else {
                 continue;
@@ -4272,7 +4378,15 @@ async fn handle_vault_clone_finalize(
 /// Phase 6: the caller already resolved the target `Arc<VaultState>`; the
 /// token check here is per-vault (constant-time compare against THIS vault's
 /// token only). A vault-A token is rejected for a vault-B operation.
-async fn route_request(mut req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
+async fn route_request(req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
+    route_request_inner(req, state, true).await
+}
+
+async fn route_request_inner(
+    mut req: GatewayRequest,
+    state: &SharedVaultState,
+    record_activity: bool,
+) -> GatewayResponse {
     log::debug!(
         "[daemon] <- action={} has_token={}",
         req.action,
@@ -4301,7 +4415,8 @@ async fn route_request(mut req: GatewayRequest, state: &SharedVaultState) -> Gat
     {
         return err_response("agent grants cannot call user session routes");
     }
-    if action_requires_session_token(&req.action) {
+    let requires_token = action_requires_session_token(&req.action);
+    if requires_token {
         if let Err(e) = state.verify_session_token(&req.session_token).await {
             return err_response(e);
         }
@@ -4320,11 +4435,17 @@ async fn route_request(mut req: GatewayRequest, state: &SharedVaultState) -> Gat
         return err_response("This is a read-only view of the vault.");
     }
 
-    let token = state.get_session_token().await;
+    let token = if requires_token {
+        state.get_session_token().await
+    } else {
+        None
+    };
     let token_str = token.as_deref();
 
-    // Touch activity timer on every request (for auto-lock)
-    state.touch_activity();
+    // Touch activity timer only on authenticated, non-bridge requests.
+    if record_activity && requires_token {
+        state.touch_activity();
+    }
 
     let resp = match req.action.as_str() {
         // Host-only actions were already tripped by HOST_ONLY_ACTIONS above

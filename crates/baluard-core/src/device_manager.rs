@@ -1363,6 +1363,7 @@ impl DeviceManager {
         &mut self,
         phrase: &str,
         new_device_name: &str,
+        seal_key: &[u8; 32],
     ) -> Result<RecoveryResult, BaluardError> {
         use crate::recovery::RecoveryPhrase;
 
@@ -1488,21 +1489,24 @@ impl DeviceManager {
             }
         }
 
-        // Step 11: Write device-privkey.json for CLI/rotation use.
-        // Owner-only from the first byte via the shared secret-file writer:
-        // the old write-then-chmod had a world-readable window and a fixed
-        // symlinkable temp name, for raw private-key material.
+        // Step 11: Seal device-privkey.json under the caller's KEK seal subkey.
         let ed_priv_bytes = ed25519_signing.to_bytes();
-        let privkey_data = serde_json::json!({
-            "device_id": new_device_id.to_string(),
-            "x25519_private": hex::encode(x25519_secret.to_bytes()),
-            "ed25519_private": hex::encode(ed_priv_bytes),
-        });
+        let mut privkey_json = zeroize::Zeroizing::new(
+            serde_json::json!({
+                "device_id": new_device_id.to_string(),
+                "x25519_private": hex::encode(x25519_secret.to_bytes()),
+                "ed25519_private": hex::encode(ed_priv_bytes),
+            })
+            .to_string(),
+        );
         let privkey_path = vault_path.join("meta/device-privkey.json");
-        let privkey_json = serde_json::to_string_pretty(&privkey_data).unwrap();
-        crate::secret_file::write_secret_file(&privkey_path, privkey_json.as_bytes()).map_err(
-            |e| BaluardError::Device(DeviceError::Keystore(format!("write device privkey: {e}"))),
+        crate::vault::device_privkey::seal_file(
+            &privkey_path,
+            &privkey_json,
+            seal_key,
+            Some(new_device_id),
         )?;
+        privkey_json.zeroize();
         let _ = crate::vault::device_privkey::write_device_id(&vault_path, new_device_id);
 
         // Step 12: Persist recovered state
@@ -2729,8 +2733,9 @@ mod tests {
         mgr.epoch.activate().unwrap();
         mgr.set_vault_path(vault_path);
 
+        let seal_key = [0x42u8; 32];
         let result = mgr
-            .recover_from_phrase(&phrase_str, "Recovered Device")
+            .recover_from_phrase(&phrase_str, "Recovered Device", &seal_key)
             .unwrap();
 
         // Verify: new device enrolled as sole device
@@ -2754,6 +2759,11 @@ mod tests {
         // Verify: state persisted to disk
         let loaded = DeviceManager::load_from_vault(vault_path).unwrap();
         assert_eq!(loaded.registry.count(), 1);
+        assert_eq!(
+            crate::vault::device_privkey::file_kind(&vault_path.join("meta/device-privkey.json")),
+            crate::vault::device_privkey::PrivkeyFileKind::Sealed,
+            "F16: recover_from_phrase must seal meta/device-privkey.json"
+        );
     }
 
     // ── enroll_with_recovery_phrase tests ──
@@ -3002,8 +3012,8 @@ mod tests {
         // (and that came from recovery.json, which was written by the
         // original ceremony).
         assert_eq!(
-            unwrapped,
-            result.root_key.as_bytes().to_vec(),
+            unwrapped.as_slice(),
+            result.root_key.as_bytes().as_slice(),
             "unwrapped root key must match the original"
         );
     }
@@ -3058,7 +3068,7 @@ mod tests {
         .unwrap();
         write_settings_enc(
             &vault_path,
-            &RootKey::from_bytes(root_bytes.try_into().unwrap()),
+            &RootKey::from_bytes(root_bytes.as_slice().try_into().unwrap()),
             crate::vault::manifest::EnrollmentPolicy::Strict,
         );
 

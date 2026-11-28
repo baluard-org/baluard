@@ -1659,6 +1659,7 @@ fn build_cipher_input(cipher: CipherAddCommand) -> Result<CipherInput, Box<dyn s
                     commands::warn_argv_secret("--password");
                     Some(p)
                 }
+                None if std::env::var_os("BALUARD_NO_PROMPT").is_some() => None,
                 None => {
                     let pw = commands::prompt_password("Password: ")?;
                     if pw.is_empty() { None } else { Some(pw) }
@@ -2008,6 +2009,7 @@ fn main() {
     // in CI / production installs. Real env vars take precedence over the
     // file. The `.env` file is gitignored; `.env.example` documents the
     // recognised variables.
+    #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
 
     // Hardware-backed key seal: --direct opens sealed device files in
@@ -2088,12 +2090,13 @@ fn main() {
     } else if let Some(ref vault_slug) = cli.vault {
         // Install the override (idempotent — single process).
         client::set_vault_slug_override(vault_slug);
-        // Daemon reachability check: a ping tells us the daemon is up. If the
-        // vault isn't open in the map the daemon will reject the per-request
-        // slug with a clear error; the user can `baluard unlock --vault <slug>`
-        // first. We do NOT fall back to --direct on "slug not open" because
-        // that would silently re-KDF on every invocation.
-        client::request_to("ping", "", cli.socket.as_deref()).is_err()
+        if client::request_to("ping", "", cli.socket.as_deref()).is_err() {
+            eprintln!(
+                "Daemon is not running or unreachable; start the daemon or pass --direct explicitly"
+            );
+            std::process::exit(1);
+        }
+        false
     } else {
         false
     };

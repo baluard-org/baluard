@@ -80,6 +80,9 @@ fn malformed(detail: &str) -> BaluardError {
 /// X9.62 uncompressed point (65 bytes, `0x04 || X || Y`) to a CNG
 /// `ECCPUBLICBLOB` (magic, cbKey, X, Y).
 fn point_to_blob(peer: &Handshake) -> Result<Vec<u8>, BaluardError> {
+    if peer.0.len() != POINT_LEN {
+        return Err(malformed("peer point must be 65 bytes"));
+    }
     if peer.0[0] != 0x04 {
         return Err(malformed("peer point is not an uncompressed P-256 point"));
     }
@@ -538,5 +541,12 @@ mod real_chip_tests {
         );
         store.delete_binding(&a).unwrap();
         store.delete_binding(&b).unwrap();
+    }
+
+    #[test]
+    fn f15_point_to_blob_rejects_short_handshake() {
+        assert!(point_to_blob(&Handshake(vec![])).is_err());
+        assert!(point_to_blob(&Handshake(vec![0x04; 32])).is_err());
+        assert!(point_to_blob(&Handshake(vec![0x04; POINT_LEN - 1])).is_err());
     }
 }

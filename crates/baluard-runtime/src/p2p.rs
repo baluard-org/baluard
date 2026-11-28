@@ -74,14 +74,38 @@ impl P2pManager {
         let authorizer = RosterAuthorizer::from_pubkeys(roster_pubkeys);
         let ep_clone = endpoint.clone();
         let auth_clone = authorizer.clone();
+        const MAX_INCOMING_P2P_CONNECTIONS: usize = 16;
+        const P2P_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+        const P2P_TRANSFER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_INCOMING_P2P_CONNECTIONS));
         let accept_task = tokio::spawn(async move {
             while let Some(incoming) = ep_clone.accept().await {
+                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                    drop(incoming);
+                    continue;
+                };
                 let vp = vault_path.clone();
                 let auth = auth_clone.clone();
                 tokio::spawn(async move {
-                    if let Ok(conn) = incoming.await {
-                        let _ = handle_incoming_connection(conn, &vp, &auth).await;
+                    let _permit = permit;
+                    let Ok(Ok(conn)) =
+                        tokio::time::timeout(P2P_HANDSHAKE_TIMEOUT, incoming).await
+                    else {
+                        return;
+                    };
+                    let authorized = conn
+                        .remote_node_id()
+                        .ok()
+                        .is_some_and(|id| auth.is_allowed(&id));
+                    if !authorized {
+                        conn.close(1u32.into(), b"unauthorized peer");
+                        return;
                     }
+                    let _ = tokio::time::timeout(
+                        P2P_TRANSFER_TIMEOUT,
+                        handle_incoming_connection(conn, &vp, &auth),
+                    )
+                    .await;
                 });
             }
         });
@@ -126,20 +150,66 @@ impl P2pManager {
         device_id: &str,
         devkey_seal: Option<[u8; 32]>,
     ) -> Result<Option<PullResult>, String> {
-        let guard = self.inner.lock().await;
-        let active = guard
-            .as_ref()
-            .ok_or_else(|| "P2P sync is not running".to_string())?;
-        fetch_and_integrate_from_peer(
-            &active.endpoint,
-            NodeAddr::new(peer),
-            branch,
-            vault_path,
-            device_id,
-            devkey_seal,
-            &active.authorizer,
+        let (endpoint, authorizer) = {
+            let guard = self.inner.lock().await;
+            let active = guard
+                .as_ref()
+                .ok_or_else(|| "P2P sync is not running".to_string())?;
+            (active.endpoint.clone(), active.authorizer.clone())
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            fetch_and_integrate_from_peer(
+                &endpoint,
+                NodeAddr::new(peer),
+                branch,
+                vault_path,
+                device_id,
+                devkey_seal,
+                &authorizer,
+            ),
         )
         .await
+        .map_err(|_| "P2P sync timed out".to_string())?
         .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn f20_sync_peer_does_not_hold_inner_lock_across_network_io() {
+        let mgr = P2pManager::new();
+        let seed = [7u8; 32];
+        let tmp = tempfile::tempdir().unwrap();
+        let peer_id = SecretKey::from_bytes(&[9u8; 32]).public();
+        let _node = mgr
+            .start(&seed, tmp.path().to_path_buf(), &[*peer_id.as_bytes()])
+            .await
+            .unwrap();
+
+        let mgr_sync = mgr.clone();
+        let vp = tmp.path().to_path_buf();
+        let sync_task = tokio::spawn(async move {
+            let _ = mgr_sync
+                .sync_peer(peer_id, "main", &vp, "dev-1", None)
+                .await;
+        });
+
+        // Give sync_peer a moment to pass roster check and enter endpoint.connect.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // F20: update_roster_pubkeys and status must acquire self.inner without stalling.
+        tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            mgr.update_roster_pubkeys(&[]),
+        )
+        .await
+        .expect("F20: sync_peer must not hold inner lock across network I/O");
+
+        sync_task.abort();
+        mgr.stop().await;
     }
 }

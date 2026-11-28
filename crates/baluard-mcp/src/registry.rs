@@ -359,11 +359,14 @@ impl McpRegistry {
         if ttl_secs == 0 {
             return;
         }
+        let Some(exp) = Instant::now().checked_add(Duration::from_secs(ttl_secs)) else {
+            return;
+        };
         self.volatile
             .write()
             .unwrap()
             .read_grants
-            .insert(key, Instant::now() + Duration::from_secs(ttl_secs));
+            .insert(key, exp);
     }
 
     pub fn read_grant_live(&self, key: &ReadGrantKey) -> bool {
@@ -781,5 +784,19 @@ mod tests {
         assert_eq!(reg.charge_read("p1"), CapOutcome::Throttled);
         // A different pairing has its own meter.
         assert_eq!(reg.charge_read("p2"), CapOutcome::Allowed);
+    }
+
+    #[test]
+    fn h8_grant_read_ignores_overflow_ttl_without_panic() {
+        let reg = McpRegistry::new();
+        let key = ReadGrantKey {
+            pairing_id: "p1".into(),
+            item_id: "item1".into(),
+            tool: "get_login".into(),
+        };
+        reg.grant_read(key.clone(), u64::MAX);
+        assert!(!reg.read_grant_live(&key));
+        reg.grant_read(key.clone(), 60);
+        assert!(reg.read_grant_live(&key));
     }
 }

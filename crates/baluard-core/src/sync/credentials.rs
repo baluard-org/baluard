@@ -248,7 +248,7 @@ impl CredentialConfig {
     /// M6 fix: wraps the exposed plaintext in Zeroizing so it is wiped on drop,
     /// closing the gap where the callback closure held a plain `String` copy
     /// of the secret for the lifetime of the sync operation.
-    #[cfg(feature = "git-sync")]
+    #[cfg(all(test, feature = "git-sync"))]
     pub(crate) fn expose_token(&self) -> Option<zeroize::Zeroizing<String>> {
         self.https_token
             .as_ref()

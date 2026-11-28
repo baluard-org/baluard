@@ -225,6 +225,13 @@ pub async fn handle_mcp_route(
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
             }
+            let other_vault = MCP_REGISTRY
+                .pairing_views()
+                .iter()
+                .any(|p| p.id == payload.pairing_id && p.vault_slug != slug);
+            if other_vault {
+                return err_response("unknown pairing for this vault");
+            }
             let actor = session_actor(peer);
             audit_best_effort("mcp_revoked", &slug, &actor, "requested");
             match MCP_REGISTRY.revoke_pairing(&payload.pairing_id, &baluard_core::paths::data_dir())
@@ -285,6 +292,8 @@ pub async fn handle_mcp_route(
                     let _ = audit(event, &slug, &actor, None, &[], "failed");
                     return err_response(e.to_string());
                 }
+            } else {
+                MCP_REGISTRY.yolo_kill(&payload.pairing_id);
             }
             let _ = audit(event, &slug, &actor, None, &[], "saved");
             let expires_in = MCP_REGISTRY
@@ -764,7 +773,16 @@ pub fn complete_mcp_approval(
     ttl_secs: Option<u64>,
 ) -> String {
     match pending.purpose {
-        PendingPurpose::McpRead => ttl_secs.unwrap_or(0).to_string(),
+        PendingPurpose::McpRead => {
+            let valid_ttl = ttl_secs
+                .filter(|&s| {
+                    baluard_mcp::READ_LADDER_MINUTES
+                        .iter()
+                        .any(|&m| m.saturating_mul(60) == s)
+                })
+                .unwrap_or(0);
+            valid_ttl.to_string()
+        }
         PendingPurpose::McpSession => {
             let peer = &pending.peer;
             let token = MCP_REGISTRY.create_session(
@@ -779,5 +797,32 @@ pub fn complete_mcp_approval(
             format!("{token}|{}", pending.claimed_name)
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use baluard_runtime::agents::{PeerBinding, PendingPurpose, PendingRequest};
+
+    #[test]
+    fn h8_complete_mcp_approval_validates_read_ladder() {
+        let req = PendingRequest {
+            request_id: "r1".into(),
+            vault_slug: Some("v".into()),
+            claimed_name: "agent".into(),
+            need: "read".into(),
+            item_ids: vec!["i1".into()],
+            peer: PeerBinding {
+                pid: 1,
+                start_ticks: 2,
+                exe_path: "/bin/true".into(),
+            },
+            created_at_ms: 1,
+            purpose: PendingPurpose::McpRead,
+        };
+        assert_eq!(complete_mcp_approval(&req, Some(300)), "300");
+        assert_eq!(complete_mcp_approval(&req, Some(123)), "0");
+        assert_eq!(complete_mcp_approval(&req, Some(u64::MAX)), "0");
     }
 }

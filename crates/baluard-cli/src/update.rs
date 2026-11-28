@@ -172,10 +172,29 @@ fn expected_digest(sums: &str, asset: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("SHA256SUMS has no entry for {asset}"))
 }
 
-fn verify_sums(pk: &PublicKey, sums: &str, sig: &str) -> Result<()> {
+fn sig_has_version(sig: &Signature, expected_version: &str) -> bool {
+    let expected = format!("version:{}", expected_version.trim_start_matches('v'));
+    sig.trusted_comment()
+        .split_whitespace()
+        .any(|token| token == expected)
+}
+
+fn verify_sums_sig_only(pk: &PublicKey, sums: &str, sig: &str) -> Result<Signature> {
     let sig = Signature::decode(sig).context("SHA256SUMS.sig is not a valid minisign signature")?;
     pk.verify(sums.as_bytes(), &sig, ALLOW_LEGACY_MINISIGN)
-        .map_err(|_| anyhow!("SHA256SUMS signature verification failed"))
+        .map_err(|_| anyhow!("SHA256SUMS signature verification failed"))?;
+    Ok(sig)
+}
+
+fn verify_sums(pk: &PublicKey, sums: &str, sig: &str, expected_version: &str) -> Result<()> {
+    let parsed = verify_sums_sig_only(pk, sums, sig)?;
+    if !sig_has_version(&parsed, expected_version) {
+        bail!(
+            "SHA256SUMS.sig is missing expected version:{} in trusted comment",
+            expected_version.trim_start_matches('v')
+        );
+    }
+    Ok(())
 }
 
 /// The release pipeline signs with the tauri signer, which wraps the
@@ -475,7 +494,7 @@ fn self_update_from(
     let sums = String::from_utf8(sums).context("SHA256SUMS is not valid UTF-8")?;
     let sig = String::from_utf8(sig).context("SHA256SUMS.sig is not valid UTF-8")?;
     let sig = decode_sig_artifact(&sig);
-    verify_sums(pk, &sums, &sig)?;
+    verify_sums(pk, &sums, &sig, &latest.to_string())?;
     let expected = expected_digest(&sums, asset)?;
     let actual = sha256_hex(&archive);
     if !digests_equal(&expected, &actual) {
@@ -618,9 +637,11 @@ mod tests {
         let sig = include_str!("../tests/fixtures/SHA256SUMS.sig");
         let pk = PublicKey::decode(MINISIGN_PUBKEY).unwrap();
         let sig_text = decode_sig_artifact(sig);
-        verify_sums(&pk, sums, &sig_text).expect("real release signature must verify");
+        verify_sums_sig_only(&pk, sums, &sig_text).expect("real release signature must verify");
+        // Historical 0.1.0 fixture lacks version: in trusted comment so verify_sums refuses it (F8).
+        assert!(verify_sums(&pk, sums, &sig_text, "0.1.0").is_err());
         let tampered = format!("0{}", sums);
-        assert!(verify_sums(&pk, &tampered, &sig_text).is_err());
+        assert!(verify_sums_sig_only(&pk, &tampered, &sig_text).is_err());
     }
 
     /// Offline minisign signer: legacy-format signatures over raw bytes,
@@ -652,12 +673,14 @@ mod tests {
             )
         }
         fn sign_legacy(&self, data: &[u8]) -> String {
+            self.sign_legacy_with_comment(data, "test")
+        }
+        fn sign_legacy_with_comment(&self, data: &[u8], trusted: &str) -> String {
             use ed25519_dalek::Signer;
             let mut bin1 = Vec::new();
             bin1.extend_from_slice(b"Ed");
             bin1.extend_from_slice(&self.key_id);
             bin1.extend_from_slice(&self.signing.sign(data).to_bytes());
-            let trusted = "test";
             // Global signature covers sig bytes + trusted comment text
             // (without the "trusted comment: " prefix, without newline).
             let mut global_input = Vec::new();
@@ -670,6 +693,27 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode(global)
             )
         }
+    }
+
+    #[test]
+    fn f8_verify_sums_requires_exact_version_in_trusted_comment() {
+        let signer = TestSigner::new();
+        let pk = PublicKey::decode(&signer.public_key_text()).unwrap();
+        let sums = "cafe  Baluard-cli-amd64.tar.gz\n";
+        let sig_ok = signer.sign_legacy_with_comment(
+            sums.as_bytes(),
+            "timestamp:12345\tfile:SHA256SUMS\tversion:1.2.3",
+        );
+        verify_sums(&pk, sums, &sig_ok, "1.2.3").unwrap();
+        assert!(verify_sums(&pk, sums, &sig_ok, "1.2.4").is_err());
+        assert!(verify_sums(&pk, sums, &sig_ok, "1.2").is_err());
+        let sig_pre = signer.sign_legacy_with_comment(
+            sums.as_bytes(),
+            "timestamp:12345\tfile:SHA256SUMS\tversion:1.2.3-beta.1",
+        );
+        assert!(verify_sums(&pk, sums, &sig_pre, "1.2.3").is_err());
+        let sig_missing = signer.sign_legacy_with_comment(sums.as_bytes(), "timestamp:12345");
+        assert!(verify_sums(&pk, sums, &sig_missing, "1.2.3").is_err());
     }
 
     #[test]
@@ -848,7 +892,10 @@ mod tests {
         }
         let asset = "Baluard-cli-amd64.tar.gz";
         let sums = format!("{}  {asset}\n", sha256_hex(&archive));
-        let sums_sig = signer.sign_legacy(sums.as_bytes());
+        let sums_sig = signer.sign_legacy_with_comment(
+            sums.as_bytes(),
+            "timestamp:1\tfile:SHA256SUMS\tversion:9.9.9",
+        );
         let tag_json = "{\"tag_name\":\"9.9.9\"}".to_string();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
