@@ -2075,9 +2075,13 @@ fn main() {
         std::process::exit(1);
     }
 
-    let forced_direct = if matches!(&cli.command, Commands::Run { .. } | Commands::Inject { .. }) {
+    let forced_direct = if matches!(
+        &cli.command,
+        Commands::Run { .. } | Commands::Inject { .. } | Commands::BackupExtract { .. }
+    ) {
         // D80 run refuses --direct/--socket in its handler; do not even ping
-        // a caller-selected daemon before that refusal.
+        // a caller-selected daemon before that refusal. backup-extract is
+        // fully offline and must never reach a daemon socket.
         false
     } else if cli.direct {
         true

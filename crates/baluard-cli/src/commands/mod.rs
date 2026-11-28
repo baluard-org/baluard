@@ -6366,28 +6366,109 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Make a vault attachment filename creatable on every platform: path
-/// separators and the characters Windows rejects become underscores,
-/// trailing dots and spaces go (Windows drops them silently anyway),
-/// and exact reserved device names get an underscore prefix.
+/// Attachments must never overwrite: the uniquifier guarantees fresh
+/// names, so an existing path is a bug that must abort, not clobber.
+fn write_private_file_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .mode(0o600)
+            .create_new(true)
+            .write(true)
+            .open(path)?
+            .write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)?
+            .write_all(bytes)
+    }
+}
+
+/// Longest attachment name that still leaves room for an id prefix and
+/// stays far below the 255-byte filesystem limit.
+const ATTACHMENT_NAME_MAX_BYTES: usize = 180;
+
+fn truncate_utf8(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Make a vault attachment filename creatable on every platform: names
+/// compare NFC (APFS folds NFC and NFD together), control characters
+/// and the characters Windows rejects become underscores, trailing
+/// dots and spaces go (Windows drops them silently anyway), names are
+/// capped below the filesystem limit, and exact reserved device names
+/// (including the COM0/LPT0 and superscript forms) get an underscore
+/// prefix.
 fn safe_attachment_name(filename: &str) -> String {
-    let cleaned: String = filename
+    use unicode_normalization::UnicodeNormalization;
+    let nfc: String = filename.nfc().collect();
+    let cleaned: String = nfc
         .chars()
         .map(|c| match c {
-            '/' | '\\' | ':' | '?' | '*' | '<' | '>' | '|' | '"' | '\0' => '_',
+            '/' | '\\' | ':' | '?' | '*' | '<' | '>' | '|' | '"' => '_',
+            c if c.is_control() => '_',
             _ => c,
         })
         .collect();
-    let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
-    let base = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let trimmed = cleaned.trim_end_matches(['.', ' ']);
+    let truncated = truncate_utf8(trimmed, ATTACHMENT_NAME_MAX_BYTES).to_string();
+    let base = truncated
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
     let reserved = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "CONIN$",
+        "CONOUT$",
+        "COM0",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "LPT0",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "COM\u{00b9}",
+        "COM\u{00b2}",
+        "COM\u{00b3}",
+        "LPT\u{00b9}",
+        "LPT\u{00b2}",
+        "LPT\u{00b3}",
     ];
     if reserved.contains(&base.as_str()) {
-        format!("_{cleaned}")
+        format!("_{truncated}")
     } else {
-        cleaned
+        truncated
     }
 }
 
@@ -6406,12 +6487,12 @@ fn unique_attachment_name(
     } else {
         safe
     };
-    if used.insert(name.to_lowercase()) {
-        name
-    } else {
-        let file = format!("{id}_{name}");
-        used.insert(file.to_lowercase());
-        file
+    let mut candidate = name;
+    loop {
+        if used.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        candidate = format!("{id}_{candidate}");
     }
 }
 
@@ -6450,18 +6531,25 @@ import is done.
 /// entry plus all attachment files. Asks for the 24-word recovery phrase
 /// (env: BALUARD_RECOVERY_PHRASE) and the master password
 /// (env: BALUARD_PASSWORD). Never touches the network or the daemon.
+/// Identifies our staging dirs to the stale-stage sweep; a random
+/// user folder that happens to match the name prefix must be spared.
+const STAGE_MARKER: &str = ".baluard-extract-stage";
+const STAGE_SWEEP_MIN_AGE_SECS: u64 = 600;
+
 pub fn handle_backup_extract(
     zip_path: &str,
     out_dir: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let phrase = match std::env::var("BALUARD_RECOVERY_PHRASE") {
+    let phrase: Zeroizing<String> = match std::env::var("BALUARD_RECOVERY_PHRASE") {
         Ok(p) => {
             warn_argv_secret("BALUARD_RECOVERY_PHRASE");
-            p
+            Zeroizing::new(p)
         }
-        Err(_) => prompt_password("Recovery phrase (24 words): ")?
-            .trim()
-            .to_string(),
+        Err(_) => Zeroizing::new(
+            prompt_password("Recovery phrase (24 words): ")?
+                .trim()
+                .to_string(),
+        ),
     };
     if phrase.is_empty() {
         return Err(
@@ -6469,12 +6557,12 @@ pub fn handle_backup_extract(
                 .into(),
         );
     }
-    let password = match std::env::var("BALUARD_PASSWORD") {
+    let password: Zeroizing<String> = match std::env::var("BALUARD_PASSWORD") {
         Ok(p) => {
             warn_argv_secret("BALUARD_PASSWORD");
-            p
+            Zeroizing::new(p)
         }
-        Err(_) => prompt_password("Master password: ")?,
+        Err(_) => Zeroizing::new(prompt_password("Master password: ")?),
     };
 
     let zip = Path::new(zip_path);
@@ -6489,7 +6577,7 @@ pub fn handle_backup_extract(
         if password.is_empty() {
             None
         } else {
-            Some(&password)
+            Some(password.as_str())
         },
     ) {
         Ok(r) => r,
@@ -6539,8 +6627,21 @@ pub fn handle_backup_extract(
     if let Ok(entries) = std::fs::read_dir(parent) {
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if name.to_string_lossy().starts_with(&stage_prefix) {
-                let _ = std::fs::remove_dir_all(entry.path());
+            if !name.to_string_lossy().starts_with(&stage_prefix) {
+                continue;
+            }
+            let path = entry.path();
+            if !path.is_dir() || !path.join(STAGE_MARKER).exists() {
+                continue;
+            }
+            let stale = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|age| age.as_secs() >= STAGE_SWEEP_MIN_AGE_SECS)
+                .unwrap_or(false);
+            if stale {
+                let _ = std::fs::remove_dir_all(path);
             }
         }
     }
@@ -6561,12 +6662,16 @@ pub fn handle_backup_extract(
 
     let staged = (|| -> std::io::Result<()> {
         create_private_dir(&stage)?;
+        write_private_file(
+            &stage.join(STAGE_MARKER),
+            b"baluard backup-extract staging dir\n",
+        )?;
         write_private_file(&stage.join("README.txt"), EXTRACT_README.as_bytes())?;
         write_private_file(&stage.join("entries.json"), report.json.as_bytes())?;
         for (att, safe_name) in &named {
             let dir = stage.join("attachments").join(att.cipher_id.to_string());
             create_private_dir(&dir)?;
-            write_private_file(&dir.join(safe_name), &att.data)?;
+            write_private_file_new(&dir.join(safe_name), &att.data)?;
         }
         let manifest = serde_json::json!({
             "entries": report.entries,
@@ -6610,28 +6715,28 @@ pub fn handle_backup_extract(
             println!("Master password verified against this backup.");
         }
         Some(baluard_core::extract::MasterPasswordCheck::Mismatch) => {
-            println!(
+            eprintln!(
                 "WARNING: the master password did not match the canary this backup carries. The recovery phrase opened it; if you expected a different vault, stop and delete this folder."
             );
         }
         Some(baluard_core::extract::MasterPasswordCheck::NoCanary) => {
-            println!(
+            eprintln!(
                 "Note: this backup carries no master-password canary, so only the recovery phrase was verified."
             );
         }
         None => {
-            println!(
+            eprintln!(
                 "Note: no master password was entered, so the master-password check was skipped."
             );
         }
     }
     if report.skipped_attachments > 0 {
-        println!(
+        eprintln!(
             "Note: {} attachment(s) had unreadable ids and were not extracted.",
             report.skipped_attachments
         );
     }
-    println!(
+    eprintln!(
         "WARNING: this folder is plaintext. Move it somewhere safe and delete it after importing."
     );
     Ok(())
@@ -6656,6 +6761,41 @@ mod extract_output_tests {
         assert_eq!(
             unique_attachment_name(&mut used, "id-4", "NUL.txt"),
             "_NUL.txt"
+        );
+    }
+
+    #[test]
+    fn attachment_names_survive_hostile_shapes() {
+        let mut used = std::collections::HashSet::new();
+        // Control characters become underscores.
+        assert_eq!(
+            unique_attachment_name(&mut used, "id-1", "na\tme.txt"),
+            "na_me.txt"
+        );
+        // NFC and NFD spellings are one file on APFS: the second gets
+        // uniquified instead of aborting the extract.
+        assert_eq!(
+            unique_attachment_name(&mut used, "id-2", "caf\u{e9}.txt"),
+            "caf\u{e9}.txt"
+        );
+        assert_eq!(
+            unique_attachment_name(&mut used, "id-3", "cafe\u{301}.txt"),
+            "id-3_caf\u{e9}.txt"
+        );
+        // Oversized names truncate below the filesystem limit.
+        let long = format!("{}.txt", "a".repeat(300));
+        let got = unique_attachment_name(&mut used, "id-4", &long);
+        assert!(got.len() <= 255, "name too long: {}", got.len());
+        // The id-prefixed fallback must itself be collision-checked.
+        let mut used = std::collections::HashSet::new();
+        assert_eq!(unique_attachment_name(&mut used, "id-9", "x.txt"), "x.txt");
+        assert_eq!(
+            unique_attachment_name(&mut used, "id-9", "x.txt"),
+            "id-9_x.txt"
+        );
+        assert_eq!(
+            unique_attachment_name(&mut used, "id-9", "x.txt"),
+            "id-9_id-9_x.txt"
         );
     }
 

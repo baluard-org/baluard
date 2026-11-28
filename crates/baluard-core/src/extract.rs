@@ -70,25 +70,71 @@ pub fn extract_from_zip(
 ) -> Result<ExtractReport, BaluardError> {
     std::fs::create_dir_all(work_dir)
         .map_err(|e| VaultError::Metadata(format!("creating work dir: {e}")))?;
+    // Check the phrase against the backup BEFORE any bulk unpack: the
+    // recovery kit is a single small file, and a wrong phrase must not
+    // pay for a full materialization. Mirror zips keep their kit inside
+    // git objects, so only folder zips can be gated cheaply here.
+    let mut archive = zip::ZipArchive::new(
+        std::fs::File::open(zip_path)
+            .map_err(|e| VaultError::Metadata(format!("opening backup zip: {e}")))?,
+    )
+    .map_err(|e| VaultError::Corrupt(format!("reading backup zip: {e}")))?;
+    let pre_gate_root = recovery_root_from_zip(&mut archive, phrase)?;
     let vault_dir = materialize_zip(zip_path, work_dir)?;
-    extract_from_folder(&vault_dir, phrase, password)
+    let root = match pre_gate_root {
+        Some(root) => root,
+        None => root_key_from_phrase(&vault_dir, phrase)?,
+    };
+    extract_from_folder_with_root(&vault_dir, &root, password)
+}
+
+/// Read `meta/recovery.json` straight from the zip (one wrapper folder
+/// allowed, junk entries ignored) and derive the root key from it.
+/// Returns Ok(None) when the zip carries no kit entry, leaving the
+/// regular post-materialization path to produce its normal error.
+fn recovery_root_from_zip<R>(
+    archive: &mut zip::ZipArchive<R>,
+    phrase: &str,
+) -> Result<Option<RootKey>, BaluardError>
+where
+    R: std::io::Read + std::io::Seek,
+{
+    const KIT_MAX_BYTES: u64 = 1024 * 1024;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| VaultError::Corrupt(format!("reading zip entry {i}: {e}")))?;
+        let raw = normalized_zip_name(&entry);
+        if is_junk_entry(&raw) {
+            continue;
+        }
+        let comps: Vec<&str> = raw
+            .split('/')
+            .filter(|c| !c.is_empty() && *c != ".")
+            .collect();
+        let is_kit = comps.len() == 2 && comps == ["meta", "recovery.json"]
+            || comps.len() == 3 && comps[1..] == ["meta", "recovery.json"];
+        if !is_kit {
+            continue;
+        }
+        let mut buf = Vec::new();
+        let mut limited = std::io::Read::take(&mut entry, KIT_MAX_BYTES + 1);
+        std::io::Read::read_to_end(&mut limited, &mut buf)
+            .map_err(|e| VaultError::Corrupt(format!("reading recovery kit: {e}")))?;
+        if buf.len() as u64 > KIT_MAX_BYTES {
+            return Err(VaultError::Corrupt("recovery kit unexpectedly large".into()).into());
+        }
+        let json_str = String::from_utf8(buf)
+            .map_err(|_| VaultError::Corrupt("recovery kit is not UTF-8".into()))?;
+        return root_key_from_recovery_str(&json_str, phrase).map(Some);
+    }
+    Ok(None)
 }
 
 /// HPKE-unwrap the Root Key from `meta/recovery.json` with a recovery
 /// phrase. Mirrors the first steps of device disaster recovery, minus
 /// every mutating step: nothing is enrolled, nothing is written.
 pub fn root_key_from_phrase(vault_path: &Path, phrase: &str) -> Result<RootKey, BaluardError> {
-    use crate::recovery::RecoveryPhrase;
-
-    let parsed = RecoveryPhrase::from_phrase(phrase)
-        .map_err(|e| VaultError::Corrupt(format!("invalid recovery phrase: {e}")))?;
-    let mut recovery_key = parsed.derive_key();
-    let secret_bytes: [u8; 32] = recovery_key[..32]
-        .try_into()
-        .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?;
-    let x25519_secret = x25519_dalek::StaticSecret::from(secret_bytes);
-    recovery_key.zeroize();
-
     let recovery_json_path = vault_path.join("meta/recovery.json");
     let recovery_json_str =
         std::fs::read_to_string(&recovery_json_path).map_err(|e| match e.kind() {
@@ -98,6 +144,25 @@ pub fn root_key_from_phrase(vault_path: &Path, phrase: &str) -> Result<RootKey, 
             ),
             _ => VaultError::Metadata(format!("reading recovery.json: {e}")),
         })?;
+    root_key_from_recovery_str(&recovery_json_str, phrase)
+}
+
+fn root_key_from_recovery_str(
+    recovery_json_str: &str,
+    phrase: &str,
+) -> Result<RootKey, BaluardError> {
+    use crate::recovery::RecoveryPhrase;
+
+    let parsed = RecoveryPhrase::from_phrase(phrase)
+        .map_err(|e| VaultError::Corrupt(format!("invalid recovery phrase: {e}")))?;
+    let mut recovery_key = parsed.derive_key();
+    let mut secret_bytes: [u8; 32] = recovery_key[..32]
+        .try_into()
+        .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?;
+    let x25519_secret = x25519_dalek::StaticSecret::from(secret_bytes);
+    secret_bytes.zeroize();
+    recovery_key.zeroize();
+
     let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
         .map_err(|e| VaultError::Corrupt(format!("parsing recovery.json: {e}")))?;
 
@@ -121,12 +186,18 @@ pub fn root_key_from_phrase(vault_path: &Path, phrase: &str) -> Result<RootKey, 
         &x25519_secret,
         "recovery-keywrap",
     )?;
-    let rk_arr: [u8; 64] = root_key_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| VaultError::Corrupt("unwrapped root key not 64 bytes".into()))?;
+    let rk_arr: [u8; 64] = match root_key_bytes.as_slice().try_into() {
+        Ok(a) => a,
+        Err(_) => {
+            root_key_bytes.zeroize();
+            return Err(VaultError::Corrupt("unwrapped root key not 64 bytes".into()).into());
+        }
+    };
     root_key_bytes.zeroize();
-    Ok(RootKey::from_bytes(rk_arr))
+    let mut rk_arr = rk_arr;
+    let root_key = RootKey::from_bytes(rk_arr);
+    rk_arr.zeroize();
+    Ok(root_key)
 }
 
 /// Extract everything from a vault folder that already sits on disk
@@ -137,7 +208,15 @@ pub fn extract_from_folder(
     password: Option<&str>,
 ) -> Result<ExtractReport, BaluardError> {
     let root = root_key_from_phrase(vault_path, phrase)?;
-    let handle = VaultHandle::open_with_root_key(vault_path, &root)?;
+    extract_from_folder_with_root(vault_path, &root, password)
+}
+
+fn extract_from_folder_with_root(
+    vault_path: &Path,
+    root: &RootKey,
+    password: Option<&str>,
+) -> Result<ExtractReport, BaluardError> {
+    let handle = VaultHandle::open_with_root_key(vault_path, root)?;
 
     let password_check = match password {
         Some(p) => match handle.verify_master_password(p) {
@@ -212,14 +291,16 @@ pub fn materialize_zip(zip_path: &Path, work_dir: &Path) -> Result<PathBuf, Balu
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| VaultError::Corrupt(format!("reading backup zip: {e}")))?;
 
-    let names: Vec<String> = (0..archive.len())
-        .map(|i| {
-            archive
-                .by_index(i)
-                .map(|e| e.name().to_string())
-                .map_err(|e| VaultError::Corrupt(format!("reading zip entry {i}: {e}")))
-        })
-        .collect::<Result<_, _>>()?;
+    let mut names: Vec<String> = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| VaultError::Corrupt(format!("reading zip entry {i}: {e}")))?;
+        let name = normalized_zip_name(&entry);
+        if !is_junk_entry(&name) {
+            names.push(name);
+        }
+    }
     let shared_root = shared_wrapper_root(&names);
     // Shape detection must run on STRIPPED names: a mirror zipped under
     // one wrapper folder (vault.git/HEAD) would otherwise read as a
@@ -345,7 +426,10 @@ where
         let mut entry = archive
             .by_index(i)
             .map_err(|e| VaultError::Corrupt(format!("reading zip entry {i}: {e}")))?;
-        let raw = entry.name().to_string();
+        let raw = normalized_zip_name(&entry);
+        if is_junk_entry(&raw) {
+            continue;
+        }
         let rel = strip_shared(&raw, shared_root);
         // Some zip producers prefix names with "./"; CurDir cannot
         // escape, so it is stripped rather than rejected.
@@ -409,10 +493,63 @@ fn materialize_worktree_from_gitdir(
     let src = gitdir
         .to_str()
         .ok_or_else(|| VaultError::Corrupt("mirror path is not valid UTF-8".into()))?;
+    let repo = git2::Repository::open(gitdir)
+        .map_err(|e| VaultError::Corrupt(format!("this mirror backup could not be read: {e}")))?;
+    cap_worktree_blob_size(&repo)?;
     git2::Repository::clone(src, worktree).map_err(|e| {
         VaultError::Corrupt(format!("this mirror backup could not be materialized: {e}"))
     })?;
     Ok(worktree.to_path_buf())
+}
+
+/// A git pack can inflate far beyond the zip entry sizes the zip cap
+/// counts, so the checkout is capped by summing the HEAD tree's blobs.
+fn cap_worktree_blob_size(repo: &git2::Repository) -> Result<(), BaluardError> {
+    use git2::TreeWalkResult;
+    let head_ref = repo
+        .head()
+        .map_err(|_| VaultError::Corrupt("mirror backup has no HEAD".into()))?;
+    let head = head_ref
+        .peel_to_commit()
+        .map_err(|_| VaultError::Corrupt("mirror backup has no HEAD commit".into()))?;
+    let tree = head
+        .tree()
+        .map_err(|_| VaultError::Corrupt("mirror backup HEAD has no tree".into()))?;
+    let mut total: u64 = 0;
+    tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+        if entry.kind() == Some(git2::ObjectType::Blob) {
+            match entry.to_object(repo) {
+                Ok(obj) => {
+                    if let Some(blob) = obj.as_blob() {
+                        total = total.saturating_add(blob.size() as u64);
+                    }
+                }
+                Err(_) => return TreeWalkResult::Abort,
+            }
+        }
+        if total > MAX_ZIP_UNCOMPRESSED_BYTES {
+            TreeWalkResult::Abort
+        } else {
+            TreeWalkResult::Ok
+        }
+    })
+    .map_err(|_| VaultError::Corrupt("mirror backup expands beyond the safe size limit".into()))?;
+    Ok(())
+}
+
+/// Zip entry names are paths from untrusted media: normalize Windows
+/// separator names (PowerShell 5.1 writes backslashes) so path logic
+/// and shape detection see one canonical form.
+fn normalized_zip_name<R: std::io::Read + std::io::Seek>(
+    entry: &zip::read::ZipFile<'_, R>,
+) -> String {
+    entry.name().replace('\\', "/")
+}
+
+/// Finder zips carry a parallel resource-fork tree; it is not vault
+/// data and would break wrapper detection if counted.
+fn is_junk_entry(name: &str) -> bool {
+    name == "__MACOSX" || name.starts_with("__MACOSX/")
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -628,6 +765,55 @@ mod tests {
             !err.to_string().contains("no recovery kit"),
             "unexpected failure: {err}"
         );
+    }
+
+    #[test]
+    fn wrong_phrase_fails_before_any_materialization() {
+        let tv = create_vault_with_attachment();
+        let other = crate::recovery::RecoveryPhrase::generate()
+            .unwrap()
+            .phrase();
+        let work = tempfile::tempdir().unwrap();
+        let zip_path = work.path().join("backup.zip");
+        zip_folder(tv.dir.path(), &zip_path);
+        let udir = work.path().join("u");
+        extract_from_zip(&zip_path, &udir, &other, Some(&tv.password))
+            .expect_err("wrong phrase must fail");
+        assert!(
+            !udir.join("vault").exists() && !udir.join("checkout").exists(),
+            "a wrong phrase must not unpack the backup"
+        );
+    }
+
+    fn copy_tree_for_test(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap().flatten() {
+            let from = entry.path();
+            let to = dst.join(from.file_name().unwrap());
+            if from.is_dir() {
+                copy_tree_for_test(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn finder_junk_entries_do_not_break_folder_zips() {
+        let tv = create_vault_with_attachment();
+        let work = tempfile::tempdir().unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        let wrapped = stage.path().join("backup");
+        copy_tree_for_test(tv.dir.path(), &wrapped);
+        std::fs::create_dir_all(stage.path().join("__MACOSX/backup")).unwrap();
+        std::fs::write(stage.path().join("__MACOSX/backup/._meta"), b"junk").unwrap();
+        let zip_path = work.path().join("backup.zip");
+        zip_folder(stage.path(), &zip_path);
+        let udir = work.path().join("u");
+        let report = extract_from_zip(&zip_path, &udir, &tv.phrase, Some(&tv.password))
+            .expect("junk entries must not break a folder zip");
+        assert_eq!(report.entries, 1);
+        assert_eq!(report.attachments.len(), 1);
     }
 
     #[test]
