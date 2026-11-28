@@ -817,8 +817,14 @@ impl std::fmt::Debug for IdentityData {
             .field("postal_code", &self.postal_code)
             .field("country", &self.country)
             .field("ssn", &self.ssn.as_ref().map(|_| "[REDACTED]"))
-            .field("passport_number", &self.passport_number.as_ref().map(|_| "[REDACTED]"))
-            .field("license_number", &self.license_number.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "passport_number",
+                &self.passport_number.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "license_number",
+                &self.license_number.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -855,7 +861,10 @@ pub struct SshKeyData {
 impl std::fmt::Debug for SshKeyData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SshKeyData")
-            .field("private_key", &self.private_key.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("public_key", &self.public_key)
             .field("key_fingerprint", &self.key_fingerprint)
             .field("serve_via_agent", &self.serve_via_agent)
@@ -910,8 +919,14 @@ pub struct SigningKeyData {
 impl std::fmt::Debug for SigningKeyData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SigningKeyData")
-            .field("private_key", &self.private_key.as_ref().map(|_| "[REDACTED]"))
-            .field("passphrase", &self.passphrase.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("public_key", &self.public_key)
             .field("certificates_len", &self.certificates.len())
             .field("key_format", &self.key_format)
@@ -983,8 +998,14 @@ impl std::fmt::Debug for BankAccountData {
             .field("bank_name", &self.bank_name)
             .field("name_on_account", &self.name_on_account)
             .field("account_type", &self.account_type)
-            .field("account_number", &self.account_number.as_ref().map(|_| "[REDACTED]"))
-            .field("routing_number", &self.routing_number.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "account_number",
+                &self.account_number.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "routing_number",
+                &self.routing_number.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("branch_number", &self.branch_number)
             .field("pin", &self.pin.as_ref().map(|_| "[REDACTED]"))
             .field("swift_code", &self.swift_code)
@@ -1042,7 +1063,10 @@ impl std::fmt::Debug for DriversLicenseData {
             .field("first_name", &self.first_name)
             .field("middle_name", &self.middle_name)
             .field("last_name", &self.last_name)
-            .field("license_number", &self.license_number.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "license_number",
+                &self.license_number.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("issuing_country", &self.issuing_country)
             .field("issuing_state", &self.issuing_state)
             .finish()
@@ -1098,10 +1122,16 @@ impl std::fmt::Debug for PassportData {
             .field("surname", &self.surname)
             .field("given_name", &self.given_name)
             .field("issuing_country", &self.issuing_country)
-            .field("passport_number", &self.passport_number.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "passport_number",
+                &self.passport_number.as_ref().map(|_| "[REDACTED]"),
+            )
             .field(
                 "national_identification_number",
-                &self.national_identification_number.as_ref().map(|_| "[REDACTED]"),
+                &self
+                    .national_identification_number
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
             )
             .field("passport_type", &self.passport_type)
             .finish()

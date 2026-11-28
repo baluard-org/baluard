@@ -1462,7 +1462,9 @@ mod tests {
         ));
 
         // 1. Stray favicon probe must get 404 without terminating the OAuth session.
-        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
         s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
@@ -1471,10 +1473,14 @@ mod tests {
         assert!(String::from_utf8_lossy(&r1[..n]).contains("404 Not Found"));
 
         // 2. Callback with wrong CSRF state fails closed.
-        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        s2.write_all(b"GET /callback?code=abc&state=wrong-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
+        s2.write_all(
+            b"GET /callback?code=abc&state=wrong-state HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await
+        .unwrap();
         handle.await.unwrap();
         let status = web_oauth_status(Provider::GitHub).await.unwrap();
         assert!(status.contains("CSRF state mismatch"), "got: {status}");
@@ -1509,10 +1515,14 @@ mod tests {
             "good-state".into(),
             format!("http://127.0.0.1:{port2}/callback"),
         ));
-        let mut s3 = tokio::net::TcpStream::connect(("127.0.0.1", port2)).await.unwrap();
-        s3.write_all(b"GET /callback?code=abc&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        let mut s3 = tokio::net::TcpStream::connect(("127.0.0.1", port2))
             .await
             .unwrap();
+        s3.write_all(
+            b"GET /callback?code=abc&state=good-state HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await
+        .unwrap();
         handle2.await.unwrap();
         let status2 = web_oauth_status(Provider::GitHub).await.unwrap();
         assert!(

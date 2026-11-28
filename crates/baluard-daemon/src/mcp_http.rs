@@ -96,7 +96,10 @@ fn mcp_router(host: SharedVaultHost, port: u16) -> axum::Router {
         );
     axum::Router::new()
         .route_service("/mcp", service)
-        .layer(axum::middleware::from_fn_with_state(port, host_origin_guard))
+        .layer(axum::middleware::from_fn_with_state(
+            port,
+            host_origin_guard,
+        ))
 }
 
 /// DNS-rebinding and auth defense: only exact loopback Host values for the
@@ -131,7 +134,10 @@ async fn host_origin_guard(
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .map(str::trim)
         .filter(|t| !t.is_empty());
     let Some(token) = token else {
@@ -360,9 +366,7 @@ mod tests {
         // Unauthenticated DELETE /mcp must return 401.
         let resp = send_http(
             port,
-            &format!(
-                "DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            ),
+            &format!("DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
         )
         .await;
         assert!(

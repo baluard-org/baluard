@@ -6207,9 +6207,7 @@ impl SyncEngine {
             Ok(e) => e,
             Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
             Err(e) => {
-                return Err(
-                    SyncError::Git(format!("path '{file_path}' not in tree: {e}")).into(),
-                );
+                return Err(SyncError::Git(format!("path '{file_path}' not in tree: {e}")).into());
             }
         };
         let blob = repo
@@ -6830,7 +6828,11 @@ impl SyncEngine {
             .remote("origin", url)
             .map_err(|e| map_clone_err("clone", e))?;
         remote
-            .fetch(&["+refs/heads/*:refs/remotes/origin/*"], Some(fetch_opts), None)
+            .fetch(
+                &["+refs/heads/*:refs/remotes/origin/*"],
+                Some(fetch_opts),
+                None,
+            )
             .map_err(|e| map_clone_err("clone", e))?;
 
         let default_branch = remote.default_branch().ok().and_then(|b| {
@@ -8927,12 +8929,7 @@ impl SyncEngine {
                     }
                     if ps == "meta/devices.json"
                         && Self::merged_devices_matches_3way(
-                            repo,
-                            &base_tree,
-                            &p1_tree,
-                            &p2_tree,
-                            &tree,
-                            signer,
+                            repo, &base_tree, &p1_tree, &p2_tree, &tree, signer,
                         )
                     {
                         verified_devices_conflict = true;
@@ -17887,9 +17884,7 @@ mod tests {
 
         // Craft a signed commit containing a FileMode::Link entry under ciphers/.
         let evil_target = dir.path().join("outside-target");
-        let blob_id = repo
-            .blob(evil_target.to_string_lossy().as_bytes())
-            .unwrap();
+        let blob_id = repo.blob(evil_target.to_string_lossy().as_bytes()).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         let head_tree = head.tree().unwrap();
         let ciphers_oid = head_tree
@@ -17931,7 +17926,10 @@ mod tests {
             direct_clone_dir.path(),
             &mut fo,
         );
-        assert!(direct_res.is_err(), "F3: init_fetch_verify_checkout of symlink commit must fail");
+        assert!(
+            direct_res.is_err(),
+            "F3: init_fetch_verify_checkout of symlink commit must fail"
+        );
         assert!(
             std::fs::symlink_metadata(direct_clone_dir.path().join("ciphers/evil.enc")).is_err(),
             "F3: symlink must never be materialized in worktree before verification"
@@ -18057,11 +18055,7 @@ mod tests {
         // Side B (editor): concurrently bumps its own last_seen_epoch via epoch.json.
         {
             std::fs::create_dir_all(dir_editor.path().join("meta")).unwrap();
-            std::fs::write(
-                dir_editor.path().join("meta/epoch.json"),
-                b"{\"epoch\":42}",
-            )
-            .unwrap();
+            std::fs::write(dir_editor.path().join("meta/epoch.json"), b"{\"epoch\":42}").unwrap();
             std::fs::create_dir_all(dir_editor.path().join("ciphers")).unwrap();
             std::fs::write(dir_editor.path().join("ciphers/editor.enc"), b"\x02").unwrap();
             eng_editor
@@ -18072,7 +18066,9 @@ mod tests {
         // Editor fetches owner's revocation and merges (non-admin merge with devices.json conflict).
         let _local_oid = repo_editor.head().unwrap().peel_to_commit().unwrap().id();
         let mut remote = repo_editor.find_remote("origin").unwrap();
-        remote.fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None).unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
         let remote_oid = repo_editor
             .refname_to_id("refs/remotes/origin/main")
             .unwrap();
@@ -18115,8 +18111,7 @@ mod tests {
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
         std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
-        let eng_a =
-            SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
         let dir_b = tempfile::tempdir().unwrap();
@@ -18125,8 +18120,7 @@ mod tests {
             dir_b.path(),
         )
         .unwrap();
-        let eng_b =
-            SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
         // Side A modifies ciphers/x.enc.
         std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
@@ -18234,15 +18228,22 @@ mod tests {
         };
 
         let mut base = DeviceRegistry::default();
-        base.devices.insert(id_revoked, entry(id_revoked, "Revoked", 1));
-        base.devices.insert(id_renamed, entry(id_renamed, "OldName", 1));
+        base.devices
+            .insert(id_revoked, entry(id_revoked, "Revoked", 1));
+        base.devices
+            .insert(id_renamed, entry(id_renamed, "OldName", 1));
 
         let mut ours = DeviceRegistry::default();
-        ours.devices.insert(id_renamed, entry(id_renamed, "Laptop", 5));
+        ours.devices
+            .insert(id_renamed, entry(id_renamed, "Laptop", 5));
 
         let mut theirs = DeviceRegistry::default();
-        theirs.devices.insert(id_revoked, entry(id_revoked, "Revoked", 9));
-        theirs.devices.insert(id_renamed, entry(id_renamed, "OldName", 9));
+        theirs
+            .devices
+            .insert(id_revoked, entry(id_revoked, "Revoked", 9));
+        theirs
+            .devices
+            .insert(id_renamed, entry(id_renamed, "OldName", 9));
 
         let merged = SyncEngine::merge_device_registries(Some(&base), &ours, &theirs)
             .expect("G7: 3-way merge should succeed");
@@ -18264,8 +18265,7 @@ mod tests {
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
         std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
-        let eng_a =
-            SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
         let dir_b = tempfile::tempdir().unwrap();
@@ -18274,8 +18274,7 @@ mod tests {
             dir_b.path(),
         )
         .unwrap();
-        let eng_b =
-            SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
         std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
         eng_a.commit_all(&repo_a, "modify x").unwrap();
@@ -18304,9 +18303,17 @@ mod tests {
             &[],
             &["ciphers/x.enc".to_string()],
         );
-        let head_tree = repo_b.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let head_tree = repo_b
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
         assert!(
-            head_tree.get_path(std::path::Path::new("ciphers/x.enc")).is_err(),
+            head_tree
+                .get_path(std::path::Path::new("ciphers/x.enc"))
+                .is_err(),
             "G4: resolved deletion must remain absent in merge commit tree"
         );
     }

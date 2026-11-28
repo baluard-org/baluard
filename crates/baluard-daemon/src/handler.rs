@@ -2430,7 +2430,10 @@ async fn verify_vault_token_from_req(
     tokens_map: Option<&serde_json::Map<String, serde_json::Value>>,
     fallback_token: &str,
 ) -> Result<(), String> {
-    if let Some(tok) = tokens_map.and_then(|m| m.get(slug)).and_then(|v| v.as_str()) {
+    if let Some(tok) = tokens_map
+        .and_then(|m| m.get(slug))
+        .and_then(|v| v.as_str())
+    {
         return state.verify_session_token(tok).await;
     }
     state.verify_session_token(fallback_token).await
@@ -2514,7 +2517,10 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
             let authorized = if slug == active_slug {
                 true
             } else {
-                match tokens_map.and_then(|m| m.get(&slug)).and_then(|x| x.as_str()) {
+                match tokens_map
+                    .and_then(|m| m.get(&slug))
+                    .and_then(|x| x.as_str())
+                {
                     Some(tok) => state.verify_session_token(tok).await.is_ok(),
                     None => false,
                 }

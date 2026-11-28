@@ -1596,7 +1596,8 @@ mod policy_tests {
             .create_vault(r#"{"password":"test-pass-123","profile":"mobile_low"}"#)
             .await
             .unwrap();
-        let mut vreg = baluard_core::vault::registry::VaultRegistry::load_locked().unwrap_or_default();
+        let mut vreg =
+            baluard_core::vault::registry::VaultRegistry::load_locked().unwrap_or_default();
         vreg.vaults.insert(
             "f5".into(),
             baluard_core::vault::registry::VaultEntry {
@@ -1684,7 +1685,11 @@ mod policy_tests {
                 &disp,
             )
             .await;
-            assert!(resp.success, "within burst limit should succeed: {}", resp.error_message);
+            assert!(
+                resp.success,
+                "within burst limit should succeed: {}",
+                resp.error_message
+            );
         }
         let throttled = super::route_bridge_request(
             GatewayRequest {
@@ -1705,7 +1710,11 @@ mod policy_tests {
             throttled.error_message
         );
         assert!(
-            host.bridge().read().await.verify_token(&tok_match).is_some(),
+            host.bridge()
+                .read()
+                .await
+                .verify_token(&tok_match)
+                .is_some(),
             "F5: bridge.match throttle must NOT auto-revoke the pairing"
         );
     }

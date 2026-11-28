@@ -22652,7 +22652,10 @@ mod tests {
             matches!(err, BaluardError::Vault(VaultError::Locked)),
             "H7: locked restore_cipher must fail with Locked, got: {err:?}"
         );
-        assert!(trash_file.exists(), "H7: trash file must stay intact when locked");
+        assert!(
+            trash_file.exists(),
+            "H7: trash file must stay intact when locked"
+        );
 
         // Re-unlock personal vault without meta/members (legacy shape): flat trash restore works.
         if handle.path.join("meta/members").exists() {

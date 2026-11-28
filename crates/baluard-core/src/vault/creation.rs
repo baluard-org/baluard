@@ -837,11 +837,12 @@ impl<'a> VaultCreator<'a> {
                     &recovery_x25519_secret,
                     "recovery-keywrap",
                 )?;
-                let root_key_arr: [u8; 64] = root_key_bytes.as_slice().try_into().map_err(|_| {
-                    BaluardError::from(VaultError::Corrupt(
-                        "unwrapped root key not 64 bytes".into(),
-                    ))
-                })?;
+                let root_key_arr: [u8; 64] =
+                    root_key_bytes.as_slice().try_into().map_err(|_| {
+                        BaluardError::from(VaultError::Corrupt(
+                            "unwrapped root key not 64 bytes".into(),
+                        ))
+                    })?;
                 let root_key = RootKey::from_bytes(root_key_arr);
 
                 let rk_canary_path = path.join("meta/rk-canary.enc");

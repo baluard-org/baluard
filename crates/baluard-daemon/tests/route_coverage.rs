@@ -7846,7 +7846,10 @@ async fn f1_vaults_switch_set_active_close_require_token_when_unlocked() {
         &host,
     )
     .await;
-    assert!(!resp.success, "switching away from A without A's token must fail");
+    assert!(
+        !resp.success,
+        "switching away from A without A's token must fail"
+    );
 
     // Valid token for A succeeds.
     let resp = route_host_request(
@@ -7923,7 +7926,11 @@ async fn f11_mcp_yolo_disable_kills_live_window() {
         &host,
     )
     .await;
-    assert!(pair_resp.success, "pair failed: {}", pair_resp.error_message);
+    assert!(
+        pair_resp.success,
+        "pair failed: {}",
+        pair_resp.error_message
+    );
     let pair_json: serde_json::Value = serde_json::from_str(&pair_resp.payload).unwrap();
     let pairing_id = pair_json["pairing"]["id"].as_str().unwrap().to_string();
 
@@ -7944,7 +7951,11 @@ async fn f11_mcp_yolo_disable_kills_live_window() {
         &host,
     )
     .await;
-    assert!(enable_resp.success, "yolo enable failed: {}", enable_resp.error_message);
+    assert!(
+        enable_resp.success,
+        "yolo enable failed: {}",
+        enable_resp.error_message
+    );
     assert!(
         baluard_mcp::registry::GLOBAL.yolo_active(&pairing_id),
         "yolo window must be active after enable"
@@ -7965,7 +7976,11 @@ async fn f11_mcp_yolo_disable_kills_live_window() {
         &host,
     )
     .await;
-    assert!(disable_resp.success, "yolo disable failed: {}", disable_resp.error_message);
+    assert!(
+        disable_resp.success,
+        "yolo disable failed: {}",
+        disable_resp.error_message
+    );
     let disable_json: serde_json::Value = serde_json::from_str(&disable_resp.payload).unwrap();
     assert!(
         disable_json["yolo_expires_in_secs"].is_null(),
@@ -8123,10 +8138,11 @@ async fn f9_mcp_revoke_rejects_cross_vault_pairing() {
     )
     .await;
     assert!(status_a.success);
-    let pairings = serde_json::from_str::<serde_json::Value>(&status_a.payload).unwrap()["pairings"]
-        .as_array()
-        .unwrap()
-        .clone();
+    let pairings =
+        serde_json::from_str::<serde_json::Value>(&status_a.payload).unwrap()["pairings"]
+            .as_array()
+            .unwrap()
+            .clone();
     assert!(
         pairings.iter().all(|p| p["id"] != b_id),
         "F9: mcp.status for A leaked B's pairing"
@@ -8144,7 +8160,11 @@ async fn f9_mcp_revoke_rejects_cross_vault_pairing() {
         &host,
     )
     .await;
-    assert!(own_revoke.success, "own_revoke failed: {}", own_revoke.error_message);
+    assert!(
+        own_revoke.success,
+        "own_revoke failed: {}",
+        own_revoke.error_message
+    );
 }
 
 #[tokio::test]
@@ -8348,7 +8368,11 @@ async fn h4_agents_pending_summary_redacts_pre_token_and_reveals_authed() {
         Some(&peer),
     )
     .await;
-    assert!(req_resp.success, "agents.request failed: {}", req_resp.error_message);
+    assert!(
+        req_resp.success,
+        "agents.request failed: {}",
+        req_resp.error_message
+    );
 
     let unauth = route_host_request_with_peer(
         GatewayRequest {

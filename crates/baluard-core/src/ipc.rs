@@ -630,7 +630,8 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let _ = listener.accept();
         });
-        let stream = IpcStream::connect(&sock).expect("same-UID unix connect must pass SO_PEERCRED");
+        let stream =
+            IpcStream::connect(&sock).expect("same-UID unix connect must pass SO_PEERCRED");
         drop(stream);
         let _ = handle.join();
     }

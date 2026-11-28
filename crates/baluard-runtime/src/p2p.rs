@@ -88,8 +88,7 @@ impl P2pManager {
                 let auth = auth_clone.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    let Ok(Ok(conn)) =
-                        tokio::time::timeout(P2P_HANDSHAKE_TIMEOUT, incoming).await
+                    let Ok(Ok(conn)) = tokio::time::timeout(P2P_HANDSHAKE_TIMEOUT, incoming).await
                     else {
                         return;
                     };

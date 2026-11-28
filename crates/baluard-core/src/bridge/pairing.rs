@@ -339,7 +339,10 @@ mod tests {
             "F7: save_atomic_to must not write through target or pairings.json.tmp symlinks"
         );
         let meta = std::fs::symlink_metadata(&target).unwrap();
-        assert!(!meta.file_type().is_symlink(), "target symlink must be replaced");
+        assert!(
+            !meta.file_type().is_symlink(),
+            "target symlink must be replaced"
+        );
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert!(!dir.path().join(".pairings.json.secret.tmp").exists());
     }

@@ -8109,10 +8109,12 @@ impl VaultState {
                     let merge_base = repo
                         .merge_base(local_oid, remote_oid)
                         .map_err(|e| format!("merge_base: {e}"))?;
-                    let base = SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp_for_read)
-                        .map_err(|e| format!("read base: {e}"))?;
-                    let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
-                        .map_err(|e| format!("read local: {e}"))?;
+                    let base =
+                        SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp_for_read)
+                            .map_err(|e| format!("read base: {e}"))?;
+                    let local =
+                        SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
+                            .map_err(|e| format!("read local: {e}"))?;
                     let remote =
                         SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
                             .map_err(|e| format!("read remote: {e}"))?;
@@ -8364,15 +8366,19 @@ impl VaultState {
         };
         let (local_bytes, remote_bytes) = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
-            tokio::task::spawn_blocking(move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), String> {
-                let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
-                let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
-                    .map_err(|e| format!("read local: {e}"))?;
-                let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
-                    .map_err(|e| format!("read remote: {e}"))?;
-                Ok((local, remote))
-            }),
+            tokio::task::spawn_blocking(
+                move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), String> {
+                    let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
+                    let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
+                    let local =
+                        SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
+                            .map_err(|e| format!("read local: {e}"))?;
+                    let remote =
+                        SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
+                            .map_err(|e| format!("read remote: {e}"))?;
+                    Ok((local, remote))
+                },
+            ),
         )
         .await
         .map_err(|_| "conflict blob read timed out".to_string())?

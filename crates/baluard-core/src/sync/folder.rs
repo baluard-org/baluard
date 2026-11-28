@@ -352,19 +352,14 @@ mod tests {
         std::fs::create_dir_all(bare.path().join("refs")).unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(
-                outside.path(),
-                bare.path().join("refs/evil-link"),
-            )
-            .unwrap();
-            std::os::unix::fs::symlink(
-                outside.path(),
-                bare.path().join("objects"),
-            )
-            .unwrap();
+            std::os::unix::fs::symlink(outside.path(), bare.path().join("refs/evil-link")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), bare.path().join("objects")).unwrap();
         }
         let moved = sanitize_folder_remote_conflicts(bare.path()).unwrap();
-        assert_eq!(moved, 0, "F6: must not traverse symlinked dir or root into outside");
+        assert_eq!(
+            moved, 0,
+            "F6: must not traverse symlinked dir or root into outside"
+        );
         assert!(
             outside.path().join("secret (conflicted copy)").exists(),
             "F6: file inside symlink target must remain untouched"
@@ -373,14 +368,22 @@ mod tests {
         let lock_dir_before = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("baluard-folder-sync-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("baluard-folder-sync-")
+            })
             .count();
         let res = with_folder_lock(bare.path(), || Ok(42)).unwrap();
         assert_eq!(res, 42);
         let lock_dir_after = std::fs::read_dir(std::env::temp_dir())
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("baluard-folder-sync-"))
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("baluard-folder-sync-")
+            })
             .count();
         assert_eq!(
             lock_dir_after, lock_dir_before,
@@ -401,7 +404,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&expected_lock).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(&expected_lock)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600, "F6: lockfile mode must be 0600");
         }
     }

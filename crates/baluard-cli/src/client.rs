@@ -196,9 +196,7 @@ pub fn session_tokens_for_slugs(
             .filter(|t| !t.is_empty())
             .or_else(|| {
                 let path = token_file_path_for(socket_path, Some(slug));
-                std::fs::read_to_string(path)
-                    .ok()
-                    .filter(|t| !t.is_empty())
+                std::fs::read_to_string(path).ok().filter(|t| !t.is_empty())
             });
         if let Some(t) = tok {
             map.insert(slug.clone(), serde_json::Value::String(t));

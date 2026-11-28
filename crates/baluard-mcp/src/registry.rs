@@ -362,11 +362,7 @@ impl McpRegistry {
         let Some(exp) = Instant::now().checked_add(Duration::from_secs(ttl_secs)) else {
             return;
         };
-        self.volatile
-            .write()
-            .unwrap()
-            .read_grants
-            .insert(key, exp);
+        self.volatile.write().unwrap().read_grants.insert(key, exp);
     }
 
     pub fn read_grant_live(&self, key: &ReadGrantKey) -> bool {

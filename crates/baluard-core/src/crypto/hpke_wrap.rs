@@ -108,7 +108,8 @@ pub fn unwrap_key(
             .map_err(|e| CryptoError::HpkeFailed(format!("recipient privkey import: {e}")))?;
 
     // Re-assemble ciphertext || tag (hpke expects them appended).
-    let mut ct_with_tag = zeroize::Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
+    let mut ct_with_tag =
+        zeroize::Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
     ct_with_tag.extend_from_slice(ciphertext);
     ct_with_tag.extend_from_slice(tag);
 

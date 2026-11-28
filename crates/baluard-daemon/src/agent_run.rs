@@ -442,7 +442,9 @@ async fn resolve_item_field(
             });
             if let Some(ref val) = found {
                 if baluard_mcp::is_seed_like(wanted, val) {
-                    return Err("agent custom field looks like a TOTP seed or recovery secret".into());
+                    return Err(
+                        "agent custom field looks like a TOTP seed or recovery secret".into(),
+                    );
                 }
             }
             found
