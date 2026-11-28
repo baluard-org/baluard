@@ -3,6 +3,8 @@ package app.baluard.mobile.passkeys
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.BlendMode
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
@@ -22,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import app.baluard.mobile.R
 import app.baluard.mobile.auth.SharedVaultSession
 import app.baluard.mobile.platform.VaultRegistry
 import java.time.Instant
@@ -97,6 +100,7 @@ class BaluardCredentialProviderService : CredentialProviderService() {
             ),
         )
             .setDescription(t("passkey.saveNotice"))
+            .setIcon(brandIcon())
             .setLastUsedTime(Instant.now())
             .setAutoSelectAllowed(true)
             .build()
@@ -172,6 +176,7 @@ class BaluardCredentialProviderService : CredentialProviderService() {
                     ),
                     beginGetPublicKeyCredentialOption = option,
                 )
+                    .setIcon(brandIcon())
                     .setAutoSelectAllowed(false)
                     .build()
             }
@@ -224,6 +229,12 @@ class BaluardCredentialProviderService : CredentialProviderService() {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
     }
+
+    // Sheet rows render this mark at native colors; the tint blend keeps any
+    // recoloring pass a no-op, same as the autofill chips.
+    private fun brandIcon(): Icon =
+        Icon.createWithResource(this, R.drawable.logo_baluard_lock)
+            .setTintBlendMode(BlendMode.DST)
 
     companion object {
         private const val TAG = "BaluardCredProvider"

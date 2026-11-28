@@ -143,7 +143,7 @@ class BaluardAccessibilityService : AccessibilityService() {
         // Origin re-check: the fill was armed for a scraped target; the
         // current screen must still scrape to the same one, so credentials
         // can never land on a page navigated to after the pick.
-        if (fill.target.startsWith("https://") && A11yUri.isBrowserPackage(fill.targetPackage)) {
+        if ((fill.target.startsWith("https://") || fill.target.startsWith("http://")) && A11yUri.isBrowserPackage(fill.targetPackage)) {
             if (scrapeUri(root) != fill.target) {
                 AutofillA11yBridge.clear()
                 return

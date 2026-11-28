@@ -6,6 +6,8 @@ Notable user-facing changes per release.
 
 - All apps: security hardening from the November 28 audit across vault, sync, browser, and agent surfaces.
 - Desktop: the approval duration you pick for an agent read request now lasts as long as shown; it previously expired sixty times faster.
+- Android: the passkey picker and save sheets show the Baluard logo next to each account.
+- Android: autofill now fills http:// pages too, not just https.
 
 ## 0.9.5 - 2026-11-26
 
