@@ -401,9 +401,10 @@ export function otpRingState(period, nowSec) {
     }
     // The real height is known only after the entries render.
     if (menuOpen) positionMenu();
-    // Row ids for the e2e pick seam (node expandos do not survive
-    // re-renders reliably).
-    window.__pkRowIds = passkeys.map((p) => p.credential_id);
+    // Row ids for the e2e pick seam (compiled out unless BALUARD_E2E_HOOKS=1).
+    if (typeof __BALUARD_E2E_HOOKS__ !== "undefined" && __BALUARD_E2E_HOOKS__) {
+      window.__pkRowIds = passkeys.map((p) => p.credential_id);
+    }
     // Ticker runs only while a ring is on screen; closeMenu stops it.
     if (menu.querySelector(".otp-ring")) startOtpTicker();
   }
@@ -567,28 +568,24 @@ export function otpRingState(period, nowSec) {
     }
   }
 
-  // Test seam for e2e drivers: reports menu state, fires the first rendered
-  // row's real click handler. Lives in the isolated world, so pages cannot
-  // reach it.
-  window.__baluardPasskeyPickFirst = () => {
-    const hosts = document.querySelectorAll("[data-baluard-inline]");
-    const entries = menu.querySelectorAll(".entry");
-    const info = {
-      open: menuOpen,
-      entries: entries.length,
-      hosts: hosts.length,
-      mounted: host.isConnected,
-      ids: window.__pkRowIds || null,
+  // Test seam for e2e drivers: compiled out in shipped extension builds.
+  if (typeof __BALUARD_E2E_HOOKS__ !== "undefined" && __BALUARD_E2E_HOOKS__) {
+    window.__baluardPasskeyPickFirst = () => {
+      const hosts = document.querySelectorAll("[data-baluard-inline]");
+      const entries = menu.querySelectorAll(".entry");
+      const info = {
+        open: menuOpen,
+        entries: entries.length,
+        hosts: hosts.length,
+        mounted: host.isConnected,
+        ids: window.__pkRowIds || null,
+      };
+      const entry = entries[0];
+      if (!entry) return info;
+      requestPasskeyFill((window.__pkRowIds || [])[0]);
+      return { ...info, called: true, stamps: [] };
     };
-    const entry = entries[0];
-    if (!entry) return info;
-    // Bypass the click event: the closed-root row's trusted-click delivery
-    // proved flaky under the test harness, and the pipeline under test is
-    // the pick handler itself. Id from the last render's row data (node
-    // expandos proved unreliable across re-renders).
-    requestPasskeyFill((window.__pkRowIds || [])[0]);
-    return { ...info, called: true, stamps: [] };
-  };
+  }
 
   // ── Page events ──
   // focusin bubbles (unlike blur) and sees shadow-piercing composed targets.

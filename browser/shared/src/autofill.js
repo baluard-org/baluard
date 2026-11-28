@@ -42,7 +42,9 @@ export function fillLoginForm(cred) {
   const form = pwField.form;
   let userField = null;
   if (form) {
-    const allInputs = Array.from(form.querySelectorAll("input"));
+    // Call Element.prototype.querySelectorAll directly so an <input name="querySelectorAll">
+    // inside the form cannot shadow or clobber form.querySelectorAll (DOM clobbering, H10).
+    const allInputs = Array.from(Element.prototype.querySelectorAll.call(form, "input"));
     const pwIndex = allInputs.indexOf(pwField);
     const candidates = allInputs
       .slice(0, pwIndex)
@@ -56,7 +58,7 @@ export function fillLoginForm(cred) {
       all.find(
         (i) =>
           !isTotpField(i) &&
-          pwField.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_PRECEDING
+          Node.prototype.compareDocumentPosition.call(pwField, i) & Node.DOCUMENT_POSITION_PRECEDING
       ) || null;
   }
   if (username && userField) {
@@ -70,7 +72,9 @@ export function fillLoginForm(cred) {
 }
 
 export function visibleInputs(type) {
-  return Array.from(document.querySelectorAll(`input[type="${type}"]`)).filter(isVisible);
+  return Array.from(
+    Document.prototype.querySelectorAll.call(document, `input[type="${type}"]`)
+  ).filter(isVisible);
 }
 
 // Fill the first detected TOTP field with a code. Returns whether a field
@@ -91,9 +95,17 @@ export function isTextLike(input) {
 export function isVisible(el) {
   if (!el || !el.getBoundingClientRect) return false;
   const rect = el.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return false;
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  // Reject negative off-screen positioning in document coordinates so
+  // honeypots (left: -9999px / top: -9999px) fail while scrolled forms stay valid.
+  const docRight = rect.right + (window.scrollX || 0);
+  const docBottom = rect.bottom + (window.scrollY || 0);
+  if (docRight <= 0 || docBottom <= 0) return false;
   const style = window.getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") return false;
+  if (style.opacity !== undefined && style.opacity !== "" && Number(style.opacity) === 0) {
+    return false;
+  }
   return true;
 }
 
@@ -302,7 +314,7 @@ export function isTotpField(input) {
 // within a tier): a weak match earlier in the document must not steal
 // fields[0] from an explicit autocomplete=one-time-code box.
 export function findTotpFields() {
-  return Array.from(document.querySelectorAll("input"))
+  return Array.from(Document.prototype.querySelectorAll.call(document, "input"))
     .filter((i) => isVisible(i))
     .map((i) => ({ input: i, tier: totpFieldTier(i) }))
     .filter((e) => e.tier >= 0)
@@ -338,7 +350,7 @@ export function isUsernameField(input) {
   // No explicit hints: a text-like input directly followed by a password
   // field in the same form is almost always the username box.
   if (input.form) {
-    const all = Array.from(input.form.querySelectorAll("input"));
+    const all = Array.from(Element.prototype.querySelectorAll.call(input.form, "input"));
     const next = all[all.indexOf(input) + 1];
     if (next && (next.type || "").toLowerCase() === "password") return true;
   }

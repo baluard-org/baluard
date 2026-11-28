@@ -206,4 +206,56 @@ describe("fillLoginForm", () => {
     fillLoginForm({ username: "", password: "" });
     expect(pw.value).toBe("");
   });
+
+  it("resists DOM clobbering on form.querySelectorAll (H10)", () => {
+    const form = document.createElement("form");
+    const clobber = makeInput("text", { name: "querySelectorAll" });
+    const username = makeInput("text", { name: "username" });
+    const pw = makeInput("password");
+    form.appendChild(clobber);
+    form.appendChild(username);
+    form.appendChild(pw);
+    Object.defineProperty(form, "querySelectorAll", {
+      value: clobber,
+      configurable: true,
+    });
+    document.body.appendChild(form);
+
+    fillLoginForm({ username: "alice", password: "secret" });
+    expect(username.value).toBe("alice");
+    expect(pw.value).toBe("secret");
+  });
+
+  it("rejects opacity:0 and negative off-screen inputs but keeps scrolled forms in isVisible (H10)", () => {
+    const hiddenOpacity = makeInput("text");
+    window.getComputedStyle = () => ({ display: "block", visibility: "visible", opacity: "0" });
+    expect(isVisible(hiddenOpacity)).toBe(false);
+
+    const prevScrollY = window.scrollY;
+    window.scrollY = 0;
+    const offscreen = makeInput("text");
+    offscreen.getBoundingClientRect = () => ({
+      width: 100,
+      height: 20,
+      top: 0,
+      left: -9999,
+      right: -9899,
+      bottom: 20,
+    });
+    window.getComputedStyle = () => ({ display: "block", visibility: "visible", opacity: "1" });
+    expect(isVisible(offscreen)).toBe(false);
+
+    const scrolledAbove = makeInput("text");
+    scrolledAbove.getBoundingClientRect = () => ({
+      width: 100,
+      height: 20,
+      top: -500,
+      left: 20,
+      right: 120,
+      bottom: -480,
+    });
+    window.scrollY = 600;
+    expect(isVisible(scrolledAbove)).toBe(true);
+    window.scrollY = prevScrollY;
+  });
 });

@@ -20,7 +20,7 @@ command -v node >/dev/null || { echo "node is required"; exit 1; }
 
 # ---- Build what the flow drives.
 cargo build -q -p baluard-nmh -p baluard-cli -p baluard-daemon
-just ext-build-chrome >/dev/null 2>&1
+BALUARD_E2E_HOOKS=1 just ext-build-chrome >/dev/null 2>&1
 
 WORK=$(mktemp -d /tmp/baluard-ext.XXXXXX)
 DATA=$WORK/data
@@ -41,6 +41,7 @@ cleanup() {
     fi
   done
   if [ "${BALUARD_E2E_KEEP:-0}" != "1" ]; then rm -rf "$WORK"; fi
+  just ext-build-chrome >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 

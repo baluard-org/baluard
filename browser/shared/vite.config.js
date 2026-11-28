@@ -74,6 +74,9 @@ function extensionPackPlugin() {
         bundle: true,
         format: "iife",
         target: "es2022",
+        define: {
+          __BALUARD_E2E_HOOKS__: process.env.BALUARD_E2E_HOOKS === "1" ? "true" : "false",
+        },
         minify: true,
         legalComments: "none",
         logLevel: "warning",
