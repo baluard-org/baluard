@@ -1192,8 +1192,10 @@ mod tests {
             }
         });
 
-        let mut cfg = ProviderConfig::default();
-        cfg.instance_url = Some(format!("http://127.0.0.1:{port}"));
+        let cfg = ProviderConfig {
+            instance_url: Some(format!("http://127.0.0.1:{port}")),
+            ..ProviderConfig::default()
+        };
         let gl = GitLabProvider::with_config(cfg);
         let tok = crate::providers::types::ProviderToken::new("glpat-test-secret", "api");
         let res = gl.list_repos(&tok, 1, 20).await;

@@ -5484,18 +5484,19 @@ impl SyncEngine {
                                 c.name = t.name.clone();
                             } else if o_changed && !t_changed && !o.name.is_empty() {
                                 c.name = o.name.clone();
-                            } else if t.last_seen_epoch > o.last_seen_epoch && !t.name.is_empty() {
-                                c.name = t.name.clone();
-                            } else if c.name.is_empty() && !t.name.is_empty() {
+                            } else if (t.last_seen_epoch > o.last_seen_epoch || c.name.is_empty())
+                                && !t.name.is_empty()
+                            {
                                 c.name = t.name.clone();
                             }
-                        } else if t.last_seen_epoch > o.last_seen_epoch && !t.name.is_empty() {
-                            c.name = t.name.clone();
-                        } else if c.name.is_empty() && !t.name.is_empty() {
+                        } else if (t.last_seen_epoch > o.last_seen_epoch || c.name.is_empty())
+                            && !t.name.is_empty()
+                        {
                             c.name = t.name.clone();
                         }
                         c
-                    } else if let Some(b) = in_base {
+                    } else {
+                        let b = in_base?;
                         if same_identity(o, b) && !same_identity(t, b) {
                             t.clone()
                         } else if same_identity(t, b) && !same_identity(o, b) {
@@ -5503,8 +5504,6 @@ impl SyncEngine {
                         } else {
                             return None;
                         }
-                    } else {
-                        return None;
                     };
                     chosen.last_seen_epoch = o.last_seen_epoch.max(t.last_seen_epoch);
                     merged.insert(id, chosen);
@@ -6634,10 +6633,10 @@ impl SyncEngine {
             }
         });
         fetch_opts.remote_callbacks(callbacks);
-        let repo = Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).map_err(|e| {
-            let _ = std::fs::remove_dir_all(target);
-            e
-        })?;
+        let repo =
+            Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(target);
+            })?;
         // S1b-3: rollback detection — a fresh clone is exactly the victim a
         // rollback targets. The gossip channel rides refs/notes, which the
         // clone's wildcard heads fetch does not carry, so fetch it
@@ -6750,10 +6749,10 @@ impl SyncEngine {
             true
         });
         fetch_opts.remote_callbacks(callbacks);
-        let repo = Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).map_err(|e| {
-            let _ = std::fs::remove_dir_all(target);
-            e
-        })?;
+        let repo =
+            Self::init_fetch_verify_checkout(url, target, &mut fetch_opts).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(target);
+            })?;
         // S1b-3: rollback detection on the provider-clone path too. Same
         // contract as the plain clone: the notes fetch rides the clone's
         // own credentials (no inline userinfo in clone URLs), and a
@@ -18077,7 +18076,7 @@ mod tests {
             .integrate_p2p_tip(&repo_editor, remote_oid)
             .unwrap();
         assert!(
-            matches!(pull_res, PullResult::Merged { .. }),
+            matches!(pull_res, PullResult::Merged),
             "F13: non-admin devices.json merge must succeed, got: {pull_res:?}"
         );
 

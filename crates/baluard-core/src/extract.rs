@@ -163,7 +163,7 @@ fn root_key_from_recovery_str(
     secret_bytes.zeroize();
     recovery_key.zeroize();
 
-    let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
+    let recovery_json: serde_json::Value = serde_json::from_str(recovery_json_str)
         .map_err(|e| VaultError::Corrupt(format!("parsing recovery.json: {e}")))?;
 
     let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
@@ -293,7 +293,7 @@ pub fn materialize_zip(zip_path: &Path, work_dir: &Path) -> Result<PathBuf, Balu
 
     let mut names: Vec<String> = Vec::new();
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| VaultError::Corrupt(format!("reading zip entry {i}: {e}")))?;
         let name = normalized_zip_name(&entry);

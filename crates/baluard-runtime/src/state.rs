@@ -8349,6 +8349,7 @@ impl VaultState {
         };
 
         // Phase 1 (blocking): read both sides' raw blobs.
+        type ConflictBlobPair = (Option<Vec<u8>>, Option<Vec<u8>>);
         let vault_path = self.vault_path.clone();
         let local_oid = pending.local_oid;
         let remote_oid = pending.remote_oid;
@@ -8366,19 +8367,15 @@ impl VaultState {
         };
         let (local_bytes, remote_bytes) = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
-            tokio::task::spawn_blocking(
-                move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), String> {
-                    let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
-                    let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                    let local =
-                        SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
-                            .map_err(|e| format!("read local: {e}"))?;
-                    let remote =
-                        SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
-                            .map_err(|e| format!("read remote: {e}"))?;
-                    Ok((local, remote))
-                },
-            ),
+            tokio::task::spawn_blocking(move || -> Result<ConflictBlobPair, String> {
+                let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
+                let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
+                let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
+                    .map_err(|e| format!("read local: {e}"))?;
+                let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
+                    .map_err(|e| format!("read remote: {e}"))?;
+                Ok((local, remote))
+            }),
         )
         .await
         .map_err(|_| "conflict blob read timed out".to_string())?
