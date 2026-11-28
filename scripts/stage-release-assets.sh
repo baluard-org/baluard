@@ -162,19 +162,9 @@ fi
 
 echo "signing SHA256SUMS"
 export TAURI_SIGNING_PRIVATE_KEY
-# BALUARD_TAURI_BIN overrides the resolution entirely (tests pin a fake shim);
-# otherwise prefer the lockfile-backed CLI: an npx fetch resolves the whole
-# dependency tree at run time, and this call holds the updater private key.
-TAURI_BIN="${BALUARD_TAURI_BIN:-}"
-if [[ -z "$TAURI_BIN" ]]; then
-  if [[ -x "$ROOT/desktop/node_modules/.bin/tauri" ]]; then
-    TAURI_BIN="$ROOT/desktop/node_modules/.bin/tauri"
-  else
-    TAURI_BIN="npx --yes @tauri-apps/cli@2.12.4"
-  fi
-fi
-# </dev/null: an encrypted key with a missing password fails fast, never prompts
-$TAURI_BIN signer sign "$OUT_ABS/SHA256SUMS" </dev/null
+# Stamp SHA256SUMS.sig with version:$VER so CLI and portable updaters bind
+# SHA256SUMS to the announced release version (F8).
+"$SCRIPT_DIR/sign-updater-sigs.sh" --version "$VER" --only-sums "$OUT_ABS"
 [[ -s "$OUT_ABS/SHA256SUMS.sig" ]] || die "SHA256SUMS.sig missing after signing"
 
 # Publish provenance: release-publish refuses an upload set whose marker

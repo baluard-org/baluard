@@ -1,14 +1,7 @@
 #!/usr/bin/env bash
-# Re-sign the three updater artifacts with version-bearing trusted comments.
+# Re-sign updater artifacts and SHA256SUMS with version-bearing trusted comments.
 #
-# tauri-plugin-updater's requireSignedVersion check compares the version in
-# the signature's trusted comment against the manifest's announced version,
-# and the Tauri CLI (2.12.4) writes no such comment. This script signs the
-# artifacts with rsign (the same format the Tauri key wraps) so published
-# manifests always carry version-stamped signatures. Artifact bytes do not
-# change; only the .sig files are rewritten.
-#
-# Usage: scripts/sign-updater-sigs.sh --version <X.Y.Z> <artifacts-dir>
+# Usage: scripts/sign-updater-sigs.sh --version <X.Y.Z> [--only-sums] <artifacts-dir>
 #
 # Requires: rsign (cargo install rsign2) and python3 (to unwrap the
 # base64-wrapped Tauri key once per run).
@@ -19,17 +12,22 @@ RSIGN="${RSIGN:-rsign}"
 UPDATER_KEY="${BALUARD_UPDATER_KEY:-$HOME/.tauri/baluard-updater.key}"
 
 usage() {
-	echo "usage: $0 --version <X.Y.Z> <artifacts-dir>" >&2
+	echo "usage: $0 --version <X.Y.Z> [--only-sums] <artifacts-dir>" >&2
 	exit 2
 }
 
 VERSION=""
+ONLY_SUMS=0
 DIR=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 	--version)
 		VERSION="${2:?}"
 		shift 2
+		;;
+	--only-sums)
+		ONLY_SUMS=1
+		shift
 		;;
 	-*) usage ;;
 	*)
@@ -49,17 +47,22 @@ command -v "$RSIGN" >/dev/null || {
 	echo "rsign not found; install with: cargo install --locked rsign2" >&2
 	exit 1
 }
-[[ -f "$UPDATER_KEY" ]] || {
-	echo "updater key missing: $UPDATER_KEY (set BALUARD_UPDATER_KEY)" >&2
+if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" && ! -f "$UPDATER_KEY" ]]; then
+	echo "updater key missing: $UPDATER_KEY (set BALUARD_UPDATER_KEY or TAURI_SIGNING_PRIVATE_KEY)" >&2
 	exit 1
-}
+fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 # The Tauri key file is the base64 wrapping of the rsign secret-key
 # document; rsign needs the document itself.
-python3 - "$UPDATER_KEY" "$TMP/inner.key" <<'PYEOF'
+if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+	printf '%s' "$TAURI_SIGNING_PRIVATE_KEY" > "$TMP/wrapped.key"
+else
+	cp "$UPDATER_KEY" "$TMP/wrapped.key"
+fi
+python3 - "$TMP/wrapped.key" "$TMP/inner.key" <<'PYEOF'
 import base64, sys
 raw = open(sys.argv[1]).read()
 doc = base64.b64decode("".join(raw.split()))
@@ -71,7 +74,12 @@ chmod 600 "$TMP/inner.key"
 
 STAMPED=0
 shopt -s nullglob
-for artifact in "$DIR"/*.AppImage "$DIR"/*.app.tar.gz "$DIR"/*-setup.exe; do
+if [[ "$ONLY_SUMS" -eq 1 ]]; then
+	targets=("$DIR/SHA256SUMS")
+else
+	targets=("$DIR"/*.AppImage "$DIR"/*.app.tar.gz "$DIR"/*-setup.exe "$DIR"/*-portable.zip "$DIR"/SHA256SUMS)
+fi
+for artifact in "${targets[@]}"; do
 	base="$(basename "$artifact")"
 	sig="$artifact.sig"
 	[[ -f "$artifact" ]] || continue

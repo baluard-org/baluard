@@ -51,7 +51,7 @@ jobs:
       - name: Build desktop bundles (deb, rpm)
         run: |
           cd desktop
-          npm install
+          npm ci
           npm run tauri build -- --bundles deb,rpm
 
       - uses: actions/upload-artifact@v4

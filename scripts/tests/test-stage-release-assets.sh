@@ -136,10 +136,10 @@ if ! grep -q "updater.pub" "$OUT/SHA256SUMS"; then
   exit 1
 fi
 
-# SHA256SUMS got signed through the tauri CLI shim
-if ! grep -q "signer sign .*SHA256SUMS" "$SHIM_LOG"; then
-  echo "FAIL: SHA256SUMS was not signed" >&2
-  cat "$SHIM_LOG" >&2
+# SHA256SUMS got stamped with version:$VER through rsign (F8)
+if ! grep -q "version:$VER" "$OUT/SHA256SUMS.sig"; then
+  echo "FAIL: SHA256SUMS.sig does not carry version:$VER" >&2
+  cat "$OUT/SHA256SUMS.sig" >&2
   exit 1
 fi
 

@@ -17,7 +17,7 @@ ASSET_HASH="$(sha256sum "$TMP/$ASSET" | awk '{print $1}')"
 make_sums() { printf '%s  %s\n' "$ASSET_HASH" "$ASSET" > "$TMP/SHA256SUMS"; }
 make_sums
 rsign generate -W -p "$TMP/pub.key" -s "$TMP/sec.key" -c test < /dev/null > /dev/null 2>&1
-rsign sign -W -s "$TMP/sec.key" -x "$TMP/sums.minisign.sig" "$TMP/SHA256SUMS" > /dev/null 2>&1
+rsign sign -W -s "$TMP/sec.key" -t "timestamp:1	file:SHA256SUMS	version:0.9.9" -x "$TMP/sums.minisign.sig" "$TMP/SHA256SUMS" > /dev/null 2>&1
 base64 -w0 "$TMP/sums.minisign.sig" > "$TMP/SHA256SUMS.sig"
 # The script verifies against ROOT/updater.pub, so the sandbox gets its own
 # fake ROOT whose trust anchor is the throwaway key.
@@ -102,5 +102,18 @@ printf 'not base64 at all !!!' > "$TMP/SHA256SUMS.sig"
 out="$(run_verify --deep --only --checksum "$ASSET")"
 grep -q 'FAIL sha256sums-signature' <<<"$out" || die "non-base64 sig: $out"
 grep -q 'untrusted sums' <<<"$out" || die "non-base64 sums refusal: $out"
+
+# -- Plain minisign text sig (rsign -x format) passes too --------------------
+make_sums
+cp "$TMP/sums.minisign.sig" "$TMP/SHA256SUMS.sig"
+out="$(run_verify --deep --only --checksum "$ASSET")"
+grep -q 'PASS sha256sums-signature' <<<"$out" || die "plain minisign sig: $out"
+grep -q "PASS checksum/$ASSET" <<<"$out" || die "plain minisign checksum: $out"
+
+# -- Stale version in trusted comment fails verification ---------------------
+rsign sign -W -s "$TMP/sec.key" -t "timestamp:1	file:SHA256SUMS	version:0.9.8" -x "$TMP/SHA256SUMS.sig" "$TMP/SHA256SUMS" > /dev/null 2>&1
+out="$(run_verify --deep --only --checksum "$ASSET")"
+grep -q 'FAIL sha256sums-signature' <<<"$out" || die "stale version sig: $out"
+grep -q 'untrusted sums' <<<"$out" || die "stale version sums refusal: $out"
 
 echo "test-verify-release-live: ok"

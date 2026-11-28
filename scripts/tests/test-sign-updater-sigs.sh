@@ -53,9 +53,11 @@ PYEOF
 : > "$ART/Baluard_0.1.2_amd64.AppImage"
 : > "$ART/Baluard_0.1.2_aarch64.app.tar.gz"
 : > "$ART/Baluard_0.1.2_x64-setup.exe"
+: > "$ART/Baluard_0.1.2_x64-portable.zip"
+: > "$ART/SHA256SUMS"
 : > "$ART/Baluard_0.1.2_amd64.deb" # not an updater artifact: must be ignored
 
-# --- Case 1: happy path stamps all three, trusted comment carries version ---
+# --- Case 1: happy path stamps all updater/portable + SHA256SUMS ---
 RSIGN_LOG="$TMP/rsign.log" SIG_OUT="$TMP/sig.out" PATH="$BIN:$PATH" \
 	BALUARD_UPDATER_KEY="$KEY" \
 	"$STAMP" --version 0.1.2 "$ART" > "$TMP/out1.log" 2>&1
@@ -65,7 +67,7 @@ if [[ $rc -ne 0 ]]; then
 	cat "$TMP/out1.log" >&2
 	exit 1
 fi
-for f in Baluard_0.1.2_amd64.AppImage.sig Baluard_0.1.2_aarch64.app.tar.gz.sig Baluard_0.1.2_x64-setup.exe.sig; do
+for f in Baluard_0.1.2_amd64.AppImage.sig Baluard_0.1.2_aarch64.app.tar.gz.sig Baluard_0.1.2_x64-setup.exe.sig Baluard_0.1.2_x64-portable.zip.sig SHA256SUMS.sig; do
 	if [[ ! -s "$ART/$f" ]]; then
 		echo "FAIL: $f missing or empty" >&2
 		exit 1
@@ -76,8 +78,8 @@ for f in Baluard_0.1.2_amd64.AppImage.sig Baluard_0.1.2_aarch64.app.tar.gz.sig B
 	fi
 done
 calls="$(grep -c 'sign -W' "$TMP/rsign.log" || true)"
-if [[ "$calls" -ne 3 ]]; then
-	echo "FAIL: expected 3 rsign calls, got $calls" >&2
+if [[ "$calls" -ne 5 ]]; then
+	echo "FAIL: expected 5 rsign calls, got $calls" >&2
 	exit 1
 fi
 if [[ -f "$ART/Baluard_0.1.2_amd64.deb.sig" ]]; then

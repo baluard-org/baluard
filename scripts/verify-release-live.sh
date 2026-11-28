@@ -214,12 +214,26 @@ if $DEEP; then
   sums_entry() { awk -v n="$1" '{f=$2; sub(/^\*/, "", f); if (f == n) print}' "$DEEP_DIR/SHA256SUMS" | tr -d '\r'; }
   SUMS_TRUSTED=false
   if deep_dl SHA256SUMS "$sums_url" && deep_dl SHA256SUMS.sig "$sums_url.sig"; then
-    if base64 -d < "$DEEP_DIR/SHA256SUMS.sig" > "$DEEP_DIR/SHA256SUMS.sig.minisign" 2>/dev/null \
-      && rsign verify -q -p "$ROOT/updater.pub" -x "$DEEP_DIR/SHA256SUMS.sig.minisign" "$DEEP_DIR/SHA256SUMS"; then
+    sig_decoded=false
+    if head -n1 "$DEEP_DIR/SHA256SUMS.sig" | grep -q '^untrusted comment:'; then
+      cp "$DEEP_DIR/SHA256SUMS.sig" "$DEEP_DIR/SHA256SUMS.sig.minisign"
+      sig_decoded=true
+    elif base64 -d < "$DEEP_DIR/SHA256SUMS.sig" > "$DEEP_DIR/SHA256SUMS.sig.minisign" 2>/dev/null; then
+      sig_decoded=true
+    fi
+    expected_ver="${TAG#v}"
+    if $sig_decoded \
+      && rsign verify -q -p "$ROOT/updater.pub" -x "$DEEP_DIR/SHA256SUMS.sig.minisign" "$DEEP_DIR/SHA256SUMS" \
+      && awk -v ver="version:${expected_ver}" '
+        /^trusted comment:/ {
+          for (i = 1; i <= NF; i++) if ($i == ver) found = 1
+        }
+        END { exit(found ? 0 : 1) }
+      ' "$DEEP_DIR/SHA256SUMS.sig.minisign"; then
       check "sha256sums-signature" ok
       SUMS_TRUSTED=true
     else
-      check "sha256sums-signature" fail "minisign signature does not verify against updater.pub"
+      check "sha256sums-signature" fail "minisign signature or version:${expected_ver} does not verify against updater.pub"
     fi
   else
     check "sha256sums-signature" fail "could not download SHA256SUMS(.sig)"

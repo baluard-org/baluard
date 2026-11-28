@@ -27,11 +27,27 @@ permissions:
   contents: write
 
 jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Security advisory gate (cargo audit)
+        run: |
+          cargo install --locked cargo-audit
+          cargo generate-lockfile
+          cargo audit
+          (cd desktop/src-tauri && cargo generate-lockfile)
+          cargo audit --file desktop/src-tauri/Cargo.lock
+
   linux:
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Refuse to ship the placeholder updater key
         env:
@@ -68,9 +84,9 @@ jobs:
             rpm \
             libfuse2
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -98,7 +114,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           cd desktop
-          npm install
+          npm ci
           npm run tauri build -- --bundles deb,rpm,appimage
 
       - name: Collect CLI + daemon archives
@@ -107,7 +123,7 @@ jobs:
           cp target/release/baluard target/release/baluard-daemon dist/
           tar czf "baluard-cli-linux-x86_64.tar.gz" -C dist baluard baluard-daemon
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: |
@@ -122,11 +138,11 @@ jobs:
     runs-on: macos-14
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -173,7 +189,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           cd desktop
-          npm install
+          npm ci
           # The "app" target produces the signed .app.tar.gz the updater
           # installs; the dmg stays the first-install shape.
           npm run tauri build -- --bundles dmg,app
@@ -184,7 +200,7 @@ jobs:
           cp target/release/baluard target/release/baluard-daemon dist/
           tar czf "baluard-cli-macos-aarch64.tar.gz" -C dist baluard baluard-daemon
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos
           path: |
@@ -198,11 +214,11 @@ jobs:
     runs-on: windows-latest
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -239,22 +255,27 @@ jobs:
           cp target/release/baluard.exe target/release/baluard-daemon.exe dist/
           tar czf baluard-cli-windows-x86_64.tar.gz -C dist baluard.exe baluard-daemon.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: baluard-cli-windows-x86_64.tar.gz
           if-no-files-found: error
 
   release:
-    needs: [linux, macos, windows]
+    needs: [audit, linux, macos, windows]
     runs-on: ubuntu-24.04
     steps:
       # the staging script lives in the repo; the old flow ran on gh alone
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install rsign for release signature stamping
+        run: cargo install --locked rsign2
 
       - name: Publish draft release
         env:
@@ -274,20 +295,15 @@ jobs:
             TAG="$(node -p "require('fs').readFileSync('desktop/src-tauri/Cargo.toml','utf8').match(/^version\\s*=\\s*\"([^\"]+)\"/m)[1]")"
           fi
 
-          # The updater private key is about to enter this step's env; keep it
-          # away from the registry-resolving npx path by requiring the
-          # lockfile-backed CLI (npm ci below) and overriding the resolution.
-          npm ci --prefix desktop
-
           # Stable-name release set: the stage script maps versioned
           # artifact names to their unversioned download names (the same
-          # mapping the local pipeline uses) and signs SHA256SUMS. The
-          # require list covers exactly what CI can build; the setup exe,
-          # extension zips, and apk come from the local pipeline.
+          # mapping the local pipeline uses), stamps updater signatures with
+          # rsign, and signs SHA256SUMS. The require list covers exactly what
+          # CI can build; the setup exe, extension zips, and apk come from
+          # the local pipeline.
           PRFLAG=""
           case "$TAG" in *-*) PRFLAG="--prerelease" ;; esac
-          BALUARD_TAURI_BIN="$PWD/desktop/node_modules/.bin/tauri" \
-            scripts/stage-release-assets.sh --version "$TAG" \
+          scripts/stage-release-assets.sh --version "$TAG" \
             --require "Baluard-amd64.AppImage,Baluard-amd64.AppImage.sig,Baluard-amd64.deb,Baluard-amd64.rpm,Baluard-cli-amd64.tar.gz,Baluard-cli-darwin-arm64.tar.gz,Baluard-cli-windows-x86_64.tar.gz,Baluard-arm64.dmg,Baluard-arm64.app.tar.gz,Baluard-arm64.app.tar.gz.sig" \
             artifacts
           # The updater trust anchor ships with each release so manual
@@ -307,9 +323,9 @@ jobs:
       # Never interpolate a dispatch input straight into shell: env indirection only.
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
