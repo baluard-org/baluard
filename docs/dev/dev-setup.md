@@ -168,7 +168,7 @@ crates/baluard-runtime/  # Shared in-process orchestration runtime
   src/lib.rs           # Module exports
 crates/baluard-daemon/   # Background IPC daemon (thin shell over baluard-runtime)
   src/main.rs          # tokio listener, SIGINT/SIGTERM, 0600 perms
-  src/handler.rs       # Protobuf routing (~72 routes), password zeroize, token-gated, bridge allowlist
+  src/handler.rs       # Protobuf routing (~278 routes), password zeroize, token-gated, bridge allowlist
   src/socket_path.rs   # Platform socket path resolution
   src/lib.rs           # Test surface
 crates/baluard-nmh/      # Native messaging host (browser extension bridge)
@@ -179,7 +179,7 @@ desktop/               # Tauri v2 + SolidJS + Tailwind
   src-tauri/           # Rust backend (daemon sidecar + baluard-nmh sidecar + tray + proto codegen)
   src/                 # SolidJS frontend
     __tests__/          # Vitest tests (payload, utils, filters, cipherSchema, cloneFlow, conflictResolution, ConflictResolutionPanel, conflictSwitchClear)
-    components/         # 52 components including Icon.jsx (40+ SVG icons), PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, CreateVaultScreen, RecoveryScreen, ConflictResolutionPanel, DeviceFleetPanel, VaultSwitcher
+    components/         # 73 components including Icon.jsx (40+ SVG icons), PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, CreateVaultScreen, RecoveryScreen, ConflictResolutionPanel, DeviceFleetPanel, VaultSwitcher
     context/            # AuthContext.jsx, VaultContext.jsx, VaultSwitcherContext.jsx, AutoSyncContext.jsx, ConflictResolutionContext.jsx, themeSignal.js, toastSignal.js
     lib/                # daemon.js, payload.js, cipherSchema.js, filters.js, utils.js, helpers.js, biometry.js, clipboard.js, vaultPrefetch.js, vaultTimeout.js, slug.js, cloneFlow.js, providerConnect.js, disableAutofill.js, eff-words.js, wordlist-{en,es}.js
 browser/                # MV3 browser extensions (Chromium + Firefox, shared codebase)
@@ -296,7 +296,7 @@ All commands route through the daemon by default. Use `--direct` to run in-proce
 
 - **AES-256-GCM** encryption with Argon2id key derivation
 - **Padded buckets** (5KB/30KB/100KB/250KB/2MB tiers) prevent metadata leakage
-- **8 cipher types**: Login, Card, Identity, SSH Key, Secure Note, Bank Account, Driver's License, Passport/ID
+- **9 cipher types**: Login, Card, Identity, SSH Key, Secure Note, Bank Account, Driver's License, Passport/ID, Signing Key
 - **TOTP code generation** (RFC 6238, SHA1/256/512, 6/8 digits)
 - **FIDO2/WebAuthn passkeys** embedded in `LoginData::fido2_credentials`. ES256 only; daemon ceremony routes, delete/rename UI.
 - **Multi-vault** (Phase 6): keep-unlocked / switch-pointer daemon model. Per-vault session tokens. Single auto-lock walker. Lock-all on window blur.
@@ -319,7 +319,7 @@ All commands route through the daemon by default. Use `--direct` to run in-proce
 - **Sharing & Spaces**: invite-code joins with role templates and forge seats, member roles, Level-2 contact verification, groups, grant-scoped collections, family Spaces (purpose flag, sealed minor records, phrase-only kit recovery, contest window), merged search/autofill across eligible vaults
 - **Backups**: full-fidelity `baluard.vault` v1 export/import (folder hierarchy restored), logins-only spreadsheet CSV, and the passphrase-encrypted `.bldbak` container (cross-vault restore, golden vector + reference decryptor)
 - **Password health** with machine-kind findings localized on every GUI
-- **i18n** (English, Spanish, Portuguese; all user-facing strings go through `t()`)
+- **i18n** (English, Spanish, French, Portuguese; all user-facing strings go through `t()`)
 
 ## Common Issues
 

@@ -15,7 +15,7 @@ For detailed cryptographic ceremony specifications, see [Software Architecture](
 ## 2. Cipher Data Model
 
 ### CipherKind
-Serde-tagged enum: `#[serde(tag = "type", content = "data")]`. Eight variants: Login, Card, Identity, SshKey, BankAccount, DriversLicense, Passport, SecureNote. Invalid states are unrepresentable in the type system. Tagged JSON format: `{type: "login", data: {...}}`.
+Serde-tagged enum: `#[serde(tag = "type", content = "data")]`. Nine variants: Login, Card, Identity, SshKey, BankAccount, DriversLicense, Passport, SecureNote, SigningKey. Invalid states are unrepresentable in the type system. Tagged JSON format: `{type: "login", data: {...}}`.
 
 **Passkeys are embedded inside `LoginData::fido2_credentials: Option<Vec<PasskeyData>>`** (Bitwarden-compatible model, no standalone Passkey variant in CipherKind).
 
