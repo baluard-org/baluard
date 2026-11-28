@@ -2,13 +2,17 @@
 
 Notable user-facing changes per release.
 
-## [UNRELEASED]
+## 0.9.6 - 2026-11-28
 
 - CLI: `baluard backup-extract` turns a backup zip plus the recovery phrase into a full offline dump (entries and decrypted attachments as owner-only plaintext), no installed app or restore ceremony needed.
 - All apps: security hardening from the November 28 audit across vault, sync, browser, and agent surfaces.
 - Desktop: the approval duration you pick for an agent read request now lasts as long as shown; it previously expired sixty times faster.
 - Android: the passkey picker and save sheets show the Baluard logo next to each account.
 - Android: autofill now fills http:// pages too, not just https.
+
+## [UNRELEASED]
+
+No user-facing changes yet.
 
 ## 0.9.5 - 2026-11-26
 
