@@ -61,7 +61,7 @@ seed_good_dist
 rc=0
 out="$(PATH="$BIN:$PATH" "$TMP/scripts/sign-release-artifacts.sh" "$TMP/dist" 2>&1)" || rc=$?
 [[ $rc -ne 0 ]] || fail "stale artifact must fail the run"
-grep -q "0.7.3" <<<"$out" || fail "refusal must name the workspace version"
+grep -qF "0.7.3" <<<"$out" || fail "refusal must name the workspace version"
 [[ -f "$TMP/dist/Baluard_0.7.3_amd64.deb.sig" ]] && fail "gate must fire before signing starts"
 [[ -f "$TMP/dist/SHA256SUMS" ]] && fail "SHA256SUMS must not be written on refusal"
 echo "ok 2: stale artifact refuses pre-signing"

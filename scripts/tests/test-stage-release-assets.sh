@@ -291,7 +291,7 @@ mkdir -p "$ART/archive-0.0.9"
 PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --apk "$TMP/fake.apk" --output "$OUT" "$ART" > "$TMP/out5.log" 2>&1
 check_set "${EXPECT[@]}"
-if grep -rq "0.0.9" "$OUT/SHA256SUMS"; then
+if grep -rqF "0.0.9" "$OUT/SHA256SUMS"; then
   echo "FAIL: archived artifacts leaked into the staged sums" >&2
   exit 1
 fi
