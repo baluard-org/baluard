@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.BlendMode
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.CancellationSignal
@@ -231,13 +233,27 @@ class BaluardCredentialProviderService : CredentialProviderService() {
     }
 
     // Sheet rows render this mark at native colors; the tint blend keeps any
-    // recoloring pass a no-op, same as the autofill chips.
-    private fun brandIcon(): Icon =
-        Icon.createWithResource(this, R.drawable.logo_baluard_lock)
-            .setTintBlendMode(BlendMode.DST)
+    // recoloring pass a no-op, same as the autofill chips. The sheet composites
+    // whatever icon the entry supplies onto its default white squircle, so the
+    // bitmap pre-composes the launcher layers (grey gradient + lock) at the
+    // adaptive canvas scale to keep the brand tile; Bitwarden and Dashlane
+    // pre-compose row artwork the same way rather than hand the sheet a bare
+    // glyph or an adaptive drawable.
+    private fun brandIcon(): Icon {
+        val side = (ADAPTIVE_ICON_DP * resources.displayMetrics.density).toInt()
+        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        for (layer in listOf(R.drawable.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
+            val d = getDrawable(layer) ?: continue
+            d.setBounds(0, 0, side, side)
+            d.draw(canvas)
+        }
+        return Icon.createWithBitmap(bmp).setTintBlendMode(BlendMode.DST)
+    }
 
     companion object {
         private const val TAG = "BaluardCredProvider"
+        private const val ADAPTIVE_ICON_DP = 108f
         const val BUNDLE_KEY_REQUEST_JSON = "androidx.credentials.BUNDLE_KEY_REQUEST_JSON"
         const val ACTION_CREATE_PASSKEY = "app.baluard.mobile.ACTION_CREATE_PASSKEY"
         const val ACTION_GET_PASSKEY = "app.baluard.mobile.ACTION_GET_PASSKEY"
