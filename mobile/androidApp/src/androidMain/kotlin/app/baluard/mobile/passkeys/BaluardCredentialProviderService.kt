@@ -102,7 +102,7 @@ class BaluardCredentialProviderService : CredentialProviderService() {
             ),
         )
             .setDescription(t("passkey.saveNotice"))
-            .setIcon(brandIcon())
+            .setIcon(brandIcon)
             .setLastUsedTime(Instant.now())
             .setAutoSelectAllowed(true)
             .build()
@@ -178,7 +178,7 @@ class BaluardCredentialProviderService : CredentialProviderService() {
                     ),
                     beginGetPublicKeyCredentialOption = option,
                 )
-                    .setIcon(brandIcon())
+                    .setIcon(brandIcon)
                     .setAutoSelectAllowed(false)
                     .build()
             }
@@ -232,28 +232,31 @@ class BaluardCredentialProviderService : CredentialProviderService() {
         )
     }
 
-    // Sheet rows render this mark at native colors; the tint blend keeps any
-    // recoloring pass a no-op, same as the autofill chips. The sheet composites
-    // whatever icon the entry supplies onto its default white squircle, so the
-    // bitmap pre-composes the launcher layers (grey gradient + lock) at the
-    // adaptive canvas scale to keep the brand tile; Bitwarden and Dashlane
-    // pre-compose row artwork the same way rather than hand the sheet a bare
-    // glyph or an adaptive drawable.
-    private fun brandIcon(): Icon {
-        val side = (ADAPTIVE_ICON_DP * resources.displayMetrics.density).toInt()
-        val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        for (layer in listOf(R.drawable.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
-            val d = getDrawable(layer) ?: continue
-            d.setBounds(0, 0, side, side)
-            d.draw(canvas)
+    // The sheet composites entry icons onto its default white squircle, so the
+    // bitmap pre-composes the launcher tile cropped to the launcher-visible
+    // 72dp viewport; DST keeps any sheet recolor pass a no-op.
+    private val brandIcon: Icon by lazy {
+        try {
+            val d = resources.displayMetrics.density
+            val side = (ROW_ICON_DP * d).toInt()
+            val inset = (LAYER_INSET_DP * d).toInt()
+            val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            for (layer in listOf(R.drawable.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
+                val layerDrawable = getDrawable(layer) ?: continue
+                layerDrawable.setBounds(-inset, -inset, side + inset, side + inset)
+                layerDrawable.draw(canvas)
+            }
+            Icon.createWithBitmap(bmp).setTintBlendMode(BlendMode.DST)
+        } catch (e: Exception) {
+            Icon.createWithResource(this, R.drawable.logo_baluard_lock)
         }
-        return Icon.createWithBitmap(bmp).setTintBlendMode(BlendMode.DST)
     }
 
     companion object {
         private const val TAG = "BaluardCredProvider"
-        private const val ADAPTIVE_ICON_DP = 108f
+        private const val ROW_ICON_DP = 72f
+        private const val LAYER_INSET_DP = 18f
         const val BUNDLE_KEY_REQUEST_JSON = "androidx.credentials.BUNDLE_KEY_REQUEST_JSON"
         const val ACTION_CREATE_PASSKEY = "app.baluard.mobile.ACTION_CREATE_PASSKEY"
         const val ACTION_GET_PASSKEY = "app.baluard.mobile.ACTION_GET_PASSKEY"
