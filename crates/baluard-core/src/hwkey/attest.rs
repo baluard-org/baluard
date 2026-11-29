@@ -27,7 +27,6 @@
 use rsa::RsaPublicKey;
 use rsa::pkcs1::DecodeRsaPublicKey;
 use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
-use rsa::signature::Verifier;
 use sha2::{Digest, Sha256, Sha512};
 
 /// What [`crate::hwkey::fido::Token::make_credential`] reports, mapped
@@ -415,6 +414,7 @@ fn verify_link(key: &PubKey, msg: &[u8], sig: &[u8], sig_alg: &[u8]) -> bool {
             ) else {
                 return false;
             };
+            use p256::ecdsa::signature::Verifier;
             vk.verify(msg, &sig).is_ok()
         }
         PubKey::Rsa(pkcs1) => {
@@ -429,14 +429,20 @@ fn verify_link(key: &PubKey, msg: &[u8], sig: &[u8], sig_alg: &[u8]) -> bool {
             // vice versa, but the digest follows the declared alg.
             match sig_alg {
                 [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B] => {
-                    RsaVerifyingKey::<Sha256>::new(pubk)
-                        .verify(msg, &sig)
-                        .is_ok()
+                    rsa::signature::Verifier::verify(
+                        &RsaVerifyingKey::<Sha256>::new(pubk),
+                        msg,
+                        &sig,
+                    )
+                    .is_ok()
                 }
                 [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D] => {
-                    RsaVerifyingKey::<Sha512>::new(pubk)
-                        .verify(msg, &sig)
-                        .is_ok()
+                    rsa::signature::Verifier::verify(
+                        &RsaVerifyingKey::<Sha512>::new(pubk),
+                        msg,
+                        &sig,
+                    )
+                    .is_ok()
                 }
                 _ => false,
             }
@@ -674,10 +680,10 @@ pub fn verify_with_pins(att: &PackedAttestation, pins: &[Vec<u8>]) -> Attestatio
     let Some(leaf_parts) = parse_cert(&att.x5c[0]) else {
         return AttestationVerdict::Invalid;
     };
-    if let Some(cert_aaguid) = leaf_parts.aaguid {
-        if cert_aaguid.as_slice() != attested.aaguid {
-            return AttestationVerdict::Invalid;
-        }
+    if let Some(cert_aaguid) = leaf_parts.aaguid
+        && cert_aaguid.as_slice() != attested.aaguid
+    {
+        return AttestationVerdict::Invalid;
     }
     for i in 0..att.x5c.len() - 1 {
         let Some(child) = parse_cert(&att.x5c[i]) else {
@@ -945,8 +951,8 @@ pub(crate) mod test_chain {
         /// Root self-signed; leaf carrying the leaf key, signed by the
         /// root's key.
         pub fn new() -> Self {
-            let root = SigningKey::random(&mut rand::rngs::OsRng);
-            let leaf = SigningKey::random(&mut rand::rngs::OsRng);
+            let root = SigningKey::random(&mut rand_core_06::OsRng);
+            let leaf = SigningKey::random(&mut rand_core_06::OsRng);
             let root_der = build_cert(&root, &root, b"test root");
             let leaf_der = build_cert(&root, &leaf, b"test leaf");
             Self {
@@ -960,16 +966,16 @@ pub(crate) mod test_chain {
         /// the pinned root never rides the wire. Returns the attestation
         /// plus pins that anchor one hop above the sent tail.
         pub fn tail_one_hop_below_pin() -> (super::PackedAttestation, Vec<Vec<u8>>) {
-            let root = SigningKey::random(&mut rand::rngs::OsRng);
-            let mid = SigningKey::random(&mut rand::rngs::OsRng);
-            let leaf = SigningKey::random(&mut rand::rngs::OsRng);
+            let root = SigningKey::random(&mut rand_core_06::OsRng);
+            let mid = SigningKey::random(&mut rand_core_06::OsRng);
+            let leaf = SigningKey::random(&mut rand_core_06::OsRng);
             let root_der = build_cert(&root, &root, b"test root");
             let mid_der = build_cert(&root, &mid, b"test issuing ca");
             let leaf_der = build_cert(&mid, &leaf, b"test leaf");
             let credential_id = vec![7u8; 16];
             let auth_data = auth_data(&credential_id, &[0u8; 16]);
             let mut hash = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut hash);
+            getrandom::fill(&mut hash).expect("os entropy");
             let msg = [&auth_data[..], &hash].concat();
             let sig: p256::ecdsa::Signature = leaf.sign(&msg);
             let att = super::PackedAttestation {
@@ -999,7 +1005,7 @@ pub(crate) mod test_chain {
             let credential_id = credential_id.to_vec();
             let auth_data = auth_data(&credential_id, &[0u8; 16]);
             let mut hash = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut hash);
+            getrandom::fill(&mut hash).expect("os entropy");
             let msg = [&auth_data[..], &hash].concat();
             let sig: p256::ecdsa::Signature = self.leaf.sign(&msg);
             super::PackedAttestation {
@@ -1042,7 +1048,7 @@ mod tests {
         // so spec-shaped certs double-wrap (04 10 || 16 bytes). Legacy
         // soft tokens single-wrap. parse_cert must read both; a wrong
         // shape must not silently drop the extension.
-        let leaf = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let leaf = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
         let aaguid = [0x5Du8; 16];
         let spec = test_chain::build_cert_ext(
             &leaf,
@@ -1070,7 +1076,7 @@ mod tests {
         // B2: cA BOOLEAN DEFAULT FALSE, so conforming CAs may encode the
         // empty SEQUENCE (30 00). It must parse as explicit false, and a
         // parent carrying it stays a structural refusal.
-        let leaf = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let leaf = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
         let bc = test_chain::tlv_bytes(
             0x30,
             &[
@@ -1127,8 +1133,8 @@ mod tests {
     }
 
     fn bound_chain() -> Bound {
-        let root = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
-        let leaf = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let root = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
+        let leaf = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
         let root_der = test_chain::build_cert_ext(&root, &root, b"root", &[], Some(true));
         let aaguid = [7u8; 16];
         let credential_id = vec![9u8; 16];
@@ -1141,7 +1147,7 @@ mod tests {
         );
         let auth_data = test_chain::auth_data(&credential_id, &aaguid);
         let mut hash = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut hash);
+        getrandom::fill(&mut hash).expect("os entropy");
         let msg = [&auth_data[..], &hash].concat();
         let sig: p256::ecdsa::Signature = p256::ecdsa::signature::Signer::sign(&leaf, &msg);
         Bound {
@@ -1246,8 +1252,8 @@ mod tests {
     fn a_non_ca_certificate_cannot_be_an_intermediate() {
         // The chain root is NOT marked CA; the chain verifies
         // cryptographically but must not be trusted as an issuer.
-        let root = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
-        let leaf = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let root = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
+        let leaf = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
         let root_der = test_chain::build_cert_ext(&root, &root, b"root", &[], Some(false));
         let aaguid = [7u8; 16];
         let credential_id = vec![9u8; 16];
@@ -1278,7 +1284,7 @@ mod tests {
 
     // M7: self-attestation and fmt:none are vendor-unknown, not broken.
     fn self_attested() -> PackedAttestation {
-        let cred = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let cred = p256::ecdsa::SigningKey::random(&mut rand_core_06::OsRng);
         let credential_id = vec![4u8; 16];
         let cose =
             test_chain::cose_p256(&p256::ecdsa::VerifyingKey::from(&cred).to_encoded_point(false));

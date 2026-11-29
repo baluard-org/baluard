@@ -15,7 +15,6 @@
 //! compiler elimination of dead stores. Manual loops (`for b in iter_mut()`)
 //! are NOT safe in release builds.
 
-use rand::RngCore;
 use zeroize::Zeroize;
 
 /// Attempt to mlock a memory region. Best-effort: silent on failure.
@@ -52,7 +51,7 @@ impl RootKey {
     /// Generate a new random Root Key. mlock'd to prevent swap.
     pub fn generate() -> Self {
         let mut key = [0u8; 64];
-        rand::rngs::OsRng.fill_bytes(&mut key);
+        getrandom::fill(&mut key).expect("os entropy");
         Self::from_bytes(key)
     }
 
@@ -102,7 +101,7 @@ impl ItemKey {
     pub fn generate() -> Self {
         // Fill inside the Box so the key never lives as an unwiped stack copy.
         let mut key = Box::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(&mut *key);
+        getrandom::fill(&mut *key).expect("os entropy");
         let s = Self(key);
         mlock_key(s.0.as_ptr(), s.0.len());
         s
@@ -165,7 +164,7 @@ impl SpaceGroupKey {
     pub fn generate(epoch: u64) -> Self {
         // Fill inside the Box so the key never lives as an unwiped stack copy.
         let mut key = Box::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(&mut *key);
+        getrandom::fill(&mut *key).expect("os entropy");
         let s = Self { key, epoch };
         mlock_key(s.key.as_ptr(), s.key.len());
         s

@@ -12,7 +12,6 @@
 
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
-use rand::RngCore;
 use zeroize::Zeroize;
 
 use crate::error::VaultError;
@@ -35,8 +34,8 @@ pub fn encrypt_avatar(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, Vault
         .map_err(|e| VaultError::Crypto(format!("avatar key init: {e}")))?;
 
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    getrandom::fill(&mut nonce_bytes).expect("os entropy");
+    let nonce = &Nonce::try_from(&nonce_bytes[..]).expect("nonce length");
 
     let ciphertext = cipher
         .encrypt(nonce, plaintext)
@@ -60,15 +59,13 @@ pub fn decrypt_avatar(key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>, VaultError
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| VaultError::Crypto(format!("avatar key init: {e}")))?;
 
-    let nonce = Nonce::from_slice(&blob[..12]);
+    let nonce = &Nonce::try_from(&blob[..12]).expect("nonce length");
     let ciphertext = &blob[12..];
 
     cipher
         .decrypt(nonce, ciphertext)
         .map_err(|_| VaultError::Crypto("avatar decrypt failed (wrong key or corrupt)".into()))
 }
-
-use rand::rngs::OsRng;
 
 #[cfg(test)]
 mod tests {

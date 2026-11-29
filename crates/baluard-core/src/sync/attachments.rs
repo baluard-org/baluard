@@ -172,7 +172,7 @@ pub fn raw_entries(tip: &git2::Tree<'_>) -> Vec<(String, Oid)> {
         if entry.kind() != Some(git2::ObjectType::Blob) {
             continue;
         }
-        let Some(name) = entry.name() else { continue };
+        let Ok(name) = entry.name() else { continue };
         out.push((name.to_string(), entry.id()));
     }
     out

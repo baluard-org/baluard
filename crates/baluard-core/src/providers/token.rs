@@ -104,17 +104,13 @@ fn token_file_path(key: &str) -> PathBuf {
 
 /// True when this build has a real, persistent OS keyring backend.
 ///
-/// `keyring` 3.x only ships stores for macOS/iOS (apple-native), Windows
-/// (windows-native) and Linux/BSD (secret-service / keyutils). On every other
-/// target (**Android included**) `keyring::default` resolves to
-/// `keyring::mock`, whose `set_password` returns `Ok(())` and writes into an
-/// in-memory cell owned by that one `Entry`. The value is dropped with the
-/// `Entry`, so a mock write is a silent black hole: the store reports success
-/// and the next read returns `NoEntry`. Gate on the target instead of trusting
-/// the `Ok`, so unsupported platforms go straight to the app-private file.
-/// Mirrors the target list in `keyring::lib.rs` that resolves to a real store
-/// (the workspace enables apple-native + windows-native + linux-native-sync-
-/// persistent, so target_os alone decides).
+/// `keyring` 4.x ships stores for macOS (keychain), Windows (native), and
+/// Linux/BSD (secret-service); every other target (**Android and iOS
+/// included**) has no default store, so `Entry` calls return errors instead
+/// of silently dropping writes. Gate on the target instead of trusting the
+/// `Ok`, so unsupported platforms go straight to the app-private file.
+/// Mirrors the platform set in `keyring`'s v1 layer that resolves to a real
+/// store (iOS errors at call time; the M3 Keystore path covers mobile).
 const fn keyring_is_persistent() -> bool {
     cfg!(any(
         target_os = "macos",
@@ -174,10 +170,8 @@ pub fn set_token_encryption_key(key: [u8; 32]) {
 /// pre-seal installs).
 fn read_token_file(path: &std::path::Path) -> Result<Vec<u8>, super::types::ProviderError> {
     read_token_file_impl(path, token_enc_key()).map(|(data, migrate)| {
-        if migrate {
-            if let Some(k) = token_enc_key() {
-                let _ = store_token_file_impl(path, &data, Some(k));
-            }
+        if migrate && let Some(k) = token_enc_key() {
+            let _ = store_token_file_impl(path, &data, Some(k));
         }
         data
     })
@@ -243,14 +237,14 @@ pub fn load_token(
 
     // Try OS keyring first (skipped where it is a no-op mock store, and in
     // tests where unsigned binaries must not touch the real keychain).
-    if keyring_is_persistent() && !crate::keyring_disabled() {
-        if let Ok(entry) = keyring::Entry::new("baluard", &key) {
-            if let Ok(secret_str) = entry.get_password() {
-                let secret = SecretString::new(secret_str.into());
-                if let Ok(tok) = ProviderToken::from_secret(&secret) {
-                    return Ok(tok);
-                }
-            }
+    if keyring_is_persistent()
+        && !crate::keyring_disabled()
+        && let Ok(entry) = keyring::Entry::new("baluard", &key)
+        && let Ok(secret_str) = entry.get_password()
+    {
+        let secret = SecretString::new(secret_str.into());
+        if let Ok(tok) = ProviderToken::from_secret(&secret) {
+            return Ok(tok);
         }
     }
 

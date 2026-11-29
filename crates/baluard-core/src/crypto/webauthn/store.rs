@@ -18,8 +18,7 @@ use passkey::types::{
     Passkey,
     ctap2::{
         StatusCode,
-        get_assertion::Options,
-        make_credential::{PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity},
+        make_credential::{Options, PublicKeyCredentialRpEntity, PublicKeyCredentialUserEntity},
     },
     webauthn::PublicKeyCredentialDescriptor,
 };
@@ -59,24 +58,24 @@ impl PasskeyIndex {
     fn from_cipher_refs<'a, I: Iterator<Item = &'a Cipher>>(iter: I) -> Self {
         let mut entries = HashMap::new();
         for cipher in iter {
-            if let CipherKind::Login(data) = &cipher.kind {
-                if let Some(ref fido2_list) = data.fido2_credentials {
-                    for data in fido2_list {
-                        if data.private_key_missing || data.private_key.is_none() {
-                            continue;
-                        }
-                        let cred_id = match base64::engine::general_purpose::URL_SAFE_NO_PAD
-                            .decode(&data.credential_id)
-                        {
-                            Ok(b) => b,
-                            Err(_) => continue,
-                        };
-                        let pk = match passkey_data_to_passkey(data) {
-                            Some(pk) => pk,
-                            None => continue,
-                        };
-                        entries.insert(cred_id, (pk, data.clone(), cipher.id));
+            if let CipherKind::Login(data) = &cipher.kind
+                && let Some(ref fido2_list) = data.fido2_credentials
+            {
+                for data in fido2_list {
+                    if data.private_key_missing || data.private_key.is_none() {
+                        continue;
                     }
+                    let cred_id = match base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(&data.credential_id)
+                    {
+                        Ok(b) => b,
+                        Err(_) => continue,
+                    };
+                    let pk = match passkey_data_to_passkey(data) {
+                        Some(pk) => pk,
+                        None => continue,
+                    };
+                    entries.insert(cred_id, (pk, data.clone(), cipher.id));
                 }
             }
         }
@@ -276,10 +275,10 @@ impl CredentialStore for BaluardCredentialStore {
         match ids {
             Some(descriptors) => {
                 for desc in descriptors {
-                    if let Some(pk) = inner.credentials.get(&*desc.id) {
-                        if pk.rp_id == rp_id {
-                            results.push(pk.clone());
-                        }
+                    if let Some(pk) = inner.credentials.get(&*desc.id)
+                        && pk.rp_id == rp_id
+                    {
+                        results.push(pk.clone());
                     }
                 }
             }

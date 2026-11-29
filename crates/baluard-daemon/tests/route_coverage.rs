@@ -4220,14 +4220,14 @@ fn rebind_device(
     for entry in std::fs::read_dir(&members).expect("members dir") {
         let path = entry.expect("entry").path();
         let binding = path.join("devices").join(format!("{device_id}.json"));
-        if binding.exists() {
-            if let Some(stem) = path.file_name().and_then(|s| s.to_str()) {
-                let row_path = members.join(format!("{stem}.json"));
-                if let Ok(bytes) = std::fs::read(&row_path) {
-                    if let Ok(row) = serde_json::from_slice::<MemberFile>(&bytes) {
-                        carried_pubkey = row.identity_signing_pubkey;
-                    }
-                }
+        if binding.exists()
+            && let Some(stem) = path.file_name().and_then(|s| s.to_str())
+        {
+            let row_path = members.join(format!("{stem}.json"));
+            if let Ok(bytes) = std::fs::read(&row_path)
+                && let Ok(row) = serde_json::from_slice::<MemberFile>(&bytes)
+            {
+                carried_pubkey = row.identity_signing_pubkey;
             }
         }
         let _ = std::fs::remove_file(binding);

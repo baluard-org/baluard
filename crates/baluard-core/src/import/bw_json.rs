@@ -226,10 +226,8 @@ fn normalize_bw_credential_id(id: &str) -> String {
     let dashed_uuid = b.len() == 36
         && (b[8], b[13], b[18], b[23]) == (b'-', b'-', b'-', b'-')
         && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
-    if dashed_uuid {
-        if let Ok(bytes) = hex::decode(id.replace('-', "")) {
-            return base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-        }
+    if dashed_uuid && let Ok(bytes) = hex::decode(id.replace('-', "")) {
+        return base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     }
     id.to_string()
 }

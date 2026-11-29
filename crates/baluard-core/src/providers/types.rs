@@ -259,10 +259,10 @@ impl ProviderConfig {
             Provider::GitLab => "BALUARD_GITLAB_CLIENT_SECRET",
             Provider::Codeberg => "BALUARD_CODEBERG_CLIENT_SECRET",
         };
-        if let Ok(s) = std::env::var(env_var) {
-            if !s.trim().is_empty() {
-                return Some(s);
-            }
+        if let Ok(s) = std::env::var(env_var)
+            && !s.trim().is_empty()
+        {
+            return Some(s);
         }
         provider.default_client_secret().map(str::to_string)
     }
@@ -634,13 +634,13 @@ pub enum ProviderError {
 /// PKCE code_verifier: random 43-128 chars from the unreserved set
 /// (RFC 7636 §4.1). Length randomized within the allowed range for entropy.
 pub fn generate_code_verifier() -> String {
-    use rand::Rng;
+    use rand::RngExt;
     const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-    let mut rng = rand::thread_rng();
-    let len: usize = rng.gen_range(43..=128);
+    let mut rng = rand::rng();
+    let len: usize = rng.random_range(43..=128);
     (0..len)
         .map(|_| {
-            let idx = rng.gen_range(0..CHARSET.len());
+            let idx = rng.random_range(0..CHARSET.len());
             CHARSET[idx] as char
         })
         .collect()

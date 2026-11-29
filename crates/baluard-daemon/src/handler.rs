@@ -723,10 +723,10 @@ async fn refresh_connected_tokens_if_needed() {
         Err(_) => return,
     };
     for provider in baluard_core::providers::types::Provider::all() {
-        if let Some(info) = state.get(*provider) {
-            if ensure_valid_token(*provider, info).await.is_err() {
-                log::warn!("[daemon] pre-sync token refresh failed for {:?}", provider);
-            }
+        if let Some(info) = state.get(*provider)
+            && ensure_valid_token(*provider, info).await.is_err()
+        {
+            log::warn!("[daemon] pre-sync token refresh failed for {:?}", provider);
         }
     }
 }
@@ -1064,35 +1064,29 @@ async fn route_host_request_inner(
             let tokens_map = payload_val
                 .as_ref()
                 .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
-            if let Some(cur_slug) = host.active_slug().await {
-                if let Some(cur_state) = host.get(&cur_slug).await {
-                    if cur_state.is_unlocked().await {
-                        if let Err(e) = verify_vault_token_from_req(
-                            &cur_state,
-                            &cur_slug,
-                            tokens_map,
-                            &req.session_token,
-                        )
-                        .await
-                        {
-                            return err_response(e);
-                        }
-                    }
-                }
+            if let Some(cur_slug) = host.active_slug().await
+                && let Some(cur_state) = host.get(&cur_slug).await
+                && cur_state.is_unlocked().await
+                && let Err(e) = verify_vault_token_from_req(
+                    &cur_state,
+                    &cur_slug,
+                    tokens_map,
+                    &req.session_token,
+                )
+                .await
+            {
+                return err_response(e);
             }
             // If the vault is in the registry but not in the host map (closed), load and open it.
-            if host.get(&slug).await.is_none() {
-                if let Ok(reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
-                    if let Some(entry) = reg.get(&slug) {
-                        let path = entry.path.clone();
-                        let state = host
-                            .get_or_insert_with(&slug, move || {
-                                Arc::new(VaultState::new(path.clone()))
-                            })
-                            .await;
-                        let _ = state.open().await;
-                    }
-                }
+            if host.get(&slug).await.is_none()
+                && let Ok(reg) = baluard_core::vault::registry::VaultRegistry::load_locked()
+                && let Some(entry) = reg.get(&slug)
+            {
+                let path = entry.path.clone();
+                let state = host
+                    .get_or_insert_with(&slug, move || Arc::new(VaultState::new(path.clone())))
+                    .await;
+                let _ = state.open().await;
             }
             match host.switch(&slug).await {
                 Ok(outcome) => {
@@ -1132,21 +1126,18 @@ async fn route_host_request_inner(
             let tokens_map = payload_val
                 .as_ref()
                 .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
-            if let Some(cur_slug) = host.active_slug().await {
-                if let Some(cur_state) = host.get(&cur_slug).await {
-                    if cur_state.is_unlocked().await {
-                        if let Err(e) = verify_vault_token_from_req(
-                            &cur_state,
-                            &cur_slug,
-                            tokens_map,
-                            &req.session_token,
-                        )
-                        .await
-                        {
-                            return err_response(e);
-                        }
-                    }
-                }
+            if let Some(cur_slug) = host.active_slug().await
+                && let Some(cur_state) = host.get(&cur_slug).await
+                && cur_state.is_unlocked().await
+                && let Err(e) = verify_vault_token_from_req(
+                    &cur_state,
+                    &cur_slug,
+                    tokens_map,
+                    &req.session_token,
+                )
+                .await
+            {
+                return err_response(e);
             }
             match host.set_active_registry(&slug).await {
                 Ok(()) => return ok_resp(serde_json::json!({"active": slug}).to_string(), None),
@@ -1167,19 +1158,17 @@ async fn route_host_request_inner(
             let tokens_map = payload_val
                 .as_ref()
                 .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
-            if let Some(target_state) = host.get(&slug).await {
-                if target_state.is_unlocked().await {
-                    if let Err(e) = verify_vault_token_from_req(
-                        &target_state,
-                        &slug,
-                        tokens_map,
-                        &req.session_token,
-                    )
-                    .await
-                    {
-                        return err_response(e);
-                    }
-                }
+            if let Some(target_state) = host.get(&slug).await
+                && target_state.is_unlocked().await
+                && let Err(e) = verify_vault_token_from_req(
+                    &target_state,
+                    &slug,
+                    tokens_map,
+                    &req.session_token,
+                )
+                .await
+            {
+                return err_response(e);
             }
             let removed = host.close(&slug).await;
             return if removed {
@@ -1708,10 +1697,10 @@ async fn route_host_request_inner(
                     // stale entry so the slug is free, mirroring detach's
                     // stale-entry idempotency. Lock and close any handle
                     // that outlived the folder.
-                    if let Some(state) = host.get(slug).await {
-                        if let Err(e) = state.lock().await {
-                            log::warn!("could not lock {slug} before discard: {e}");
-                        }
+                    if let Some(state) = host.get(slug).await
+                        && let Err(e) = state.lock().await
+                    {
+                        log::warn!("could not lock {slug} before discard: {e}");
                     }
                     let _ = host.close(slug).await;
                     let mut reg = match baluard_core::vault::registry::VaultRegistry::load_locked()
@@ -1751,12 +1740,12 @@ async fn route_host_request_inner(
             // The registered entry must point at THIS vault copy, not at a
             // same-slug sibling (a restored backup, a swapped folder).
             // vaults.detach refuses a vault_id mismatch for the same reason.
-            if let Some(entry) = &peeked {
-                if marker.vault_id != entry.vault_id {
-                    return err_response(
-                        "The folder holds a different vault than the one registered under this name. Remove it manually if it is not needed.",
-                    );
-                }
+            if let Some(entry) = &peeked
+                && marker.vault_id != entry.vault_id
+            {
+                return err_response(
+                    "The folder holds a different vault than the one registered under this name. Remove it manually if it is not needed.",
+                );
             }
             // Re-peek: the registration must not have changed while the
             // marker was being checked (a concurrent register_local or
@@ -1803,10 +1792,10 @@ async fn route_host_request_inner(
                 // state (with keys) alive for hours, able to commit into a
                 // re-cloned folder at the same path. lock() stops the
                 // timer and zeroizes.
-                if let Some(state) = host.get(slug).await {
-                    if let Err(e) = state.lock().await {
-                        log::warn!("could not lock {slug} before discard: {e}");
-                    }
+                if let Some(state) = host.get(slug).await
+                    && let Err(e) = state.lock().await
+                {
+                    log::warn!("could not lock {slug} before discard: {e}");
                 }
                 let _ = host.close(slug).await;
             }
@@ -2789,10 +2778,10 @@ async fn handle_vault_open(req: GatewayRequest, host: &SharedVaultHost) -> Gatew
                     // Fall back to registry active or first alphabetical whose path exists
                     if let Ok(reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
                         let mut candidates = Vec::new();
-                        if let Some(active) = reg.active() {
-                            if std::path::Path::new(&active.path).exists() {
-                                candidates.push(active.slug.clone());
-                            }
+                        if let Some(active) = reg.active()
+                            && std::path::Path::new(&active.path).exists()
+                        {
+                            candidates.push(active.slug.clone());
                         }
                         let mut others = Vec::new();
                         for entry in reg.vaults.values() {
@@ -2828,10 +2817,10 @@ async fn handle_vault_open(req: GatewayRequest, host: &SharedVaultHost) -> Gatew
         if let Some(msg) = cloned_vault_needs_phrase_enroll(&state.vault_path) {
             return err_response(msg);
         }
-        if !state.has_handle().await {
-            if let Err(e) = state.open().await {
-                return err_response(e);
-            }
+        if !state.has_handle().await
+            && let Err(e) = state.open().await
+        {
+            return err_response(e);
         }
         // Make this vault the active focus in the host if there is no active slug set.
         if host.active_slug().await.is_none() {
@@ -2866,10 +2855,10 @@ async fn handle_vault_open(req: GatewayRequest, host: &SharedVaultHost) -> Gatew
             ours
         }
         Err(existing) => {
-            if !existing.has_handle().await {
-                if let Err(e) = existing.open().await {
-                    return err_response(e);
-                }
+            if !existing.has_handle().await
+                && let Err(e) = existing.open().await
+            {
+                return err_response(e);
             }
             existing
         }
@@ -3084,19 +3073,16 @@ async fn handle_space_create(mut req: GatewayRequest, host: &SharedVaultHost) ->
     req.payload.zeroize();
     req.payload = rebuilt;
     let resp = handle_vault_create(req, host).await; // lock held inside
-    if resp.success {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&resp.payload) {
-            if let Some(created_slug) = val["slug"].as_str() {
-                let path = baluard_core::paths::vaults_dir().join(created_slug);
-                if let Err(e) = baluard_core::vault::space::set_space_flag(&path, true) {
-                    // The vault exists and is open; a failed flag write
-                    // degrades it to an ungated vault. Warn loudly, do
-                    // not strand the user mid-wizard.
-                    log::warn!(
-                        "[daemon] space.create: flag write failed for '{created_slug}': {e}"
-                    );
-                }
-            }
+    if resp.success
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&resp.payload)
+        && let Some(created_slug) = val["slug"].as_str()
+    {
+        let path = baluard_core::paths::vaults_dir().join(created_slug);
+        if let Err(e) = baluard_core::vault::space::set_space_flag(&path, true) {
+            // The vault exists and is open; a failed flag write
+            // degrades it to an ungated vault. Warn loudly, do
+            // not strand the user mid-wizard.
+            log::warn!("[daemon] space.create: flag write failed for '{created_slug}': {e}");
         }
     }
     resp
@@ -3635,10 +3621,10 @@ async fn handle_enroll_with_phrase(
     match result {
         Ok(json) => {
             permit.commit_success();
-            if !state.has_handle().await {
-                if let Err(e) = state.open().await {
-                    log::warn!("post-enroll open failed for {target_slug}: {e}");
-                }
+            if !state.has_handle().await
+                && let Err(e) = state.open().await
+            {
+                log::warn!("post-enroll open failed for {target_slug}: {e}");
             }
             ok_resp(json, None)
         }
@@ -3875,11 +3861,11 @@ async fn handle_join_poll(req: GatewayRequest, host: &SharedVaultHost) -> Gatewa
         let payload = serde_json::json!({ "introduced": introduced, "approved": approved });
         return ok_resp(payload.to_string(), None);
     }
-    if let Some(state) = host.get(&slug).await {
-        if state.is_unlocked().await {
-            let payload = serde_json::json!({ "introduced": introduced, "approved": approved });
-            return ok_resp(payload.to_string(), None);
-        }
+    if let Some(state) = host.get(&slug).await
+        && state.is_unlocked().await
+    {
+        let payload = serde_json::json!({ "introduced": introduced, "approved": approved });
+        return ok_resp(payload.to_string(), None);
     }
 
     // Pull best-effort: the joiner has no roster seat yet, so their
@@ -4220,28 +4206,26 @@ fn run_clone_to_completion(params: CloneParams) {
             // next sync authenticates the same way. A failure surfaces in
             // the job error: a clone that cannot re-authenticate on the
             // next sync is not a finished join.
-            if let Some(cfg) = creds.as_ref() {
-                if let Err(persist_err) =
+            if let Some(cfg) = creds.as_ref()
+                && let Err(persist_err) =
                     baluard_core::sync::credentials::persist_in_memory(&target, cfg)
-                {
-                    // A clone that cannot re-authenticate is not a finished
-                    // join: roll back the directory and the registry entry
-                    // written just above, mirroring the registration-failure
-                    // path.
-                    let _ = std::fs::remove_dir_all(&target);
-                    if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked()
-                    {
-                        let _ = reg.remove(&slug);
-                        let _ = reg.save_locked();
-                    }
-                    let mut s = state.lock().unwrap();
-                    s.phase = "failed".to_string();
-                    s.error = Some(format!(
-                        "Cloned, but storing the credentials failed: {persist_err}. \
-The clone was removed; set up the credentials again and retry."
-                    ));
-                    return;
+            {
+                // A clone that cannot re-authenticate is not a finished
+                // join: roll back the directory and the registry entry
+                // written just above, mirroring the registration-failure
+                // path.
+                let _ = std::fs::remove_dir_all(&target);
+                if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
+                    let _ = reg.remove(&slug);
+                    let _ = reg.save_locked();
                 }
+                let mut s = state.lock().unwrap();
+                s.phase = "failed".to_string();
+                s.error = Some(format!(
+                    "Cloned, but storing the credentials failed: {persist_err}. \
+The clone was removed; set up the credentials again and retry."
+                ));
+                return;
             }
             let mut s = state.lock().unwrap();
             s.phase = "done".to_string();
@@ -4422,10 +4406,8 @@ async fn route_request_inner(
         return err_response("agent grants cannot call user session routes");
     }
     let requires_token = action_requires_session_token(&req.action);
-    if requires_token {
-        if let Err(e) = state.verify_session_token(&req.session_token).await {
-            return err_response(e);
-        }
+    if requires_token && let Err(e) = state.verify_session_token(&req.session_token).await {
+        return err_response(e);
     }
 
     // A contact's kit view is read-only by allowlist: browsing, reading
@@ -5444,12 +5426,12 @@ async fn route_request_inner(
                             } else {
                                 None
                             };
-                            if let Some(slug) = slug.filter(|_| provider.is_some()) {
-                                if let Some(entry) = reg.vaults.get_mut(&slug) {
-                                    entry.remote_url = Some(url.clone());
-                                    entry.provider = provider;
-                                    let _ = reg.save_locked();
-                                }
+                            if let Some(slug) = slug.filter(|_| provider.is_some())
+                                && let Some(entry) = reg.vaults.get_mut(&slug)
+                            {
+                                entry.remote_url = Some(url.clone());
+                                entry.provider = provider;
+                                let _ = reg.save_locked();
                             }
                         }
                     })
@@ -7811,15 +7793,15 @@ async fn sync_disconnect(
         .ok()
         .flatten()
         .map(|m| m.slug);
-    if let Some(ref slug_str) = slug {
-        if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
-            if let Some(entry) = reg.get_mut(slug_str) {
-                entry.provider = None;
-                entry.remote_url = None;
-                entry.last_synced = None;
-            }
-            let _ = reg.save_locked();
+    if let Some(ref slug_str) = slug
+        && let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked()
+    {
+        if let Some(entry) = reg.get_mut(slug_str) {
+            entry.provider = None;
+            entry.remote_url = None;
+            entry.last_synced = None;
         }
+        let _ = reg.save_locked();
     }
 
     // Derive the provider web URL for the repo so the desktop can offer a

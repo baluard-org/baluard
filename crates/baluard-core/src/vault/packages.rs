@@ -127,8 +127,8 @@ pub fn seal_package(
 
     // Random one-shot content key; zeroized on drop.
     let mut content_key = Zeroizing::new([0u8; 32]);
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(content_key.as_mut());
+
+    getrandom::fill(content_key.as_mut()).expect("os entropy");
 
     let sealed = crate::secret_file::seal_secret_blob(
         &content_key,

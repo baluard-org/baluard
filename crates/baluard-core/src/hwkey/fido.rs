@@ -217,7 +217,7 @@ impl super::HardwareKeyStore for FidoStore {
         let cred = parse_binding(binding)?;
         self.preflight()?;
         let mut salt = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut salt);
+        getrandom::fill(&mut salt).expect("os entropy");
         let secret = self.token.get_secret(&cred, &salt).map_err(map_token)?;
         Ok((super::Handshake(salt.to_vec()), secret))
     }
@@ -464,7 +464,7 @@ mod real {
         fn make_credential(&self, vault_id: Uuid) -> Result<PackedAttestation, TokenError> {
             let dev = open_single()?;
             let mut challenge = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut challenge);
+            getrandom::fill(&mut challenge);
             let user = PublicKeyCredentialUserEntity::new(Some(vault_id.as_bytes()), None, None);
             let args = MakeCredentialArgsBuilder::new(super::RP_ID, &challenge)
                 .without_pin_and_uv()
@@ -767,7 +767,7 @@ mod tests {
         fn make_credential(&self, vault_id: Uuid) -> Result<PackedAttestation, TokenError> {
             self.fail_err()?;
             let mut secret = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+            getrandom::fill(&mut secret);
             let att = self.chain.attestation_for(vault_id.as_bytes());
             self.creds
                 .lock()

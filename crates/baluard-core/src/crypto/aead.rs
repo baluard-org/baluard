@@ -125,9 +125,8 @@ pub fn build_nonce(counter: u64, object_id: Uuid) -> [u8; 12] {
 /// The 96-bit nonce space provides ~2^32 writes before birthday collision
 /// probability reaches 2^-32, far beyond any realistic cipher edit count.
 pub fn build_random_nonce() -> [u8; 12] {
-    use rand::RngCore;
     let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    getrandom::fill(&mut nonce).expect("os entropy");
     nonce
 }
 
@@ -142,7 +141,7 @@ pub fn encrypt(
     let cipher =
         Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::EncryptFailed(e.to_string()))?;
 
-    let nonce = Nonce::from_slice(nonce);
+    let nonce = &Nonce::try_from(&nonce[..]).expect("nonce length");
     let ciphertext_bytes = cipher
         .encrypt(
             nonce,
@@ -180,7 +179,7 @@ pub fn decrypt(key: &[u8; 32], envelope: &CipherEnvelope) -> Result<Vec<u8>, Cry
     ct_with_tag.extend_from_slice(&envelope.ciphertext);
     ct_with_tag.extend_from_slice(&envelope.tag);
 
-    let nonce = Nonce::from_slice(&envelope.nonce);
+    let nonce = &Nonce::try_from(&envelope.nonce[..]).expect("nonce length");
     cipher
         .decrypt(
             nonce,

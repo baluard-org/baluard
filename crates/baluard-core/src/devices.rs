@@ -144,12 +144,12 @@ impl DeviceRegistry {
     pub fn encryption_public_keys(&self) -> Vec<(Uuid, [u8; 32])> {
         let mut keys = Vec::new();
         for (id, entry) in &self.devices {
-            if let Ok(bytes) = hex::decode(&entry.encryption_public_key) {
-                if bytes.len() == 32 {
-                    let mut arr = [0u8; 32];
-                    arr.copy_from_slice(&bytes);
-                    keys.push((*id, arr));
-                }
+            if let Ok(bytes) = hex::decode(&entry.encryption_public_key)
+                && bytes.len() == 32
+            {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                keys.push((*id, arr));
             }
         }
         keys

@@ -1,0 +1,16 @@
+{
+  "id": "303cd2b3-2b3b-4f1d-be62-472d0fca9262",
+  "display_name": "Fix",
+  "email": null,
+  "role": "owner",
+  "trust": "self",
+  "identity_signing_pubkey": "6a3782e6d69c466abc13a4d3f72c04f4c5e4465f3d6382cc32fd68fb701282a2",
+  "identity_signing_pubkey_previous": null,
+  "identity_rotation_signature": null,
+  "identity_rotated_at": null,
+  "reset": null,
+  "removed": null,
+  "removed_reason": null,
+  "transport_username": null,
+  "identity_wrap_pubkey": "7bf1b451c56f324a17ad07431aa91831a1371540e90581d04aa7a41c32924977"
+}

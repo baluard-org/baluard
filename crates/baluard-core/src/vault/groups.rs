@@ -28,7 +28,6 @@ use crate::secret_file::{open_secret_blob, seal_secret_blob};
 use crate::vault::collections::{self, CollectionAccess};
 use crate::vault::members;
 use crate::vault::write_vault_file;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -234,7 +233,7 @@ pub fn create_group(
     }
     let id = Uuid::new_v4();
     let mut gk = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(gk.as_mut());
+    getrandom::fill(gk.as_mut()).expect("os entropy");
     let file = GroupFile {
         format: FORMAT,
         id,
@@ -330,10 +329,10 @@ pub fn list_groups(
         if path.file_stem().and_then(|x| x.to_str()) != Some(file.id.to_string().as_str()) {
             continue;
         }
-        if let Ok(gk) = unwrap_gk(&file, sgk) {
-            if let Ok(name) = decrypt_name(&file, &gk) {
-                out.push((file, name));
-            }
+        if let Ok(gk) = unwrap_gk(&file, sgk)
+            && let Ok(name) = decrypt_name(&file, &gk)
+        {
+            out.push((file, name));
         }
     }
     out.sort_by_key(|a| a.1.to_lowercase());
@@ -668,7 +667,7 @@ pub fn remove_group_member(
 
     // Rotate: fresh GK, re-seal the def (key wrap AND name).
     let mut new_gk = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(new_gk.as_mut());
+    getrandom::fill(new_gk.as_mut()).expect("os entropy");
     file.gk_wrapped = wrap_gk(sgk, &new_gk, id)?;
     file.name_enc = seal_name(&new_gk, id, &name)?;
     save_group(vault_path, &file)?;
@@ -959,7 +958,7 @@ mod tests {
         // A ckwrap round-trips to the same CK the admin path unwraps.
         let cid = Uuid::new_v4();
         let mut ck = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(ck.as_mut());
+        getrandom::fill(ck.as_mut()).expect("os entropy");
         write_ckwrap(&path, &g.id, &cid, &gk, &ck).expect("write ckwrap");
         let through =
             open_ck_through_group(&path, &g.id, &cid, &m, &secret).expect("open ck through group");
@@ -984,7 +983,7 @@ mod tests {
         // Seed a collection's CK and mint the group's ckwrap.
         let cid = Uuid::new_v4();
         let mut ck = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(ck.as_mut());
+        getrandom::fill(ck.as_mut()).expect("os entropy");
         let file = parse_group_file(&path, &g.id).unwrap();
         let gk = unwrap_gk(&file, &sgk).unwrap();
         write_ckwrap(&path, &g.id, &cid, &gk, &ck).expect("ckwrap");

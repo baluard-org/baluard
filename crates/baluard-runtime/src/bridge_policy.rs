@@ -226,13 +226,13 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     // 3. vault.update/add field gate: Decision 7 allowlist. H1 (D81
     //    review): the old denylist admitted every field a future cipher
     //    type adds, so a SigningKey private key would have crossed.
-    if matches!(req.action.as_str(), "vault.update" | "vault.add") {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) {
-            let is_add = req.action.as_str() == "vault.add";
-            if let Some(reason) = bridge_write_outside_decision_seven(&v, is_add) {
-                log::warn!("[daemon] bridge token denied a write outside Decision 7");
-                return err_response(reason);
-            }
+    if matches!(req.action.as_str(), "vault.update" | "vault.add")
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload)
+    {
+        let is_add = req.action.as_str() == "vault.add";
+        if let Some(reason) = bridge_write_outside_decision_seven(&v, is_add) {
+            log::warn!("[daemon] bridge token denied a write outside Decision 7");
+            return err_response(reason);
         }
     }
 
@@ -274,38 +274,37 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     the active one. The slug must be merge-eligible and unlocked;
     //     anything else fails closed exactly like an unknown vault.
     let scope = slug_scope_kind(&req.action);
-    if !matches!(scope, SlugScope::None) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) {
-            if let Some(slug) = v.get("vault_slug").and_then(|x| x.as_str()) {
-                if !slug.is_empty() && slug != active_slug {
-                    // A slug-scoped READ targets a foreign vault, so it
-                    // MUST carry the page URL: without it the origin
-                    // binding below would be skipped and any UUID from
-                    // any enabled vault would be readable (plan §4.4).
-                    // Provider passkey ceremonies pin to the vault that
-                    // holds the chosen credential; the origin and the
-                    // credential id are validated Rust-side against that
-                    // vault's index, so no URL binding is needed.
-                    let has_url = v
-                        .get("url")
-                        .and_then(|x| x.as_str())
-                        .map(|u| !u.is_empty())
-                        .unwrap_or(false);
-                    if matches!(scope, SlugScope::Read) && !has_url {
-                        return err_response("slug-scoped bridge reads require a page URL");
-                    }
-                    let eligible = baluard_core::vault::registry::VaultRegistry::load_locked()
-                        .ok()
-                        .map(|r| r.merge_eligible(slug))
-                        .unwrap_or(false);
-                    let target = if eligible { host.get(slug).await } else { None };
-                    match target {
-                        Some(t) if t.is_unlocked().await => state = t,
-                        Some(_) => return err_response("vault is locked"),
-                        None => return err_response("vault not available for bridge reads"),
-                    }
-                }
-            }
+    if !matches!(scope, SlugScope::None)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload)
+        && let Some(slug) = v.get("vault_slug").and_then(|x| x.as_str())
+        && !slug.is_empty()
+        && slug != active_slug
+    {
+        // A slug-scoped READ targets a foreign vault, so it
+        // MUST carry the page URL: without it the origin
+        // binding below would be skipped and any UUID from
+        // any enabled vault would be readable (plan §4.4).
+        // Provider passkey ceremonies pin to the vault that
+        // holds the chosen credential; the origin and the
+        // credential id are validated Rust-side against that
+        // vault's index, so no URL binding is needed.
+        let has_url = v
+            .get("url")
+            .and_then(|x| x.as_str())
+            .map(|u| !u.is_empty())
+            .unwrap_or(false);
+        if matches!(scope, SlugScope::Read) && !has_url {
+            return err_response("slug-scoped bridge reads require a page URL");
+        }
+        let eligible = baluard_core::vault::registry::VaultRegistry::load_locked()
+            .ok()
+            .map(|r| r.merge_eligible(slug))
+            .unwrap_or(false);
+        let target = if eligible { host.get(slug).await } else { None };
+        match target {
+            Some(t) if t.is_unlocked().await => state = t,
+            Some(_) => return err_response("vault is locked"),
+            None => return err_response("vault not available for bridge reads"),
         }
     }
 
@@ -347,11 +346,11 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     half-finished join) must not mint entries — or bump passkey
     //     counters — that their own device could never push; refuse here,
     //     where the extension can show it.
-    if bridge_write_gated(&req.action) {
-        if let Err(reason) = state.bridge_write_allowed().await {
-            log::warn!("[daemon] bridge {} refused: {reason}", req.action);
-            return err_response(reason);
-        }
+    if bridge_write_gated(&req.action)
+        && let Err(reason) = state.bridge_write_allowed().await
+    {
+        log::warn!("[daemon] bridge {} refused: {reason}", req.action);
+        return err_response(reason);
     }
 
     // 3b. C21: vault.update omission gate. The generic update path replaces
@@ -360,13 +359,12 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     fido2_credentials/uris on a cipher that HAS them would silently
     //     delete them. Read-only internal fetch, exempt from the bridge
     //     read cap (integrity check, not a secret exfil path).
-    if req.action.as_str() == "vault.update" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) {
-            if let Err(reason) = bridge_update_preserves_protected(&state, &v).await {
-                log::warn!("[daemon] bridge vault.update denied: {reason}");
-                return err_response(reason);
-            }
-        }
+    if req.action.as_str() == "vault.update"
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload)
+        && let Err(reason) = bridge_update_preserves_protected(&state, &v).await
+    {
+        log::warn!("[daemon] bridge vault.update denied: {reason}");
+        return err_response(reason);
     }
 
     // 3c. B3: server-side origin binding for bridge secret reads that carry
@@ -376,17 +374,15 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     Requests without a URL (popup, extension-owned UI) are allowed;
     //     URI-less ciphers stay fillable from the popup (user picked them)
     //     and are logged.
-    if req.action.as_str() == "vault.get" || req.action.as_str() == "cipher.totp_code" {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) {
-            if let Some(url) = v.get("url").and_then(|x| x.as_str()) {
-                if !url.is_empty() {
-                    let action = req.action.clone();
-                    if let Err(reason) = bridge_read_matches_page(&state, &v, url).await {
-                        log::warn!("[daemon] bridge {action} denied: {reason}");
-                        return err_response(format!("bridge read refused: {reason}"));
-                    }
-                }
-            }
+    if (req.action.as_str() == "vault.get" || req.action.as_str() == "cipher.totp_code")
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload)
+        && let Some(url) = v.get("url").and_then(|x| x.as_str())
+        && !url.is_empty()
+    {
+        let action = req.action.clone();
+        if let Err(reason) = bridge_read_matches_page(&state, &v, url).await {
+            log::warn!("[daemon] bridge {action} denied: {reason}");
+            return err_response(format!("bridge read refused: {reason}"));
         }
     }
 

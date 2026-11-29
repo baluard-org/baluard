@@ -827,7 +827,9 @@ pub fn parse_assertion(
         return Err(ClientError::Malformed("hmac-secret output length".into()));
     }
     let secrets_out = plain
-        .chunks_exact(32)
+        .as_chunks::<32>()
+        .0
+        .iter()
         .map(|c| {
             let mut s = Zeroizing::new([0u8; 32]);
             s.copy_from_slice(c);

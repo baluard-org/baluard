@@ -282,14 +282,14 @@ pub fn reconcile_stale_contacts(
         if !name.ends_with(".json") {
             continue;
         }
-        if let Ok(json) = std::fs::read_to_string(entry.path()) {
-            if let Ok(member) = serde_json::from_str::<crate::vault::members::MemberFile>(&json) {
-                if let Some(cur) = &member.identity_signing_pubkey {
-                    current.insert(cur.clone());
-                }
-                if let Some(prev) = &member.identity_signing_pubkey_previous {
-                    rotated_out.insert(prev.clone());
-                }
+        if let Ok(json) = std::fs::read_to_string(entry.path())
+            && let Ok(member) = serde_json::from_str::<crate::vault::members::MemberFile>(&json)
+        {
+            if let Some(cur) = &member.identity_signing_pubkey {
+                current.insert(cur.clone());
+            }
+            if let Some(prev) = &member.identity_signing_pubkey_previous {
+                rotated_out.insert(prev.clone());
             }
         }
     }

@@ -67,10 +67,10 @@ pub fn parse_certificate_der(der: &[u8]) -> Option<IssuedCertInfo> {
     // serialNumber INTEGER, signature AlgorithmIdentifier, issuer Name,
     // validity Validity, subject Name, subjectPublicKeyInfo, ... }
     let mut cur = tbs.body;
-    if let Some(v) = tlv(cur) {
-        if v.tag == 0xA0 {
-            cur = v.rest;
-        }
+    if let Some(v) = tlv(cur)
+        && v.tag == 0xA0
+    {
+        cur = v.rest;
     }
     let _serial = tlv(cur)?;
     let sig_alg = tlv(_serial.rest)?;
@@ -120,14 +120,12 @@ fn render_name(mut buf: &[u8]) -> String {
         if rdn.tag != 0x31 {
             break;
         }
-        if let Some(atv) = tlv(rdn.body) {
-            if let (Some(oid), Some(value)) =
+        if let Some(atv) = tlv(rdn.body)
+            && let (Some(oid), Some(value)) =
                 (tlv(atv.body), tlv(atv.body).and_then(|o| tlv(o.rest)))
-            {
-                if let Some(label) = oid_label(oid.body) {
-                    parts.push(format!("{label}={}", printable(value.tag, value.body)));
-                }
-            }
+            && let Some(label) = oid_label(oid.body)
+        {
+            parts.push(format!("{label}={}", printable(value.tag, value.body)));
         }
         buf = rdn.rest;
     }
@@ -154,7 +152,9 @@ fn printable(tag: u8, body: &[u8]) -> String {
     let decoded = match tag {
         0x0C | 0x13 | 0x16 => String::from_utf8_lossy(body).into_owned(),
         0x1E => body
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| char::from_u32(u16::from_be_bytes([p[0], p[1]]) as u32).unwrap_or('\u{FFFD}'))
             .collect(),
         _ => String::new(),

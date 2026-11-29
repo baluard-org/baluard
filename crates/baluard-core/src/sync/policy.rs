@@ -324,21 +324,23 @@ pub fn authorize_scoped(
         // The Editor floor still applies — a Viewer can never author
         // these commits. Everything else on meta/collections/** stays
         // Admin via the table below.
-        if segs.len() == 3 && segs[2].ends_with(".json") && !is_deletion {
-            if let Some(raw) = segs[2].strip_suffix(".json") {
-                if let Ok(cid) = raw.parse::<Uuid>() {
-                    if scope.managed.contains(&cid) && RequiredRole::Editor.admits(role) {
-                        return Ok(());
-                    }
-                }
-            }
+        if segs.len() == 3
+            && segs[2].ends_with(".json")
+            && !is_deletion
+            && let Some(raw) = segs[2].strip_suffix(".json")
+            && let Ok(cid) = raw.parse::<Uuid>()
+            && scope.managed.contains(&cid)
+            && RequiredRole::Editor.admits(role)
+        {
+            return Ok(());
         }
-        if segs.len() == 4 && segs[3].ends_with(".wrap") {
-            if let Ok(cid) = segs[2].parse::<Uuid>() {
-                if scope.managed.contains(&cid) && RequiredRole::Editor.admits(role) {
-                    return Ok(());
-                }
-            }
+        if segs.len() == 4
+            && segs[3].ends_with(".wrap")
+            && let Ok(cid) = segs[2].parse::<Uuid>()
+            && scope.managed.contains(&cid)
+            && RequiredRole::Editor.admits(role)
+        {
+            return Ok(());
         }
     }
     if segs.first() == Some(&"meta") && segs.get(1) == Some(&"groups") {

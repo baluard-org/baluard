@@ -51,10 +51,10 @@ pub fn socket_path() -> PathBuf {
     // Test escape hatch: an explicit socket beats platform defaults
     // (same trust class as BALUARD_DATA_DIR / BALUARD_LOG_DIR; the NMH
     // has no flag surface and must reach a test daemon).
-    if let Ok(path) = std::env::var("BALUARD_SOCKET") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+    if let Ok(path) = std::env::var("BALUARD_SOCKET")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
     }
     #[cfg(target_os = "linux")]
     {

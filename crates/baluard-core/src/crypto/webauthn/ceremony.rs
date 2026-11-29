@@ -11,6 +11,7 @@ use base64::Engine;
 use coset::iana;
 use passkey::authenticator::{Authenticator, UserCheck, UserValidationMethod};
 use passkey::client::{Client, DefaultClientData, DefaultClientDataWithCustomHash};
+use passkey::crypto::AvailableBackend;
 use passkey::types::Bytes;
 use passkey::types::ctap2::Aaguid;
 use passkey::types::webauthn::{
@@ -19,7 +20,6 @@ use passkey::types::webauthn::{
     PublicKeyCredentialDescriptor, PublicKeyCredentialType, PublicKeyCredentialUserEntity,
     ResidentKeyRequirement, UserVerificationRequirement,
 };
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::Url;
@@ -298,7 +298,12 @@ pub async fn run_registration(
     let store = BaluardCredentialStore::from_index(index);
     let extraction_clone = store.clone();
 
-    let authenticator = Authenticator::new(BALUARD_AAGUID, store, BaluardUserValidation::default());
+    let authenticator = Authenticator::new(
+        BALUARD_AAGUID,
+        store,
+        BaluardUserValidation::default(),
+        AvailableBackend,
+    );
     let mut client = Client::new(authenticator);
 
     let options = CredentialCreationOptions {
@@ -314,7 +319,7 @@ pub async fn run_registration(
             },
             challenge: Bytes::from({
                 let mut buf = [0u8; 32];
-                rand::rngs::OsRng.fill_bytes(&mut buf);
+                getrandom::fill(&mut buf).expect("os entropy");
                 buf.to_vec()
             }),
             pub_key_cred_params: vec![passkey::types::webauthn::PublicKeyCredentialParameters {
@@ -381,14 +386,19 @@ pub async fn run_assertion(
     let store = BaluardCredentialStore::from_index(index);
     let extraction_clone = store.clone();
 
-    let authenticator = Authenticator::new(BALUARD_AAGUID, store, BaluardUserValidation::default());
+    let authenticator = Authenticator::new(
+        BALUARD_AAGUID,
+        store,
+        BaluardUserValidation::default(),
+        AvailableBackend,
+    );
     let mut client = Client::new(authenticator);
 
     let options = CredentialRequestOptions {
         public_key: passkey::types::webauthn::PublicKeyCredentialRequestOptions {
             challenge: Bytes::from({
                 let mut buf = [0u8; 32];
-                rand::rngs::OsRng.fill_bytes(&mut buf);
+                getrandom::fill(&mut buf).expect("os entropy");
                 buf.to_vec()
             }),
             rp_id: Some(rp_id.to_string()),
@@ -605,12 +615,12 @@ pub async fn run_provider_registration(
     // library's own exclude check merely consults the UI hint and proceeds.
     if let Some(exclude) = &public_key.exclude_credentials {
         for desc in exclude {
-            if let Some((pk, _, _)) = index.entries().get(&*desc.id) {
-                if pk.rp_id == rp_id {
-                    return Err("a passkey for this site already exists in the vault; \
+            if let Some((pk, _, _)) = index.entries().get(&*desc.id)
+                && pk.rp_id == rp_id
+            {
+                return Err("a passkey for this site already exists in the vault; \
                          replace it instead of creating a duplicate"
-                        .to_string());
-                }
+                    .to_string());
             }
         }
     }
@@ -638,6 +648,7 @@ pub async fn run_provider_registration(
         BALUARD_AAGUID,
         store,
         BaluardUserValidation::with_user_verified(user_verified),
+        AvailableBackend,
     );
     // The provider path validates caller origins platform-side; the loopback
     // E2E affordance (plan §12) needs passkey-rs' web-origin check to accept
@@ -738,10 +749,11 @@ pub async fn run_provider_assertion(
     if pk.rp_id != rp_id {
         return Err("credential belongs to a different site".to_string());
     }
-    if let Some(allow) = &options.allow_credentials {
-        if !allow.is_empty() && !allow.iter().any(|d| *d.id == *cred_bytes) {
-            return Err("credential was not requested by this site".to_string());
-        }
+    if let Some(allow) = &options.allow_credentials
+        && !allow.is_empty()
+        && !allow.iter().any(|d| *d.id == *cred_bytes)
+    {
+        return Err("credential was not requested by this site".to_string());
     }
 
     // Pin the ceremony to the user's selection. The narrowed credential
@@ -764,6 +776,7 @@ pub async fn run_provider_assertion(
         BALUARD_AAGUID,
         store,
         BaluardUserValidation::with_user_verified(user_verified),
+        AvailableBackend,
     );
     // The provider path validates caller origins platform-side; the loopback
     // E2E affordance (plan §12) needs passkey-rs' web-origin check to accept

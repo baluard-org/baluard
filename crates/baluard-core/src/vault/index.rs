@@ -221,10 +221,10 @@ pub fn write_sharded(
         let entry = entry.map_err(|e| VaultError::Metadata(format!("index prune read: {e}")))?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if let Some(suffix) = name.strip_prefix("index.enc.s") {
-            if suffix.parse::<usize>().map(|n| n >= total).unwrap_or(false) {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        if let Some(suffix) = name.strip_prefix("index.enc.s")
+            && suffix.parse::<usize>().map(|n| n >= total).unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
     Ok(total)

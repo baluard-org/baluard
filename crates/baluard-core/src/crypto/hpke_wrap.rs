@@ -19,7 +19,6 @@
 
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256};
-use rand::rngs::OsRng;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::error::CryptoError;
@@ -32,7 +31,9 @@ pub type WrapResult = Result<(Vec<u8>, Vec<u8>, [u8; 16]), CryptoError>;
 
 /// Generate a new X25519 keypair for device wrapping.
 pub fn generate_x25519_keypair() -> (StaticSecret, PublicKey) {
-    let secret = StaticSecret::random_from_rng(OsRng);
+    let mut secret_bytes = [0u8; 32];
+    getrandom::fill(&mut secret_bytes).expect("os entropy");
+    let secret = StaticSecret::from(secret_bytes);
     let public = PublicKey::from(&secret);
     (secret, public)
 }
@@ -50,15 +51,13 @@ pub fn wrap_key(plaintext_key: &[u8], recipient_pub: &PublicKey, context: &str) 
             .map_err(|e| CryptoError::HpkeFailed(format!("recipient pubkey import: {e}")))?;
 
     let aad = format!("baluard-keywrap/{context}");
-    let mut rng = OsRng;
     let (encapped, ciphertext_with_tag) =
-        hpke::single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256, _>(
+        hpke::single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
             &OpModeS::Base,
             &recip_pub_hpke,
             b"baluard-hpke-wrap-v2",
             plaintext_key,
             aad.as_bytes(),
-            &mut rng,
         )
         .map_err(|e| CryptoError::HpkeFailed(format!("seal: {e}")))?;
 

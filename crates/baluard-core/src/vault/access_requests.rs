@@ -275,7 +275,7 @@ pub fn submit_request(
         ));
     }
     let mut payload_key = Zeroizing::new([0u8; 32]);
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, payload_key.as_mut());
+    getrandom::fill(payload_key.as_mut()).expect("os entropy");
     let payload = serde_json::json!({
         "collection_id": collection.id,
         "access": access,

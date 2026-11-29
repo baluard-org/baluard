@@ -356,7 +356,7 @@ impl HardwareKeyStore for PcpStore {
         };
         let name = wide(&format!(
             "{KEY_NAME_PREFIX}probe-{:08x}",
-            rand::Rng::gen::<u32>(&mut rand::thread_rng())
+            rand::Rng::gen::<u32>(&mut rand::rng())
         ));
         let mut key: usize = 0;
         // SAFETY: prov is live, key is a writable out-slot, and both names are NUL-terminated UTF-16.

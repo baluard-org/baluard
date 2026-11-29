@@ -27,15 +27,13 @@ pub mod folder;
 #[cfg(feature = "p2p")]
 pub mod p2p;
 
-use rand::RngCore;
-
 /// Unique tmp path for an atomic replace: fixed tmp names collide when
 /// the CLI and the daemon sync the same vault concurrently (the
 /// known_hosts writer uses this random-suffix pattern). The extension is
 /// REPLACED (foo.json -> foo.tmp.<hex>), not appended.
 pub(crate) fn unique_tmp_path(path: &std::path::Path) -> std::path::PathBuf {
     let mut suffix = [0u8; 4];
-    rand::rngs::OsRng.fill_bytes(&mut suffix);
+    getrandom::fill(&mut suffix).expect("os entropy");
     path.with_extension(format!(
         "tmp.{}",
         suffix

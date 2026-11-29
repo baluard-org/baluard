@@ -434,7 +434,7 @@ mod tests {
             // Random-looking fresh handshake in the mock's opaque format.
             let mut peer = vec![0x04u8];
             peer.resize(65, 0);
-            rand::Rng::fill(&mut rand::thread_rng(), &mut peer[1..]);
+            rand::RngExt::fill(&mut rand::rng(), &mut peer[1..]);
             let mut h = Sha256::new();
             h.update(binding.as_bytes());
             h.update(&peer);

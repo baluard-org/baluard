@@ -1,0 +1,8 @@
+{
+  "kdf": "argon2id",
+  "memory_kib": 65536,
+  "time_cost": 3,
+  "parallelism": 2,
+  "salt": "cacee1a44f71c0c4b9e1a8ee2f914593ee26c395847bdc5418605d3eba040dd5",
+  "vault_id": "52f0787a-6166-4d87-9ce5-90074cac4aa5"
+}

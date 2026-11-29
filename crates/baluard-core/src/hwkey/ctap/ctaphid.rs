@@ -73,7 +73,7 @@ pub struct DeviceInfo {
 /// allocated channel id.
 pub fn init(link: &dyn HidLink) -> Result<DeviceInfo, CtapHidError> {
     let mut nonce = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce);
+    getrandom::fill(&mut nonce).expect("os entropy");
     init_with_nonce(link, &nonce)
 }
 

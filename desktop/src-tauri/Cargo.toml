@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-prost-build = "0.13"
+prost-build = "0.14"
 
 [dependencies]
 serde_json = "1"
@@ -32,17 +32,17 @@ tauri-plugin-dialog = "2"
 # dependency that can replace running binaries, so bumps are a conscious
 # security review (2.12 embeds the artifact version in the minisign
 # trusted comment; require_signed_version refuses version-less legacy sigs).
-tauri-plugin-updater = "=2.12.0"
+tauri-plugin-updater = "=2.14.1"
 tauri-plugin-biometry = "=0.2.8"
 # Exact pin per audit D10: upgrades are conscious, reviewed bumps.
-tauri-plugin-notification = "=2.3.3"
+tauri-plugin-notification = "=2.8.1"
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-autostart = "2"
 # Test-only: embedded WebDriver server for the e2e smoke build (release-smoke-testing.md).
 # Never enabled in shipped artifacts; the smoke feature is opt-in via the build script.
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
-prost = "0.13"
+prost = "0.14"
 anyhow = "1"
 libc = "0.2"
 zeroize = { version = "1", features = ["derive"] }
@@ -52,19 +52,21 @@ baluard-core = { path = "../../crates/baluard-core" }
 # these crates verify and materialize update bytes, so bumps are
 # conscious. Versions match the graph the tauri plugins already pull, so
 # no new compile weight.
-reqwest = { version = "=0.12.28", default-features = false, features = [
-    "rustls-tls",
+reqwest = { version = "=0.13.5", default-features = false, features = [
+    "rustls-no-provider",
 ] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
-sha2 = "=0.10.9"
-minisign-verify = "=0.2.5"
-base64 = "=0.22.1"
+sha2 = "=0.11.2"
+minisign-verify = "=0.3.0"
+hex = "0.4"
+base64 = "=0.23.1"
 semver = "=1.0.28"
 
 # D4: pasteboard concealment marker. objc2-app-kit is already in the graph
 # via wry/tao; declaring it direct only adds the NSPasteboard module.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }

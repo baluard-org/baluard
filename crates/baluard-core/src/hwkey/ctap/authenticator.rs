@@ -8,7 +8,7 @@
 //! makeCredential (rk:false), and getAssertion with hmac-secret.
 
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
 
@@ -60,7 +60,7 @@ fn hkdf(master: &[u8; 32], info: &[u8], len: usize) -> Vec<u8> {
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key size");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("any key size");
     mac.update(message);
     mac.finalize().into_bytes().into()
 }

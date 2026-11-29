@@ -141,10 +141,10 @@ impl RateLimiter {
         let entry = state.entry(vault_key.to_string()).or_default();
 
         // Lockout check
-        if let Some(until) = entry.locked_until {
-            if Instant::now() < until {
-                return ClaimResult::LockedOut(until - Instant::now());
-            }
+        if let Some(until) = entry.locked_until
+            && Instant::now() < until
+        {
+            return ClaimResult::LockedOut(until - Instant::now());
         }
 
         // Backoff check

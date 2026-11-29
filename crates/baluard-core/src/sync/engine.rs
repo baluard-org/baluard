@@ -214,10 +214,10 @@ impl SyncEngine {
         };
         let signing_is_recovery = signing_key.is_some() && recovery_signer_path.exists();
         let devkey_seal = devkey_seal.map(|s| zeroize::Zeroizing::new(*s));
-        if let Some(ref key) = signing_key {
-            if !signing_is_recovery {
-                Self::warn_on_signing_key_mismatch(vault_path, device_id, key);
-            }
+        if let Some(ref key) = signing_key
+            && !signing_is_recovery
+        {
+            Self::warn_on_signing_key_mismatch(vault_path, device_id, key);
         }
         Self {
             vault_path: vault_path.to_path_buf(),
@@ -378,7 +378,7 @@ impl SyncEngine {
             let mode = entry.filemode();
             if mode == i32::from(git2::FileMode::Link) || mode == i32::from(git2::FileMode::Commit)
             {
-                let name = entry.name().unwrap_or("<non-utf8>");
+                let name = entry.name().ok().unwrap_or("<non-utf8>");
                 violation = Some(format!("{dir}{name}"));
                 return 1;
             }
@@ -404,14 +404,14 @@ impl SyncEngine {
             match comp {
                 std::path::Component::Normal(part) => {
                     cur.push(part);
-                    if let Ok(meta) = std::fs::symlink_metadata(&cur) {
-                        if meta.file_type().is_symlink() {
-                            return Err(SyncError::Git(format!(
-                                "refusing to traverse or write symlink at {}",
-                                cur.display()
-                            ))
-                            .into());
-                        }
+                    if let Ok(meta) = std::fs::symlink_metadata(&cur)
+                        && meta.file_type().is_symlink()
+                    {
+                        return Err(SyncError::Git(format!(
+                            "refusing to traverse or write symlink at {}",
+                            cur.display()
+                        ))
+                        .into());
                     }
                 }
                 _ => {
@@ -434,7 +434,7 @@ impl SyncEngine {
         // Heal pre-pin vaults: identity-pins every stored remote URL so
         // ambient insteadOf rewrites cannot swap the transport later.
         if let Ok(remotes) = repo.remotes() {
-            for name in remotes.iter().flatten() {
+            for name in remotes.iter().flatten().flatten() {
                 // Read the RAW stored URL: find_remote applies ambient
                 // insteadOf at lookup, so pinning r.url() would pin the
                 // rewritten address and leave the stored one unpinned.
@@ -527,10 +527,8 @@ impl SyncEngine {
             Ok(existing) => NEW_ENTRIES.iter().any(|e| !existing.contains(e)),
             Err(_) => true,
         };
-        if needs_update {
-            if let Err(e) = std::fs::write(&gitignore, GITIGNORE_CONTENT) {
-                eprintln!("warning: failed to refresh .gitignore: {e}");
-            }
+        if needs_update && let Err(e) = std::fs::write(&gitignore, GITIGNORE_CONTENT) {
+            eprintln!("warning: failed to refresh .gitignore: {e}");
         }
     }
 
@@ -607,14 +605,13 @@ impl SyncEngine {
         // forever (cover_commit passes allow_empty for the padding case;
         // the unfiltered test-only path skips the guard too — a rogue
         // simulation must always produce the commit the walk refuses).
-        if !allow_empty && admit_all {
-            if let Ok(head) = repo.head() {
-                if let Ok(head_commit) = head.peel_to_commit() {
-                    if head_commit.tree_id() == tree_id {
-                        return Ok(head_commit.id());
-                    }
-                }
-            }
+        if !allow_empty
+            && admit_all
+            && let Ok(head) = repo.head()
+            && let Ok(head_commit) = head.peel_to_commit()
+            && head_commit.tree_id() == tree_id
+        {
+            return Ok(head_commit.id());
         }
         let tree = repo
             .find_tree(tree_id)
@@ -645,16 +642,13 @@ impl SyncEngine {
                 // reset_default with an empty pathspec is a no-op in git2-rs,
                 // so read the HEAD tree back into the index instead.
                 // Best-effort: the original error is what propagates.
-                if let Ok(head) = repo.head() {
-                    if let Ok(head_commit) = head.peel_to_commit() {
-                        if let Ok(head_tree) = head_commit.tree() {
-                            if let Ok(mut index) = repo.index() {
-                                if index.read_tree(&head_tree).is_ok() {
-                                    let _ = index.write();
-                                }
-                            }
-                        }
-                    }
+                if let Ok(head) = repo.head()
+                    && let Ok(head_commit) = head.peel_to_commit()
+                    && let Ok(head_tree) = head_commit.tree()
+                    && let Ok(mut index) = repo.index()
+                    && index.read_tree(&head_tree).is_ok()
+                {
+                    let _ = index.write();
                 }
                 return Err(e);
             }
@@ -879,7 +873,7 @@ impl SyncEngine {
         let mut integrity_entry: Option<(String, git2::Status)> = None;
         for entry in statuses.iter() {
             // A non-UTF-8 path can never be authorized; leave it dirty.
-            let Some(path) = entry.path() else { continue };
+            let Ok(path) = entry.path() else { continue };
             // This clone's own secret material never stages, even when a
             // remote-supplied .gitignore dropped their ignore lines or a
             // legacy vault tracks a copy: staging it would push the
@@ -1014,13 +1008,13 @@ impl SyncEngine {
                 let _ = std::fs::remove_file(self.vault_path.join(path));
                 continue;
             }
-            if let Ok(entry) = head_tree.get_path(std::path::Path::new(path)) {
-                if let Ok(blob) = repo.find_blob(entry.id()) {
-                    let full = self.vault_path.join(path);
-                    // 0600 from the first byte and symlink-safe: these
-                    // paths include secrets (member unlock material).
-                    let _ = crate::vault::write_vault_file(&full, blob.content());
-                }
+            if let Ok(entry) = head_tree.get_path(std::path::Path::new(path))
+                && let Ok(blob) = repo.find_blob(entry.id())
+            {
+                let full = self.vault_path.join(path);
+                // 0600 from the first byte and symlink-safe: these
+                // paths include secrets (member unlock material).
+                let _ = crate::vault::write_vault_file(&full, blob.content());
             }
         }
         index
@@ -1092,25 +1086,19 @@ impl SyncEngine {
             .strip_prefix("meta/members/")
             .filter(|p| p.ends_with(".json") && !p[..p.len() - 5].contains('/'))
             .map(|p| &p[..p.len() - 5])
+            && role.rank() < crate::sync::policy::CommitRole::Admin.rank()
         {
-            if role.rank() < crate::sync::policy::CommitRole::Admin.rank() {
-                let file = uuid::Uuid::parse_str(stem).ok();
-                let own = member_id.and_then(|m| uuid::Uuid::parse_str(m).ok());
-                match (own, file) {
-                    (Some(own), Some(file)) if own == file => {
-                        let (Some(old), Some(new)) = (head_blob(path), disk_bytes(path)) else {
-                            return false;
-                        };
-                        return Self::member_record_delta_ok(
-                            &old,
-                            &new,
-                            Some(own),
-                            &self.device_id,
-                        )
+            let file = uuid::Uuid::parse_str(stem).ok();
+            let own = member_id.and_then(|m| uuid::Uuid::parse_str(m).ok());
+            match (own, file) {
+                (Some(own), Some(file)) if own == file => {
+                    let (Some(old), Some(new)) = (head_blob(path), disk_bytes(path)) else {
+                        return false;
+                    };
+                    return Self::member_record_delta_ok(&old, &new, Some(own), &self.device_id)
                         .is_ok();
-                    }
-                    _ => return false,
                 }
+                _ => return false,
             }
         }
         // Structural rule 2: the integrity manifest is
@@ -1160,24 +1148,21 @@ impl SyncEngine {
             let reg = serde_json::from_str::<crate::devices::DeviceRegistry>(data).ok()?;
             let mut roster = DeviceRoster::new();
             for (id, entry) in &reg.devices {
-                if let Ok(bytes) = hex::decode(&entry.signing_public_key) {
-                    if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                        roster.insert(id.to_string(), arr);
-                    }
+                if let Ok(bytes) = hex::decode(&entry.signing_public_key)
+                    && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
+                {
+                    roster.insert(id.to_string(), arr);
                 }
             }
             Some(roster)
         };
-        if let Some(tree) = head_tree {
-            if let Ok(entry) = tree.get_path(std::path::Path::new("meta/devices.json")) {
-                if let Ok(blob) = repo.find_blob(entry.id()) {
-                    if let Ok(data) = std::str::from_utf8(blob.content()) {
-                        if let Some(r) = from_bytes(data) {
-                            return r;
-                        }
-                    }
-                }
-            }
+        if let Some(tree) = head_tree
+            && let Ok(entry) = tree.get_path(std::path::Path::new("meta/devices.json"))
+            && let Ok(blob) = repo.find_blob(entry.id())
+            && let Ok(data) = std::str::from_utf8(blob.content())
+            && let Some(r) = from_bytes(data)
+        {
+            return r;
         }
         // No registry at HEAD (pre-enrollment or the initial commit):
         // the commit about to be created introduces it from the
@@ -1370,7 +1355,7 @@ impl SyncEngine {
             commits.push(CommitInfo {
                 id: c.id().to_string(),
                 message: c.message().unwrap_or("").to_string(),
-                author: c.author().name().unwrap_or("unknown").to_string(),
+                author: c.author().name().ok().unwrap_or("unknown").to_string(),
                 time: c.time().seconds(),
             });
             current = c.parent(0).ok();
@@ -1391,17 +1376,16 @@ impl SyncEngine {
         let Some(url) = read_remote_announcement_from_head(repo) else {
             return Ok(false);
         };
-        if let Ok(cfg) = repo.config() {
-            if let Ok(adopted) = cfg.get_string("baluard.adopted-remote") {
-                if adopted == url {
-                    return Ok(false);
-                }
-            }
+        if let Ok(cfg) = repo.config()
+            && let Ok(adopted) = cfg.get_string("baluard.adopted-remote")
+            && adopted == url
+        {
+            return Ok(false);
         }
         let current = repo
             .find_remote("origin")
             .ok()
-            .and_then(|r| r.url().map(|s| s.to_string()));
+            .and_then(|r| r.url().ok().map(|s| s.to_string()));
         if current.as_deref() == Some(url.as_str()) {
             if let Ok(mut cfg) = repo.config() {
                 let _ = cfg.set_str("baluard.adopted-remote", &url);
@@ -1452,7 +1436,7 @@ impl SyncEngine {
         let old_url = Self::raw_remote_url(repo, "origin").or_else(|| {
             repo.find_remote("origin")
                 .ok()
-                .and_then(|r| r.url().map(|s| s.to_string()))
+                .and_then(|r| r.url().ok().map(|s| s.to_string()))
         });
         let Some(old_url) = old_url else {
             return Err(SyncError::Git("this vault has no sync address to move".into()).into());
@@ -1563,10 +1547,11 @@ impl SyncEngine {
         // identity pin itself (value == url).
         static REWRITE_NOTED: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
-        if !REWRITE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            if let Ok(entries) = cfg.entries(None) {
-                let _ = entries.for_each(|entry| {
-                    let Some(name) = entry.name() else { return };
+        if !REWRITE_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && let Ok(entries) = cfg.entries(None)
+        {
+            let _ = entries.for_each(|entry| {
+                    let Ok(name) = entry.name() else { return };
                     for suffix in ["insteadOf", "pushInsteadOf"] {
                         let Some(subsection) = name
                             .strip_prefix("url.")
@@ -1574,7 +1559,7 @@ impl SyncEngine {
                         else {
                             continue;
                         };
-                        let Some(prefix) = entry.value() else { continue };
+                        let Ok(prefix) = entry.value() else { continue };
                         if prefix != url
                             && !prefix.is_empty()
                             && subsection != url
@@ -1586,7 +1571,6 @@ impl SyncEngine {
                         }
                     }
                 });
-            }
         }
         Ok(())
     }
@@ -1660,10 +1644,10 @@ impl SyncEngine {
     /// Tries HEAD symref first, falls back to "main".
     pub fn resolve_default_branch(repo: &Repository) -> String {
         // Check local HEAD first
-        if let Ok(head) = repo.head() {
-            if let Some(shorthand) = head.shorthand() {
-                return shorthand.to_string();
-            }
+        if let Ok(head) = repo.head()
+            && let Ok(shorthand) = head.shorthand()
+        {
+            return shorthand.to_string();
         }
         // Fallback: check refs/heads/main, then refs/heads/master
         if repo.find_reference("refs/heads/main").is_ok() {
@@ -1697,10 +1681,10 @@ impl SyncEngine {
         if has_registry(tree) {
             return true;
         }
-        if let Some(first) = parents.first() {
-            if let Ok(parent_tree) = first.tree() {
-                return has_registry(&parent_tree);
-            }
+        if let Some(first) = parents.first()
+            && let Ok(parent_tree) = first.tree()
+        {
+            return has_registry(&parent_tree);
         }
         false
     }
@@ -1724,7 +1708,7 @@ impl SyncEngine {
                 .map_err(|e| SyncError::Git(format!("commit buffer: {e}")))?;
             let raw = buf
                 .as_str()
-                .ok_or_else(|| SyncError::Git("commit buffer not UTF-8".into()))?;
+                .map_err(|_| SyncError::Git("commit buffer not UTF-8".into()))?;
             let ed_sig = crate::crypto::signature::sign(signing_key, raw.as_bytes())
                 .map_err(|e| SyncError::Git(format!("sign: {e}")))?;
             let sig_b64 = base64::engine::general_purpose::STANDARD.encode(ed_sig.to_bytes());
@@ -1825,12 +1809,12 @@ impl SyncEngine {
     pub fn resolve_remote_branch(repo: &Repository, remote_name: &str) -> String {
         // Try refs/remotes/{remote}/HEAD symbolic ref
         let symref_path = format!("refs/remotes/{remote_name}/HEAD");
-        if let Ok(symref) = repo.find_reference(&symref_path) {
-            if let Some(target) = symref.symbolic_target() {
-                // target is like "refs/remotes/origin/main"
-                if let Some(branch) = target.rsplit('/').next() {
-                    return branch.to_string();
-                }
+        if let Ok(symref) = repo.find_reference(&symref_path)
+            && let Ok(Some(target)) = symref.symbolic_target()
+        {
+            // target is like "refs/remotes/origin/main"
+            if let Some(branch) = target.rsplit('/').next() {
+                return branch.to_string();
             }
         }
         // Try common branch names on the remote
@@ -2023,7 +2007,7 @@ impl SyncEngine {
             .map_err(|e| SyncError::Git(format!("find remote: {e}")))?;
         let url = remote
             .url()
-            .ok_or_else(|| SyncError::Git("remote has no URL".into()))?;
+            .map_err(|_| SyncError::Git("remote has no URL".into()))?;
         Ok(url.to_string())
     }
 
@@ -2033,7 +2017,7 @@ impl SyncEngine {
     pub fn has_remote(repo: &Repository) -> Result<bool, BaluardError> {
         Ok(repo
             .find_remote("origin")
-            .map(|r| r.url().is_some())
+            .map(|r| r.url().is_ok())
             .unwrap_or(false))
     }
 
@@ -2460,10 +2444,10 @@ impl SyncEngine {
                 // would re-run the whole migration on every sync and push a
                 // delete for an absent branch forever.
                 let msg = e.message();
-                if msg.contains("find remote ref") || msg.contains("not found") {
-                    if let Ok(mut t) = repo.find_reference(&legacy_tracking) {
-                        let _ = t.delete();
-                    }
+                if (msg.contains("find remote ref") || msg.contains("not found"))
+                    && let Ok(mut t) = repo.find_reference(&legacy_tracking)
+                {
+                    let _ = t.delete();
                 }
             }
         }
@@ -2544,13 +2528,12 @@ impl SyncEngine {
         // legacy branch must still be consumed and retired: an upgraded
         // read-mostly vault (no head change) hits exactly this path, and
         // skipping migration here keeps the second branch alive forever.
-        if let Some(tip) = &tip {
-            if let Ok(existing) = Self::gossip_own_announcement(repo, tip, &self.device_id) {
-                if existing.head == head_commit.id().to_string() {
-                    self.consume_legacy_channel(repo, remote_name, &vault_root)?;
-                    return Ok(());
-                }
-            }
+        if let Some(tip) = &tip
+            && let Ok(existing) = Self::gossip_own_announcement(repo, tip, &self.device_id)
+            && existing.head == head_commit.id().to_string()
+        {
+            self.consume_legacy_channel(repo, remote_name, &vault_root)?;
+            return Ok(());
         }
 
         let vault_tag = self.root_commit_oid(repo)?;
@@ -2748,10 +2731,10 @@ impl SyncEngine {
             .into()
         };
         let tip = read_tip();
-        if let Some(t) = &tip {
-            if !ours(t) {
-                return Err(foreign_err());
-            }
+        if let Some(t) = &tip
+            && !ours(t)
+        {
+            return Err(foreign_err());
         }
 
         // Dedup against the tip BEFORE reading bytes: a pin the line
@@ -2814,10 +2797,10 @@ impl SyncEngine {
                     let _ = remote.fetch(&[&fetch_spec], Some(&mut opts), None);
                 }
                 let fresh = read_tip();
-                if let Some(t) = &fresh {
-                    if !ours(t) {
-                        return Err(foreign_err());
-                    }
+                if let Some(t) = &fresh
+                    && !ours(t)
+                {
+                    return Err(foreign_err());
                 }
                 oid =
                     self.build_attachment_line_commit(repo, fresh.as_ref(), &vault_root, &pending)?;
@@ -3084,10 +3067,9 @@ impl SyncEngine {
                 .and_then(|entry| entry.file_name())
                 .and_then(|name| name.to_str())
                 .and_then(|name| uuid::Uuid::parse_str(name).ok())
+                && protected_entry_ids.contains(&entry_id)
             {
-                if protected_entry_ids.contains(&entry_id) {
-                    continue;
-                }
+                continue;
             }
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
@@ -3589,14 +3571,14 @@ impl SyncEngine {
             return Vec::new();
         };
         if sub.kind() != Some(git2::ObjectType::Tree) {
-            return vec![(format!("msgs/{}", sub.name().unwrap_or("?")), sub.id())];
+            return vec![(format!("msgs/{}", sub.name().ok().unwrap_or("?")), sub.id())];
         }
         let Ok(sub) = repo.find_tree(sub.id()) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for topic_entry in sub.iter() {
-            let Some(topic) = topic_entry.name() else {
+            let Ok(topic) = topic_entry.name() else {
                 continue;
             };
             if topic_entry.kind() != Some(git2::ObjectType::Tree) {
@@ -3608,10 +3590,10 @@ impl SyncEngine {
                 continue;
             };
             for leaf in topic_tree.iter() {
-                if leaf.kind() == Some(git2::ObjectType::Blob) {
-                    if let Some(name) = leaf.name() {
-                        out.push((format!("msgs/{topic}/{name}"), leaf.id()));
-                    }
+                if leaf.kind() == Some(git2::ObjectType::Blob)
+                    && let Ok(name) = leaf.name()
+                {
+                    out.push((format!("msgs/{topic}/{name}"), leaf.id()));
                 }
             }
         }
@@ -3683,10 +3665,10 @@ impl SyncEngine {
             .into()
         };
         let tip = read_tip();
-        if let Some(t) = &tip {
-            if !ours(t) {
-                return Err(foreign_err());
-            }
+        if let Some(t) = &tip
+            && !ours(t)
+        {
+            return Err(foreign_err());
         }
 
         // Build the pending envelopes first: signing can fail, and a
@@ -3842,10 +3824,10 @@ impl SyncEngine {
                     let _ = remote.fetch(&[&fetch_spec], Some(&mut opts), None);
                 }
                 let fresh_tip = read_tip();
-                if let Some(t) = &fresh_tip {
-                    if !ours(t) {
-                        return Err(foreign_err());
-                    }
+                if let Some(t) = &fresh_tip
+                    && !ours(t)
+                {
+                    return Err(foreign_err());
                 }
                 let base_entries: Vec<(String, git2::Oid)> = match fresh_tip.as_ref() {
                     Some(c) => Self::msg_topic_entries(repo, c),
@@ -4486,7 +4468,7 @@ impl SyncEngine {
         };
         if let Some(legacy) = legacy_heads.as_ref() {
             for entry in legacy.iter() {
-                let name = entry.name().unwrap_or("").to_string();
+                let name = entry.name().ok().unwrap_or("").to_string();
                 let take_legacy = match new_heads.as_ref().and_then(|t| t.get_name(&name)) {
                     None => true,
                     Some(cur) => match (
@@ -4756,7 +4738,7 @@ impl SyncEngine {
             ) {
                 let p = entry
                     .path()
-                    .ok_or_else(|| SyncError::Git("non-UTF8 path in worktree status".into()))?;
+                    .map_err(|_| SyncError::Git("non-UTF8 path in worktree status".into()))?;
                 // Device-local bookkeeping (including the untrack
                 // migration's staged deletion) never protects a pull: the
                 // update set excludes these paths, so the checkout keeps
@@ -6593,11 +6575,11 @@ impl SyncEngine {
                     return Ok(cred);
                 }
             }
-            if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT) {
-                if let Some(ref token) = https_token {
-                    let user = username_from_url.unwrap_or("git");
-                    return git2::Cred::userpass_plaintext(user, token.as_str());
-                }
+            if allowed_types.contains(git2::CredentialType::USER_PASS_PLAINTEXT)
+                && let Some(ref token) = https_token
+            {
+                let user = username_from_url.unwrap_or("git");
+                return git2::Cred::userpass_plaintext(user, token.as_str());
             }
             if allowed_types.contains(git2::CredentialType::DEFAULT) {
                 return git2::Cred::default();
@@ -6734,10 +6716,10 @@ impl SyncEngine {
         let cancel = cancel_flag.clone();
         let mut callbacks = crate::sync::credentials::build_callbacks(&hinted);
         callbacks.transfer_progress(move |p| {
-            if let Some(ref flag) = cancel {
-                if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    return false;
-                }
+            if let Some(ref flag) = cancel
+                && flag.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return false;
             }
             if let Ok(mut g) = prog.lock() {
                 g.objects_received = p.received_objects();
@@ -6836,6 +6818,7 @@ impl SyncEngine {
 
         let default_branch = remote.default_branch().ok().and_then(|b| {
             b.as_str()
+                .ok()
                 .and_then(|s| s.strip_prefix("refs/heads/"))
                 .map(str::to_string)
         });
@@ -6860,6 +6843,7 @@ impl SyncEngine {
                         refs.find_map(|r| {
                             r.ok().and_then(|rf| {
                                 rf.name()
+                                    .ok()
                                     .and_then(|n| n.strip_prefix("refs/remotes/origin/"))
                                     .filter(|n| *n != "HEAD")
                                     .map(str::to_string)
@@ -6941,14 +6925,13 @@ pub fn validate_git_url(url: &str) -> Result<(), BaluardError> {
     // Secrets ride the credential fields, never the URL: user:pass@ would
     // otherwise land the password in the registry, .git/config, and UI
     // displays.
-    if let Some(rest) = url.strip_prefix("https://") {
-        if rest.contains('@') {
-            return Err(SyncError::Git(
-                "invalid URL: put the username and token in the credential fields, not the URL"
-                    .into(),
-            )
-            .into());
-        }
+    if let Some(rest) = url.strip_prefix("https://")
+        && rest.contains('@')
+    {
+        return Err(SyncError::Git(
+            "invalid URL: put the username and token in the credential fields, not the URL".into(),
+        )
+        .into());
     }
     if url.starts_with("https://") || url.starts_with("ssh://") || url.starts_with("git@") {
         return Ok(());
@@ -7014,10 +6997,10 @@ pub fn read_remote_announcement_from_head(repo: &Repository) -> Option<String> {
 /// key material. Malformed or missing reads as None — a damaged
 /// pointer must never break sync.
 pub fn read_remote_announcement(vault_path: &Path) -> Option<String> {
-    if let Ok(repo) = Repository::open(vault_path) {
-        if let Some(url) = read_remote_announcement_from_head(&repo) {
-            return Some(url);
-        }
+    if let Ok(repo) = Repository::open(vault_path)
+        && let Some(url) = read_remote_announcement_from_head(&repo)
+    {
+        return Some(url);
     }
     let data = std::fs::read_to_string(vault_path.join(REMOTE_ANNOUNCEMENT_PATH)).ok()?;
     let v: serde_json::Value = serde_json::from_str(&data).ok()?;
@@ -7103,18 +7086,13 @@ impl SyncEngine {
                 let roster = Self::roster_tree_lookup(repo, &head, &mut Default::default())
                     .ok()
                     .flatten();
-                if let Some(roster) = roster {
-                    if roster.contains_key(&self.device_id) {
-                        if let Some(seal) = self.devkey_seal.as_ref() {
-                            if let Ok(Some(k)) = Self::load_signing_key(
-                                &self.vault_path,
-                                Some(seal),
-                                Some(&self.device_id),
-                            ) {
-                                return Some(k);
-                            }
-                        }
-                    }
+                if let Some(roster) = roster
+                    && roster.contains_key(&self.device_id)
+                    && let Some(seal) = self.devkey_seal.as_ref()
+                    && let Ok(Some(k)) =
+                        Self::load_signing_key(&self.vault_path, Some(seal), Some(&self.device_id))
+                {
+                    return Some(k);
                 }
             }
         }
@@ -7180,10 +7158,10 @@ impl SyncEngine {
         };
         let mut out = Vec::new();
         for entry in reg.devices.values() {
-            if let Ok(bytes) = hex::decode(&entry.signing_public_key) {
-                if let Ok(arr32) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                    out.push(arr32);
-                }
+            if let Ok(bytes) = hex::decode(&entry.signing_public_key)
+                && let Ok(arr32) = <[u8; 32]>::try_from(bytes.as_slice())
+            {
+                out.push(arr32);
             }
         }
         out
@@ -7196,12 +7174,11 @@ impl SyncEngine {
         devkey_seal: Option<&[u8; 32]>,
         device_id: Option<&str>,
     ) -> Result<Option<ed25519_dalek::SigningKey>, BaluardError> {
-        if let Some(device_id) = device_id.and_then(|id| uuid::Uuid::parse_str(id).ok()) {
-            if let Some(key) =
+        if let Some(device_id) = device_id.and_then(|id| uuid::Uuid::parse_str(id).ok())
+            && let Some(key) =
                 crate::vault::handle::cached_device_signing_key(vault_path, device_id)
-            {
-                return Ok(Some(key));
-            }
+        {
+            return Ok(Some(key));
         }
         Self::load_signing_key_from_file(vault_path, devkey_seal)
     }
@@ -7671,10 +7648,12 @@ impl SyncEngine {
         let (sig_buf, content_buf) = repo
             .extract_signature(&commit.id(), None)
             .map_err(|_| SyncError::InvalidCommitSignature)?;
-        let sig_str = sig_buf.as_str().ok_or(SyncError::InvalidCommitSignature)?;
+        let sig_str = sig_buf
+            .as_str()
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
         let signed_data = content_buf
             .as_str()
-            .ok_or(SyncError::InvalidCommitSignature)?;
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
         let sig_b64 = Self::extract_b64_from_sig_field(sig_str)?;
         let sig_bytes = base64::engine::general_purpose::STANDARD
             .decode(sig_b64)
@@ -7777,7 +7756,7 @@ impl SyncEngine {
             .map_err(|e| SyncError::Git(format!("enrollments tree: {e}")))?;
         for i in 0..dir.len() {
             let Some(te) = dir.get(i) else { continue };
-            let Some(name) = te.name() else { continue };
+            let Ok(name) = te.name() else { continue };
             if !name.ends_with(".proof") || te.kind() != Some(git2::ObjectType::Blob) {
                 continue;
             }
@@ -7929,10 +7908,10 @@ impl SyncEngine {
             Ok(reg) => {
                 let mut roster = std::collections::BTreeMap::new();
                 for (id, entry) in &reg.devices {
-                    if let Ok(bytes) = hex::decode(&entry.signing_public_key) {
-                        if let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice()) {
-                            roster.insert(id.to_string(), arr);
-                        }
+                    if let Ok(bytes) = hex::decode(&entry.signing_public_key)
+                        && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
+                    {
+                        roster.insert(id.to_string(), arr);
                     }
                 }
                 Some(roster)
@@ -7988,7 +7967,7 @@ impl SyncEngine {
             if entry.kind() != Some(git2::ObjectType::Blob) {
                 return 0;
             }
-            let Some(name) = entry.name() else {
+            let Ok(name) = entry.name() else {
                 return 0;
             };
             // String concat, never Path::join: the host separator must
@@ -9106,23 +9085,22 @@ impl SyncEngine {
             .strip_prefix("meta/members/")
             .filter(|p| p.ends_with(".json") && !p[..p.len() - 5].contains('/'))
             .map(|p| &p[..p.len() - 5])
+            && role.rank() < crate::sync::policy::CommitRole::Admin.rank()
         {
-            if role.rank() < crate::sync::policy::CommitRole::Admin.rank() {
-                let own_member = member.and_then(|m| uuid::Uuid::parse_str(m).ok());
-                let file_id = uuid::Uuid::parse_str(stem).ok();
-                match (own_member, file_id) {
-                    (Some(own), Some(file)) if own == file => {
-                        return Self::check_member_record_identity_delta(
-                            repo, delta, signer, member, role,
-                        );
+            let own_member = member.and_then(|m| uuid::Uuid::parse_str(m).ok());
+            let file_id = uuid::Uuid::parse_str(stem).ok();
+            match (own_member, file_id) {
+                (Some(own), Some(file)) if own == file => {
+                    return Self::check_member_record_identity_delta(
+                        repo, delta, signer, member, role,
+                    );
+                }
+                _ => {
+                    return Err(SyncError::PolicyViolation {
+                        device: signer.to_string(),
+                        path: path.clone(),
                     }
-                    _ => {
-                        return Err(SyncError::PolicyViolation {
-                            device: signer.to_string(),
-                            path: path.clone(),
-                        }
-                        .into());
-                    }
+                    .into());
                 }
             }
         }
@@ -9196,7 +9174,9 @@ impl SyncEngine {
                 if found {
                     return 1;
                 }
-                if e.kind() == Some(git2::ObjectType::Blob) && e.name() == Some(needle.as_str()) {
+                if e.kind() == Some(git2::ObjectType::Blob)
+                    && e.name().is_ok_and(|n| n == needle.as_str())
+                {
                     found = true;
                     return 1;
                 }
@@ -9268,30 +9248,29 @@ impl SyncEngine {
                 .verify_checkpoint(object_id, vk)
                 .map_err(|_| deny())?;
         }
-        if let Some(old) = old {
-            if let Ok(old_manifest) =
+        if let Some(old) = old
+            && let Ok(old_manifest) =
                 serde_json::from_slice::<crate::integrity::IntegrityManifest>(old)
-            {
-                for (object_id, old_cp) in &old_manifest.checkpoints {
-                    match manifest.checkpoints.get(object_id) {
-                        // S3-7c review F1: seq is the envelope's
-                        // update_seq and rises on every edit regardless
-                        // of which device makes it, so the floor is
-                        // unconditional — a device change may never
-                        // launder a higher seq (the checkpoint itself
-                        // already verified against the roster above).
-                        Some(cp) if cp.seq < old_cp.seq => {
-                            return Err(deny());
-                        }
-                        Some(_) => {}
-                        None if dropped_object_ok(object_id) => {}
-                        None => return Err(deny()),
+        {
+            for (object_id, old_cp) in &old_manifest.checkpoints {
+                match manifest.checkpoints.get(object_id) {
+                    // S3-7c review F1: seq is the envelope's
+                    // update_seq and rises on every edit regardless
+                    // of which device makes it, so the floor is
+                    // unconditional — a device change may never
+                    // launder a higher seq (the checkpoint itself
+                    // already verified against the roster above).
+                    Some(cp) if cp.seq < old_cp.seq => {
+                        return Err(deny());
                     }
+                    Some(_) => {}
+                    None if dropped_object_ok(object_id) => {}
+                    None => return Err(deny()),
                 }
             }
-            // An unparseable OLD manifest: the new one is fully verified
-            // above on its own merits; keep going.
         }
+        // An unparseable OLD manifest: the new one is fully verified
+        // above on its own merits; keep going.
         Ok(())
     }
 
@@ -9309,29 +9288,29 @@ impl SyncEngine {
         tree: &git2::Tree<'_>,
     ) -> Vec<(uuid::Uuid, Vec<uuid::Uuid>)> {
         let mut out = Vec::new();
-        if let Ok(dir_entry) = tree.get_path(std::path::Path::new("meta/groups")) {
-            if let Ok(sub) = repo.find_tree(dir_entry.id()) {
-                for e in sub.iter() {
-                    let Some(name) = e.name() else { continue };
-                    if !name.ends_with(".json") {
-                        continue;
-                    }
-                    let Ok(blob) = repo.find_blob(e.id()) else {
-                        continue;
-                    };
-                    let Ok(file) =
-                        serde_json::from_slice::<crate::vault::groups::GroupFile>(blob.content())
-                    else {
-                        continue;
-                    };
-                    if file.format != 1 {
-                        continue;
-                    }
-                    if name != format!("{}.json", file.id) {
-                        continue;
-                    }
-                    out.push((file.id, file.members));
+        if let Ok(dir_entry) = tree.get_path(std::path::Path::new("meta/groups"))
+            && let Ok(sub) = repo.find_tree(dir_entry.id())
+        {
+            for e in sub.iter() {
+                let Ok(name) = e.name() else { continue };
+                if !name.ends_with(".json") {
+                    continue;
                 }
+                let Ok(blob) = repo.find_blob(e.id()) else {
+                    continue;
+                };
+                let Ok(file) =
+                    serde_json::from_slice::<crate::vault::groups::GroupFile>(blob.content())
+                else {
+                    continue;
+                };
+                if file.format != 1 {
+                    continue;
+                }
+                if name != format!("{}.json", file.id) {
+                    continue;
+                }
+                out.push((file.id, file.members));
             }
         }
         out
@@ -9360,7 +9339,7 @@ impl SyncEngine {
                 .find_tree(dir_entry.id())
                 .map_err(|e| SyncError::Git(format!("walk collections: {e}")))?;
             for e in sub.iter() {
-                let Some(name) = e.name() else { continue };
+                let Ok(name) = e.name() else { continue };
                 if !name.ends_with(".json") {
                     continue;
                 }
@@ -9381,7 +9360,7 @@ impl SyncEngine {
                 // collection B and inherit B's scope in the next
                 // commit's parent-tree walk. Same rule as
                 // load_dir_map/list_collections.
-                if e.name() != Some(&format!("{}.json", file.id)) {
+                if !e.name().is_ok_and(|n| n == format!("{}.json", file.id)) {
                     continue;
                 }
                 if let Some(d) = crate::vault::collections::collection_dir(&file) {
@@ -9423,64 +9402,59 @@ impl SyncEngine {
         // cannot self-grant manage in the commit being verified. Manage
         // implies write on the same collection (a manager may move
         // ciphers in).
-        if let Some(parent) = parent_tree {
-            if let Some(m) = member {
-                if let Ok(dir_entry) = parent.get_path(std::path::Path::new("meta/collections")) {
-                    if let Ok(sub) = repo.find_tree(dir_entry.id()) {
-                        for e in sub.iter() {
-                            let Some(name) = e.name() else { continue };
-                            if !name.ends_with(".json") {
-                                continue;
-                            }
-                            let Ok(blob) = repo.find_blob(e.id()) else {
-                                continue;
-                            };
-                            let Ok(file) = serde_json::from_slice::<
-                                crate::vault::collections::CollectionFile,
-                            >(blob.content()) else {
-                                continue;
-                            };
-                            if file.format != 1 {
-                                continue;
-                            }
-                            // S3-5 review F1: same id/name pin as the
-                            // own-tree loop above.
-                            if e.name() != Some(&format!("{}.json", file.id)) {
-                                continue;
-                            }
-                            if file.grants.iter().any(|g| {
-                                // S4-2: manage authority also travels
-                                // through groups, with membership from
-                                // the PARENT tree — the state before
-                                // the commit — so a member cannot
-                                // self-grant manage by editing a group
-                                // def in the same commit (defs are
-                                // Admin-gated anyway; reading the
-                                // parent keeps the rule symmetric with
-                                // the grant check above).
-                                let is_manage =
-                                    g.access == crate::vault::collections::CollectionAccess::Manage;
-                                if !is_manage {
-                                    return false;
-                                }
-                                match &g.target {
-                                    crate::vault::collections::GrantTarget::Member { id } => {
-                                        *id == m
-                                    }
-                                    crate::vault::collections::GrantTarget::Group { id } => {
-                                        Self::group_members_from_tree(repo, parent)
-                                            .into_iter()
-                                            .find(|(gid, _)| *gid == *id)
-                                            .is_some_and(|(_, ms)| ms.contains(&m))
-                                    }
-                                }
-                            }) {
-                                managed.push(file.id);
-                                if !writable.contains(&file.id) {
-                                    writable.push(file.id);
-                                }
-                            }
+        if let Some(parent) = parent_tree
+            && let Some(m) = member
+            && let Ok(dir_entry) = parent.get_path(std::path::Path::new("meta/collections"))
+            && let Ok(sub) = repo.find_tree(dir_entry.id())
+        {
+            for e in sub.iter() {
+                let Ok(name) = e.name() else { continue };
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let Ok(blob) = repo.find_blob(e.id()) else {
+                    continue;
+                };
+                let Ok(file) = serde_json::from_slice::<crate::vault::collections::CollectionFile>(
+                    blob.content(),
+                ) else {
+                    continue;
+                };
+                if file.format != 1 {
+                    continue;
+                }
+                // S3-5 review F1: same id/name pin as the
+                // own-tree loop above.
+                if !e.name().is_ok_and(|n| n == format!("{}.json", file.id)) {
+                    continue;
+                }
+                if file.grants.iter().any(|g| {
+                    // S4-2: manage authority also travels
+                    // through groups, with membership from
+                    // the PARENT tree — the state before
+                    // the commit — so a member cannot
+                    // self-grant manage by editing a group
+                    // def in the same commit (defs are
+                    // Admin-gated anyway; reading the
+                    // parent keeps the rule symmetric with
+                    // the grant check above).
+                    let is_manage = g.access == crate::vault::collections::CollectionAccess::Manage;
+                    if !is_manage {
+                        return false;
+                    }
+                    match &g.target {
+                        crate::vault::collections::GrantTarget::Member { id } => *id == m,
+                        crate::vault::collections::GrantTarget::Group { id } => {
+                            Self::group_members_from_tree(repo, parent)
+                                .into_iter()
+                                .find(|(gid, _)| *gid == *id)
+                                .is_some_and(|(_, ms)| ms.contains(&m))
                         }
+                    }
+                }) {
+                    managed.push(file.id);
+                    if !writable.contains(&file.id) {
+                        writable.push(file.id);
                     }
                 }
             }
@@ -9700,10 +9674,12 @@ impl SyncEngine {
             .extract_signature(&oid, None)
             .map_err(|_| SyncError::InvalidCommitSignature)?;
 
-        let sig_str = sig_buf.as_str().ok_or(SyncError::InvalidCommitSignature)?;
+        let sig_str = sig_buf
+            .as_str()
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
         let signed_data = content_buf
             .as_str()
-            .ok_or(SyncError::InvalidCommitSignature)?;
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
 
         // Parse the signature: extract base64 between header/footer
         let sig_b64 = Self::extract_b64_from_sig_field(sig_str)?;
@@ -13960,7 +13936,7 @@ mod tests {
     /// completes as `Synced`.
     #[test]
     fn run_sync_cycle_with_resolver_pause_and_finalize() {
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rng());
 
         // Two repos sharing one remote, same signing keypair so commits verify.
         let (dir_a, _engine) = make_test_repo();
@@ -14120,7 +14096,7 @@ mod tests {
     /// Synced, writes a 2-parent merge commit). Uses a fresh conflict pair.
     #[test]
     fn run_sync_cycle_backward_compat_uses_keep_local() {
-        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let signing_key = ed25519_dalek::SigningKey::generate(&mut rand::rng());
 
         let (dir_a, _engine) = make_test_repo();
         setup_signing_keys_with(dir_a.path(), &signing_key);
@@ -16284,7 +16260,7 @@ mod tests {
             .tree()
             .unwrap()
             .iter()
-            .filter_map(|e| e.name().map(str::to_string))
+            .filter_map(|e| e.name().ok().map(str::to_string))
             .collect();
         assert!(!tree_names.iter().any(|n| n.ends_with(".enc")));
 
@@ -16627,7 +16603,7 @@ mod tests {
             .references()
             .unwrap()
             .filter_map(|r| r.ok())
-            .map(|r| r.name().unwrap_or("").to_string())
+            .map(|r| r.name().ok().unwrap_or("").to_string())
             .filter(|n| n.starts_with("refs/heads/"))
             .collect();
         heads.sort();
@@ -16875,7 +16851,7 @@ mod tests {
             .references()
             .unwrap()
             .filter_map(|r| r.ok())
-            .map(|r| r.name().unwrap_or("").to_string())
+            .map(|r| r.name().ok().unwrap_or("").to_string())
             .filter(|n| n.starts_with("refs/heads/"))
             .collect();
         heads.sort();
@@ -17225,22 +17201,22 @@ mod tests {
         let engine = SyncEngine::new(dir.path(), "pin-test-device", None);
         engine.add_remote(&repo, "origin", url).unwrap();
         let r = repo.find_remote("origin").unwrap();
-        assert_eq!(r.url(), Some(url));
-        assert_eq!(r.pushurl().unwrap_or(url), url);
+        assert_eq!(r.url(), Ok(url));
+        assert_eq!(r.pushurl().ok().flatten().unwrap_or(url), url);
 
         // Re-pointing follows the new address, never the old one.
         let new_url = "https://gitlab.com/a/b.git";
         SyncEngine::set_remote_url(&repo, "origin", new_url).unwrap();
         let r = repo.find_remote("origin").unwrap();
-        assert_eq!(r.url(), Some(new_url));
-        assert_eq!(r.pushurl().unwrap_or(new_url), new_url);
+        assert_eq!(r.url(), Ok(new_url));
+        assert_eq!(r.pushurl().ok().flatten().unwrap_or(new_url), new_url);
 
         // An explicit ssh remote stays ssh: explicit transports are
         // first-class; only ambient rewrites are neutralized.
         let ssh = "ssh://git@github.com/x/y.git";
         repo.remote("explicit-ssh", ssh).unwrap();
         let r = repo.find_remote("explicit-ssh").unwrap();
-        assert_eq!(r.url(), Some(ssh));
+        assert_eq!(r.url(), Ok(ssh));
     }
 
     // Claude review blocker 1: the open_repo heal must pin the RAW stored
@@ -17271,7 +17247,7 @@ mod tests {
         engine.open_repo().unwrap();
 
         let r = repo.find_remote("origin").unwrap();
-        assert_eq!(r.url(), Some(url), "heal must keep the stored transport");
+        assert_eq!(r.url(), Ok(url), "heal must keep the stored transport");
         let raw = repo
             .config()
             .unwrap()
@@ -17345,7 +17321,7 @@ mod tests {
 
         let engine = SyncEngine::new(dir.path(), "ssh-pin-test-device", None);
         engine.add_remote(&repo, "origin", ssh).unwrap();
-        assert_eq!(repo.find_remote("origin").unwrap().url(), Some(ssh));
+        assert_eq!(repo.find_remote("origin").unwrap().url(), Ok(ssh));
     }
 
     // ── Message board conformance (ADR 0107, constants ADR 0109) ────
@@ -17452,7 +17428,7 @@ mod tests {
             return Vec::new();
         };
         sub.iter()
-            .filter_map(|e| e.name().map(String::from))
+            .filter_map(|e| e.name().ok().map(String::from))
             .collect()
     }
 
@@ -17863,7 +17839,7 @@ mod tests {
 
     #[test]
     fn f3_rejects_symlink_tree_entries_and_sets_core_symlinks_false() {
-        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id_owner = uuid::Uuid::new_v4();
         let (dir, _) = make_test_repo();
         enroll_device(dir.path(), &id_owner, &key_owner);
@@ -17948,7 +17924,7 @@ mod tests {
         #[cfg(unix)]
         {
             let (res_dir, res_engine) = make_test_repo();
-            let res_key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+            let res_key = ed25519_dalek::SigningKey::generate(&mut rand::rng());
             let res_id = uuid::Uuid::new_v4();
             enroll_device(res_dir.path(), &res_id, &res_key);
             std::fs::create_dir_all(res_dir.path().join("ciphers")).unwrap();
@@ -17976,9 +17952,9 @@ mod tests {
 
     #[test]
     fn f13_devices_conflict_3way_preserves_revocation_and_non_admin_merge() {
-        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let key_editor = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let key_revoked = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_owner = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_editor = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_revoked = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id_owner = uuid::Uuid::new_v4();
         let id_editor = uuid::Uuid::new_v4();
         let id_revoked = uuid::Uuid::new_v4();
@@ -18100,8 +18076,8 @@ mod tests {
 
     #[test]
     fn f21_pull_collects_delete_modify_conflict_and_resolve_does_not_sweep_untracked() {
-        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id_a = uuid::Uuid::new_v4();
         let id_b = uuid::Uuid::new_v4();
 
@@ -18171,7 +18147,7 @@ mod tests {
 
     #[test]
     fn b5_clone_sets_remote_head_for_non_main_default_branch() {
-        let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id = uuid::Uuid::new_v4();
         let (dir, _) = make_test_repo();
         enroll_device(dir.path(), &id, &key);
@@ -18200,7 +18176,7 @@ mod tests {
             .find_reference("refs/remotes/origin/HEAD")
             .expect("B5: clone must create refs/remotes/origin/HEAD");
         assert_eq!(
-            head_sym.symbolic_target(),
+            head_sym.symbolic_target().ok().flatten(),
             Some("refs/remotes/origin/trunk")
         );
         assert_eq!(
@@ -18254,8 +18230,8 @@ mod tests {
 
     #[test]
     fn g4_finalize_conflicts_with_deletions_handles_delete_modify() {
-        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id_a = uuid::Uuid::new_v4();
         let id_b = uuid::Uuid::new_v4();
 

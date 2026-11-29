@@ -431,30 +431,30 @@ pub fn read_board_tree<'r>(
     // Layout: msgs/<topic>/<at>-<id>.json — two levels of subtree under
     // the board root (git tree entries cannot nest in one level).
     let mut entries: Vec<(String, git2::Oid)> = Vec::new();
-    if let Ok(sub_entry) = tree.get_path(std::path::Path::new("msgs")) {
-        if sub_entry.kind() == Some(git2::ObjectType::Tree) {
-            let sub = repo
-                .find_tree(sub_entry.id())
-                .map_err(|e| SyncError::Git(format!("board subtree: {e}")))?;
-            for topic_entry in sub.iter() {
-                let Some(topic_name) = topic_entry.name() else {
-                    continue;
-                };
-                if topic_entry.kind() != Some(git2::ObjectType::Tree) {
-                    // A blob directly under msgs/ cannot conform.
-                    entries.push((format!("msgs/{topic_name}"), topic_entry.id()));
+    if let Ok(sub_entry) = tree.get_path(std::path::Path::new("msgs"))
+        && sub_entry.kind() == Some(git2::ObjectType::Tree)
+    {
+        let sub = repo
+            .find_tree(sub_entry.id())
+            .map_err(|e| SyncError::Git(format!("board subtree: {e}")))?;
+        for topic_entry in sub.iter() {
+            let Ok(topic_name) = topic_entry.name() else {
+                continue;
+            };
+            if topic_entry.kind() != Some(git2::ObjectType::Tree) {
+                // A blob directly under msgs/ cannot conform.
+                entries.push((format!("msgs/{topic_name}"), topic_entry.id()));
+                continue;
+            }
+            let topic_tree = repo
+                .find_tree(topic_entry.id())
+                .map_err(|e| SyncError::Git(format!("board topic tree: {e}")))?;
+            for leaf in topic_tree.iter() {
+                if leaf.kind() != Some(git2::ObjectType::Blob) {
                     continue;
                 }
-                let topic_tree = repo
-                    .find_tree(topic_entry.id())
-                    .map_err(|e| SyncError::Git(format!("board topic tree: {e}")))?;
-                for leaf in topic_tree.iter() {
-                    if leaf.kind() != Some(git2::ObjectType::Blob) {
-                        continue;
-                    }
-                    let Some(name) = leaf.name() else { continue };
-                    entries.push((format!("msgs/{topic_name}/{name}"), leaf.id()));
-                }
+                let Ok(name) = leaf.name() else { continue };
+                entries.push((format!("msgs/{topic_name}/{name}"), leaf.id()));
             }
         }
     }

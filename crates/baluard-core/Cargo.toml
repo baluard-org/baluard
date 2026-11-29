@@ -18,8 +18,11 @@ x25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 hpke.workspace = true
 rand.workspace = true
+getrandom.workspace = true
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519"] }
 rand_core.workspace = true
+rand_core_06.workspace = true
+rand_08.workspace = true
 # FIDO2 CTAP2 client (pure Rust, MIT, vendor-reviewed for the hmac-secret
 # seal; docs/adr/0096-yubikey-seal.md Implementation). Optional: builds only
 # under the fido2 feature, where the hidapi scaffold needs libusb/libudev
@@ -34,7 +37,7 @@ hidapi = { version = "2.6", optional = true }
 # attestation hierarchy (root, intermediates, per-device certificates)
 # is all-RSA (sha256/sha512 PKCS#1 v1.5), while the hmac-secret seal
 # math stays P-256. Verification only; no keygen in production paths.
-rsa = "0.9"
+rsa.workspace = true
 # EC verification for the same verifier (ES256 attStmt/links) and the
 # assertion-signature oracle in the passkey provider tests (§8 of
 # ADR 0095). The earlier dev-only placement predates the

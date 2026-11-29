@@ -267,8 +267,8 @@ pub fn prepare(vault_path: &Path, root: &RootKey) -> Result<PrepareReport, Balua
         Some(smk) => Zeroizing::new(**smk),
         None => {
             let mut key = Zeroizing::new([0u8; 32]);
-            use rand::RngCore;
-            rand::rngs::OsRng.fill_bytes(key.as_mut());
+
+            getrandom::fill(key.as_mut()).expect("os entropy");
             reseal_store(vault_path, root, &key)?;
             key
         }
@@ -449,8 +449,8 @@ pub fn rotate(
     root: &RootKey,
 ) -> Result<(PrepareReport, Zeroizing<[u8; 32]>), BaluardError> {
     let mut key = Zeroizing::new([0u8; 32]);
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(key.as_mut());
+
+    getrandom::fill(key.as_mut()).expect("os entropy");
     reseal_store(vault_path, root, &key)?;
     let mut wrapped = 0usize;
     let mut missing_wrap_pubkey = Vec::new();

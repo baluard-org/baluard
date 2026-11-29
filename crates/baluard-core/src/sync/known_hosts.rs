@@ -215,7 +215,7 @@ fn verify_hashed_entry(
     key: &[u8],
 ) -> Option<HashedVerdict> {
     use base64::Engine as _;
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let fields: Vec<&str> = line.split_whitespace().collect();
     if fields.len() < 3 {
         return None;
@@ -277,10 +277,10 @@ fn verify_hashed_entry(
 fn known_hosts_path() -> PathBuf {
     // Some Android contexts set HOME to / or /data; the app data dir is the
     // only writable, app-scoped location there.
-    if !cfg!(target_os = "android") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".ssh").join("known_hosts");
-        }
+    if !cfg!(target_os = "android")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(".ssh").join("known_hosts");
     }
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         return PathBuf::from(profile).join(".ssh").join("known_hosts");
@@ -314,11 +314,11 @@ fn host_matches(pattern: &str, host: &str, port: u16) -> bool {
     }
     // Wildcard: `*.example.com` matches `foo.example.com`, `a.b.example.com`.
     // Does NOT match `example.com` (no leading subdomain).
-    if let Some(suffix) = pattern.strip_prefix('*') {
-        if let Some(prefix) = host.strip_suffix(suffix) {
-            // prefix must be non-empty and not contain '/' or ':' (path/port).
-            return !prefix.is_empty() && !prefix.contains('/') && !prefix.contains(':');
-        }
+    if let Some(suffix) = pattern.strip_prefix('*')
+        && let Some(prefix) = host.strip_suffix(suffix)
+    {
+        // prefix must be non-empty and not contain '/' or ':' (path/port).
+        return !prefix.is_empty() && !prefix.contains('/') && !prefix.contains(':');
     }
     false
 }
@@ -422,8 +422,6 @@ pub struct ObservedHostKey {
 const OBSERVATION_TTL_SECS: u64 = 300;
 const MAX_PENDING_OBSERVATIONS: usize = 32;
 
-use rand::RngCore;
-
 struct PendingObservation {
     observed: ObservedHostKey,
     at: std::time::Instant,
@@ -452,7 +450,7 @@ pub fn record_observation(observed: ObservedHostKey) -> String {
         pending.remove(0);
     }
     let mut id_bytes = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut id_bytes);
+    getrandom::fill(&mut id_bytes).expect("os entropy");
     let attempt_id: String = id_bytes.iter().map(|b| format!("{b:02x}")).collect();
     pending.push((attempt_id.clone(), PendingObservation { observed, at: now }));
     attempt_id
@@ -619,7 +617,7 @@ pub fn trust_host_key(observed: &ObservedHostKey) -> Result<(), String> {
 
     // Atomic replace so a crash never leaves a truncated trust file.
     let mut tmp_bytes = [0u8; 4];
-    rand::rngs::OsRng.fill_bytes(&mut tmp_bytes);
+    getrandom::fill(&mut tmp_bytes).expect("os entropy");
     let tmp = path.with_extension(format!(
         "tmp.{}",
         tmp_bytes
@@ -776,7 +774,7 @@ mod tests {
         std::fs::create_dir_all(&ssh_dir).unwrap();
         let key = b"hashed-revoked-key";
         let salt = [7u8; 16];
-        let mut mac = HmacSha1::new_from_slice(&salt).unwrap();
+        let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&salt).unwrap();
         mac.update(b"github.com");
         let digest = mac.finalize().into_bytes();
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
@@ -957,9 +955,9 @@ mod custom_trust_tests {
             // type cannot be safely rewritten); unrelated hashed entries are
             // none of ours.
             let salt = [7u8; 16];
-            use hmac::Mac;
+            use hmac::{KeyInit, Mac};
             type HmacSha1 = hmac::Hmac<sha1::Sha1>;
-            let mut mac = HmacSha1::new_from_slice(&salt).unwrap();
+            let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&salt).unwrap();
             mac.update(b"[git.example.com]:2222");
             let digest = mac.finalize().into_bytes();
             use base64::Engine as _;
@@ -999,7 +997,7 @@ mod custom_trust_tests {
             use base64::Engine as _;
             let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
             let salt = [9u8; 16];
-            let mut mac = HmacSha1::new_from_slice(&salt).unwrap();
+            let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&salt).unwrap();
             mac.update(b"git.example.com");
             let line = format!(
                 "|1|{}|{} ssh-ed25519 {}",
@@ -1056,7 +1054,7 @@ mod custom_trust_tests {
             use base64::Engine as _;
             let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
             let salt = [5u8; 16];
-            let mut mac = HmacSha1::new_from_slice(&salt).unwrap();
+            let mut mac = <HmacSha1 as hmac::KeyInit>::new_from_slice(&salt).unwrap();
             // The entry hashes the BARE host (a port-22 trust).
             mac.update(b"git.example.com");
             let line = format!(
@@ -1112,7 +1110,7 @@ mod custom_trust_tests {
             let ssh = home.join(".ssh");
             std::fs::create_dir_all(&ssh).unwrap();
             use base64::Engine as _;
-            use hmac::Mac;
+            use hmac::{KeyInit, Mac};
             type HmacSha1 = hmac::Hmac<sha1::Sha1>;
             let salt = b"0123456789abcdef";
             let mac_of = |candidate: &str| -> String {

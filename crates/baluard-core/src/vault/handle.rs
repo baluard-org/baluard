@@ -561,7 +561,7 @@ impl VaultHandle {
             // distinguishable per arm even with no signatures inside.
             crate::vault::approvals::consume_matching(&self.path, kind, params)?;
             let mut nb = [0u8; 16];
-            rand::Rng::fill(&mut rand::rngs::OsRng, &mut nb);
+            getrandom::fill(&mut nb).expect("os entropy");
             return Ok(QuorumGrant {
                 entries: Vec::new(),
                 params_digest: gate_digest,
@@ -602,7 +602,7 @@ impl VaultHandle {
             Some(op) => op.nonce.clone().unwrap_or_default(),
             None => {
                 let mut b = [0u8; 16];
-                rand::Rng::fill(&mut rand::rngs::OsRng, &mut b);
+                getrandom::fill(&mut b).expect("os entropy");
                 hex::encode(b)
             }
         };
@@ -872,13 +872,13 @@ impl VaultHandle {
         let parsed = crate::recovery::RecoveryPhrase::from_phrase(phrase)
             .map_err(|e| VaultError::Metadata(format!("invalid recovery phrase: {e}")))?;
         let seed = parsed.derive_key();
-        let recovery_x25519_secret = zeroize::Zeroizing::new(x25519_dalek::StaticSecret::from(
+        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
             <[u8; 32]>::try_from(&seed[..32])
                 .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?,
-        ));
+        );
         // PublicKey::from resolves a trait bound on &StaticSecret (same
         // shape as rotate_recovery_phrase).
-        let recovery_x25519_public = x25519_dalek::PublicKey::from(&*recovery_x25519_secret);
+        let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
         let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
             root_key.as_bytes(),
             &recovery_x25519_public,
@@ -4268,10 +4268,9 @@ impl VaultHandle {
             }
             if let Ok((_, new_smk)) =
                 crate::vault::space_meta::rotate(&self.path, self.unlocked().root()?)
+                && self.reseal_meta_after_smk_rotate(new_smk)
             {
-                if self.reseal_meta_after_smk_rotate(new_smk) {
-                    crate::vault::space_meta::clear_smk_pending(&self.path);
-                }
+                crate::vault::space_meta::clear_smk_pending(&self.path);
             }
         }
         let new_epoch = match &self.state {
@@ -4623,20 +4622,20 @@ impl VaultHandle {
                     return Ok(());
                 }
             } else if let Some(pending) = crate::vault::members::load_ownership_contest(&self.path)
+                && pending.old_owner_id == old_member_id
+                && pending.new_owner_id == new_owner_id
             {
-                if pending.old_owner_id == old_member_id && pending.new_owner_id == new_owner_id {
-                    let left = pending
-                        .window_until
-                        .saturating_sub(crate::vault::members::unix_now_pub());
-                    return Err(VaultError::InvalidOperation(format!(
+                let left = pending
+                    .window_until
+                    .saturating_sub(crate::vault::members::unix_now_pub());
+                return Err(VaultError::InvalidOperation(format!(
                         "the claim is confirmed but not executed: the current owner may cancel it for {} more days; run the claim again after that to complete it",
                         left / 86_400 + 1
                     ))
                     .into());
-                }
-                // A different ask is on file; fall through and let the
-                // fresh (gated) claim supersede it.
             }
+            // A different ask is on file; fall through and let the
+            // fresh (gated) claim supersede it.
             let record = {
                 let grant = self.quorum_gate_grant(
                     "ownership_claim",
@@ -4852,23 +4851,21 @@ impl VaultHandle {
         // an unbounded number of encrypt+wrap operations under the
         // vault lock. Refuse BEFORE any mutation so the invite and the
         // queue entry stay intact.
-        if let Some(template) = &invite.template {
-            if template.grants.len() > crate::vault::templates::MAX_GRANTS_PER_TEMPLATE {
-                return Err(
-                    VaultError::InvalidOperation("This invite is not valid.".into()).into(),
-                );
-            }
+        if let Some(template) = &invite.template
+            && template.grants.len() > crate::vault::templates::MAX_GRANTS_PER_TEMPLATE
+        {
+            return Err(VaultError::InvalidOperation("This invite is not valid.".into()).into());
         }
         // S1a-5: an invite whose role disagrees with the admin-fixed
         // successor row is stale or tampered — refuse BEFORE consuming
         // so the invite survives for the admin to correct.
-        if let Some(row_role) = target_row_role {
-            if invite.role != row_role {
-                return Err(VaultError::InvalidOperation(
-                    "reset invite role does not match the successor row".into(),
-                )
-                .into());
-            }
+        if let Some(row_role) = target_row_role
+            && invite.role != row_role
+        {
+            return Err(VaultError::InvalidOperation(
+                "reset invite role does not match the successor row".into(),
+            )
+            .into());
         }
         // S1a-8 review: ALL read-only validation happens in the peek
         // phase — the successor row's health (a reset invite whose
@@ -5117,17 +5114,15 @@ impl VaultHandle {
         // S3-7a: mint the member's space meta wrap when an SMK store
         // already exists (best-effort: prepare re-runs close any gap, so
         // a store failure must not fail the approval).
-        if let Some(wrap_hex) = member.identity_wrap_pubkey.as_deref() {
-            if let Ok(smk) =
+        if let Some(wrap_hex) = member.identity_wrap_pubkey.as_deref()
+            && let Ok(smk) =
                 crate::vault::space_meta::open_store(&self.path, self.unlocked().root()?)
-            {
-                // Best-effort by design: the store exists but a wrap
-                // write failing must not fail the approval. status()
-                // counts the gap and prepare closes it.
-                let _ = crate::vault::space_meta::write_space_wrap(
-                    &self.path, &member.id, wrap_hex, &smk,
-                );
-            }
+        {
+            // Best-effort by design: the store exists but a wrap
+            // write failing must not fail the approval. status()
+            // counts the gap and prepare closes it.
+            let _ =
+                crate::vault::space_meta::write_space_wrap(&self.path, &member.id, wrap_hex, &smk);
         }
         // S3-4: apply the invite's embedded template grants. The invite
         // is the contract (resolved at mint time), so a template
@@ -5211,16 +5206,16 @@ impl VaultHandle {
                     // S1a-3: open the member's own identity (sealed under
                     // their devkey seal) into the unlocked state so
                     // contact-card signing works on member devices too.
-                    if let Some(sealed_hex) = member.identity_seed_sealed.as_deref() {
-                        if let Ok(sealed) = hex::decode(sealed_hex) {
-                            match crate::vault::identity::open_identity(&devkey_seal_m, &sealed) {
-                                Ok(keys) => self.unlocked_mut().identity = Some(keys),
-                                // Non-fatal: unlock succeeds; contact-card
-                                // signing is unavailable until the identity
-                                // is restored.
-                                Err(e) => {
-                                    eprintln!("warning: could not restore member identity: {e}")
-                                }
+                    if let Some(sealed_hex) = member.identity_seed_sealed.as_deref()
+                        && let Ok(sealed) = hex::decode(sealed_hex)
+                    {
+                        match crate::vault::identity::open_identity(&devkey_seal_m, &sealed) {
+                            Ok(keys) => self.unlocked_mut().identity = Some(keys),
+                            // Non-fatal: unlock succeeds; contact-card
+                            // signing is unavailable until the identity
+                            // is restored.
+                            Err(e) => {
+                                eprintln!("warning: could not restore member identity: {e}")
                             }
                         }
                     }
@@ -5320,10 +5315,10 @@ impl VaultHandle {
             crate::vault::identity::IdentityKeys,
             zeroize::Zeroizing<[u8; 32]>,
         )> = None;
-        if let Some(ik) = &hw_key {
-            if let Ok(keys) = crate::vault::identity::open_identity(ik, &sealed) {
-                opened = Some((keys, ik.clone()));
-            }
+        if let Some(ik) = &hw_key
+            && let Ok(keys) = crate::vault::identity::open_identity(ik, &sealed)
+        {
+            opened = Some((keys, ik.clone()));
         }
         if opened.is_none() {
             let wrap_key: Option<zeroize::Zeroizing<[u8; 32]>> = match mode {
@@ -5784,14 +5779,12 @@ impl VaultHandle {
         // The avatar rides the same member-visible domain; migrate the
         // bytes snapshotted under the pre-flip key (best-effort, like
         // the five above).
-        if let Some(bytes) = avatar_bytes {
-            if let Ok(key) = self.derive_avatar_key() {
-                if let Ok(new_blob) =
-                    crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
-                {
-                    let _ = super::write_vault_file(&avatar_path, &new_blob);
-                }
-            }
+        if let Some(bytes) = avatar_bytes
+            && let Ok(key) = self.derive_avatar_key()
+            && let Ok(new_blob) =
+                crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
+        {
+            let _ = super::write_vault_file(&avatar_path, &new_blob);
         }
         // A crash between the flip's marker write and its keywrap strip
         // leaves member Root Key wraps on disk; convergence removes them.
@@ -5843,14 +5836,12 @@ impl VaultHandle {
         if let Some(c) = contacts {
             ok &= self.save_contacts(&c).is_ok();
         }
-        if let Some(bytes) = avatar_bytes {
-            if let Ok(key) = self.derive_avatar_key() {
-                if let Ok(new_blob) =
-                    crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
-                {
-                    ok &= super::write_vault_file(&avatar_path, &new_blob).is_ok();
-                }
-            }
+        if let Some(bytes) = avatar_bytes
+            && let Ok(key) = self.derive_avatar_key()
+            && let Ok(new_blob) =
+                crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
+        {
+            ok &= super::write_vault_file(&avatar_path, &new_blob).is_ok();
         }
         ok
     }
@@ -5914,14 +5905,12 @@ impl VaultHandle {
         if let Some(c) = contacts {
             ok &= self.save_contacts(&c).is_ok();
         }
-        if let Some(bytes) = avatar_bytes {
-            if let Ok(key) = self.derive_avatar_key() {
-                if let Ok(new_blob) =
-                    crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
-                {
-                    ok &= super::write_vault_file(&avatar_path, &new_blob).is_ok();
-                }
-            }
+        if let Some(bytes) = avatar_bytes
+            && let Ok(key) = self.derive_avatar_key()
+            && let Ok(new_blob) =
+                crate::vault::avatar::encrypt_avatar(&zeroize::Zeroizing::new(key), &bytes)
+        {
+            ok &= super::write_vault_file(&avatar_path, &new_blob).is_ok();
         }
         if ok {
             crate::vault::space_meta::clear_smk_pending(&self.path);
@@ -6062,24 +6051,23 @@ impl VaultHandle {
         // the member tail refuses with sync-and-retry, as for every
         // member.
         let flipped = crate::vault::space_meta::shape_flipped(&self.path);
-        if flipped {
-            if let Some(member) =
+        if flipped
+            && let Some(member) =
                 crate::vault::members::load_member_unlock(&self.path, self.device_id)?
-            {
-                let elevated_member = self.device_maps_to_admin(self.device_id)
-                    && self
-                        .path
-                        .join(format!("meta/keywrap/{}.json", self.device_id))
-                        .exists();
-                if !elevated_member {
-                    return self.unlock_tail_member(&member, session_key, sync_key, devkey_seal);
-                }
+        {
+            let elevated_member = self.device_maps_to_admin(self.device_id)
+                && self
+                    .path
+                    .join(format!("meta/keywrap/{}.json", self.device_id))
+                    .exists();
+            if !elevated_member {
+                return self.unlock_tail_member(&member, session_key, sync_key, devkey_seal);
             }
-            // Founding/admin device — or an elevated member with their
-            // keywrap on disk: the Root Key path below still runs; the SMK
-            // comes from the sealed store so meta keys match the members'
-            // HKDF(SMK) derivation.
         }
+        // Founding/admin device — or an elevated member with their
+        // keywrap on disk: the Root Key path below still runs; the SMK
+        // comes from the sealed store so meta keys match the members'
+        // HKDF(SMK) derivation.
 
         // Step 4 (cont.): admin/founding path — HPKE-decapsulate Root Key
         // using device private key (keyring or file).
@@ -6194,28 +6182,26 @@ impl VaultHandle {
                     } else {
                         let keywrap_dir = self.path.join("meta/keywrap");
                         let mut healed = None;
-                        if keywrap_dir.exists() {
-                            if let Ok(entries) = std::fs::read_dir(&keywrap_dir) {
-                                for entry in entries.flatten() {
-                                    if keys_failed {
-                                        break;
-                                    }
-                                    let name = entry.file_name().to_string_lossy().to_string();
-                                    if let Some(id_str) = name.strip_suffix(".json") {
-                                        if let Ok(candidate_id) = Uuid::parse_str(id_str) {
-                                            if candidate_id != self.device_id {
-                                                if let Ok(rk) = attempt_unwrap(
-                                                    candidate_id,
-                                                    &mut keys_cache,
-                                                    &mut keys_failed,
-                                                    &mut hw_ck,
-                                                ) {
-                                                    healed = Some((rk, candidate_id));
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
+                        if keywrap_dir.exists()
+                            && let Ok(entries) = std::fs::read_dir(&keywrap_dir)
+                        {
+                            for entry in entries.flatten() {
+                                if keys_failed {
+                                    break;
+                                }
+                                let name = entry.file_name().to_string_lossy().to_string();
+                                if let Some(id_str) = name.strip_suffix(".json")
+                                    && let Ok(candidate_id) = Uuid::parse_str(id_str)
+                                    && candidate_id != self.device_id
+                                    && let Ok(rk) = attempt_unwrap(
+                                        candidate_id,
+                                        &mut keys_cache,
+                                        &mut keys_failed,
+                                        &mut hw_ck,
+                                    )
+                                {
+                                    healed = Some((rk, candidate_id));
+                                    break;
                                 }
                             }
                         }
@@ -6375,14 +6361,11 @@ impl VaultHandle {
         // Step 2: fresh phrase, fresh wrap key (creation Step 7 shape).
         let phrase = crate::recovery::RecoveryPhrase::generate()?;
         let seed = phrase.derive_key();
-        let recovery_x25519_secret = Zeroizing::new(x25519_dalek::StaticSecret::from(
+        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
             <[u8; 32]>::try_from(&seed[..32])
                 .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?,
-        ));
-        // PublicKey::from resolves a trait bound on &StaticSecret, so the
-        // Zeroizing wrapper needs an explicit deref here (plain reference
-        // coercion does not apply to trait-bound arguments).
-        let recovery_x25519_public = x25519_dalek::PublicKey::from(&*recovery_x25519_secret);
+        );
+        let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
 
         // Step 3: re-wrap the LIVE Root Key for the new phrase.
         let root_key = match &self.state {
@@ -6448,25 +6431,25 @@ impl VaultHandle {
         // Re-escrow the identity seed under the NEW phrase's pubkey.
         // Without this the old phrase would keep recovering the
         // identity forever, defeating the rotation.
-        if let VaultState::Unlocked(u) = &self.state {
-            if let Some(identity) = &u.identity {
-                let (esc_eph, esc_ct, esc_tag) = crate::crypto::hpke_wrap::wrap_key(
-                    &identity.seed(),
-                    &recovery_x25519_public,
-                    "identity-escrow",
-                )?;
-                let escrow = serde_json::json!({
-                    "ephemeral_public": hex::encode(esc_eph),
-                    "encrypted_key": hex::encode(esc_ct),
-                    "tag": hex::encode(esc_tag),
-                });
-                if let Err(e) = super::write_vault_file(
-                    &self.path.join("meta/identity-escrow.json"),
-                    serde_json::to_string_pretty(&escrow).unwrap().as_bytes(),
-                ) {
-                    restore_snapshots(&snapshots, &kit_snapshot);
-                    return Err(e.into());
-                }
+        if let VaultState::Unlocked(u) = &self.state
+            && let Some(identity) = &u.identity
+        {
+            let (esc_eph, esc_ct, esc_tag) = crate::crypto::hpke_wrap::wrap_key(
+                &identity.seed(),
+                &recovery_x25519_public,
+                "identity-escrow",
+            )?;
+            let escrow = serde_json::json!({
+                "ephemeral_public": hex::encode(esc_eph),
+                "encrypted_key": hex::encode(esc_ct),
+                "tag": hex::encode(esc_tag),
+            });
+            if let Err(e) = super::write_vault_file(
+                &self.path.join("meta/identity-escrow.json"),
+                serde_json::to_string_pretty(&escrow).unwrap().as_bytes(),
+            ) {
+                restore_snapshots(&snapshots, &kit_snapshot);
+                return Err(e.into());
             }
         }
 
@@ -6474,16 +6457,16 @@ impl VaultHandle {
         // rotation replaces it): the kit must follow the same rotation or
         // the retired phrase would keep opening the vault. Password canary
         // already proved ownership above, so no guardian gate applies.
-        if crate::vault::recovery_kit::kit_exists(&self.path)? {
-            if let Err(e) = crate::vault::recovery_kit::enable_kit_with_phrase(
+        if crate::vault::recovery_kit::kit_exists(&self.path)?
+            && let Err(e) = crate::vault::recovery_kit::enable_kit_with_phrase(
                 &self.path,
                 &root_key,
                 self.vault_id,
                 &phrase,
-            ) {
-                restore_snapshots(&snapshots, &kit_snapshot);
-                return Err(e);
-            }
+            )
+        {
+            restore_snapshots(&snapshots, &kit_snapshot);
+            return Err(e);
         }
 
         Ok(phrase.phrase())
@@ -6654,12 +6637,12 @@ impl VaultHandle {
             return Err(error.into());
         }
 
-        if let Some(canary_bytes) = new_canary {
-            if let Err(error) = super::write_vault_file(&canary_path, &canary_bytes) {
-                let _ = super::write_vault_file(&keywrap_path, &original_keywrap);
-                restore_devkey();
-                return Err(error.into());
-            }
+        if let Some(canary_bytes) = new_canary
+            && let Err(error) = super::write_vault_file(&canary_path, &canary_bytes)
+        {
+            let _ = super::write_vault_file(&keywrap_path, &original_keywrap);
+            restore_devkey();
+            return Err(error.into());
         }
 
         let _ = crate::vault::device_privkey::write_device_id(vault_path, device_id);
@@ -6691,48 +6674,45 @@ impl VaultHandle {
         // Migrate folders.json -> folders.enc
         let folders_json = self.path.join("meta/folders.json");
         let folders_enc = self.path.join("meta/folders.enc");
-        if folders_json.exists() && !folders_enc.exists() {
-            if let Ok(data) = std::fs::read_to_string(&folders_json) {
-                if let Ok(folders) =
-                    serde_json::from_str::<Vec<crate::vault::manifest::Folder>>(&data)
-                {
-                    if self.save_folders(&folders).is_ok() {
-                        let _ = std::fs::remove_file(&folders_json);
-                    }
-                }
-            }
+        if folders_json.exists()
+            && !folders_enc.exists()
+            && let Ok(data) = std::fs::read_to_string(&folders_json)
+            && let Ok(folders) = serde_json::from_str::<Vec<crate::vault::manifest::Folder>>(&data)
+            && self.save_folders(&folders).is_ok()
+        {
+            let _ = std::fs::remove_file(&folders_json);
         }
 
         // Migrate tag_index.json -> tags.enc
         let tags_json = self.path.join("meta/tag_index.json");
         let tags_enc = self.path.join("meta/tags.enc");
-        if tags_json.exists() && !tags_enc.exists() {
-            if let Ok(data) = std::fs::read_to_string(&tags_json) {
-                if let Ok(index) = serde_json::from_str::<crate::vault::manifest::TagIndex>(&data) {
-                    if self.save_tags_enc(&index).is_ok() {
-                        let _ = std::fs::remove_file(&tags_json);
-                    }
-                }
-            }
+        if tags_json.exists()
+            && !tags_enc.exists()
+            && let Ok(data) = std::fs::read_to_string(&tags_json)
+            && let Ok(index) = serde_json::from_str::<crate::vault::manifest::TagIndex>(&data)
+            && self.save_tags_enc(&index).is_ok()
+        {
+            let _ = std::fs::remove_file(&tags_json);
         }
 
         // Migrate settings.json identity fields -> profile.enc (admin
         // commit surface: meta/profile.enc + meta/settings-pub.json are
         // Admin rows — same wedge class as the activity leg).
         let profile_enc = self.path.join("meta/profile.enc");
-        if may_commit_meta && !profile_enc.exists() {
-            if let Ok(settings) = self.get_settings() {
-                let has_identity = settings.display_name.is_some()
-                    || settings.subtitle.is_some()
-                    || settings.avatar_ext.is_some();
-                if has_identity {
-                    let profile = crate::vault::manifest::UserProfile {
-                        display_name: settings.display_name,
-                        subtitle: settings.subtitle,
-                        avatar_ext: settings.avatar_ext,
-                    };
-                    let _ = self.save_profile_and_strip_settings(&profile);
-                }
+        if may_commit_meta
+            && !profile_enc.exists()
+            && let Ok(settings) = self.get_settings()
+        {
+            let has_identity = settings.display_name.is_some()
+                || settings.subtitle.is_some()
+                || settings.avatar_ext.is_some();
+            if has_identity {
+                let profile = crate::vault::manifest::UserProfile {
+                    display_name: settings.display_name,
+                    subtitle: settings.subtitle,
+                    avatar_ext: settings.avatar_ext,
+                };
+                let _ = self.save_profile_and_strip_settings(&profile);
             }
         }
 
@@ -7377,16 +7357,15 @@ impl VaultHandle {
                     .map_err(|e| VaultError::Metadata(format!("profile decrypt parse: {e}")))?;
             // Cleanup: strip stale identity fields from plaintext settings.json
             // (crash window: profile.enc written but settings.json not yet stripped)
-            if let Ok(mut settings) = self.get_settings() {
-                if settings.display_name.is_some()
+            if let Ok(mut settings) = self.get_settings()
+                && (settings.display_name.is_some()
                     || settings.subtitle.is_some()
-                    || settings.avatar_ext.is_some()
-                {
-                    settings.display_name = None;
-                    settings.subtitle = None;
-                    settings.avatar_ext = None;
-                    let _ = self.save_settings(&settings);
-                }
+                    || settings.avatar_ext.is_some())
+            {
+                settings.display_name = None;
+                settings.subtitle = None;
+                settings.avatar_ext = None;
+                let _ = self.save_settings(&settings);
             }
             return Ok(profile);
         }
@@ -7470,12 +7449,11 @@ impl VaultHandle {
     /// legacy meta/locale sidecar during migration.
     pub fn load_locale(&self) -> Option<String> {
         let pub_path = self.path.join("meta/settings-pub.json");
-        if let Ok(data) = std::fs::read_to_string(&pub_path) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&data) {
-                if let Some(s) = v.get("lang").and_then(|l| l.as_str()) {
-                    return Some(s.trim().to_string());
-                }
-            }
+        if let Ok(data) = std::fs::read_to_string(&pub_path)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&data)
+            && let Some(s) = v.get("lang").and_then(|l| l.as_str())
+        {
+            return Some(s.trim().to_string());
         }
         // Legacy fallback.
         let legacy = self.path.join("meta/locale");
@@ -7906,10 +7884,10 @@ impl VaultHandle {
                 .path()
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string());
-            if let Ok(id) = stem.as_deref().unwrap_or("").parse::<Uuid>() {
-                if !keep.contains(&id) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+            if let Ok(id) = stem.as_deref().unwrap_or("").parse::<Uuid>()
+                && !keep.contains(&id)
+            {
+                let _ = std::fs::remove_file(entry.path());
             }
         }
 
@@ -8395,10 +8373,10 @@ impl VaultHandle {
         }
         let mut ids = Vec::new();
         for inner in std::fs::read_dir(&dir_path)?.flatten() {
-            if let Some(id_str) = inner.file_name().to_string_lossy().strip_suffix(".enc") {
-                if let Ok(id) = Uuid::parse_str(id_str) {
-                    ids.push(id);
-                }
+            if let Some(id_str) = inner.file_name().to_string_lossy().strip_suffix(".enc")
+                && let Ok(id) = Uuid::parse_str(id_str)
+            {
+                ids.push(id);
             }
         }
         Ok(ids)
@@ -8413,14 +8391,14 @@ impl VaultHandle {
         let mut ids = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let push = |ids: &mut Vec<Uuid>, seen: &mut std::collections::HashSet<Uuid>, raw: &str| {
-            if let Some(id_str) = raw.strip_suffix(".enc") {
-                if let Ok(id) = Uuid::parse_str(id_str) {
-                    // The same UUID can exist both flat and in a
-                    // collection dir (a grantee can plant a copy); the
-                    // index must list it once.
-                    if seen.insert(id) {
-                        ids.push(id);
-                    }
+            if let Some(id_str) = raw.strip_suffix(".enc")
+                && let Ok(id) = Uuid::parse_str(id_str)
+            {
+                // The same UUID can exist both flat and in a
+                // collection dir (a grantee can plant a copy); the
+                // index must list it once.
+                if seen.insert(id) {
+                    ids.push(id);
                 }
             }
         };
@@ -8476,42 +8454,41 @@ impl VaultHandle {
 
         // Try reading from the (possibly sharded) index. Missing or corrupt
         // shards → None → auto-heal rebuild below.
-        if let Ok(index_key) = crate::crypto::hkdf_derive::derive_index_key(&unlocked.meta_ikm()) {
-            if let Some((ciphers, skipped)) =
+        if let Ok(index_key) = crate::crypto::hkdf_derive::derive_index_key(&unlocked.meta_ikm())
+            && let Some((ciphers, skipped)) =
                 index::read_sharded(self.vault_id, &self.path.join("meta"), &index_key)
-            {
-                // P5b staleness guard: the index is local-only, and pulled
-                // ciphers land on disk without touching it. A cheap directory
-                // scan detects disk/index divergence — SET equality, not just
-                // counts (an add+delete swap keeps counts equal). On mismatch
-                // fall through to the auto-heal rebuild instead of showing a
-                // stale list. S3-7c: a member compares against its own
-                // readable scope, not the whole disk.
-                let scan: Result<Vec<Uuid>, BaluardError> = match &member_scope {
-                    Some(set) => Ok(set.iter().copied().collect()),
-                    None => self.list_cipher_ids(),
-                };
-                match scan {
-                    Ok(mut disk_ids) => {
-                        let mut indexed: Vec<uuid::Uuid> = ciphers
-                            .iter()
-                            .map(|m| m.id)
-                            .chain(skipped.iter().copied())
-                            .collect();
-                        disk_ids.sort_unstable();
-                        indexed.sort_unstable();
-                        if disk_ids == indexed {
-                            let mut metas = ciphers;
-                            self.fill_collection_ids(&mut metas);
-                            return Ok((metas, skipped.len()));
-                        }
-                    }
-                    // Cannot scan — trust the index rather than showing nothing.
-                    Err(_) => {
+        {
+            // P5b staleness guard: the index is local-only, and pulled
+            // ciphers land on disk without touching it. A cheap directory
+            // scan detects disk/index divergence — SET equality, not just
+            // counts (an add+delete swap keeps counts equal). On mismatch
+            // fall through to the auto-heal rebuild instead of showing a
+            // stale list. S3-7c: a member compares against its own
+            // readable scope, not the whole disk.
+            let scan: Result<Vec<Uuid>, BaluardError> = match &member_scope {
+                Some(set) => Ok(set.iter().copied().collect()),
+                None => self.list_cipher_ids(),
+            };
+            match scan {
+                Ok(mut disk_ids) => {
+                    let mut indexed: Vec<uuid::Uuid> = ciphers
+                        .iter()
+                        .map(|m| m.id)
+                        .chain(skipped.iter().copied())
+                        .collect();
+                    disk_ids.sort_unstable();
+                    indexed.sort_unstable();
+                    if disk_ids == indexed {
                         let mut metas = ciphers;
                         self.fill_collection_ids(&mut metas);
                         return Ok((metas, skipped.len()));
                     }
+                }
+                // Cannot scan — trust the index rather than showing nothing.
+                Err(_) => {
+                    let mut metas = ciphers;
+                    self.fill_collection_ids(&mut metas);
+                    return Ok((metas, skipped.len()));
                 }
             }
         }
@@ -9682,12 +9659,11 @@ impl VaultHandle {
             let path = entry.path();
             if path.is_file() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if let Some(id_str) = name.strip_suffix(".enc") {
-                    if let Ok(id) = Uuid::parse_str(id_str) {
-                        if seen.insert(id) {
-                            rows.push((id, None));
-                        }
-                    }
+                if let Some(id_str) = name.strip_suffix(".enc")
+                    && let Ok(id) = Uuid::parse_str(id_str)
+                    && seen.insert(id)
+                {
+                    rows.push((id, None));
                 }
             }
         }
@@ -9703,13 +9679,13 @@ impl VaultHandle {
                     .find(|(name, _)| *name == dir_name)
                     .map(|(_, id)| *id);
                 for inner in std::fs::read_dir(&path)?.flatten() {
-                    if let Some(id_str) = inner.file_name().to_string_lossy().strip_suffix(".enc") {
-                        if let Ok(id) = Uuid::parse_str(id_str) {
-                            // Review F10: the same uuid can sit at both
-                            // trash shapes; keep the list deduplicated.
-                            if seen.insert(id) {
-                                rows.push((id, cid));
-                            }
+                    if let Some(id_str) = inner.file_name().to_string_lossy().strip_suffix(".enc")
+                        && let Ok(id) = Uuid::parse_str(id_str)
+                    {
+                        // Review F10: the same uuid can sit at both
+                        // trash shapes; keep the list deduplicated.
+                        if seen.insert(id) {
+                            rows.push((id, cid));
                         }
                     }
                 }
@@ -10138,17 +10114,16 @@ impl VaultHandle {
                 // material) must not overwrite live credentials with
                 // keyless copies: inherit the stored secrets by id.
                 for cred in new_creds.iter_mut() {
-                    if cred.private_key.is_none() || cred.prf_key.is_none() {
-                        if let Some(stored) = old_creds
+                    if (cred.private_key.is_none() || cred.prf_key.is_none())
+                        && let Some(stored) = old_creds
                             .iter()
                             .find(|c| c.credential_id == cred.credential_id)
-                        {
-                            if cred.private_key.is_none() {
-                                cred.private_key = stored.private_key.clone();
-                            }
-                            if cred.prf_key.is_none() {
-                                cred.prf_key = stored.prf_key.clone();
-                            }
+                    {
+                        if cred.private_key.is_none() {
+                            cred.private_key = stored.private_key.clone();
+                        }
+                        if cred.prf_key.is_none() {
+                            cred.prf_key = stored.prf_key.clone();
                         }
                     }
                 }
@@ -10683,10 +10658,10 @@ impl VaultHandle {
         for entry in std::fs::read_dir(&keywrap_dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(id_str) = name.strip_suffix(".json") {
-                if let Ok(id) = Uuid::parse_str(id_str) {
-                    candidates.push(id);
-                }
+            if let Some(id_str) = name.strip_suffix(".json")
+                && let Ok(id) = Uuid::parse_str(id_str)
+            {
+                candidates.push(id);
             }
         }
 
@@ -10726,11 +10701,11 @@ impl VaultHandle {
                 let pub_key = x25519_dalek::PublicKey::from(&privkeys.x25519);
                 let local_pub_hex = hex::encode(pub_key.as_bytes());
                 if let Some(ref reg) = registry {
-                    if let Some(device_rec) = reg.devices.get(candidate) {
-                        if device_rec.encryption_public_key == local_pub_hex {
-                            let _ = crate::vault::device_privkey::write_device_id(path, *candidate);
-                            return Ok(*candidate);
-                        }
+                    if let Some(device_rec) = reg.devices.get(candidate)
+                        && device_rec.encryption_public_key == local_pub_hex
+                    {
+                        let _ = crate::vault::device_privkey::write_device_id(path, *candidate);
+                        return Ok(*candidate);
                     }
                 } else if candidates.len() == 1 {
                     let _ = crate::vault::device_privkey::write_device_id(path, *candidate);
@@ -10764,13 +10739,13 @@ impl VaultHandle {
         meta: &serde_json::Value,
     ) -> Option<crate::types::KdfParams> {
         // Absent kdf means a pre-field identity (argon2id).
-        if let Some(alg) = meta["kdf"].as_str() {
-            if alg != "argon2id" {
-                eprintln!(
-                    "warning: identity sealed under key derivation not supported by this app version ({alg})"
-                );
-                return None;
-            }
+        if let Some(alg) = meta["kdf"].as_str()
+            && alg != "argon2id"
+        {
+            eprintln!(
+                "warning: identity sealed under key derivation not supported by this app version ({alg})"
+            );
+            return None;
         }
         let salt = meta["salt_hex"]
             .as_str()
@@ -10895,24 +10870,20 @@ impl VaultHandle {
     fn determine_current_epoch(&self) -> u64 {
         // Try RK canary first (has key_epoch)
         let rk_path = self.path.join("meta/rk-canary.enc");
-        if rk_path.exists() {
-            if let Ok(data) = std::fs::read(&rk_path) {
-                if let Ok(envelope) = crate::vault::envelope::deserialize(&data) {
-                    return envelope.header.key_epoch;
-                }
-            }
+        if rk_path.exists()
+            && let Ok(data) = std::fs::read(&rk_path)
+            && let Ok(envelope) = crate::vault::envelope::deserialize(&data)
+        {
+            return envelope.header.key_epoch;
         }
         // Try first cipher envelope
-        if let Ok(ids) = self.list_cipher_ids() {
-            if let Some(first_id) = ids.first() {
-                if let Some(file_path) = self.cipher_file_path(*first_id) {
-                    if let Ok(data) = std::fs::read(&file_path) {
-                        if let Ok(envelope) = crate::vault::envelope::deserialize(&data) {
-                            return envelope.header.key_epoch;
-                        }
-                    }
-                }
-            }
+        if let Ok(ids) = self.list_cipher_ids()
+            && let Some(first_id) = ids.first()
+            && let Some(file_path) = self.cipher_file_path(*first_id)
+            && let Ok(data) = std::fs::read(&file_path)
+            && let Ok(envelope) = crate::vault::envelope::deserialize(&data)
+        {
+            return envelope.header.key_epoch;
         }
         // Default: epoch 1
         1
@@ -12412,19 +12383,16 @@ fn load_device_privkeys_with_ck(
     seal_key: Option<&[u8; 32]>,
 ) -> Result<DevicePrivKeysRead, BaluardError> {
     // 0. Consult SecureKeystore (global or injected)
-    if let Some(keystore) = crate::vault::creation::get_global_keystore() {
-        if let Ok(bytes) = keystore
+    if let Some(keystore) = crate::vault::creation::get_global_keystore()
+        && let Ok(bytes) = keystore
             .get_secret(&device_id.to_string())
             .or_else(|_| keystore.get_secret(&format!("device:{device_id}")))
             .or_else(|_| keystore.get_secret("device_x25519_secret"))
-        {
-            if let Ok(json) = String::from_utf8(bytes) {
-                if let Ok(keys) = parse_privkey_json(&json) {
-                    cache_device_signing_key(vault_path, device_id, &keys);
-                    return Ok((keys, None));
-                }
-            }
-        }
+        && let Ok(json) = String::from_utf8(bytes)
+        && let Ok(keys) = parse_privkey_json(&json)
+    {
+        cache_device_signing_key(vault_path, device_id, &keys);
+        return Ok((keys, None));
     }
 
     // 1. The device-privkey file. Since the C1 fix the file is an
@@ -12567,10 +12535,10 @@ fn scan_and_heal_integrity(
                 let name_str = entry.file_name().to_string_lossy().to_string();
                 if name_str.ends_with(".enc") {
                     let object_id = name_str.trim_end_matches(".enc").to_string();
-                    if let Ok(data) = std::fs::read(&p) {
-                        if let Ok(envelope) = crate::vault::envelope::deserialize(&data) {
-                            actual_seqs.insert(object_id, envelope.header.update_seq);
-                        }
+                    if let Ok(data) = std::fs::read(&p)
+                        && let Ok(envelope) = crate::vault::envelope::deserialize(&data)
+                    {
+                        actual_seqs.insert(object_id, envelope.header.update_seq);
                     }
                 }
             }
@@ -13175,11 +13143,11 @@ mod tests {
 
         // Overwrite the keystore with a foreign legacy-plaintext key: the
         // file loader accepts it, the keywrap HPKE open cannot.
-        use rand::RngCore;
+
         let mut x = [0u8; 32];
         let mut e = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut x);
-        rand::rngs::OsRng.fill_bytes(&mut e);
+        getrandom::fill(&mut x).expect("os entropy");
+        getrandom::fill(&mut e).expect("os entropy");
         let foreign = serde_json::json!({
             "x25519_private": hex::encode(x),
             "ed25519_private": hex::encode(e),
@@ -14406,9 +14374,9 @@ mod tests {
             let parsed =
                 crate::recovery::RecoveryPhrase::from_phrase(phrase).map_err(|e| format!("{e}"))?;
             let seed = parsed.derive_key();
-            let secret = Zeroizing::new(x25519_dalek::StaticSecret::from(
+            let secret = x25519_dalek::StaticSecret::from(
                 <[u8; 32]>::try_from(&seed[..32]).map_err(|_| "short seed".to_string())?,
-            ));
+            );
             let json: serde_json::Value = serde_json::from_str(
                 &std::fs::read_to_string(vault_path.join("meta/recovery.json"))
                     .map_err(|e| format!("{e}"))?,
@@ -15495,7 +15463,7 @@ mod tests {
         // OLD root, with the record signing key inside the store.
         use crate::legacy;
         let mut legacy_ek = [0u8; 32];
-        rand::Rng::fill(&mut rand::thread_rng(), &mut legacy_ek);
+        rand::RngExt::fill(&mut rand::rng(), &mut legacy_ek);
         let legacy_seed = rand::random::<[u8; 32]>();
         let legacy_lk = ed25519_dalek::SigningKey::from_bytes(&legacy_seed);
         let kit_id = "33333333-3333-3333-3333-333333333333";
@@ -16875,8 +16843,8 @@ mod tests {
 
         // A valid 12-word mnemonic is a shape error, not a mismatch.
         let mut ent = [0u8; 16];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut ent);
+
+        getrandom::fill(&mut ent).expect("os entropy");
         let twelve = bip39::Mnemonic::from_entropy(&ent).unwrap().to_string();
         let err =
             crate::vault::recovery_kit::verify_recovery_phrase(dir.path(), &twelve).unwrap_err();
@@ -20394,11 +20362,10 @@ mod tests {
             }
             if let Ok(record) = serde_json::from_str::<crate::vault::members::MemberFile>(
                 &std::fs::read_to_string(entry.path()).unwrap(),
-            ) {
-                if record.identity_signing_pubkey.as_deref() == Some(new_identity_vk.as_str()) {
-                    found = Some(record);
-                    break;
-                }
+            ) && record.identity_signing_pubkey.as_deref() == Some(new_identity_vk.as_str())
+            {
+                found = Some(record);
+                break;
             }
         }
         let member_record = found.expect("member record must carry the rotated identity");
@@ -21418,8 +21385,8 @@ mod tests {
         password: &str,
     ) -> (uuid::Uuid, x25519_dalek::StaticSecret) {
         let dev2_id = uuid::Uuid::new_v4();
-        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev2_x_pub = x25519_dalek::PublicKey::from(&dev2_x);
         handle
             .device_manager
@@ -21473,8 +21440,8 @@ mod tests {
     /// behind (revoking the second device would leave none).
     fn enroll_third_device(handle: &mut VaultHandle, dir: &std::path::Path) -> uuid::Uuid {
         let dev3_id = uuid::Uuid::new_v4();
-        let dev3_ed = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let dev3_x = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let dev3_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let dev3_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev3_x_pub = x25519_dalek::PublicKey::from(&dev3_x);
         handle
             .device_manager
@@ -21694,8 +21661,8 @@ mod tests {
 
         // Enroll a second device directly in the registry
         let dev2_id = uuid::Uuid::new_v4();
-        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev2_x_pub = x25519_dalek::PublicKey::from(&dev2_x);
 
         handle
@@ -21835,8 +21802,8 @@ mod tests {
 
         // Enroll a second device
         let dev2_id = uuid::Uuid::new_v4();
-        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev2_x_pub = x25519_dalek::PublicKey::from(&dev2_x);
         handle
             .device_manager

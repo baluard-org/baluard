@@ -287,8 +287,8 @@ pub fn seal_contact_reveal(
     let payload_bytes = checked_payload_bytes(&payload)?;
 
     let mut content_key = Zeroizing::new([0u8; 32]);
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(content_key.as_mut());
+
+    getrandom::fill(content_key.as_mut()).expect("os entropy");
     let sealed = sealed_doc(&payload_bytes, expires_at, &content_key)?;
 
     let recipient_pub = x25519_dalek::PublicKey::from(*recipient_wrap_pub);
@@ -700,8 +700,8 @@ mod tests {
         };
         let payload_bytes = serde_json::to_vec(&payload).unwrap();
         let mut content_key = [0u8; 32];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut content_key);
+
+        getrandom::fill(&mut content_key).expect("os entropy");
         let sealed = sealed_doc(&payload_bytes, expires, &content_key).unwrap();
         let recipient_pub = x25519_dalek::PublicKey::from(recipient.wrapping_pub_bytes());
         let (eph, ct, tag) =
@@ -762,8 +762,8 @@ mod tests {
         };
         let payload_bytes = serde_json::to_vec(&payload).unwrap();
         let mut content_key = [0u8; 32];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut content_key);
+
+        getrandom::fill(&mut content_key).expect("os entropy");
         let sealed = sealed_doc(&payload_bytes, expires, &content_key).unwrap();
         let recipient2_pub = x25519_dalek::PublicKey::from(recipient2.wrapping_pub_bytes());
         let (eph, ct, tag) =

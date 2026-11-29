@@ -72,7 +72,7 @@ pub fn make_credential(
 ) -> Result<PackedAttestation, TokenError> {
     client.require_hmac_secret().map_err(map_client_error)?;
     let mut challenge = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut challenge);
+    getrandom::fill(&mut challenge).expect("os entropy");
     client
         .make_credential(
             &challenge,

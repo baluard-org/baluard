@@ -69,7 +69,7 @@ fn days_to_ymd(mut days: u64) -> (u64, u32, u32) {
 }
 
 fn is_leap(year: u64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
 // ── Device Activity Index ──
@@ -809,21 +809,20 @@ impl DeviceManager {
 
         // Write abort marker for other devices to detect.
         // Uses the new_epoch that was aborted, not the current epoch.
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                if let Some(new_epoch) = aborted_new_epoch {
-                    let rekey_dir = vp.join("meta/rekey");
-                    let _ = std::fs::create_dir_all(&rekey_dir);
-                    let abort_path = rekey_dir.join(format!("{}.aborted", new_epoch));
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs();
-                    // Propagated: other devices must see the abort; a
-                    // silently dropped marker wedges them on the stale txn.
-                    atomic_write(&abort_path, &format!("aborted at {ts}"))?;
-                }
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+            && let Some(new_epoch) = aborted_new_epoch
+        {
+            let rekey_dir = vp.join("meta/rekey");
+            let _ = std::fs::create_dir_all(&rekey_dir);
+            let abort_path = rekey_dir.join(format!("{}.aborted", new_epoch));
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            // Propagated: other devices must see the abort; a
+            // silently dropped marker wedges them on the stale txn.
+            atomic_write(&abort_path, &format!("aborted at {ts}"))?;
         }
 
         Ok(())
@@ -832,11 +831,11 @@ impl DeviceManager {
     /// Check for an abort marker from another device.
     /// Returns true if the current epoch was aborted.
     pub fn has_abort_marker(&self, epoch: u64) -> bool {
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                let abort_path = vp.join(format!("meta/rekey/{}.aborted", epoch));
-                return abort_path.exists();
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            let abort_path = vp.join(format!("meta/rekey/{}.aborted", epoch));
+            return abort_path.exists();
         }
         false
     }
@@ -967,10 +966,10 @@ impl DeviceManager {
 
         // MISS-3: notify observer of enrollment
         let enrolled_id = payload.device_id;
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_device_enrolled(&enrolled_id, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_device_enrolled(&enrolled_id, vp));
         }
 
         Ok(entry)
@@ -1006,27 +1005,27 @@ impl DeviceManager {
         // any listed device can open with its private key, so a member
         // entry would leak the Root Key to a member device offline.
         let mut device_pubs = self.registry.encryption_public_keys();
-        if let Some(vp) = self.store.as_ref().and_then(|store| store.vault_path()) {
-            if crate::vault::space_meta::shape_flipped(vp) {
-                // Strict roster read: a directory that cannot be read or a
-                // damaged row must fail the rotation, not default the device
-                // to admin-equivalent.
-                let member_rows = crate::vault::members::list_members_strict(vp)
-                    .map_err(|e| DeviceError::Keystore(format!("member roster unreadable: {e}")))?;
-                device_pubs.retain(|(dev_id, _)| {
-                    crate::vault::members::member_id_for_device(vp, *dev_id)
-                        .and_then(|m| {
-                            member_rows.iter().find(|r| r.id == m).map(|r| {
-                                matches!(
-                                    r.role,
-                                    crate::vault::members::MemberRole::Owner
-                                        | crate::vault::members::MemberRole::Admin
-                                )
-                            })
+        if let Some(vp) = self.store.as_ref().and_then(|store| store.vault_path())
+            && crate::vault::space_meta::shape_flipped(vp)
+        {
+            // Strict roster read: a directory that cannot be read or a
+            // damaged row must fail the rotation, not default the device
+            // to admin-equivalent.
+            let member_rows = crate::vault::members::list_members_strict(vp)
+                .map_err(|e| DeviceError::Keystore(format!("member roster unreadable: {e}")))?;
+            device_pubs.retain(|(dev_id, _)| {
+                crate::vault::members::member_id_for_device(vp, *dev_id)
+                    .and_then(|m| {
+                        member_rows.iter().find(|r| r.id == m).map(|r| {
+                            matches!(
+                                r.role,
+                                crate::vault::members::MemberRole::Owner
+                                    | crate::vault::members::MemberRole::Admin
+                            )
                         })
-                        .unwrap_or(true) // no member row = legacy device = admin-equivalent
-                });
-            }
+                    })
+                    .unwrap_or(true) // no member row = legacy device = admin-equivalent
+            });
         }
         let (new_root, tx) = crate::keys::rotation::initiate_epoch_rotation(
             self.epoch.epoch,
@@ -1049,10 +1048,10 @@ impl DeviceManager {
         self.auto_save_result()?;
 
         // MISS-3: notify observer of rotation proposal
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_rotation_proposed(proposed_epoch, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_rotation_proposed(proposed_epoch, vp));
         }
 
         Ok((
@@ -1147,10 +1146,10 @@ impl DeviceManager {
         self.auto_save_result()?;
 
         // MISS-3: notify observer of ack recorded
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_ack_recorded(notify_epoch, &notify_device, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_ack_recorded(notify_epoch, &notify_device, vp));
         }
 
         Ok(false) // ack recorded, not yet committed
@@ -1198,10 +1197,10 @@ impl DeviceManager {
         self.auto_save_result()?;
 
         // MISS-3: notify observer of rotation committed
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_rotation_committed(committed_epoch, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_rotation_committed(committed_epoch, vp));
         }
 
         Ok(())
@@ -1271,10 +1270,10 @@ impl DeviceManager {
         self.auto_save_result()?;
 
         // Notify observer
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_devices_evicted(1, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_devices_evicted(1, vp));
         }
 
         Ok(result)
@@ -1337,10 +1336,10 @@ impl DeviceManager {
         }
 
         // MISS-3: notify observer of eviction
-        if let Some(ref store) = self.store {
-            if let Some(vp) = store.vault_path() {
-                self.fire(|obs| obs.on_devices_evicted(evicted_count, vp));
-            }
+        if let Some(ref store) = self.store
+            && let Some(vp) = store.vault_path()
+        {
+            self.fire(|obs| obs.on_devices_evicted(evicted_count, vp));
         }
 
         Ok(result)
@@ -1861,26 +1860,24 @@ impl DeviceManager {
     fn determine_epoch_from_vault(vault_path: &Path) -> u64 {
         // Try RK canary first
         let rk_path = vault_path.join("meta/rk-canary.enc");
-        if rk_path.exists() {
-            if let Ok(data) = std::fs::read(&rk_path) {
-                if let Ok(envelope) = crate::vault::envelope::deserialize(&data) {
-                    return envelope.header.key_epoch;
-                }
-            }
+        if rk_path.exists()
+            && let Ok(data) = std::fs::read(&rk_path)
+            && let Ok(envelope) = crate::vault::envelope::deserialize(&data)
+        {
+            return envelope.header.key_epoch;
         }
         // Try first cipher
         let ciphers_dir = vault_path.join("ciphers");
-        if ciphers_dir.exists() {
-            if let Ok(entries) = std::fs::read_dir(&ciphers_dir) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.ends_with(".enc") {
-                        if let Ok(data) = std::fs::read(entry.path()) {
-                            if let Ok(envelope) = crate::vault::envelope::deserialize(&data) {
-                                return envelope.header.key_epoch;
-                            }
-                        }
-                    }
+        if ciphers_dir.exists()
+            && let Ok(entries) = std::fs::read_dir(&ciphers_dir)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".enc")
+                    && let Ok(data) = std::fs::read(entry.path())
+                    && let Ok(envelope) = crate::vault::envelope::deserialize(&data)
+                {
+                    return envelope.header.key_epoch;
                 }
             }
         }
@@ -2026,7 +2023,7 @@ pub(crate) fn compute_txn_hash(tx: &RekeyTransaction) -> String {
         hasher.update(&entry.encrypted_key);
         hasher.update(entry.tag);
     }
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 // ── Helper: generate self-signed ack (for single-device commit) ──

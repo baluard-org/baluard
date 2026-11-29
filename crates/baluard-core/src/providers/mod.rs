@@ -63,12 +63,12 @@ pub async fn revoke_and_disconnect(provider: Provider) -> Result<(), ProviderErr
     if let Some(info) = state.get(provider).cloned() {
         let config = info.config();
         // Best-effort: token may already be gone, keyring may be unavailable.
-        if let Ok(t) = token::load_token(provider, &info.username) {
-            if let Ok(p) = provider_for(provider, config) {
-                // Best-effort per trait contract (non-blocking on failure).
-                // GitLab POSTs /oauth/revoke; GitHub/Codeberg are no-op stubs.
-                let _ = p.revoke_token(&t).await;
-            }
+        if let Ok(t) = token::load_token(provider, &info.username)
+            && let Ok(p) = provider_for(provider, config)
+        {
+            // Best-effort per trait contract (non-blocking on failure).
+            // GitLab POSTs /oauth/revoke; GitHub/Codeberg are no-op stubs.
+            let _ = p.revoke_token(&t).await;
         }
     }
 

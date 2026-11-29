@@ -1,0 +1,17 @@
+{
+  "checkpoints": {
+    "22921f98-651f-42fb-acc8-64d6dff6bcaf": {
+      "object_id": "22921f98-651f-42fb-acc8-64d6dff6bcaf",
+      "seq": 1,
+      "device_id": "34fb2a7f-2ece-400e-bfdf-b98a63060e11",
+      "signature": "dfc0ff6dc76e0b8482b57752967bb917c2fb539db6e7881365c5ef50803904b043cf3eeaed398810d0c4f8f8fd723463cfe942737c80bd174ad778c4fb648e08"
+    },
+    "14acaacf-8e3c-4b08-b75b-dd5a8b0c3038": {
+      "object_id": "14acaacf-8e3c-4b08-b75b-dd5a8b0c3038",
+      "seq": 1,
+      "device_id": "34fb2a7f-2ece-400e-bfdf-b98a63060e11",
+      "signature": "4465af8f1daeb567821ca95eb3ac71360e1a0435064e5ef8a973e85a03d466df4c16a3f946fbc13dca767c74d9b373ea97c3b56d2d403808c955a54c56820c08"
+    }
+  },
+  "last_writer": "34fb2a7f-2ece-400e-bfdf-b98a63060e11"
+}

@@ -242,14 +242,12 @@ fn parse_login(fields: &[&OnePuxField]) -> Option<CipherKind> {
     // 1Password stores URLs as separate fields
     let mut uris = Vec::new();
     for f in fields {
-        if let Some(ref field_id) = f.id {
-            if field_id.starts_with("url") || field_id == "website" {
-                if let Some(ref v) = f.value {
-                    if let Some(s) = v.as_str().filter(|s| !s.is_empty()) {
-                        uris.push(LoginUri::new(s.to_string()));
-                    }
-                }
-            }
+        if let Some(ref field_id) = f.id
+            && (field_id.starts_with("url") || field_id == "website")
+            && let Some(ref v) = f.value
+            && let Some(s) = v.as_str().filter(|s| !s.is_empty())
+        {
+            uris.push(LoginUri::new(s.to_string()));
         }
     }
 

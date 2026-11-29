@@ -4,13 +4,12 @@
 //! D14: Quorum signatures for device enrollment/revocation.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
-use rand::rngs::OsRng;
 
 use crate::error::CryptoError;
 
 /// Generate a new Ed25519 signing keypair.
 pub fn generate_ed25519_keypair() -> (SigningKey, VerifyingKey) {
-    let signing_key = SigningKey::generate(&mut OsRng);
+    let signing_key = SigningKey::generate(&mut rand::rng());
     let verifying_key = signing_key.verifying_key();
     (signing_key, verifying_key)
 }

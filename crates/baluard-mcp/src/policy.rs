@@ -100,7 +100,7 @@ pub fn is_seed_like(name: &str, value: &str) -> bool {
     // when the field is named carelessly.
     let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
     compact.len() >= 16
-        && compact.len() % 8 == 0
+        && compact.len().is_multiple_of(8)
         && compact.chars().all(|c| {
             c.is_ascii_uppercase()
                 || c.is_ascii_digit() && c != '0' && c != '1' && c != '8' && c != '9'

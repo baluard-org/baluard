@@ -23,7 +23,6 @@ use crate::keys::hierarchy::SpaceGroupKey;
 use crate::secret_file::{open_secret_blob, seal_secret_blob};
 use crate::vault::members;
 use crate::vault::write_vault_file;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -418,9 +417,9 @@ pub fn create_collection(
     }
     let id = Uuid::new_v4();
     let mut ck = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(ck.as_mut());
+    getrandom::fill(ck.as_mut()).expect("os entropy");
     let mut salt = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    getrandom::fill(&mut salt).expect("os entropy");
     let ck_wrapped = wrap_ck(sgk, &ck, &id)?;
     let name_enc = seal_name(&ck, &id, name.trim())?;
     let file = CollectionFile {
@@ -1088,7 +1087,7 @@ pub(crate) fn rotate_key_for_removal(
         }
     });
     let mut new_ck = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(new_ck.as_mut());
+    getrandom::fill(new_ck.as_mut()).expect("os entropy");
     updated.ck_wrapped = wrap_ck(sgk, &new_ck, &updated.id)?;
     updated.name_enc = seal_name(&new_ck, &updated.id, &name)?;
     let mut rotation = SweptRotation {
@@ -1106,20 +1105,20 @@ pub(crate) fn rotate_key_for_removal(
     }
     rewrap_grant_wraps(vault_path, &updated.id, &new_ck, &updated.grants)?;
     for grant in &updated.grants {
-        if let GrantTarget::Group { id } = &grant.target {
-            if let Err(e) = crate::vault::groups::grant_minted_for_group(
+        if let GrantTarget::Group { id } = &grant.target
+            && let Err(e) = crate::vault::groups::grant_minted_for_group(
                 vault_path,
                 sgk,
                 id,
                 &updated.id,
                 &new_ck,
-            ) {
-                // Carry the failure instead of only logging: an admin
-                // revoke must not read as success when a group lost the
-                // rotated collection.
-                rotation.failed_groups.push(*id);
-                let _ = e;
-            }
+            )
+        {
+            // Carry the failure instead of only logging: an admin
+            // revoke must not read as success when a group lost the
+            // rotated collection.
+            rotation.failed_groups.push(*id);
+            let _ = e;
         }
     }
     Ok(Some(rotation))
@@ -1152,7 +1151,7 @@ pub fn sweep_expired_grants(
         let mut updated = file;
         updated.grants.retain(|g| !is_grant_expired(g, now));
         let mut new_ck = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(new_ck.as_mut());
+        getrandom::fill(new_ck.as_mut()).expect("os entropy");
         updated.ck_wrapped = wrap_ck(sgk, &new_ck, &updated.id)?;
         updated.name_enc = seal_name(&new_ck, &updated.id, &name)?;
         let rotation = SweptRotation {
@@ -1196,18 +1195,18 @@ pub fn sweep_expired_grants(
             if is_grant_expired(grant, now) {
                 continue;
             }
-            if let GrantTarget::Group { id } = &grant.target {
-                if let Err(e) = crate::vault::groups::grant_minted_for_group(
+            if let GrantTarget::Group { id } = &grant.target
+                && let Err(e) = crate::vault::groups::grant_minted_for_group(
                     vault_path,
                     sgk,
                     id,
                     &collection_id,
                     &new_ck,
-                ) {
-                    eprintln!(
-                        "sweep: could not refresh group {id}'s key for collection {collection_id} ({e}); its members cannot open this collection until the grant is re-saved"
-                    );
-                }
+                )
+            {
+                eprintln!(
+                    "sweep: could not refresh group {id}'s key for collection {collection_id} ({e}); its members cannot open this collection until the grant is re-saved"
+                );
             }
         }
     }

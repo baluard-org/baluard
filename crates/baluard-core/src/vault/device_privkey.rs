@@ -59,26 +59,22 @@ pub fn write_device_id(vault_path: &Path, device_id: Uuid) -> Result<(), Baluard
 pub fn read_device_id(vault_path: &Path) -> Option<Uuid> {
     // 1. Check meta/device-id file
     let id_path = vault_path.join(DEVICE_ID_FILE);
-    if id_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&id_path) {
-            if let Ok(id) = Uuid::parse_str(content.trim()) {
-                return Some(id);
-            }
-        }
+    if id_path.exists()
+        && let Ok(content) = std::fs::read_to_string(&id_path)
+        && let Ok(id) = Uuid::parse_str(content.trim())
+    {
+        return Some(id);
     }
 
     // 2. Check meta/device-privkey.json outer JSON
     let privkey_path = vault_path.join("meta/device-privkey.json");
-    if privkey_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&privkey_path) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-                if let Some(s) = v["device_id"].as_str() {
-                    if let Ok(id) = Uuid::parse_str(s) {
-                        return Some(id);
-                    }
-                }
-            }
-        }
+    if privkey_path.exists()
+        && let Ok(content) = std::fs::read_to_string(&privkey_path)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&content)
+        && let Some(s) = v["device_id"].as_str()
+        && let Ok(id) = Uuid::parse_str(s)
+    {
+        return Some(id);
     }
 
     None
@@ -95,14 +91,12 @@ pub fn local_device_id(vault_path: &Path) -> String {
         return id.to_string();
     }
     let reg_path = vault_path.join("meta/devices.json");
-    if reg_path.exists() {
-        if let Ok(data) = std::fs::read_to_string(&reg_path) {
-            if let Ok(reg) = serde_json::from_str::<crate::devices::DeviceRegistry>(&data) {
-                if let Some((id, _)) = reg.devices.iter().next() {
-                    return id.to_string();
-                }
-            }
-        }
+    if reg_path.exists()
+        && let Ok(data) = std::fs::read_to_string(&reg_path)
+        && let Ok(reg) = serde_json::from_str::<crate::devices::DeviceRegistry>(&data)
+        && let Some((id, _)) = reg.devices.iter().next()
+    {
+        return id.to_string();
     }
     String::new()
 }
@@ -816,12 +810,12 @@ pub fn disable_hw_seal(
         // (token-gated flow, no master password); the escrow phrase is
         // its recovery. Warn loudly instead of pretending it healed.
         let meta_identity = vault.join("meta/identity.enc");
-        if let Ok(sealed) = std::fs::read(&meta_identity) {
-            if crate::vault::identity::open_identity(&old_ik, &sealed).is_ok() {
-                eprintln!(
-                    "warning: this identity is still sealed to the security key; restore it from its recovery phrase when needed"
-                );
-            }
+        if let Ok(sealed) = std::fs::read(&meta_identity)
+            && crate::vault::identity::open_identity(&old_ik, &sealed).is_ok()
+        {
+            eprintln!(
+                "warning: this identity is still sealed to the security key; restore it from its recovery phrase when needed"
+            );
         }
     }
     if let Some(b) = binding {
@@ -963,15 +957,15 @@ pub(crate) fn rebind_identity_files(
     to_key: &[u8; 32],
 ) -> Result<(), BaluardError> {
     let mut paths = vec![vault.join("meta/identity.enc")];
-    if let Some(id) = device_id {
-        if let Some(member) = crate::vault::members::member_id_for_device(vault, id) {
-            paths.push(
-                vault
-                    .join(crate::vault::members::MEMBERS_DIR)
-                    .join(member.to_string())
-                    .join("identity.enc"),
-            );
-        }
+    if let Some(id) = device_id
+        && let Some(member) = crate::vault::members::member_id_for_device(vault, id)
+    {
+        paths.push(
+            vault
+                .join(crate::vault::members::MEMBERS_DIR)
+                .join(member.to_string())
+                .join("identity.enc"),
+        );
     }
     for p in paths {
         if !p.exists() {
@@ -1105,10 +1099,10 @@ fn rotate_and_seal(
     // so the token needs no re-pairing; only the roster entry and the
     // keywrap follow the new halves.
     let mut seed = [0u8; 32];
-    use rand_core::RngCore as _;
-    rand_core::OsRng.fill_bytes(&mut seed);
+
+    getrandom::fill(&mut seed).expect("os entropy");
     let new_x25519 = x25519_dalek::StaticSecret::from(seed);
-    let new_signing = ed25519_dalek::SigningKey::generate(&mut rand_core::OsRng);
+    let new_signing = ed25519_dalek::SigningKey::generate(&mut rand::rng());
     let inner = zeroize::Zeroizing::new(
         serde_json::json!({
             "device_id": device_id.to_string(),
@@ -1431,10 +1425,8 @@ pub(crate) fn heal_pending_hw_rotation(
     // The interrupted write left the worktree roster naming the staged
     // key; restore the committed pre-rotation roster so no commit can
     // carry a key the device no longer holds.
-    if is_rotation {
-        if let Some(raw) = &committed_roster {
-            let _ = super::write_vault_file(&roster_path, raw.as_bytes());
-        }
+    if is_rotation && let Some(raw) = &committed_roster {
+        let _ = super::write_vault_file(&roster_path, raw.as_bytes());
     }
     let _ = std::fs::remove_file(&staged_privkey);
     let _ = std::fs::remove_file(&staged_keywrap);
@@ -1578,7 +1570,7 @@ mod tests {
             use sha2::{Digest, Sha256};
             let mut peer = vec![0x04u8];
             peer.resize(65, 0);
-            rand::Rng::fill(&mut rand::thread_rng(), &mut peer[1..]);
+            rand::RngExt::fill(&mut rand::rng(), &mut peer[1..]);
             let mut h = Sha256::new();
             h.update(binding.as_bytes());
             h.update(&peer);
@@ -2878,8 +2870,8 @@ mod tests {
 
         // Enroll a second device so this one has a revocation target.
         let dev2_id = uuid::Uuid::new_v4();
-        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+        let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let dev2_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev2_x_pub = x25519_dalek::PublicKey::from(&dev2_x);
         handle
             .device_manager
@@ -3700,8 +3692,8 @@ mod tests {
                 .as_secs(),
             nonce: {
                 let mut b = [0u8; 32];
-                use rand_core::RngCore;
-                rand_core::OsRng.fill_bytes(&mut b);
+
+                getrandom::fill(&mut b).expect("os entropy");
                 hex::encode(b)
             },
             name: "audit recovery".into(),

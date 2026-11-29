@@ -84,8 +84,8 @@ impl PinEscrow {
     pub fn new(kek: zeroize::Zeroizing<[u8; 32]>, pin: &str) -> Result<Self, String> {
         validate_pin(pin)?;
         let mut pin_salt = [0u8; PIN_SALT_LEN];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut pin_salt);
+
+        getrandom::fill(&mut pin_salt).expect("os entropy");
         let pin_hash = hash_pin(pin, &pin_salt)?;
         Ok(Self {
             pin_hash: zeroize::Zeroizing::new(pin_hash),

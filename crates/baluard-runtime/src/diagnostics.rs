@@ -586,7 +586,7 @@ fn git_state(vault_path: &std::path::Path, device_id: &str) -> GitState {
     let mut upstream = None;
     let mut ahead_behind = None;
     if let Ok(remote) = repo.find_remote("origin") {
-        if let Some(url) = remote.url() {
+        if let Ok(url) = remote.url() {
             host = remote_host(url);
         }
         // The engine resolves the branch dynamically (master-default
@@ -604,13 +604,13 @@ fn git_state(vault_path: &std::path::Path, device_id: &str) -> GitState {
     // Ahead/behind compares the working HEAD (not refs/heads/<branch>),
     // so detached and mid-merge states report their true position.
     let local = repo.head().ok().and_then(|h| h.target());
-    if let (Some(l), Some(u)) = (local, upstream.as_ref().map(|(o, _)| o)) {
-        if let Ok(u) = git2::Oid::from_str(u) {
-            ahead_behind = repo
-                .graph_ahead_behind(l, u)
-                .ok()
-                .map(|(a, b)| (a as u32, b as u32));
-        }
+    if let (Some(l), Some(u)) = (local, upstream.as_ref().map(|(o, _)| o))
+        && let Ok(u) = git2::Oid::from_str(u)
+    {
+        ahead_behind = repo
+            .graph_ahead_behind(l, u)
+            .ok()
+            .map(|(a, b)| (a as u32, b as u32));
     }
     // One HEAD read for everything downstream: a live autosync commit
     // between two reads would let headOid and the tree counts disagree.
@@ -694,10 +694,10 @@ fn count_tree_blobs(repo: &git2::Repository, tree: &git2::Tree, depth: u8) -> u6
         match entry.kind() {
             Some(git2::ObjectType::Blob) => n += 1,
             Some(git2::ObjectType::Tree) if depth < MAX_DEPTH => {
-                if let Ok(obj) = entry.to_object(repo) {
-                    if let Some(sub) = obj.as_tree() {
-                        n += count_tree_blobs(repo, sub, depth + 1);
-                    }
+                if let Ok(obj) = entry.to_object(repo)
+                    && let Some(sub) = obj.as_tree()
+                {
+                    n += count_tree_blobs(repo, sub, depth + 1);
                 }
             }
             _ => {}

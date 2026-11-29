@@ -390,10 +390,10 @@ fn refresh_if_due() {
         latest: None,
     });
     next.last_check = now_secs();
-    if let Ok(client) = check_client() {
-        if let Ok(latest) = fetch_latest(&client, API_BASE) {
-            next.latest = Some(latest.to_string());
-        }
+    if let Ok(client) = check_client()
+        && let Ok(latest) = fetch_latest(&client, API_BASE)
+    {
+        next.latest = Some(latest.to_string());
     }
     let _ = write_state(&path, &next);
 }
@@ -433,12 +433,11 @@ pub fn startup_notice() {
     refresh_if_due();
     let exe = std::env::current_exe().ok();
     let mise = exe.as_deref().map(mise_managed).unwrap_or(false);
-    if let Some(state) = read_state(&baluard_core::paths::update_state_path()) {
-        if let Some(latest) = state.latest.as_deref().and_then(|v| Version::parse(v).ok()) {
-            if let Some(msg) = notice_text(&latest, &current_version(), mise) {
-                eprintln!("{msg}");
-            }
-        }
+    if let Some(state) = read_state(&baluard_core::paths::update_state_path())
+        && let Some(latest) = state.latest.as_deref().and_then(|v| Version::parse(v).ok())
+        && let Some(msg) = notice_text(&latest, &current_version(), mise)
+    {
+        eprintln!("{msg}");
     }
 }
 

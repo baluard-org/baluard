@@ -171,10 +171,11 @@ pub fn list_device_bindings(vault_path: &Path, member_id: Uuid) -> Vec<DeviceBin
         let Ok(json) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
-        if let Ok(b) = serde_json::from_str::<DeviceBinding>(&json) {
-            if b.member_id == member_id && b.device_id == stem_id {
-                out.push(b);
-            }
+        if let Ok(b) = serde_json::from_str::<DeviceBinding>(&json)
+            && b.member_id == member_id
+            && b.device_id == stem_id
+        {
+            out.push(b);
         }
     }
     out
@@ -444,12 +445,11 @@ pub fn ownership_contest_elapsed(
     // the record's nonce (local restores can still win a file war on
     // one device, but the marker rides the same Admin sync row).
     let marker = vault_path.join("meta/contests/ownership-claim.cancelled");
-    if marker.exists() {
-        if let Ok(text) = std::fs::read_to_string(&marker) {
-            if text.trim() == record.nonce {
-                return None;
-            }
-        }
+    if marker.exists()
+        && let Ok(text) = std::fs::read_to_string(&marker)
+        && text.trim() == record.nonce
+    {
+        return None;
     }
     if record.old_owner_id == old_owner_id
         && record.new_owner_id == new_owner_id
@@ -477,16 +477,14 @@ pub fn owner_member_id(vault_path: &Path) -> Option<Uuid> {
         .collect();
     stems.sort();
     for stem in stems {
-        if let Ok(json) = std::fs::read_to_string(dir.join(format!("{stem}.json"))) {
-            if let Ok(member) = serde_json::from_str::<MemberFile>(&json) {
-                if member.role == MemberRole::Owner
-                    && member.id.to_string() == stem
-                    && member.reset.is_none()
-                    && member.removed.is_none()
-                {
-                    return Some(member.id);
-                }
-            }
+        if let Ok(json) = std::fs::read_to_string(dir.join(format!("{stem}.json")))
+            && let Ok(member) = serde_json::from_str::<MemberFile>(&json)
+            && member.role == MemberRole::Owner
+            && member.id.to_string() == stem
+            && member.reset.is_none()
+            && member.removed.is_none()
+        {
+            return Some(member.id);
         }
     }
     None
@@ -793,18 +791,16 @@ pub fn member_role_for_device(vault_path: &Path, device_id: Uuid) -> Option<Memb
         if b.member_id.to_string() != stem || b.device_id != device_id {
             continue;
         }
-        if let Ok(json) = std::fs::read_to_string(entry.path()) {
-            if let Ok(member) = serde_json::from_str::<MemberFile>(&json) {
-                if member.id.to_string() == stem
-                    && member.reset.is_none()
-                    && member.removed.is_none()
-                {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(member.role);
-                }
+        if let Ok(json) = std::fs::read_to_string(entry.path())
+            && let Ok(member) = serde_json::from_str::<MemberFile>(&json)
+            && member.id.to_string() == stem
+            && member.reset.is_none()
+            && member.removed.is_none()
+        {
+            if found.is_some() {
+                return None;
             }
+            found = Some(member.role);
         }
     }
     found
@@ -842,15 +838,13 @@ pub fn member_file_for_device(
             } else {
                 continue;
             }
-            if let Ok(row) = std::fs::read_to_string(entry.path()) {
-                if let Ok(member) = serde_json::from_str::<MemberFile>(&row) {
-                    if member.id.to_string() == stem
-                        && member.reset.is_none()
-                        && member.removed.is_none()
-                    {
-                        matches.push((entry.path(), member));
-                    }
-                }
+            if let Ok(row) = std::fs::read_to_string(entry.path())
+                && let Ok(member) = serde_json::from_str::<MemberFile>(&row)
+                && member.id.to_string() == stem
+                && member.reset.is_none()
+                && member.removed.is_none()
+            {
+                matches.push((entry.path(), member));
             }
         }
     }
@@ -894,10 +888,10 @@ pub fn list_members(vault_path: &Path) -> Result<Vec<MemberFile>, BaluardError> 
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(json) = std::fs::read_to_string(&path) {
-            if let Ok(member) = serde_json::from_str::<MemberFile>(&json) {
-                members.push(member);
-            }
+        if let Ok(json) = std::fs::read_to_string(&path)
+            && let Ok(member) = serde_json::from_str::<MemberFile>(&json)
+        {
+            members.push(member);
         }
     }
     members.sort_by(|a, b| b.id.as_bytes().cmp(a.id.as_bytes()));
@@ -1263,8 +1257,8 @@ pub fn create_invite(
         }
     }
     let mut secret = [0u8; 32];
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(&mut secret);
+
+    getrandom::fill(&mut secret).expect("os entropy");
     let invite_id = Uuid::new_v4();
     let secret_hex = hex::encode(secret);
     let pending = PendingInviteFile {
@@ -1328,10 +1322,10 @@ pub fn list_pending_invites(vault_path: &Path) -> Result<Vec<PendingInviteFile>,
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(json) = std::fs::read_to_string(&path) {
-            if let Ok(invite) = serde_json::from_str::<PendingInviteFile>(&json) {
-                invites.push(invite);
-            }
+        if let Ok(json) = std::fs::read_to_string(&path)
+            && let Ok(invite) = serde_json::from_str::<PendingInviteFile>(&json)
+        {
+            invites.push(invite);
         }
     }
     invites.sort_by_key(|i| i.created_at);
@@ -1728,8 +1722,8 @@ pub fn create_introduction_with_email(
             .map_err(|e| BaluardError::from(VaultError::Metadata(format!("kdf params: {e}"))))?
     };
     let mut salt = [0u8; 32];
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+
+    getrandom::fill(&mut salt).expect("os entropy");
     kdf_params.salt = salt.to_vec();
 
     let kek = Zeroizing::new(crate::crypto::kdf::derive_kek(password, &kdf_params)?);

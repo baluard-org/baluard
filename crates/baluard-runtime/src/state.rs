@@ -373,12 +373,12 @@ impl VaultState {
 
                 // Check vault is still unlocked
                 let guard = state.inner.read().await;
-                if let Some(handle) = guard.as_ref() {
-                    if handle.is_unlocked() {
-                        drop(guard);
-                        #[cfg(feature = "git-sync")]
-                        state.fire_cover_commit().await;
-                    }
+                if let Some(handle) = guard.as_ref()
+                    && handle.is_unlocked()
+                {
+                    drop(guard);
+                    #[cfg(feature = "git-sync")]
+                    state.fire_cover_commit().await;
                 }
             }
         });
@@ -428,12 +428,12 @@ impl VaultState {
             state.cover_pending.store(false, Ordering::Relaxed);
 
             let guard = state.inner.read().await;
-            if let Some(handle) = guard.as_ref() {
-                if handle.is_unlocked() {
-                    drop(guard);
-                    #[cfg(feature = "git-sync")]
-                    state.fire_cover_commit().await;
-                }
+            if let Some(handle) = guard.as_ref()
+                && handle.is_unlocked()
+            {
+                drop(guard);
+                #[cfg(feature = "git-sync")]
+                state.fire_cover_commit().await;
             }
         });
     }
@@ -629,34 +629,34 @@ impl VaultState {
         // Quick check: already unlocked?
         {
             let guard = self.inner.read().await;
-            if let Some(ref handle) = *guard {
-                if handle.is_unlocked() {
-                    drop(guard);
-                    // A session token is a bearer capability: minting or
-                    // acknowledging one demands the master password, the
-                    // same canary oracle a locked unlock pays first. The
-                    // short-circuit skips the tail, never the proof.
-                    self.verify_master_password(master_password)
-                        .await
-                        .map_err(|e| {
-                            if e == "master password incorrect" {
-                                baluard_core::error::BaluardError::from(
-                                    baluard_core::error::VaultError::PasswordMismatch,
-                                )
-                            } else {
-                                baluard_core::error::BaluardError::from(
-                                    baluard_core::error::VaultError::Metadata(e),
-                                )
-                            }
-                        })?;
-                    if self.session_generation.load(Ordering::Relaxed) == lock_gen {
-                        self.stamp_uv_verification();
-                    }
-                    if self.get_session_token().await.is_none() {
-                        return self.finish_unlock_already_open().await;
-                    }
-                    return Ok(());
+            if let Some(ref handle) = *guard
+                && handle.is_unlocked()
+            {
+                drop(guard);
+                // A session token is a bearer capability: minting or
+                // acknowledging one demands the master password, the
+                // same canary oracle a locked unlock pays first. The
+                // short-circuit skips the tail, never the proof.
+                self.verify_master_password(master_password)
+                    .await
+                    .map_err(|e| {
+                        if e == "master password incorrect" {
+                            baluard_core::error::BaluardError::from(
+                                baluard_core::error::VaultError::PasswordMismatch,
+                            )
+                        } else {
+                            baluard_core::error::BaluardError::from(
+                                baluard_core::error::VaultError::Metadata(e),
+                            )
+                        }
+                    })?;
+                if self.session_generation.load(Ordering::Relaxed) == lock_gen {
+                    self.stamp_uv_verification();
                 }
+                if self.get_session_token().await.is_none() {
+                    return self.finish_unlock_already_open().await;
+                }
+                return Ok(());
             }
         }
 
@@ -697,11 +697,11 @@ impl VaultState {
         // Swap in the unlocked handle under write lock
         let mut guard = self.inner.write().await;
         // Double-check: another thread may have unlocked while we waited
-        if let Some(ref handle) = *guard {
-            if handle.is_unlocked() {
-                // Another thread won the race. Discard our handle (keys zeroize on drop).
-                return Ok(());
-            }
+        if let Some(ref handle) = *guard
+            && handle.is_unlocked()
+        {
+            // Another thread won the race. Discard our handle (keys zeroize on drop).
+            return Ok(());
         }
         *guard = Some(new_handle);
 
@@ -821,10 +821,10 @@ impl VaultState {
                 .unwrap_or(false);
             match baluard_core::vault::registry::VaultRegistry::load_locked() {
                 Ok(mut reg) => {
-                    if let Some(slug) = reg.slug_for_path(&self.vault_path) {
-                        if reg.set_merge_cache(&slug, ceiling).is_ok() {
-                            let _ = reg.save_locked();
-                        }
+                    if let Some(slug) = reg.slug_for_path(&self.vault_path)
+                        && reg.set_merge_cache(&slug, ceiling).is_ok()
+                    {
+                        let _ = reg.save_locked();
                     }
                 }
                 Err(e) => log::warn!("[state] merge cache refresh skipped: {e}"),
@@ -921,17 +921,15 @@ impl VaultState {
                                 } else {
                                     baluard_core::providers::types::CollaboratorPermission::Write
                                 };
-                            if let Some(username) = username.filter(|u| !u.trim().is_empty()) {
-                                if let Some(vault_id) = vault_id {
-                                    if let Some((provider, owner, repo)) =
-                                        state.vault_transport_coords(vault_id)
-                                    {
-                                        let _ = crate::providers::add_collaborator(
-                                            provider, &owner, &repo, &username, permission,
-                                        )
-                                        .await;
-                                    }
-                                }
+                            if let Some(username) = username.filter(|u| !u.trim().is_empty())
+                                && let Some(vault_id) = vault_id
+                                && let Some((provider, owner, repo)) =
+                                    state.vault_transport_coords(vault_id)
+                            {
+                                let _ = crate::providers::add_collaborator(
+                                    provider, &owner, &repo, &username, permission,
+                                )
+                                .await;
                             }
                         }
                     });
@@ -953,17 +951,15 @@ impl VaultState {
                             } else {
                                 baluard_core::providers::types::CollaboratorPermission::Write
                             };
-                        if let Some(username) = username.filter(|u| !u.trim().is_empty()) {
-                            if let Some(vault_id) = vault_id {
-                                if let Some((provider, owner, repo)) =
-                                    self.vault_transport_coords(vault_id)
-                                {
-                                    let _ = crate::providers::add_collaborator(
-                                        provider, &owner, &repo, &username, permission,
-                                    )
-                                    .await;
-                                }
-                            }
+                        if let Some(username) = username.filter(|u| !u.trim().is_empty())
+                            && let Some(vault_id) = vault_id
+                            && let Some((provider, owner, repo)) =
+                                self.vault_transport_coords(vault_id)
+                        {
+                            let _ = crate::providers::add_collaborator(
+                                provider, &owner, &repo, &username, permission,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -1070,13 +1066,11 @@ impl VaultState {
             let mut username = None;
             let mut role = None;
             if let Ok(intro) = baluard_core::vault::members::read_request(&handle.path, row.req_id)
-            {
-                if let Ok(pending) =
+                && let Ok(pending) =
                     baluard_core::vault::members::read_pending_invite(&handle.path, intro.invite_id)
-                {
-                    username = pending.transport_username;
-                    role = Some(pending.role);
-                }
+            {
+                username = pending.transport_username;
+                role = Some(pending.role);
             }
             match handle.approve_queued_join(row.req_id) {
                 Ok(_) => seats.push((username, role)),
@@ -1307,10 +1301,11 @@ impl VaultState {
         // Swapping in a fresh handle + token would strand the caller's.
         {
             let guard = self.inner.read().await;
-            if let Some(ref handle) = *guard {
-                if handle.is_unlocked() && self.get_session_token().await.is_some() {
-                    return Ok(());
-                }
+            if let Some(ref handle) = *guard
+                && handle.is_unlocked()
+                && self.get_session_token().await.is_some()
+            {
+                return Ok(());
             }
         }
         // No KDF, but the HPKE unwrap + canary check still touch the
@@ -1344,10 +1339,11 @@ impl VaultState {
         // Already unlocked with a live token: keep the existing session.
         {
             let guard = self.inner.read().await;
-            if let Some(ref handle) = *guard {
-                if handle.is_unlocked() && self.get_session_token().await.is_some() {
-                    return Ok(());
-                }
+            if let Some(ref handle) = *guard
+                && handle.is_unlocked()
+                && self.get_session_token().await.is_some()
+            {
+                return Ok(());
             }
         }
         let vault_path = self.vault_path.clone();
@@ -1921,10 +1917,10 @@ impl VaultState {
         if let Some(v) = partial.get("avatar_ext") {
             settings.avatar_ext = serde_json::from_value(v.clone())
                 .map_err(|e| format!("Invalid avatar_ext: {e}"))?;
-            if let Some(ext) = &settings.avatar_ext {
-                if !avatar_ext_allowed(ext) {
-                    return Err("Unsupported avatar format".into());
-                }
+            if let Some(ext) = &settings.avatar_ext
+                && !avatar_ext_allowed(ext)
+            {
+                return Err("Unsupported avatar format".into());
             }
         }
         if let Some(v) = partial.get("custom_equivalent_domains") {
@@ -2265,10 +2261,10 @@ impl VaultState {
         // Generate keypair using system CSRNG
         // For Ed25519: construct from raw 32-byte seed (fast, no trait compat issues)
         // For RSA/ECDSA: use ssh_key's built-in random via a rand_core adapter
-        use rand::RngCore;
+
         let private_key = if key_type == "ed25519" {
             let mut seed = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut seed);
+            getrandom::fill(&mut seed).expect("os entropy");
             let kp = ssh_key::private::Ed25519Keypair::from_seed(&seed);
             ssh_key::private::PrivateKey::new(
                 ssh_key::private::KeypairData::Ed25519(kp),
@@ -2283,13 +2279,17 @@ impl VaultState {
             impl ssh_key::rand_core::TryRng for Adapter {
                 type Error = Infallible;
                 fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-                    Ok(rand::rngs::OsRng.next_u32())
+                    let mut b = [0u8; 4];
+                    getrandom::fill(&mut b).expect("os entropy");
+                    Ok(u32::from_le_bytes(b))
                 }
                 fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-                    Ok(rand::rngs::OsRng.next_u64())
+                    let mut b = [0u8; 8];
+                    getrandom::fill(&mut b).expect("os entropy");
+                    Ok(u64::from_le_bytes(b))
                 }
                 fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-                    rand::rngs::OsRng.fill_bytes(dst);
+                    getrandom::fill(dst).expect("os entropy");
                     Ok(())
                 }
             }
@@ -2424,27 +2424,27 @@ impl VaultState {
             if meta.cipher_type != baluard_core::types::CipherType::Login {
                 continue;
             }
-            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id) {
-                if let baluard_core::types::CipherKind::Login(data) = &c.kind {
-                    let has_password = data.password.is_some();
-                    if let Some(ref fido2_list) = data.fido2_credentials {
-                        for pk in fido2_list {
-                            if rp_filter.is_none_or(|rp| pk.rp_id == rp) {
-                                passkeys.push(serde_json::json!({
-                                    "id": meta.id.to_string(),
-                                    "login_name": meta.name,
-                                    "has_password": has_password,
-                                    "pk_name": pk.name,
-                                    "cipher_type": "login",
-                                    "favorite": meta.favorite,
-                                    "rp_id": pk.rp_id,
-                                    "rp_name": pk.rp_name,
-                                    "user_name": pk.user_name,
-                                    "credential_id": pk.credential_id,
-                                    "counter": pk.counter,
-                                    "private_key_missing": pk.private_key_missing,
-                                }));
-                            }
+            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id)
+                && let baluard_core::types::CipherKind::Login(data) = &c.kind
+            {
+                let has_password = data.password.is_some();
+                if let Some(ref fido2_list) = data.fido2_credentials {
+                    for pk in fido2_list {
+                        if rp_filter.is_none_or(|rp| pk.rp_id == rp) {
+                            passkeys.push(serde_json::json!({
+                                "id": meta.id.to_string(),
+                                "login_name": meta.name,
+                                "has_password": has_password,
+                                "pk_name": pk.name,
+                                "cipher_type": "login",
+                                "favorite": meta.favorite,
+                                "rp_id": pk.rp_id,
+                                "rp_name": pk.rp_name,
+                                "user_name": pk.user_name,
+                                "credential_id": pk.credential_id,
+                                "counter": pk.counter,
+                                "private_key_missing": pk.private_key_missing,
+                            }));
                         }
                     }
                 }
@@ -2581,10 +2581,10 @@ impl VaultState {
                 return Err("Vault is locked".into());
             }
         }
-        if let Some(echoed) = v["credential_id"].as_str() {
-            if echoed != pk_data.credential_id {
-                return Err("credential_id does not match this ceremony".into());
-            }
+        if let Some(echoed) = v["credential_id"].as_str()
+            && echoed != pk_data.credential_id
+        {
+            return Err("credential_id does not match this ceremony".into());
         }
 
         let _state = self
@@ -2604,18 +2604,17 @@ impl VaultState {
                 continue;
             }
             use baluard_core::vault::handle::CipherRead;
-            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id) {
-                if let baluard_core::types::CipherKind::Login(data) = &c.kind {
-                    // Registrable-domain match: a substring hit would file
-                    // the passkey under lookalike hosts (ex.com vs
-                    // annex.com, ex.com.evil.tld).
-                    if data.uris.iter().any(|u| {
-                        baluard_core::types::UriMatchStrategy::Domain
-                            .matches(&u.uri, &pk_data.rp_id)
-                    }) {
-                        found_id = Some(meta.id);
-                        break;
-                    }
+            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id)
+                && let baluard_core::types::CipherKind::Login(data) = &c.kind
+            {
+                // Registrable-domain match: a substring hit would file
+                // the passkey under lookalike hosts (ex.com vs
+                // annex.com, ex.com.evil.tld).
+                if data.uris.iter().any(|u| {
+                    baluard_core::types::UriMatchStrategy::Domain.matches(&u.uri, &pk_data.rp_id)
+                }) {
+                    found_id = Some(meta.id);
+                    break;
                 }
             }
         }
@@ -2810,42 +2809,41 @@ impl VaultState {
             if meta.cipher_type != baluard_core::types::CipherType::Login {
                 continue;
             }
-            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id) {
-                if let baluard_core::types::CipherKind::Login(ref data) = c.kind {
-                    if let Some(ref mut fido2_list) = data.fido2_credentials.clone() {
-                        for pk in fido2_list.iter_mut() {
-                            if pk.credential_id == credential_id_b64 {
-                                pk.counter = pk.counter.max(new_counter);
-                                // Field assignment, not struct-update: the
-                                // functional-update tail would move fields out
-                                // of a Drop type.
-                                let mut updated_login = data.clone();
-                                updated_login.fido2_credentials = Some(fido2_list.clone());
-                                let input = baluard_core::types::CipherInput {
-                                    name: c.name.clone(),
-                                    folder_id: c.folder_id,
-                                    collection_id: None,
-                                    favorite: c.favorite,
-                                    reprompt: c.reprompt,
-                                    tags: c.tags.clone(),
-                                    kind: baluard_core::types::CipherKind::Login(updated_login),
-                                    notes: c.notes.clone(),
-                                    custom_fields: c.custom_fields.clone(),
-                                    created_at: Some(c.created_at),
-                                    password_history: c.password_history.clone(),
-                                    attachments: c.attachments.clone(),
-                                    archived: c.archived,
-                                };
-                                handle
-                                    .update_cipher(meta.id, &input)
-                                    .map_err(|e| e.to_string())?;
-                                return Ok(serde_json::json!({
-                                    "credential_id": credential_id_b64,
-                                    "counter": new_counter,
-                                })
-                                .to_string());
-                            }
-                        }
+            if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id)
+                && let baluard_core::types::CipherKind::Login(ref data) = c.kind
+                && let Some(ref mut fido2_list) = data.fido2_credentials.clone()
+            {
+                for pk in fido2_list.iter_mut() {
+                    if pk.credential_id == credential_id_b64 {
+                        pk.counter = pk.counter.max(new_counter);
+                        // Field assignment, not struct-update: the
+                        // functional-update tail would move fields out
+                        // of a Drop type.
+                        let mut updated_login = data.clone();
+                        updated_login.fido2_credentials = Some(fido2_list.clone());
+                        let input = baluard_core::types::CipherInput {
+                            name: c.name.clone(),
+                            folder_id: c.folder_id,
+                            collection_id: None,
+                            favorite: c.favorite,
+                            reprompt: c.reprompt,
+                            tags: c.tags.clone(),
+                            kind: baluard_core::types::CipherKind::Login(updated_login),
+                            notes: c.notes.clone(),
+                            custom_fields: c.custom_fields.clone(),
+                            created_at: Some(c.created_at),
+                            password_history: c.password_history.clone(),
+                            attachments: c.attachments.clone(),
+                            archived: c.archived,
+                        };
+                        handle
+                            .update_cipher(meta.id, &input)
+                            .map_err(|e| e.to_string())?;
+                        return Ok(serde_json::json!({
+                            "credential_id": credential_id_b64,
+                            "counter": new_counter,
+                        })
+                        .to_string());
                     }
                 }
             }
@@ -3507,10 +3505,10 @@ impl VaultState {
         let resp = client.get(url).timeout(cap).send().await.ok()?;
         // Cap before buffering: content-length lies get the response
         // dropped instead of read into memory.
-        if let Some(len) = resp.content_length() {
-            if len > 16_384 {
-                return None;
-            }
+        if let Some(len) = resp.content_length()
+            && len > 16_384
+        {
+            return None;
         }
         let data = resp.bytes().await.ok()?;
         if data.len() < 4 || data.len() > 16_384 || !Self::looks_like_image(&data) {
@@ -4241,73 +4239,73 @@ impl VaultState {
         // removed) never get seat checks: their seats were struck at
         // offboarding, and a None must never resurrect their access.
         let mut transport = Vec::new();
-        if refresh_transport {
-            if let Some((provider, owner, repo)) = self.vault_transport_coords(vault_id) {
-                let mut seen = std::collections::BTreeSet::new();
-                for m in members.iter() {
-                    if m.reset.is_some() || m.removed.is_some() {
-                        continue;
-                    }
-                    // Unbound rows (pending joiners, reset successors
-                    // awaiting re-join) are not live members yet: their
-                    // seat state is meaningless and a `None` must never
-                    // re-invite them ahead of approval — the staging rule
-                    // keeps them read-only at best. The reset-pending and
-                    // stale-invite notices already cover their wait states.
-                    let devices_dir = self
-                        .vault_path
-                        .join("meta/members")
-                        .join(m.id.to_string())
-                        .join("devices");
-                    let bound = std::fs::read_dir(&devices_dir)
-                        .map(|d| d.count() > 0)
-                        .unwrap_or(false);
-                    if !bound {
-                        continue;
-                    }
-                    // The owner's repo access is structural (they own the
-                    // repo); a managed-seat check there only produces forge
-                    // errors after an ownership transfer (GitHub 422s the
-                    // re-add of a repo owner).
-                    if m.role == baluard_core::vault::members::MemberRole::Owner {
-                        continue;
-                    }
-                    let Some(username) = m
-                        .transport_username
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|u| !u.is_empty())
-                    else {
-                        continue;
-                    };
-                    if !seen.insert(username.to_string()) {
-                        continue;
-                    }
-                    // Staging rule: viewers stay read-only; editor and
-                    // above ride write.
-                    let permission = match m.role {
-                        baluard_core::vault::members::MemberRole::Viewer => {
-                            baluard_core::providers::types::CollaboratorPermission::ReadOnly
-                        }
-                        _ => baluard_core::providers::types::CollaboratorPermission::Write,
-                    };
-                    let row = match crate::providers::ensure_access_accepted(
-                        provider, &owner, &repo, username, permission,
-                    )
-                    .await
-                    {
-                        Ok((status, reinvited)) => serde_json::json!({
-                            "username": username,
-                            "status": status.to_string(),
-                            "reinvited": reinvited,
-                        }),
-                        Err(e) => serde_json::json!({
-                            "username": username,
-                            "status": format!("unknown: {e}"),
-                        }),
-                    };
-                    transport.push(row);
+        if refresh_transport
+            && let Some((provider, owner, repo)) = self.vault_transport_coords(vault_id)
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            for m in members.iter() {
+                if m.reset.is_some() || m.removed.is_some() {
+                    continue;
                 }
+                // Unbound rows (pending joiners, reset successors
+                // awaiting re-join) are not live members yet: their
+                // seat state is meaningless and a `None` must never
+                // re-invite them ahead of approval — the staging rule
+                // keeps them read-only at best. The reset-pending and
+                // stale-invite notices already cover their wait states.
+                let devices_dir = self
+                    .vault_path
+                    .join("meta/members")
+                    .join(m.id.to_string())
+                    .join("devices");
+                let bound = std::fs::read_dir(&devices_dir)
+                    .map(|d| d.count() > 0)
+                    .unwrap_or(false);
+                if !bound {
+                    continue;
+                }
+                // The owner's repo access is structural (they own the
+                // repo); a managed-seat check there only produces forge
+                // errors after an ownership transfer (GitHub 422s the
+                // re-add of a repo owner).
+                if m.role == baluard_core::vault::members::MemberRole::Owner {
+                    continue;
+                }
+                let Some(username) = m
+                    .transport_username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                else {
+                    continue;
+                };
+                if !seen.insert(username.to_string()) {
+                    continue;
+                }
+                // Staging rule: viewers stay read-only; editor and
+                // above ride write.
+                let permission = match m.role {
+                    baluard_core::vault::members::MemberRole::Viewer => {
+                        baluard_core::providers::types::CollaboratorPermission::ReadOnly
+                    }
+                    _ => baluard_core::providers::types::CollaboratorPermission::Write,
+                };
+                let row = match crate::providers::ensure_access_accepted(
+                    provider, &owner, &repo, username, permission,
+                )
+                .await
+                {
+                    Ok((status, reinvited)) => serde_json::json!({
+                        "username": username,
+                        "status": status.to_string(),
+                        "reinvited": reinvited,
+                    }),
+                    Err(e) => serde_json::json!({
+                        "username": username,
+                        "status": format!("unknown: {e}"),
+                    }),
+                };
+                transport.push(row);
             }
         }
 
@@ -4482,14 +4480,12 @@ impl VaultState {
         if let (Some(username), Some(permission)) = (
             transport_username.filter(|u| !u.trim().is_empty()),
             permission,
-        ) {
-            if let Some((provider, owner, repo)) = self.vault_transport_coords(vault_id) {
-                seat_upgraded = crate::providers::add_collaborator(
-                    provider, &owner, &repo, &username, permission,
-                )
-                .await
-                .is_ok();
-            }
+        ) && let Some((provider, owner, repo)) = self.vault_transport_coords(vault_id)
+        {
+            seat_upgraded =
+                crate::providers::add_collaborator(provider, &owner, &repo, &username, permission)
+                    .await
+                    .is_ok();
         }
         Ok(serde_json::json!({
             "member_id": member_id.to_string(),
@@ -4633,18 +4629,16 @@ impl VaultState {
             if let Some((_, username)) =
                 baluard_core::vault::members::member_file_by_id(&handle.path, member_id)
                     .map(|m| ((), m.transport_username.clone()))
-            {
-                if let (Some(username), Some((_, owner, _))) = (
+                && let (Some(username), Some((_, owner, _))) = (
                     username.filter(|u| !u.trim().is_empty()),
                     self.vault_transport_coords(vault_id),
-                ) {
-                    if username.eq_ignore_ascii_case(&owner) {
-                        return Err(
+                )
+                && username.eq_ignore_ascii_case(&owner)
+            {
+                return Err(
                             "This member owns the vault's repository. Move it to your own account first (vault migration), then approve the departure."
                                 .into(),
                         );
-                    }
-                }
             }
             let leaver_collections = Self::leaver_openable_collections(handle, member_id)?;
             // Only a guardian's departure forces the kit re-issue: a
@@ -5983,7 +5977,7 @@ impl VaultState {
                 let origin = engine.open_repo().ok().and_then(|repo| {
                     repo.find_remote("origin")
                         .ok()
-                        .and_then(|r| r.url().map(|s| s.to_string()))
+                        .and_then(|r| r.url().ok().map(|s| s.to_string()))
                 });
                 let announced = baluard_core::sync::engine::read_remote_announcement(&vault_path);
                 Ok((origin, announced))
@@ -6137,14 +6131,13 @@ impl VaultState {
             // quorum_gate evaluates at the live bar; a genuine lowering
             // always demands >= 2 approvals. Raising stays instant.
             let current = settings.quorum_admin_ops.unwrap_or(1).max(1);
-            if (n as u8) < current {
-                if let Err(e) =
+            if (n as u8) < current
+                && let Err(e) =
                     handle.assert_op_quorum("quorum_lower", &serde_json::json!({ "to": n }))
-                {
-                    drop(guard);
-                    self.ship_pending_approval().await;
-                    return Err(e.to_string());
-                }
+            {
+                drop(guard);
+                self.ship_pending_approval().await;
+                return Err(e.to_string());
             }
             settings.quorum_admin_ops = Some(n as u8);
         }
@@ -6186,12 +6179,11 @@ impl VaultState {
         // AND settings pull). Same best-effort contract as unlock.
         let ceiling =
             baluard_core::vault::space::effective_personal_merge(&settings, &self.vault_path);
-        if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
-            if let Some(slug) = reg.slug_for_path(&self.vault_path) {
-                if reg.set_merge_cache(&slug, ceiling).is_ok() {
-                    let _ = reg.save_locked();
-                }
-            }
+        if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked()
+            && let Some(slug) = reg.slug_for_path(&self.vault_path)
+            && reg.set_merge_cache(&slug, ceiling).is_ok()
+        {
+            let _ = reg.save_locked();
         }
         self.autosync.nudge(handle.device_id.to_string()).await;
         Ok(())
@@ -6645,10 +6637,8 @@ impl VaultState {
                 }
             }
         }
-        if !bound_live {
-            if let Some(reason) = bound_tombstone {
-                return Ok(serde_json::json!({ "status": "removed", "reason": reason }).to_string());
-            }
+        if !bound_live && let Some(reason) = bound_tombstone {
+            return Ok(serde_json::json!({ "status": "removed", "reason": reason }).to_string());
         }
         let streak = self.autosync.status().await.access_denied_streak;
         if streak >= crate::autosync::ACCESS_DENIED_STREAK_FOR_REMOVAL {
@@ -7336,10 +7326,10 @@ impl VaultState {
                 }
                 Err(_) => {
                     // Folder may already exist; try to find it
-                    if let Ok(folders) = handle.list_folders() {
-                        if let Some(existing) = folders.iter().find(|f| f.name == *folder_name) {
-                            folder_id_map.insert(folder_name.clone(), existing.id);
-                        }
+                    if let Ok(folders) = handle.list_folders()
+                        && let Some(existing) = folders.iter().find(|f| f.name == *folder_name)
+                    {
+                        folder_id_map.insert(folder_name.clone(), existing.id);
                     }
                 }
             }
@@ -7736,10 +7726,10 @@ impl VaultState {
         for meta in &metas {
             match handle.get_cipher(meta.id) {
                 Ok(CipherRead::Decrypted(ref c)) => {
-                    if let baluard_core::types::CipherKind::Login(ref data) = c.kind {
-                        if data.totp_uri.as_deref().is_some_and(|u| !u.is_empty()) {
-                            out.push(meta.clone());
-                        }
+                    if let baluard_core::types::CipherKind::Login(ref data) = c.kind
+                        && data.totp_uri.as_deref().is_some_and(|u| !u.is_empty())
+                    {
+                        out.push(meta.clone());
                     }
                 }
                 _ => continue,
@@ -8296,10 +8286,10 @@ impl VaultState {
     /// self-heals on the next VaultHandle mutation).
     pub async fn rebuild_cipher_index(&self) {
         let guard = self.inner.read().await;
-        if let Some(handle) = guard.as_ref() {
-            if let Err(e) = handle.rebuild_index() {
-                log::warn!("[conflict] index rebuild failed (will self-heal): {e}");
-            }
+        if let Some(handle) = guard.as_ref()
+            && let Err(e) = handle.rebuild_index()
+        {
+            log::warn!("[conflict] index rebuild failed (will self-heal): {e}");
         }
     }
 
@@ -8843,7 +8833,7 @@ impl VaultState {
                 .map_err(|e| format!("no origin remote: {e}"))?
                 .url()
                 .map(|s| s.to_string())
-                .ok_or_else(|| "origin has no URL".to_string())
+                .map_err(|_| "origin has no URL".to_string())
         })
         .await
         .map_err(|e| format!("join error: {e}"))?
@@ -9713,10 +9703,11 @@ impl VaultState {
         // First contact: adopt the current tip as this device's
         // baseline, otherwise a later compaction is undetectable
         // (rewritten needs an ack to compare against).
-        if ack_was_none && !status.foreign {
-            if let Some(tip) = &status.tip {
-                Self::write_line_ack(vault_id, tip)?;
-            }
+        if ack_was_none
+            && !status.foreign
+            && let Some(tip) = &status.tip
+        {
+            Self::write_line_ack(vault_id, tip)?;
         }
         // Mirror the ack into the sync cycle so mid-session compactions
         // are caught at the next cycle, not only at the next poll.
@@ -10530,7 +10521,6 @@ impl VaultState {
         master_password: &str,
     ) -> Result<String, String> {
         use baluard_core::device_manager::{DeviceManager, EnrollmentPayload};
-        use rand::RngCore;
 
         // Validate phrase shape
         let word_count = phrase.split_whitespace().count();
@@ -10579,7 +10569,7 @@ impl VaultState {
             baluard_core::crypto::signature::generate_ed25519_keypair();
 
         let mut nonce_bytes = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+        getrandom::fill(&mut nonce_bytes).expect("os entropy");
 
         let payload = EnrollmentPayload {
             device_id: uuid::Uuid::new_v4(),
@@ -10868,9 +10858,8 @@ fn avatar_ext_allowed(ext: &str) -> bool {
 
 /// R7-2: Generate a cryptographically random session token (32 bytes hex = 64 chars).
 fn generate_session_token() -> String {
-    use rand::RngCore;
     let mut buf = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut buf);
+    getrandom::fill(&mut buf).expect("os entropy");
     hex::encode(buf)
 }
 

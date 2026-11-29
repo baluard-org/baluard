@@ -10,7 +10,7 @@
 
 use base64::Engine as _;
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -325,7 +325,7 @@ pub fn verify_alive(
 /// HMAC(EK, "legacy-check" || kit_id), hex. Proves the record was written
 /// by a holder of `EK` (the owner) without shipping `EK` in the record.
 pub fn ek_check(ek: &[u8; 32], kit_id: &str) -> Result<String, BaluardError> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ek)
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(ek)
         .map_err(|e| VaultError::Metadata(format!("ek check: {e}")))?;
     mac.update(EK_CHECK_INFO);
     mac.update(kit_id.as_bytes());
@@ -556,10 +556,10 @@ pub fn open_kit(armor: &str, passphrase: &str) -> Result<KitBody, BaluardError> 
         .get("kdf")
         .ok_or_else(|| VaultError::Corrupt("wrong passphrase or damaged file".into()))?;
     // Absent algorithm means a kit from before the field existed.
-    if let Some(alg) = kdf_json.get("algorithm").and_then(|v| v.as_str()) {
-        if alg != "argon2id" {
-            return Err(VaultError::KdfKindUnknown(alg.to_string()).into());
-        }
+    if let Some(alg) = kdf_json.get("algorithm").and_then(|v| v.as_str())
+        && alg != "argon2id"
+    {
+        return Err(VaultError::KdfKindUnknown(alg.to_string()).into());
     }
     let salt = hex::decode(kdf_json.get("salt").and_then(|v| v.as_str()).unwrap_or(""))
         .map_err(|_| VaultError::Corrupt("wrong passphrase or damaged file".into()))?;
@@ -944,9 +944,8 @@ pub struct DeployKeyPair {
 
 /// Mint an Ed25519 deploy keypair. Baluard arms read-only keys only.
 pub fn generate_deploy_key() -> Result<DeployKeyPair, BaluardError> {
-    use rand::RngCore;
     let mut seed = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut seed);
+    getrandom::fill(&mut seed).expect("os entropy");
     let kp = ssh_key::private::Ed25519Keypair::from_seed(&seed);
     let private = ssh_key::private::PrivateKey::new(
         ssh_key::private::KeypairData::Ed25519(kp),
@@ -1047,15 +1046,14 @@ pub async fn arm(
     let epoch = handle.unlocked().current_epoch;
     let vault_id = handle.vault_id.to_string();
 
-    if let Some(store) = load_store(vault_path, &root)? {
-        if let Some(record) = load_record(vault_path, &store.kit_id)? {
-            if record.state == LegacyState::Armed {
-                return Err(VaultError::InvalidOperation(
-                    "legacy contact is already armed; close the kit first".into(),
-                )
-                .into());
-            }
-        }
+    if let Some(store) = load_store(vault_path, &root)?
+        && let Some(record) = load_record(vault_path, &store.kit_id)?
+        && record.state == LegacyState::Armed
+    {
+        return Err(VaultError::InvalidOperation(
+            "legacy contact is already armed; close the kit first".into(),
+        )
+        .into());
     }
 
     let kit_id = uuid::Uuid::new_v4().to_string();
@@ -1063,7 +1061,7 @@ pub async fn arm(
     let lk = SigningKey::from_bytes(&lk_seed);
     let lk_public = hex::encode(lk.verifying_key().as_bytes());
     let mut ek = [0u8; 32];
-    rand::Rng::fill(&mut rand::thread_rng(), &mut ek);
+    rand::RngExt::fill(&mut rand::rng(), &mut ek);
     let dk = generate_deploy_key()?;
 
     let packed = seal_layer(&ek, &root, &vault_id, &kit_id, epoch)?;
@@ -1209,10 +1207,10 @@ pub fn heartbeat(
     let last_seq = load_alive(vault_path, &store.kit_id)?
         .map(|a| a.seq)
         .unwrap_or(0);
-    if let Some(existing) = load_alive(vault_path, &store.kit_id)? {
-        if today.saturating_sub(existing.day) <= HEARTBEAT_REFRESH_DAYS {
-            return Ok(false);
-        }
+    if let Some(existing) = load_alive(vault_path, &store.kit_id)?
+        && today.saturating_sub(existing.day) <= HEARTBEAT_REFRESH_DAYS
+    {
+        return Ok(false);
     }
     let mut alive = AliveRecord {
         version: 1,
@@ -1316,16 +1314,15 @@ pub async fn close(
     save_record(vault_path, &record)?;
     remove_artifacts(vault_path, &store.kit_id)?;
 
-    if let Some(key_id) = store.forge_key_id {
-        if let Err(e) = provider
+    if let Some(key_id) = store.forge_key_id
+        && let Err(e) = provider
             .remove_deploy_key(token, &store.owner, &store.repo, key_id)
             .await
-        {
-            // Best-effort: the Closed record and (for denied/replaced)
-            // the rotation below already disarm the kit cryptographically.
-            // A forge outage must not wedge the terminal state.
-            eprintln!("[legacy] deploy key removal deferred: {e}");
-        }
+    {
+        // Best-effort: the Closed record and (for denied/replaced)
+        // the rotation below already disarm the kit cryptographically.
+        // A forge outage must not wedge the terminal state.
+        eprintln!("[legacy] deploy key removal deferred: {e}");
     }
 
     if matches!(reason, CloseReason::Denied | CloseReason::Replaced) {

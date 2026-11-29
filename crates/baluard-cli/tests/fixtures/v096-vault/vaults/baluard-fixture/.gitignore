@@ -1,0 +1,71 @@
+# Secrets and private keys (CLI mode)
+meta/device-privkey.json
+meta/device-id
+meta/member-unlock.json
+# H6: the rotating hw enable's staged new privkey/keywrap carry raw
+# key material - local-only by construction.
+meta/device-privkey.json.new
+meta/device-privkey.json.rotation
+meta/keywrap/*.json.new
+# Family-spaces: the kit phrase's signing half, device-local until the
+# first successful push publishes the device into every roster.
+meta/recovery-signer.key
+meta/kdf-attempts.json
+meta/git-credentials.json
+meta/git-ssh-key
+
+# Legacy plaintext metadata (now encrypted as folders.enc/tags.enc/activity.enc)
+meta/folders.json
+meta/tag_index.json
+meta/device_activity.json
+
+# Sync engine internals — local-only bookkeeping, never synced
+meta/sync-head.json
+meta/sync-state.json
+meta/sync.lock
+
+# M9: per-device combined device-manager state (registry + epoch + seen
+# nonces) and the anti-replay nonce ledger. Each device rewrites its own
+# copy; a tracked copy wedges non-committing devices and a pulled copy
+# resets local replay defense.
+meta/device-state.json
+meta/seen-nonces.json
+
+# Cipher lookup index — local-only, rebuilt from ciphers on demand (P5b).
+# Tracked copies caused constant multi-device conflicts: the index is
+# rewritten on every cipher CRUD on every device.
+meta/index.enc
+meta/index.enc.*
+
+# P8b: local revocation verification tracker (blob id + applied list).
+meta/revocations-verified.json
+
+# S4 hardening: the grant-expiry sweep's crash-recovery marker carries
+# content keys — local-only by construction.
+meta/.sweep-pending.json
+
+# S4 hardening: the removal SMK rotation's crash-recovery marker
+# carries the retired key — local-only by construction.
+meta/.smk-pending.json
+
+# S1b-1: local refusal log — this device's own detection of refused
+# commits. Local-only by design: each honest client records what IT saw.
+meta/refusals.log
+
+# S1b-1: per-device activity log (encrypted under the events key).
+# Local-only until the S1b union-merge build; a synced copy would wedge
+# non-admin committers (the log changes on every member action).
+meta/share-events.enc
+
+# Build artifacts
+target/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Pi agent
+.pi/

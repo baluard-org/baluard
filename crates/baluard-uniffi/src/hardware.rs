@@ -67,10 +67,10 @@ fn map_runtime_hardware_error(error: String) -> BaluardError {
 
 fn map_core_hardware_error(error: baluard_core::error::BaluardError) -> BaluardError {
     let detail = take_transport_error();
-    if baluard_core::error::is_hardware_error(&error) {
-        if let Some(detail) = detail {
-            return BaluardError::SecurityKey { detail };
-        }
+    if baluard_core::error::is_hardware_error(&error)
+        && let Some(detail) = detail
+    {
+        return BaluardError::SecurityKey { detail };
     }
     crate::map_unlock_error(error)
 }

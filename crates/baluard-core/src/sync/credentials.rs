@@ -106,10 +106,10 @@ pub fn extract_host(url: &str) -> Option<String> {
     // Bracketed IPv6: the colons inside the brackets are address bytes,
     // not a port separator. Return the bare address (no brackets) so it
     // matches what the UIs store as the bound host.
-    if let Some(rest) = host_part.strip_prefix('[') {
-        if let Some(close) = rest.find(']') {
-            return Some(rest[..close].to_ascii_lowercase());
-        }
+    if let Some(rest) = host_part.strip_prefix('[')
+        && let Some(close) = rest.find(']')
+    {
+        return Some(rest[..close].to_ascii_lowercase());
     }
     let end = host_part
         .find(|c: char| c == ':' || c.is_whitespace())
@@ -171,22 +171,22 @@ impl CredentialConfig {
         // A host-bound custom credential must win outright: letting the
         // keyring or BALUARD_GIT_TOKEN arm win would send that token to the
         // custom server unbound.
-        if let Some(ref f) = file {
-            if f.host.is_some() {
-                return Self {
-                    https_token: f.token.clone(),
-                    allowed_hosts: None,
-                    bound_host: f.host.clone(),
-                    username: f.username.clone(),
-                    ssh_key_path: {
-                        let p = vault_path.join("meta/git-ssh-key");
-                        if p.is_file() { Some(p) } else { None }
-                    },
-                    ssh_key_pem: None,
-                    ssh_passphrase: f.ssh_passphrase.clone(),
-                    port_hint: None,
-                };
-            }
+        if let Some(ref f) = file
+            && f.host.is_some()
+        {
+            return Self {
+                https_token: f.token.clone(),
+                allowed_hosts: None,
+                bound_host: f.host.clone(),
+                username: f.username.clone(),
+                ssh_key_path: {
+                    let p = vault_path.join("meta/git-ssh-key");
+                    if p.is_file() { Some(p) } else { None }
+                },
+                ssh_key_pem: None,
+                ssh_passphrase: f.ssh_passphrase.clone(),
+                port_hint: None,
+            };
         }
         let mut https_token: Option<SecretString> = None;
         let mut allowed_hosts: Option<Vec<String>> = None;
@@ -263,12 +263,11 @@ impl CredentialConfig {
         if let Some(h) = extract_host(provider.default_instance_url()) {
             hosts.push(h);
         }
-        if let Some(ref inst) = info.instance_url {
-            if let Some(h) = extract_host(inst) {
-                if !hosts.contains(&h) {
-                    hosts.push(h);
-                }
-            }
+        if let Some(ref inst) = info.instance_url
+            && let Some(h) = extract_host(inst)
+            && !hosts.contains(&h)
+        {
+            hosts.push(h);
         }
         Some((
             SecretString::new(
@@ -285,30 +284,29 @@ impl CredentialConfig {
     fn load_from_keyring() -> Option<(SecretString, Vec<String>)> {
         let state = crate::providers::token::ProvidersState::load().ok()?;
         for provider in Provider::all() {
-            if let Some(info) = state.get(*provider) {
-                if let Ok(token) = crate::providers::token::load_token(*provider, &info.username) {
-                    let mut hosts = Vec::new();
-                    if let Some(h) = extract_host(provider.default_instance_url()) {
-                        hosts.push(h);
-                    }
-                    if let Some(ref inst) = info.instance_url {
-                        if let Some(h) = extract_host(inst) {
-                            if !hosts.contains(&h) {
-                                hosts.push(h);
-                            }
-                        }
-                    }
-                    return Some((
-                        SecretString::new(
-                            token
-                                .access_token()
-                                .expose_secret()
-                                .to_string()
-                                .into_boxed_str(),
-                        ),
-                        hosts,
-                    ));
+            if let Some(info) = state.get(*provider)
+                && let Ok(token) = crate::providers::token::load_token(*provider, &info.username)
+            {
+                let mut hosts = Vec::new();
+                if let Some(h) = extract_host(provider.default_instance_url()) {
+                    hosts.push(h);
                 }
+                if let Some(ref inst) = info.instance_url
+                    && let Some(h) = extract_host(inst)
+                    && !hosts.contains(&h)
+                {
+                    hosts.push(h);
+                }
+                return Some((
+                    SecretString::new(
+                        token
+                            .access_token()
+                            .expose_secret()
+                            .to_string()
+                            .into_boxed_str(),
+                    ),
+                    hosts,
+                ));
             }
         }
         None
@@ -648,10 +646,10 @@ pub fn port_of(url: &str) -> u16 {
         .unwrap_or("");
     let hostpart = after_scheme.split('/').next().unwrap_or("");
     let hostpart = hostpart.rsplit('@').next().unwrap_or("");
-    if let Some((_, port)) = hostpart.rsplit_once(':') {
-        if let Ok(p) = port.parse::<u16>() {
-            return p;
-        }
+    if let Some((_, port)) = hostpart.rsplit_once(':')
+        && let Ok(p) = port.parse::<u16>()
+    {
+        return p;
     }
     22
 }

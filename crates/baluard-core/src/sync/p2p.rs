@@ -127,10 +127,10 @@ pub fn build_pack_for_peer(
         .map_err(|e| SyncError::Git(format!("p2p revwalk: {e}")))?;
     walk.push(local_oid)
         .map_err(|e| SyncError::Git(format!("p2p revwalk push: {e}")))?;
-    if let Some(rt) = remote_tip.and_then(|s| Oid::from_str(s).ok()) {
-        if repo.find_commit(rt).is_ok() {
-            let _ = walk.hide(rt);
-        }
+    if let Some(rt) = remote_tip.and_then(|s| Oid::from_str(s).ok())
+        && repo.find_commit(rt).is_ok()
+    {
+        let _ = walk.hide(rt);
     }
     pb.insert_walk(&mut walk)
         .map_err(|e| SyncError::Git(format!("p2p packbuilder walk: {e}")))?;
@@ -405,7 +405,7 @@ mod tests {
 
     #[tokio::test]
     async fn p2p_pack_transfer_and_revocation_gate() {
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = rand_08::rngs::OsRng;
         let sk_a = SecretKey::generate(&mut rng);
         let sk_b = SecretKey::generate(&mut rng);
         let sk_rogue = SecretKey::generate(&mut rng);

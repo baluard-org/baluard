@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "devices": {
+    "34fb2a7f-2ece-400e-bfdf-b98a63060e11": {
+      "device_id": "34fb2a7f-2ece-400e-bfdf-b98a63060e11",
+      "name": "",
+      "encryption_public_key": "7b59cac97fda312e278138dcd1427fab2a7e7253c9ad056854adb0480359b548",
+      "signing_public_key": "3649cc6f9edb74cbb06af8c27fde6882b164aab2f673bdd93bae22d95fe0abf6",
+      "enrolled_at": 1795919517,
+      "enrolled_by": null,
+      "last_seen_epoch": 1
+    }
+  }
+}

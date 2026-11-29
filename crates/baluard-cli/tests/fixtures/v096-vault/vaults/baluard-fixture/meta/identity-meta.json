@@ -1,0 +1,10 @@
+{
+  "mode": "passphrase",
+  "salt_hex": "8b6b245eab18455c327a316d5cd994a9f12dcbda866e755103be6c4fba58b658",
+  "kdf": "argon2id",
+  "memory_kib": 32768,
+  "time_cost": 6,
+  "parallelism": 1,
+  "keystore_key": "identity:52f0787a-6166-4d87-9ce5-90074cac4aa5",
+  "recovery_pubkey_hex": "d96fc1623b3ebd8bce32ece88ccc6e7d9e1525d81e47b2db4708a18f2925c611"
+}

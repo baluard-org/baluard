@@ -181,12 +181,12 @@ pub async fn run(
         Ok(child) => child,
         Err(e) => return err_response(format!("agent command could not start: {e}")),
     };
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut child_stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            let _ = child_stdin.write_all(&bytes).await;
-            let _ = child_stdin.shutdown().await;
-        }
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut child_stdin) = child.stdin.take()
+    {
+        use tokio::io::AsyncWriteExt;
+        let _ = child_stdin.write_all(&bytes).await;
+        let _ = child_stdin.shutdown().await;
     }
     let child_stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -440,12 +440,10 @@ async fn resolve_item_field(
                             .map(|s| Zeroizing::new(s.to_string()))
                     })
             });
-            if let Some(ref val) = found {
-                if baluard_mcp::is_seed_like(wanted, val) {
-                    return Err(
-                        "agent custom field looks like a TOTP seed or recovery secret".into(),
-                    );
-                }
+            if let Some(ref val) = found
+                && baluard_mcp::is_seed_like(wanted, val)
+            {
+                return Err("agent custom field looks like a TOTP seed or recovery secret".into());
             }
             found
         }
@@ -874,12 +872,12 @@ pub async fn run_start(
         Ok(child) => child,
         Err(e) => return err_response(format!("agent command could not start: {e}")),
     };
-    if let Some(bytes) = stdin_bytes {
-        if let Some(mut child_stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            let _ = child_stdin.write_all(&bytes).await;
-            let _ = child_stdin.shutdown().await;
-        }
+    if let Some(bytes) = stdin_bytes
+        && let Some(mut child_stdin) = child.stdin.take()
+    {
+        use tokio::io::AsyncWriteExt;
+        let _ = child_stdin.write_all(&bytes).await;
+        let _ = child_stdin.shutdown().await;
     }
     let child_stdout = match child.stdout.take() {
         Some(stdout) => stdout,
@@ -1035,10 +1033,8 @@ pub async fn run_poll(
             fully_drained,
         )
     };
-    if remove {
-        if let Ok(mut map) = STREAMING_RUNS.lock() {
-            map.remove(&payload.run_id);
-        }
+    if remove && let Ok(mut map) = STREAMING_RUNS.lock() {
+        map.remove(&payload.run_id);
     }
     ok_resp(
         serde_json::json!({

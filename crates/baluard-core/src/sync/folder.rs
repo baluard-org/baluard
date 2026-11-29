@@ -154,10 +154,11 @@ pub fn sanitize_folder_remote_conflicts(bare_dir: &Path) -> Result<usize, SyncEr
     let quarantine = bare_dir.join(QUARANTINE_DIR);
     for sub in ["refs", "objects"] {
         let root = bare_dir.join(sub);
-        if let Ok(meta) = std::fs::symlink_metadata(&root) {
-            if !meta.file_type().is_symlink() && meta.file_type().is_dir() {
-                moved += quarantine_conflicts_in(&root, &quarantine)?;
-            }
+        if let Ok(meta) = std::fs::symlink_metadata(&root)
+            && !meta.file_type().is_symlink()
+            && meta.file_type().is_dir()
+        {
+            moved += quarantine_conflicts_in(&root, &quarantine)?;
         }
     }
     Ok(moved)

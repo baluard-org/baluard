@@ -16,8 +16,8 @@ use zeroize::Zeroizing;
 type CbcEnc = cbc::Encryptor<Aes256>;
 
 fn derive_protocol_two(ikm: &[u8]) -> Zeroizing<Vec<u8>> {
-    use hmac::{Hmac, Mac};
-    let mut extract = <Hmac<Sha256> as Mac>::new_from_slice(&[0u8; 32]).expect("any key size");
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut extract = <Hmac<Sha256> as KeyInit>::new_from_slice(&[0u8; 32]).expect("any key size");
     extract.update(ikm);
     let prk = Zeroizing::new(extract.finalize().into_bytes());
     let mut out = Zeroizing::new(vec![0u8; 64]);
@@ -25,7 +25,7 @@ fn derive_protocol_two(ikm: &[u8]) -> Zeroizing<Vec<u8>> {
         (b"CTAP2 HMAC key".as_slice(), 0),
         (b"CTAP2 AES key".as_slice(), 32),
     ] {
-        let mut expand = <Hmac<Sha256> as Mac>::new_from_slice(&prk).expect("any key size");
+        let mut expand = <Hmac<Sha256> as KeyInit>::new_from_slice(&prk).expect("any key size");
         expand.update(info);
         expand.update(&[1]);
         out[offset..offset + 32].copy_from_slice(&expand.finalize().into_bytes());
@@ -101,7 +101,7 @@ fn aes_cbc(
     data: &[u8],
     encrypt: bool,
 ) -> Result<Zeroizing<Vec<u8>>, String> {
-    if data.len() % 16 != 0 {
+    if !data.len().is_multiple_of(16) {
         return Err("plaintext not block-aligned".into());
     }
     let mut out = Zeroizing::new(vec![0u8; data.len()]);
@@ -148,7 +148,7 @@ impl SharedSecret {
             n => return Err(format!("unexpected key-agreement key length {n}")),
         };
         let peer = p256::PublicKey::from_sec1_bytes(&sec1).map_err(|e| e.to_string())?;
-        let client = EphemeralSecret::random(&mut rand_core::OsRng);
+        let client = EphemeralSecret::random(&mut rand_core_06::OsRng);
         let shared = Zeroizing::new(client.diffie_hellman(&peer).raw_secret_bytes().to_vec());
         let client_public = client.public_key();
         let client_cose = cose_p256(&client_public);
@@ -167,8 +167,9 @@ impl SharedSecret {
     /// §6.5.6): protocol 1 keeps LEFT(HMAC-SHA-256, 16); protocol 2 keeps the
     /// full 32-byte HMAC.
     pub fn authenticate(&self, message: &[u8]) -> Vec<u8> {
-        use hmac::{Hmac, Mac};
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.hmac_key()).expect("any key size");
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut mac =
+            <Hmac<Sha256> as KeyInit>::new_from_slice(self.hmac_key()).expect("any key size");
         mac.update(message);
         let tag = mac.finalize().into_bytes();
         match self.protocol {
@@ -196,7 +197,7 @@ impl SharedSecret {
             }
             Protocol::Two => {
                 let mut iv = [0u8; 16];
-                rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut iv);
+                getrandom::fill(&mut iv).expect("os entropy");
                 let mut out = Vec::with_capacity(16 + plaintext.len());
                 out.extend_from_slice(&iv);
                 out.extend_from_slice(&aes_cbc(&self.secret[32..], &iv, plaintext, true)?);
@@ -209,13 +210,13 @@ impl SharedSecret {
     pub fn decrypt(&self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
         match self.protocol {
             Protocol::One => {
-                if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+                if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
                     return Err("ciphertext not block-aligned".into());
                 }
                 aes_cbc(&self.secret, &[0u8; 16], ciphertext, false)
             }
             Protocol::Two => {
-                if ciphertext.len() < 16 + 16 || (ciphertext.len() - 16) % 16 != 0 {
+                if ciphertext.len() < 16 + 16 || !(ciphertext.len() - 16).is_multiple_of(16) {
                     return Err("ciphertext not iv+block-aligned".into());
                 }
                 let (iv, ct) = ciphertext.split_at(16);
@@ -272,7 +273,7 @@ mod tests {
     }
 
     fn token_key() -> Vec<u8> {
-        EphemeralSecret::random(&mut rand_core::OsRng)
+        EphemeralSecret::random(&mut rand_core_06::OsRng)
             .public_key()
             .to_encoded_point(false)
             .as_bytes()

@@ -309,7 +309,7 @@ async fn store_mutation_tracking() {
     };
 
     use passkey::authenticator::CredentialStore;
-    use passkey::types::ctap2::get_assertion::Options;
+    use passkey::types::ctap2::make_credential::Options;
 
     store
         .save_credential(

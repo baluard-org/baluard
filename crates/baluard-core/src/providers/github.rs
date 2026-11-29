@@ -235,10 +235,10 @@ impl GitHubProvider {
                 });
             }
             while let Some(res) = tasks.join_next().await {
-                if let Ok(Some(r)) = res {
-                    if seen.insert(r.full_name.clone()) {
-                        found.push(r);
-                    }
+                if let Ok(Some(r)) = res
+                    && seen.insert(r.full_name.clone())
+                {
+                    found.push(r);
                 }
             }
             page += 1;
@@ -773,12 +773,12 @@ impl ForgeProvider for GitHubProvider {
             .map_err(|e| {
                 // 404 maps to RepoNotFound so callers can treat
                 // "already deleted" as success instead of an outage.
-                if let octocrab::Error::GitHub { source, .. } = &e {
-                    if source.status_code.as_u16() == 404 {
-                        return ProviderError::RepoNotFound(format!(
-                            "delete repo: {owner}/{name} not found (already deleted?)"
-                        ));
-                    }
+                if let octocrab::Error::GitHub { source, .. } = &e
+                    && source.status_code.as_u16() == 404
+                {
+                    return ProviderError::RepoNotFound(format!(
+                        "delete repo: {owner}/{name} not found (already deleted?)"
+                    ));
                 }
                 api_error(e)
             })

@@ -55,24 +55,24 @@ pub fn cipher_to_json(c: &Cipher) -> serde_json::Value {
             if let Some(ref fav) = data.favicon {
                 json["favicon"] = serde_json::to_value(fav).unwrap_or(serde_json::Value::Null);
             }
-            if let Some(ref fido2_list) = data.fido2_credentials {
-                if !fido2_list.is_empty() {
-                    json["fido2_credentials"] = serde_json::json!(
-                        fido2_list
-                            .iter()
-                            .map(|pk| serde_json::json!({
-                                "credential_id": pk.credential_id,
-                                "rp_id": pk.rp_id,
-                                "rp_name": pk.rp_name,
-                                "user_name": pk.user_name,
-                                "name": pk.name,
-                                "counter": pk.counter,
-                                "creation_date": pk.creation_date,
-                                "private_key_missing": pk.private_key_missing,
-                            }))
-                            .collect::<Vec<_>>()
-                    );
-                }
+            if let Some(ref fido2_list) = data.fido2_credentials
+                && !fido2_list.is_empty()
+            {
+                json["fido2_credentials"] = serde_json::json!(
+                    fido2_list
+                        .iter()
+                        .map(|pk| serde_json::json!({
+                            "credential_id": pk.credential_id,
+                            "rp_id": pk.rp_id,
+                            "rp_name": pk.rp_name,
+                            "user_name": pk.user_name,
+                            "name": pk.name,
+                            "counter": pk.counter,
+                            "creation_date": pk.creation_date,
+                            "private_key_missing": pk.private_key_missing,
+                        }))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         crate::types::CipherKind::Card(data) => {

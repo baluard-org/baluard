@@ -26,13 +26,16 @@ pub struct RecoveryPhrase {
 impl RecoveryPhrase {
     /// Generate a new random 24-word recovery phrase.
     pub fn generate() -> Result<Self, CryptoError> {
-        Self::generate_with_rng(&mut rand::rngs::OsRng)
+        let mut entropy = Zeroizing::new([0u8; 32]); // 256 bits = 24 words
+        getrandom::fill(&mut *entropy).expect("os entropy");
+        Ok(Self { entropy })
     }
 
-    /// Generate a new random 24-word recovery phrase using the provided RNG.
-    pub fn generate_with_rng<R: rand_core::RngCore>(rng: &mut R) -> Result<Self, CryptoError> {
+    /// Generate from a caller-supplied entropy source (vault creation injects
+    /// the ceremony's EntropyProvider here).
+    pub fn generate_with_entropy(fill: &mut dyn FnMut(&mut [u8])) -> Result<Self, CryptoError> {
         let mut entropy = Zeroizing::new([0u8; 32]); // 256 bits = 24 words
-        rng.fill_bytes(&mut *entropy);
+        fill(&mut *entropy);
         Ok(Self { entropy })
     }
 
@@ -121,8 +124,7 @@ mod tests {
         // A valid 12-word mnemonic carries 16 bytes of entropy; zero-padding
         // it to 32 used to derive the key of a DIFFERENT 24-word phrase.
         let mut ent = [0u8; 16];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut ent);
+        getrandom::fill(&mut ent).expect("os entropy");
         let mnemonic = Mnemonic::from_entropy(&ent).unwrap();
         let err = RecoveryPhrase::from_phrase(&mnemonic.to_string());
         assert!(err.is_err(), "12-word phrase must be rejected");

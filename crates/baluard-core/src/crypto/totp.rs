@@ -3,7 +3,7 @@
 //! Parses `otpauth://` URIs, generates time-based one-time passwords.
 //! Supports SHA-1, SHA-256, SHA-512 algorithms, 6/8 digit codes, 30/60s periods.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use zeroize::ZeroizeOnDrop;

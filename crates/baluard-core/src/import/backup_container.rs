@@ -104,11 +104,10 @@ pub struct ContainerHeader {
 impl ContainerHeader {
     /// Export-default header with fresh randomness.
     fn new_export() -> Self {
-        use rand::RngCore;
         let mut salt = [0u8; 32];
         let mut nonce_prefix = [0u8; 7];
-        rand::rngs::OsRng.fill_bytes(&mut salt);
-        rand::rngs::OsRng.fill_bytes(&mut nonce_prefix);
+        getrandom::fill(&mut salt).expect("os entropy");
+        getrandom::fill(&mut nonce_prefix).expect("os entropy");
         Self {
             memory_kib: EXPORT_MEMORY_KIB,
             iterations: EXPORT_ITERATIONS,
@@ -236,11 +235,10 @@ fn build_padded(payload: &[u8]) -> Result<Zeroizing<Vec<u8>>, ContainerError> {
 /// randomness. Call [encrypt_with_entropy] instead when reproducible bytes
 /// are needed (golden test vectors).
 pub fn encrypt(payload: &[u8], passphrase: &str) -> Result<Vec<u8>, ContainerError> {
-    use rand::RngCore;
     let mut salt = [0u8; 32];
     let mut nonce_prefix = [0u8; 7];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
-    rand::rngs::OsRng.fill_bytes(&mut nonce_prefix);
+    getrandom::fill(&mut salt).expect("os entropy");
+    getrandom::fill(&mut nonce_prefix).expect("os entropy");
     encrypt_with_entropy(payload, passphrase, salt, nonce_prefix)
 }
 
@@ -276,7 +274,7 @@ fn encrypt_with_entropy(
         nonce[11] = if i + 1 == n_chunks { 1 } else { 0 };
         let ct = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::try_from(&nonce[..]).expect("nonce length"),
                 Payload {
                     msg: chunk,
                     aad: &header_bytes,
@@ -306,7 +304,7 @@ pub fn decrypt(container: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>,
     let header = ContainerHeader::parse(&header_bytes)?;
 
     let body = container.len() - HEADER_LEN;
-    if body == 0 || body % CHUNK_ON_DISK != 0 {
+    if body == 0 || !body.is_multiple_of(CHUNK_ON_DISK) {
         return Err(ContainerError::Damaged);
     }
     let n_chunks = body / CHUNK_ON_DISK;
@@ -328,7 +326,7 @@ pub fn decrypt(container: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>,
         nonce[11] = if i + 1 == n_chunks { 1 } else { 0 };
         let pt = cipher
             .decrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::try_from(&nonce[..]).expect("nonce length"),
                 Payload {
                     msg: ct,
                     aad: &header_bytes,
@@ -536,7 +534,7 @@ mod tests {
             nonce[11] = if final_chunk { 1 } else { 0 };
             let sealed = cipher
                 .encrypt(
-                    Nonce::from_slice(&nonce),
+                    &Nonce::try_from(&nonce[..]).expect("nonce length"),
                     Payload {
                         msg: chunk,
                         aad: &header_bytes,

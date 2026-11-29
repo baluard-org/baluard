@@ -216,10 +216,10 @@ pub fn handle_init(
 
     // Pre-flight: check slug collision before writing any files
     let reg = baluard_core::vault::registry::VaultRegistry::load_locked().unwrap_or_default();
-    if let Some(ref s) = slug {
-        if reg.exists(s) {
-            return Err("vault '{s}' already exists in registry".into());
-        }
+    if let Some(ref s) = slug
+        && reg.exists(s)
+    {
+        return Err("vault '{s}' already exists in registry".into());
     }
 
     // Determine vault path: if slug is set and user gave ".", use vaults_dir
@@ -366,11 +366,11 @@ pub fn handle_init(
             eprintln!("Delete it manually before re-running `baluard init`.");
         }
         // Also remove the registry entry if we added one
-        if let Some(ref s) = slug {
-            if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load() {
-                let _ = reg.remove(s);
-                let _ = reg.save();
-            }
+        if let Some(ref s) = slug
+            && let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load()
+        {
+            let _ = reg.remove(s);
+            let _ = reg.save();
         }
         return Err("Recovery phrase verification failed. Vault rolled back. \
              Re-run `baluard init` and complete the verification step."
@@ -751,24 +751,24 @@ pub fn handle_get(
                     if !c["totp"].is_null() {
                         println!("  TOTP:      {}", c["totp"]);
                     }
-                    if let Some(fido2_list) = c["fido2_credentials"].as_array() {
-                        if !fido2_list.is_empty() {
-                            println!("  Passkeys:");
-                            for pk in fido2_list {
-                                let pk_name = pk["name"]
-                                    .as_str()
-                                    .or(pk["rp_name"].as_str())
-                                    .unwrap_or(pk["rp_id"].as_str().unwrap_or("?"));
-                                println!("    - {} ({})", pk_name, pk["rp_id"]);
-                                if let Some(u) = pk["user_name"].as_str() {
-                                    println!("      User:     {u}");
-                                }
-                                println!("      Counter:  {}", pk["counter"]);
-                                if pk["private_key_missing"].as_bool() == Some(true) {
-                                    println!(
-                                        "      WARNING:  Imported (no private key, re-register needed)"
-                                    );
-                                }
+                    if let Some(fido2_list) = c["fido2_credentials"].as_array()
+                        && !fido2_list.is_empty()
+                    {
+                        println!("  Passkeys:");
+                        for pk in fido2_list {
+                            let pk_name = pk["name"]
+                                .as_str()
+                                .or(pk["rp_name"].as_str())
+                                .unwrap_or(pk["rp_id"].as_str().unwrap_or("?"));
+                            println!("    - {} ({})", pk_name, pk["rp_id"]);
+                            if let Some(u) = pk["user_name"].as_str() {
+                                println!("      User:     {u}");
+                            }
+                            println!("      Counter:  {}", pk["counter"]);
+                            if pk["private_key_missing"].as_bool() == Some(true) {
+                                println!(
+                                    "      WARNING:  Imported (no private key, re-register needed)"
+                                );
                             }
                         }
                     }
@@ -825,25 +825,25 @@ pub fn handle_get(
                                 if let Some(ref t) = data.totp_uri {
                                     println!("  TOTP:      {t}");
                                 }
-                                if let Some(ref fido2_list) = data.fido2_credentials {
-                                    if !fido2_list.is_empty() {
-                                        println!("  Passkeys:");
-                                        for pk in fido2_list {
-                                            let pk_name = pk
-                                                .name
-                                                .as_deref()
-                                                .or(pk.rp_name.as_deref())
-                                                .unwrap_or(&pk.rp_id);
-                                            println!("    - {} ({})", pk_name, pk.rp_id);
-                                            if let Some(ref u) = pk.user_name {
-                                                println!("      User:     {u}");
-                                            }
-                                            println!("      Counter:  {}", pk.counter);
-                                            if pk.private_key_missing {
-                                                println!(
-                                                    "      WARNING:  Imported (no private key, re-register needed)"
-                                                );
-                                            }
+                                if let Some(ref fido2_list) = data.fido2_credentials
+                                    && !fido2_list.is_empty()
+                                {
+                                    println!("  Passkeys:");
+                                    for pk in fido2_list {
+                                        let pk_name = pk
+                                            .name
+                                            .as_deref()
+                                            .or(pk.rp_name.as_deref())
+                                            .unwrap_or(&pk.rp_id);
+                                        println!("    - {} ({})", pk_name, pk.rp_id);
+                                        if let Some(ref u) = pk.user_name {
+                                            println!("      User:     {u}");
+                                        }
+                                        println!("      Counter:  {}", pk.counter);
+                                        if pk.private_key_missing {
+                                            println!(
+                                                "      WARNING:  Imported (no private key, re-register needed)"
+                                            );
                                         }
                                     }
                                 }
@@ -2218,10 +2218,10 @@ pub fn handle_members(
                 "Collections rotated: {}.",
                 data["collections_rotated"].as_u64().unwrap_or(0)
             );
-            if let Some(err) = data["revoke_error"].as_str() {
-                if !err.is_empty() {
-                    println!("Revoke-and-rekey stopped: {err}");
-                }
+            if let Some(err) = data["revoke_error"].as_str()
+                && !err.is_empty()
+            {
+                println!("Revoke-and-rekey stopped: {err}");
             }
             for f in data["rotation_failed"]
                 .as_array()
@@ -3780,14 +3780,13 @@ pub fn handle_enroll_with_phrase(
                     &result.device_id.to_string(),
                     Some(&devkey_seal),
                 );
-                if let Ok(repo) = engine.open_repo() {
-                    if let Err(e) =
+                if let Ok(repo) = engine.open_repo()
+                    && let Err(e) =
                         engine.commit_all(&repo, baluard_core::sync::commit::COMMIT_MESSAGE)
-                    {
-                        eprintln!(
-                            "warning: enrollment commit failed (the next sync will carry it): {e}"
-                        );
-                    }
+                {
+                    eprintln!(
+                        "warning: enrollment commit failed (the next sync will carry it): {e}"
+                    );
                 }
             }
 
@@ -4199,10 +4198,10 @@ pub fn handle_sync_clone_url(
         return Ok(());
     }
     let url = url.ok_or("Missing clone URL or --folder path")?;
-    if let Some(p) = provider_override {
-        if !matches!(p, "github" | "gitlab" | "codeberg") {
-            return Err(format!("Unknown provider: {p}").into());
-        }
+    if let Some(p) = provider_override
+        && !matches!(p, "github" | "gitlab" | "codeberg")
+    {
+        return Err(format!("Unknown provider: {p}").into());
     }
     // Slug default: last URL path segment, minus a .git suffix.
     let slug = slug_override.map(str::to_string).unwrap_or_else(|| {
@@ -5069,17 +5068,17 @@ pub fn handle_import(
     println!("Import complete:");
     println!("  Imported: {}", result["imported"].as_u64().unwrap_or(0));
     println!("  Skipped:  {}", result["skipped"].as_u64().unwrap_or(0));
-    if let Some(folders) = result["folders_created"].as_u64() {
-        if folders > 0 {
-            println!("  Folders created: {folders}");
-        }
+    if let Some(folders) = result["folders_created"].as_u64()
+        && folders > 0
+    {
+        println!("  Folders created: {folders}");
     }
-    if let Some(errors) = result["errors"].as_array() {
-        if !errors.is_empty() {
-            eprintln!("Errors:");
-            for err in errors {
-                eprintln!("  - {}", err.as_str().unwrap_or("unknown"));
-            }
+    if let Some(errors) = result["errors"].as_array()
+        && !errors.is_empty()
+    {
+        eprintln!("Errors:");
+        for err in errors {
+            eprintln!("  - {}", err.as_str().unwrap_or("unknown"));
         }
     }
     Ok(())
@@ -5093,15 +5092,15 @@ pub fn handle_import(
 /// once, else the user types it twice — a typo would produce a backup that
 /// passes auto-verify but that nobody can ever open.
 fn backup_passphrase(generate: bool) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
-    if let Ok(pw) = std::env::var("BALUARD_BACKUP_PASSPHRASE") {
-        if !pw.is_empty() {
-            if generate {
-                eprintln!(
-                    "Note: --generate ignored; BALUARD_BACKUP_PASSPHRASE is set (scripting mode)."
-                );
-            }
-            return Ok(Zeroizing::new(pw));
+    if let Ok(pw) = std::env::var("BALUARD_BACKUP_PASSPHRASE")
+        && !pw.is_empty()
+    {
+        if generate {
+            eprintln!(
+                "Note: --generate ignored; BALUARD_BACKUP_PASSPHRASE is set (scripting mode)."
+            );
         }
+        return Ok(Zeroizing::new(pw));
     }
     if generate {
         let opts = baluard_core::generator::PassphraseOptions {
@@ -5619,24 +5618,23 @@ pub fn handle_passkey_list(
                 if meta.cipher_type != baluard_core::types::CipherType::Login {
                     continue;
                 }
-                if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id) {
-                    if let baluard_core::types::CipherKind::Login(data) = &c.kind {
-                        if let Some(ref fido2_list) = data.fido2_credentials {
-                            for pk in fido2_list {
-                                if rp_id.is_none_or(|rp| pk.rp_id == rp) {
-                                    passkeys.push(serde_json::json!({
-                                        "id": meta.id,
-                                        "name": meta.name,
-                                        "rp_id": pk.rp_id,
-                                        "rp_name": pk.rp_name,
-                                        "user_name": pk.user_name,
-                                        "counter": pk.counter,
-                                        "credential_id": pk.credential_id,
-                                        "private_key_missing": pk.private_key_missing,
-                                        "created": pk.creation_date,
-                                    }));
-                                }
-                            }
+                if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id)
+                    && let baluard_core::types::CipherKind::Login(data) = &c.kind
+                    && let Some(ref fido2_list) = data.fido2_credentials
+                {
+                    for pk in fido2_list {
+                        if rp_id.is_none_or(|rp| pk.rp_id == rp) {
+                            passkeys.push(serde_json::json!({
+                                "id": meta.id,
+                                "name": meta.name,
+                                "rp_id": pk.rp_id,
+                                "rp_name": pk.rp_name,
+                                "user_name": pk.user_name,
+                                "counter": pk.counter,
+                                "credential_id": pk.credential_id,
+                                "private_key_missing": pk.private_key_missing,
+                                "created": pk.creation_date,
+                            }));
                         }
                     }
                 }

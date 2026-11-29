@@ -1465,10 +1465,10 @@ pub(crate) fn classify_line_rewrite(
         // Same JSON shape write_line_ack uses — read_line_ack parses
         // {"tip": ...} and a raw string would poison every later read.
         let body = serde_json::json!({ "tip": tip }).to_string();
-        if let Some(dir) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                log::warn!("[autosync] line ack dir create failed: {e}");
-            }
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("[autosync] line ack dir create failed: {e}");
         }
         if let Err(e) = std::fs::write(path, body) {
             log::warn!("[autosync] line ack baseline write failed: {e}");

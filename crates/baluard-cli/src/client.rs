@@ -146,10 +146,10 @@ pub fn set_session_token(token: &str, socket_path: Option<&str>, alias: bool) {
     }
     let mut stored = false;
     for key in keys {
-        if let Some(entry) = token_keyring_entry(socket_path, key) {
-            if entry.set_password(token).is_ok() {
-                stored = true;
-            }
+        if let Some(entry) = token_keyring_entry(socket_path, key)
+            && entry.set_password(token).is_ok()
+        {
+            stored = true;
         }
     }
     if stored {
@@ -174,27 +174,25 @@ fn write_token_file(token: &str, socket_path: Option<&str>) {
 /// sibling target still fails closed.
 pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
     let override_slug = vault_slug_override();
-    if let Some(entry) = token_keyring_entry(socket_path, override_slug) {
-        if let Ok(token) = entry.get_password() {
-            if !token.is_empty() {
-                return Some(token);
-            }
-        }
+    if let Some(entry) = token_keyring_entry(socket_path, override_slug)
+        && let Ok(token) = entry.get_password()
+        && !token.is_empty()
+    {
+        return Some(token);
     }
     let path = token_file_path(socket_path);
-    if let Ok(token) = std::fs::read_to_string(&path) {
-        if !token.is_empty() {
-            return Some(token);
-        }
+    if let Ok(token) = std::fs::read_to_string(&path)
+        && !token.is_empty()
+    {
+        return Some(token);
     }
     override_slug?;
     // Slugless alias fallback: keyring first, then file.
-    if let Some(entry) = token_keyring_entry(socket_path, None) {
-        if let Ok(token) = entry.get_password() {
-            if !token.is_empty() {
-                return Some(token);
-            }
-        }
+    if let Some(entry) = token_keyring_entry(socket_path, None)
+        && let Ok(token) = entry.get_password()
+        && !token.is_empty()
+    {
+        return Some(token);
     }
     std::fs::read_to_string(token_file_path_for(socket_path, None))
         .ok()

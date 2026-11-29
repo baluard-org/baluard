@@ -894,10 +894,10 @@ fn parse_target_ref(name: &str, target: &str) -> Result<PendingInjection, String
         };
         let item_ref = percent_decode_segment(item_raw)?;
         let field = percent_decode_segment(field_raw)?;
-        if let Some(v) = &vault {
-            if v.is_empty() {
-                return Err(format!("invalid reference '{target}': empty vault"));
-            }
+        if let Some(v) = &vault
+            && v.is_empty()
+        {
+            return Err(format!("invalid reference '{target}': empty vault"));
         }
         if item_ref.is_empty() {
             return Err(format!("invalid reference '{target}': empty item"));
@@ -963,10 +963,10 @@ fn validate_field_name(field: &str) -> Result<(), String> {
     {
         return Err(format!("field '{field}' is not allowed"));
     }
-    if let Some(custom) = field.strip_prefix("custom:") {
-        if custom.is_empty() {
-            return Err(format!("field '{field}' is not allowed"));
-        }
+    if let Some(custom) = field.strip_prefix("custom:")
+        && custom.is_empty()
+    {
+        return Err(format!("field '{field}' is not allowed"));
     }
     Ok(())
 }

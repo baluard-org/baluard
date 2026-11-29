@@ -488,7 +488,6 @@ pub fn verify_recovery_phrase(vault_path: &Path, phrase: &str) -> Result<(), Bal
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::RngCore;
 
     fn temp_vault(label: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -499,7 +498,7 @@ mod tests {
 
     fn random_root() -> RootKey {
         let mut bytes = [0u8; 64];
-        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        getrandom::fill(&mut bytes).expect("os entropy");
         RootKey::from_bytes(bytes)
     }
 

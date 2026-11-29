@@ -8,7 +8,7 @@
 //!
 //! ## Randomness
 //!
-//! All selection uses [`rand::rngs::OsRng`] (CSPRNG), the Rust equivalent of
+//! All selection uses [`rand::rngs::SysRng`] (CSPRNG), the Rust equivalent of
 //! the desktop's `crypto.getRandomValues`. **One deliberate divergence from
 //! the JS port:** the desktop picks indices via `uint32 % pool.len()`
 //! (modulo bias, negligible for these pool sizes but present). This impl uses
@@ -24,8 +24,7 @@
 //! the desktop imports the same two .txt files (`?raw`), making these the
 //! single wordlist sources for every platform.
 
-use rand::Rng;
-use rand::rngs::OsRng;
+use rand::RngExt;
 
 /// Merged EFF English wordlist (large ∪ short, deduplicated, sorted).
 /// Sources: eff.org/files/2016/07/25/eff_large_wordlist.txt + eff_short_wordlist_2_0.txt (CC-BY-3.0)
@@ -115,11 +114,11 @@ pub fn generate_password(opts: &PasswordOptions) -> Result<String, GenerateError
         pool.push_str(SYMBOLS);
     }
     let chars: Vec<char> = pool.chars().collect();
-    let mut rng = OsRng;
+    let mut rng = rand::rng();
     let mut out = String::with_capacity(opts.length);
     for _ in 0..opts.length {
         // gen_range is unbiased (unlike the desktop's `uint32 % len`).
-        let c = chars[rng.gen_range(0..chars.len())];
+        let c = chars[rng.random_range(0..chars.len())];
         out.push(c);
     }
     Ok(out)
@@ -136,15 +135,15 @@ pub fn generate_passphrase(opts: &PassphraseOptions) -> Result<String, GenerateE
         .chain(BIP39_ES.lines())
         .filter(|l| !l.is_empty())
         .collect();
-    let mut rng = OsRng;
+    let mut rng = rand::rng();
     let mut words: Vec<String> = (0..opts.word_count)
-        .map(|_| pool[rng.gen_range(0..pool.len())].to_string())
+        .map(|_| pool[rng.random_range(0..pool.len())].to_string())
         .collect();
 
     let mut result = words.join(&opts.separator);
 
     if opts.upper && !words.is_empty() {
-        let idx = rng.gen_range(0..words.len());
+        let idx = rng.random_range(0..words.len());
         let w = words[idx].clone();
         let mut upcased = w.chars();
         if let Some(first) = upcased.next() {
@@ -153,14 +152,14 @@ pub fn generate_passphrase(opts: &PassphraseOptions) -> Result<String, GenerateE
         result = words.join(&opts.separator);
     }
     if opts.number {
-        let n: u32 = rng.gen_range(0..100);
-        let pos = char_offset(&result, rng.gen_range(0..=result.chars().count()));
+        let n: u32 = rng.random_range(0..100);
+        let pos = char_offset(&result, rng.random_range(0..=result.chars().count()));
         result = format!("{}{n}{}", &result[..pos], &result[pos..]);
     }
     if opts.symbol {
         let syms: Vec<char> = PASSPHRASE_SYMBOLS.chars().collect();
-        let s = syms[rng.gen_range(0..syms.len())];
-        let pos = char_offset(&result, rng.gen_range(0..=result.chars().count()));
+        let s = syms[rng.random_range(0..syms.len())];
+        let pos = char_offset(&result, rng.random_range(0..=result.chars().count()));
         result = format!("{}{s}{}", &result[..pos], &result[pos..]);
     }
     Ok(result)

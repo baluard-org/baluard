@@ -36,10 +36,9 @@ pub struct IdentityKeys {
 impl IdentityKeys {
     /// Generate a fresh identity from the OS CSPRNG.
     pub fn generate() -> Result<Self, BaluardError> {
-        use rand::RngCore;
         use zeroize::Zeroize;
         let mut seed = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut seed);
+        getrandom::fill(&mut seed).expect("os entropy");
         let keys = Self::from_seed(&seed);
         seed.zeroize();
         Ok(keys)

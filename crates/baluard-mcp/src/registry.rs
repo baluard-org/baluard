@@ -4,7 +4,6 @@
 //! vault lock or daemon restart by construction.
 
 use baluard_core::error::{BaluardError, VaultError};
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -198,7 +197,7 @@ impl McpRegistry {
         data_dir: &std::path::Path,
     ) -> Result<(Pairing, String), String> {
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::RngExt::fill(&mut rand::rng(), &mut raw);
         let token = format!("{MCP_TOKEN_PREFIX}{}", hex::encode(raw));
         let pairing = Pairing {
             id: uuid_like(),
@@ -397,7 +396,7 @@ impl McpRegistry {
     /// restart) or when the bound vault locks.
     pub fn create_session(&self, vault_slug: &str, exe_path: &str, peer: SessionPeer) -> String {
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::RngExt::fill(&mut rand::rng(), &mut raw);
         let token = format!("{MCP_SESSION_PREFIX}{}", hex::encode(raw));
         let id = uuid_like();
         self.volatile.write().unwrap().sessions.insert(
@@ -525,7 +524,7 @@ impl Default for McpRegistry {
 
 fn uuid_like() -> String {
     let mut raw = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut raw);
+    rand::RngExt::fill(&mut rand::rng(), &mut raw);
     hex::encode(raw)
 }
 

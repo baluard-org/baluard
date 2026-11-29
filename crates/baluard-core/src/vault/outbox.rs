@@ -285,10 +285,10 @@ fn git_commit(outbox: &Path, message: &str) -> Result<bool, BaluardError> {
         .map_err(|e| deny(&format!("tree: {e}")))?;
     let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&git2::Commit> = parent.iter().collect();
-    if let Some(p) = parents.first() {
-        if p.tree_id() == tree.id() {
-            return Ok(false);
-        }
+    if let Some(p) = parents.first()
+        && p.tree_id() == tree.id()
+    {
+        return Ok(false);
     }
     let sig = git2::Signature::now("Baluard", "baluard@outbox")
         .map_err(|e| deny(&format!("signature: {e}")))?;
@@ -309,7 +309,7 @@ fn git_push_best_effort(outbox: &Path) {
     let Ok(head) = repo.head() else {
         return;
     };
-    let Some(branch) = head.shorthand() else {
+    let Ok(branch) = head.shorthand() else {
         return;
     };
     let refspec = format!("refs/heads/{branch}");
@@ -516,8 +516,8 @@ pub fn publish_entry(
         }
         None => {
             let mut key = Zeroizing::new([0u8; 32]);
-            use rand::RngCore;
-            rand::rngs::OsRng.fill_bytes(key.as_mut());
+
+            getrandom::fill(key.as_mut()).expect("os entropy");
             (Uuid::new_v4(), key)
         }
     };
@@ -1291,8 +1291,8 @@ mod tests {
         )
         .unwrap();
         let mut key = [0u8; 32];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut key);
+
+        getrandom::fill(&mut key).expect("os entropy");
         let victim_wrap = x25519_dalek::PublicKey::from(recipient.wrapping_pub_bytes());
         let (eph, ct, tag) =
             hpke_wrap::wrap_key(&key, &victim_wrap, OUTBOX_KEYWRAP_CONTEXT).unwrap();
@@ -1480,9 +1480,9 @@ mod tests {
         // Attacker wraps THEIR key to the victim's wrap pubkey (HPKE
         // Base needs no secret) and reuses the owner's captured
         // signature, which does not cover the wrap bytes.
-        use rand::RngCore;
+
         let mut attacker_key = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(attacker_key.as_mut());
+        getrandom::fill(attacker_key.as_mut()).expect("os entropy");
         let victim_pub = x25519_dalek::PublicKey::from(recipient.wrapping_pub_bytes());
         let (eph, ct, tag) =
             hpke_wrap::wrap_key(&attacker_key[..], &victim_pub, OUTBOX_KEYWRAP_CONTEXT).unwrap();

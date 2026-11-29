@@ -20,7 +20,6 @@ use crate::keys::hierarchy::RootKey;
 use crate::recovery::RecoveryPhrase;
 use crate::types::{KdfParams, KdfProfile};
 use crate::vault::handle::{UnlockedState, VaultHandle, VaultState};
-use rand_core::RngCore;
 
 /// Result of a successful vault creation ceremony.
 pub struct VaultCreationResult {
@@ -155,8 +154,7 @@ pub struct OsEntropy;
 
 impl EntropyProvider for OsEntropy {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(dest);
+        getrandom::fill(dest).expect("os entropy");
     }
     fn generate_uuid(&mut self) -> Uuid {
         Uuid::new_v4()
@@ -168,27 +166,25 @@ struct RngAdapter<'a> {
     provider: &'a mut dyn EntropyProvider,
 }
 
-impl<'a> rand_core::RngCore for RngAdapter<'a> {
-    fn next_u32(&mut self) -> u32 {
+impl<'a> rand::rand_core::TryRng for RngAdapter<'a> {
+    type Error = core::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut bytes = [0u8; 4];
         self.provider.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
+        Ok(u32::from_le_bytes(bytes))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut bytes = [0u8; 8];
         self.provider.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
+        Ok(u64::from_le_bytes(bytes))
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        self.provider.fill_bytes(dest);
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         self.provider.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl<'a> rand_core::CryptoRng for RngAdapter<'a> {}
+impl<'a> rand::rand_core::TryCryptoRng for RngAdapter<'a> {}
 
 /// Dynamic or static keystore port for secure private key storage.
 pub trait SecureKeystore: Send + Sync {
@@ -413,7 +409,7 @@ impl<'a> VaultCreator<'a> {
                 let mut kek = kdf::derive_kek(&self.password, &kdf_params)?;
 
                 let mut root_key_bytes = [0u8; 64];
-                adapter.fill_bytes(&mut root_key_bytes);
+                rand::rand_core::Rng::fill_bytes(&mut adapter, &mut root_key_bytes);
                 let root_key = RootKey::from_bytes(root_key_bytes);
                 root_key_bytes.zeroize();
 
@@ -433,7 +429,9 @@ impl<'a> VaultCreator<'a> {
                 let devkey_seal = hkdf_derive::derive_devkey_seal_key(&kek)?;
                 kek.zeroize();
 
-                let recovery_phrase = RecoveryPhrase::generate_with_rng(&mut adapter)?;
+                let recovery_phrase = RecoveryPhrase::generate_with_entropy(&mut |buf| {
+                    rand::rand_core::Rng::fill_bytes(&mut adapter, buf)
+                })?;
                 let mut recovery_key = recovery_phrase.derive_key();
                 let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
                     <[u8; 32]>::try_from(&recovery_key[..32]).unwrap(),
@@ -602,7 +600,7 @@ impl<'a> VaultCreator<'a> {
                 let (identity_wrap_key, seal_mode, salt_hex) = match self.keystore {
                     Some(keystore) => {
                         let mut wrap_key = [0u8; 32];
-                        adapter.fill_bytes(&mut wrap_key);
+                        rand::rand_core::Rng::fill_bytes(&mut adapter, &mut wrap_key);
                         keystore.store_secret(&format!("identity:{vault_id}"), &wrap_key)?;
                         (zeroize::Zeroizing::new(wrap_key), "keystore", None)
                     }
@@ -612,7 +610,7 @@ impl<'a> VaultCreator<'a> {
                         // never the vault KEK. The downgrade is visible in
                         // meta/identity-meta.json.
                         let mut salt = [0u8; 32];
-                        adapter.fill_bytes(&mut salt);
+                        rand::rand_core::Rng::fill_bytes(&mut adapter, &mut salt);
                         let mut params = identity_kdf_template.clone();
                         params.salt = salt.to_vec();
                         params.parallelism = 1; // identity-meta contract: reader reconstructs p=1
@@ -955,13 +953,13 @@ impl<'a> VaultCreator<'a> {
                 let (identity_wrap_key, seal_mode, salt_hex) = match self.keystore {
                     Some(keystore) => {
                         let mut wrap_key = [0u8; 32];
-                        adapter.fill_bytes(&mut wrap_key);
+                        rand::rand_core::Rng::fill_bytes(&mut adapter, &mut wrap_key);
                         keystore.store_secret(&format!("identity:{vault_id}"), &wrap_key)?;
                         (zeroize::Zeroizing::new(wrap_key), "keystore", None)
                     }
                     None => {
                         let mut salt = [0u8; 32];
-                        adapter.fill_bytes(&mut salt);
+                        rand::rand_core::Rng::fill_bytes(&mut adapter, &mut salt);
                         let mut params = identity_kdf_template.clone();
                         params.salt = salt.to_vec();
                         params.parallelism = 1; // identity-meta contract: reader reconstructs p=1

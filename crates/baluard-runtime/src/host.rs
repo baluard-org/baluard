@@ -146,10 +146,10 @@ impl VaultHost {
         let mut guard = self.inner.write().await;
         // A replaced entry keeps its autosync loop alive otherwise (same
         // leak as close).
-        if let Some(old) = guard.vaults.get(&slug) {
-            if !Arc::ptr_eq(old, &state) {
-                old.autosync_deactivate().await;
-            }
+        if let Some(old) = guard.vaults.get(&slug)
+            && !Arc::ptr_eq(old, &state)
+        {
+            old.autosync_deactivate().await;
         }
         guard.vaults.insert(slug, state.clone());
         state
@@ -653,10 +653,10 @@ async fn self_heal_registry() -> baluard_core::vault::registry::VaultRegistry {
         }
         // Another process may have written a real registry between our read
         // and this save; if one appeared, keep it instead of clobbering it.
-        if let Ok(fresh) = baluard_core::vault::registry::VaultRegistry::load_locked() {
-            if !fresh.vaults.is_empty() {
-                return fresh;
-            }
+        if let Ok(fresh) = baluard_core::vault::registry::VaultRegistry::load_locked()
+            && !fresh.vaults.is_empty()
+        {
+            return fresh;
         }
         if reg.save_locked().is_ok() {
             log::info!(

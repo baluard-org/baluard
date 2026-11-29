@@ -10,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
@@ -56,7 +55,7 @@ impl PairingSecret {
     /// Generate a fresh random secret from the OS CSPRNG.
     pub fn generate() -> Self {
         let mut buf = Box::new([0u8; 32]);
-        OsRng.fill_bytes(buf.as_mut_slice());
+        getrandom::fill(buf.as_mut_slice()).expect("os entropy");
         Self(buf)
     }
 

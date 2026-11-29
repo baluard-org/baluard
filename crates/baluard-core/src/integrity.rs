@@ -82,15 +82,15 @@ impl IntegrityManifest {
         signing_key: &ed25519_dalek::SigningKey,
     ) -> Result<Option<u64>, BaluardError> {
         // Enforce monotonicity: reject seq <= existing
-        if let Some(existing) = self.checkpoints.get(object_id) {
-            if seq <= existing.seq {
-                return Err(IntegrityError::RollbackDetected {
-                    object: object_id.to_string(),
-                    old_seq: existing.seq,
-                    new_seq: seq,
-                }
-                .into());
+        if let Some(existing) = self.checkpoints.get(object_id)
+            && seq <= existing.seq
+        {
+            return Err(IntegrityError::RollbackDetected {
+                object: object_id.to_string(),
+                old_seq: existing.seq,
+                new_seq: seq,
             }
+            .into());
         }
 
         let payload = format!("{object_id}|{seq}|{device_id}");

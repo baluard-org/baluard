@@ -3,7 +3,6 @@
 //! D1: Argon2id only. D2: Bounded profile classes.
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
 
 use crate::error::CryptoError;
 use crate::types::{KdfKind, KdfParams, KdfProfile};
@@ -57,12 +56,12 @@ pub fn parse_kdf_params(json: &str) -> Result<KdfParams, crate::error::BaluardEr
     use crate::error::{BaluardError, VaultError};
     let v: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| BaluardError::Vault(VaultError::Corrupt(format!("kdf params: {e}"))))?;
-    if let Some(kind) = v.get("kdf") {
-        if kind.as_str() != Some("argon2id") {
-            return Err(BaluardError::Vault(VaultError::KdfKindUnknown(
-                kind.as_str().unwrap_or("invalid").to_string(),
-            )));
-        }
+    if let Some(kind) = v.get("kdf")
+        && kind.as_str() != Some("argon2id")
+    {
+        return Err(BaluardError::Vault(VaultError::KdfKindUnknown(
+            kind.as_str().unwrap_or("invalid").to_string(),
+        )));
     }
     serde_json::from_value(v)
         .map_err(|e| BaluardError::Vault(VaultError::Corrupt(format!("kdf params: {e}"))))
@@ -111,7 +110,7 @@ fn validate_params(params: &KdfParams) -> Result<(), CryptoError> {
 /// Generate a new random 256-bit salt for vault creation.
 pub fn generate_salt() -> [u8; 32] {
     let mut salt = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut salt);
+    getrandom::fill(&mut salt).expect("os entropy");
     salt
 }
 

@@ -39,10 +39,17 @@ struct Release {
     date: Option<String>,
 }
 
+fn install_tls_provider() {
+    // reqwest 0.13's rustls-no-provider needs a CryptoProvider; pin ring to
+    // keep the xwin/macOS cross builds off aws-lc-rs's cmake toolchain.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 fn client() -> Result<reqwest::Client, String> {
     // https_only pins every URL to TLS even if a listing ever carried an
     // http asset URL; read_timeout is per read so a 400 MB download can
     // still take minutes on a slow stick while a stalled connection dies.
+    install_tls_provider();
     reqwest::Client::builder()
         .user_agent("baluard-portable-updater")
         .https_only(true)
@@ -271,7 +278,7 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
     drop(out);
 
     // 3. Hash-check against the signed manifest.
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = hex::encode(hasher.finalize());
     if actual != expected {
         return Err("downloaded update does not match the signed checksum".into());
     }

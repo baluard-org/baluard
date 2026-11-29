@@ -15,7 +15,6 @@
 //!   live grants per the D80 blur-lock ruling; `vault.lock` never does.
 
 use baluard_core::error::{BaluardError, VaultError};
-use rand::RngCore;
 use std::collections::HashMap;
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -134,7 +133,7 @@ impl AgentGrants {
         generation: u64,
     ) -> String {
         let mut raw = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::RngExt::fill(&mut rand::rng(), &mut raw);
         let token = format!("{AGENT_TOKEN_PREFIX}{}", hex::encode(raw));
         let token_sha256 = sha256(token.as_bytes());
         let expires_at_ms = now_ms() + ttl_secs * 1000;
@@ -338,7 +337,7 @@ impl PendingQueue {
             return Err(QueueFull);
         }
         let mut raw = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::RngExt::fill(&mut rand::rng(), &mut raw);
         let request_id = hex::encode(raw);
         entries.insert(
             request_id.clone(),
@@ -413,10 +412,10 @@ impl PendingQueue {
         let mut outcomes = self.outcomes.write().unwrap();
         let now = now_ms();
         outcomes.retain(|_, (_, expires, _)| *expires > now);
-        if let Some((_, _, Some(owner))) = outcomes.get(request_id) {
-            if !matches_owner(owner) {
-                return None;
-            }
+        if let Some((_, _, Some(owner))) = outcomes.get(request_id)
+            && !matches_owner(owner)
+        {
+            return None;
         }
         outcomes.remove(request_id).map(|(outcome, _, _)| outcome)
     }

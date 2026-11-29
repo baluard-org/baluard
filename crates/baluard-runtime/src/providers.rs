@@ -46,19 +46,17 @@ impl ProviderManager {
 
 /// Sweep orphan `*.partial` clone directories in the parent directory of `target_path`.
 pub fn sweep_partial_clones(target_path: &Path) {
-    if let Some(parent) = target_path.parent() {
-        if parent.exists() {
-            if let Ok(entries) = std::fs::read_dir(parent) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                            if name.ends_with(".partial") {
-                                let _ = std::fs::remove_dir_all(&path);
-                            }
-                        }
-                    }
-                }
+    if let Some(parent) = target_path.parent()
+        && parent.exists()
+        && let Ok(entries) = std::fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir()
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && name.ends_with(".partial")
+            {
+                let _ = std::fs::remove_dir_all(&path);
             }
         }
     }
@@ -127,26 +125,26 @@ pub async fn ensure_valid_token(
         .as_secs();
 
     // Check if token is expired or within 60s buffer
-    if let Some(exp) = tok.expires_at {
-        if now + 60 >= exp {
-            let p = provider_for(provider, info.config())
-                .map_err(|e| VaultError::Metadata(format!("provider init: {e}")))?;
-            let refreshed_opt = p
-                .refresh_token(&tok)
-                .await
-                .map_err(|e| VaultError::Metadata(format!("token refresh failed: {e}")))?;
+    if let Some(exp) = tok.expires_at
+        && now + 60 >= exp
+    {
+        let p = provider_for(provider, info.config())
+            .map_err(|e| VaultError::Metadata(format!("provider init: {e}")))?;
+        let refreshed_opt = p
+            .refresh_token(&tok)
+            .await
+            .map_err(|e| VaultError::Metadata(format!("token refresh failed: {e}")))?;
 
-            if let Some(refreshed) = refreshed_opt {
-                token::store_token(provider, &info.username, &refreshed)
-                    .map_err(|e| VaultError::Metadata(format!("saving refreshed token: {e}")))?;
+        if let Some(refreshed) = refreshed_opt {
+            token::store_token(provider, &info.username, &refreshed)
+                .map_err(|e| VaultError::Metadata(format!("saving refreshed token: {e}")))?;
 
-                return Ok((info, refreshed));
-            } else {
-                return Err(VaultError::Metadata(format!(
-                    "provider {provider:?} token refresh returned no token"
-                ))
-                .into());
-            }
+            return Ok((info, refreshed));
+        } else {
+            return Err(VaultError::Metadata(format!(
+                "provider {provider:?} token refresh returned no token"
+            ))
+            .into());
         }
     }
 
@@ -824,7 +822,7 @@ pub fn enroll_device_pre_unlock(
         baluard_core::crypto::signature::generate_ed25519_keypair();
 
     let mut nonce_bytes = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce_bytes);
+    getrandom::fill(&mut nonce_bytes).expect("os entropy");
 
     let payload = EnrollmentPayload {
         device_id: uuid::Uuid::new_v4(),
@@ -1026,10 +1024,9 @@ pub async fn web_oauth_start(
                 result: None,
                 task: Some(task),
             },
-        ) {
-            if let Some(t) = old.task.take() {
-                t.abort();
-            }
+        ) && let Some(t) = old.task.take()
+        {
+            t.abort();
         }
     }
 
@@ -1265,14 +1262,14 @@ fn urldecode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) =
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) =
                 u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16)
-            {
-                out.push(b);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(b);
+            i += 3;
+            continue;
         }
         if bytes[i] == b'+' {
             out.push(b' ');

@@ -110,10 +110,10 @@ const PAIR_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const PAIR_CODE_LEN: usize = 8;
 
 fn generate_pair_code() -> String {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
+    use rand::RngExt;
+    let mut rng = rand::rng();
     (0..PAIR_CODE_LEN)
-        .map(|_| PAIR_CODE_ALPHABET[rng.gen_range(0..PAIR_CODE_ALPHABET.len())] as char)
+        .map(|_| PAIR_CODE_ALPHABET[rng.random_range(0..PAIR_CODE_ALPHABET.len())] as char)
         .collect()
 }
 
@@ -222,10 +222,10 @@ impl BridgeRegistry {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.waiter = Some(tx);
         // Remember the extension's requested browser so approve can show it.
-        if let Some(p) = self.pending.as_mut() {
-            if p.browser_hint == "unknown" || p.browser_hint.is_empty() {
-                p.browser_hint = browser;
-            }
+        if let Some(p) = self.pending.as_mut()
+            && (p.browser_hint == "unknown" || p.browser_hint.is_empty())
+        {
+            p.browser_hint = browser;
         }
         rx
     }
@@ -235,13 +235,13 @@ impl BridgeRegistry {
     /// request_id so the desktop can confirm which request it approved.
     pub fn approve_pending(&mut self, expect_id: Option<&str>) -> Result<String, &'static str> {
         let p = self.pending.as_mut().ok_or("no pending pairing")?;
-        if let Some(want) = expect_id {
-            if p.request_id != want {
-                // The displayed request was superseded (a new start_pair
-                // landed); approving the blind id would pair an unseen
-                // request.
-                return Err("pairing request changed; re-open the dialog");
-            }
+        if let Some(want) = expect_id
+            && p.request_id != want
+        {
+            // The displayed request was superseded (a new start_pair
+            // landed); approving the blind id would pair an unseen
+            // request.
+            return Err("pairing request changed; re-open the dialog");
         }
         if now_secs().saturating_sub(p.created_at) > PENDING_TTL_SECONDS {
             self.pending = None;
@@ -343,13 +343,13 @@ impl BridgeRegistry {
         let pairing_id = entry.pairing_id.clone();
 
         // Reuse a live, unexpired token if present.
-        if let Some(existing) = self.tokens.get(&pairing_id) {
-            if !existing.is_expired() {
-                return ReauthOutcome::Ok {
-                    token_hex: existing.token.to_hex().to_string(),
-                    pairing_id,
-                };
-            }
+        if let Some(existing) = self.tokens.get(&pairing_id)
+            && !existing.is_expired()
+        {
+            return ReauthOutcome::Ok {
+                token_hex: existing.token.to_hex().to_string(),
+                pairing_id,
+            };
         }
 
         // Mint fresh.

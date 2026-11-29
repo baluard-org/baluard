@@ -101,16 +101,17 @@ pub(crate) fn test_rsa_raw(bits: usize) -> rsa::RsaPrivateKey {
     impl ssh_key::rand_core::TryRng for RngAdapter {
         type Error = std::convert::Infallible;
         fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            use rand::RngCore;
-            Ok(rand::rngs::OsRng.next_u32())
+            let mut b = [0u8; 4];
+            getrandom::fill(&mut b).expect("os entropy");
+            Ok(u32::from_le_bytes(b))
         }
         fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            use rand::RngCore;
-            Ok(rand::rngs::OsRng.next_u64())
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).expect("os entropy");
+            Ok(u64::from_le_bytes(b))
         }
         fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-            use rand::RngCore;
-            rand::rngs::OsRng.fill_bytes(dst);
+            getrandom::fill(dst).expect("os entropy");
             Ok(())
         }
     }
@@ -160,7 +161,7 @@ pub fn sign_wire(private: &PrivateKey, data: &[u8], flags: u32) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::RngCore;
+
     use ssh_key::LineEnding;
     use ssh_key::private::{Ed25519Keypair, KeypairData};
 
@@ -182,13 +183,17 @@ mod tests {
     impl ssh_key::rand_core::TryRng for Adapter {
         type Error = std::convert::Infallible;
         fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-            Ok(rand::rngs::OsRng.next_u32())
+            let mut b = [0u8; 4];
+            getrandom::fill(&mut b).expect("os entropy");
+            Ok(u32::from_le_bytes(b))
         }
         fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-            Ok(rand::rngs::OsRng.next_u64())
+            let mut b = [0u8; 8];
+            getrandom::fill(&mut b).expect("os entropy");
+            Ok(u64::from_le_bytes(b))
         }
         fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-            rand::rngs::OsRng.fill_bytes(dst);
+            getrandom::fill(dst).expect("os entropy");
             Ok(())
         }
     }

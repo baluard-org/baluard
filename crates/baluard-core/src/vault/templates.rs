@@ -185,8 +185,8 @@ mod tests {
 
     fn root_bytes() -> [u8; 64] {
         let mut b = [0u8; 64];
-        use rand::RngCore;
-        rand::rngs::OsRng.fill_bytes(&mut b);
+
+        getrandom::fill(&mut b).expect("os entropy");
         b
     }
 

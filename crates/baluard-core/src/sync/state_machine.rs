@@ -68,10 +68,10 @@ impl SyncStateMachine {
     /// Load the checkpointed state machine from disk.
     pub fn load_from_file(vault_path: &Path) -> Self {
         let path = vault_path.join("meta/sync-state.json");
-        if let Ok(data) = std::fs::read_to_string(&path) {
-            if let Ok(sm) = serde_json::from_str::<Self>(&data) {
-                return sm;
-            }
+        if let Ok(data) = std::fs::read_to_string(&path)
+            && let Ok(sm) = serde_json::from_str::<Self>(&data)
+        {
+            return sm;
         }
         Self::new()
     }

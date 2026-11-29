@@ -13,6 +13,7 @@
 
 use passkey::authenticator::{Authenticator, MemoryStore, UserCheck, UserValidationMethod};
 use passkey::client::{Client, DefaultClientData};
+use passkey::crypto::AvailableBackend;
 use passkey::types::Bytes;
 use passkey::types::ctap2::Aaguid;
 use passkey::types::webauthn::{
@@ -68,12 +69,23 @@ fn make_rp() -> (Url, Webauthn) {
 }
 
 fn make_client() -> (
-    Client<MemoryStore, AllowUserVerification, public_suffix::PublicSuffixList, ()>,
+    Client<
+        MemoryStore,
+        AllowUserVerification,
+        AvailableBackend,
+        public_suffix::PublicSuffixList,
+        (),
+    >,
     MemoryStore,
 ) {
     let aaguid = Aaguid::new_empty();
     let store = MemoryStore::new();
-    let authenticator = Authenticator::new(aaguid, store.clone(), AllowUserVerification);
+    let authenticator = Authenticator::new(
+        aaguid,
+        store.clone(),
+        AllowUserVerification,
+        AvailableBackend,
+    );
     let client = Client::new(authenticator);
     (client, store)
 }

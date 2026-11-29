@@ -9,7 +9,6 @@
 //! The allowlist is the security property. It is enforced server-side in the
 //! daemon (and defense-in-depth in the NMH). See Decision 7 + Decision 5.
 
-use rand_core::{OsRng, RngCore};
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
@@ -80,7 +79,7 @@ pub struct BridgeToken(Box<[u8; 32]>);
 impl BridgeToken {
     pub fn generate() -> Self {
         let mut buf = Box::new([0u8; 32]);
-        OsRng.fill_bytes(buf.as_mut_slice());
+        getrandom::fill(buf.as_mut_slice()).expect("os entropy");
         Self(buf)
     }
 
