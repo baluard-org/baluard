@@ -9,6 +9,7 @@ No user-facing changes yet.
 ## 0.9.7 - 2026-11-29
 
 - All apps: dependency refresh across the Rust stack, desktop, browser, and Android toolchains. Behavior stays the same, and a vault made by any earlier version still opens untouched.
+- Browser: the passkey picker window now opens centered on your browser window instead of the top-left corner.
 - Android: the Baluard icon next to each account in the system passkey sheets now carries the app's grey background, matching the icon in the provider header instead of reading as a white tile.
 
 ## 0.9.6 - 2026-11-28

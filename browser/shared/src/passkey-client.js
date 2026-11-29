@@ -715,18 +715,21 @@ export function createPasskeyClient(send, opts = {}) {
     openPopout(session);
   }
 
-  // Default popout: anchored near the tab's window. The window id lands
-  // asynchronously; pendingWindow lets closeSessionWindow close it even if
-  // the ceremony finished first, and the post-create check kills an orphan
-  // window whose session already ended.
+  // Default popout: centered on the tab's window so the sheet lands where
+  // the eye already is; the window id lands asynchronously; pendingWindow
+  // lets closeSessionWindow close it even if the ceremony finished first,
+  // and the post-create check kills an orphan window whose session already
+  // ended.
   async function openPopoutDefault(session) {
     const url = chrome.runtime.getURL(`popup.html#/passkey/${encodeURIComponent(session.id)}`);
+    const POPUP_WIDTH = 400;
+    const POPUP_HEIGHT = 560;
     const create = (left, top) =>
       chrome.windows.create({
         url,
         type: "popup",
-        width: 400,
-        height: 560,
+        width: POPUP_WIDTH,
+        height: POPUP_HEIGHT,
         left: Math.max(0, left),
         top: Math.max(0, top),
         focused: true,
@@ -736,11 +739,25 @@ export function createPasskeyClient(send, opts = {}) {
         if (chrome.runtime.lastError || !tab || typeof tab.windowId !== "number") return resolve(null);
         chrome.windows.get(tab.windowId, { populate: false }, (tabWindow) => {
           if (chrome.runtime.lastError || !tabWindow) return resolve(null);
-          resolve({ left: tabWindow.left || 0, top: tabWindow.top || 0 });
+          const a = { left: tabWindow.left || 0, top: tabWindow.top || 0 };
+          if (typeof tabWindow.width === "number" && typeof tabWindow.height === "number") {
+            a.width = tabWindow.width;
+            a.height = tabWindow.height;
+          }
+          resolve(a);
         });
       });
     });
-    const pending = create(anchor ? anchor.left + 80 : 100, anchor ? anchor.top + 80 : 100);
+    let left = 100;
+    let top = 100;
+    if (anchor && typeof anchor.width === "number") {
+      left = anchor.left + Math.floor((anchor.width - POPUP_WIDTH) / 2);
+      top = anchor.top + Math.floor((anchor.height - POPUP_HEIGHT) / 2);
+    } else if (anchor) {
+      left = anchor.left + 80;
+      top = anchor.top + 80;
+    }
+    const pending = create(left, top);
     session.pendingWindow = pending;
     try {
       const w = await pending;
