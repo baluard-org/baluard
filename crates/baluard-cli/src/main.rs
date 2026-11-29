@@ -138,6 +138,9 @@ enum McpAction {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // Pre-existing: Commands has unit + struct variants of widely different sizes
 enum Commands {
+    /// Show version, daemon, vaults, and SSH agent state at a glance.
+    Status,
+
     /// Inspect and decide agent credential requests (human approver surface).
     Agent {
         #[command(subcommand)]
@@ -2588,6 +2591,7 @@ fn main() {
             }
             Ok(())
         }
+        Commands::Status => commands::handle_status(&cli),
         Commands::Vaults { ref action } => commands::handle_vaults(action, &cli),
     };
 

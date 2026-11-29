@@ -231,6 +231,38 @@ fn e2e_init_unlock_lock_roundtrip() {
     assert!(guard.vault().join(".baluard").exists(), "vault marker");
 }
 
+/// `baluard status`: one-glance machine state. The registered vault shows up
+/// with live presence, the daemon answers, and the SSH agent endpoint is
+/// reported. Read-only: needs no unlocked session.
+#[test]
+fn e2e_status_reports_version_daemon_vaults_agent() {
+    let tmp = TempDir::new().expect("tmp");
+    init_vault_json(&tmp, "baluard-e2e-status");
+    let guard = spawn_daemon(tmp);
+
+    let out = baluard_daemon(&guard)
+        .arg("status")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&out);
+    assert!(
+        text.contains(format!("Baluard {}", env!("CARGO_PKG_VERSION")).as_str()),
+        "version line missing:\n{text}"
+    );
+    assert!(text.contains("Daemon:"), "daemon line missing:\n{text}");
+    assert!(
+        text.contains("baluard-e2e-status"),
+        "registered slug missing:\n{text}"
+    );
+    assert!(
+        text.contains("SSH agent:"),
+        "ssh agent line missing:\n{text}"
+    );
+}
+
 /// Cipher CRUD entirely in daemon mode: add, list, get, rename, delete.
 #[test]
 fn e2e_cipher_crud_via_daemon() {

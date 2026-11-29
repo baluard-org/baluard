@@ -108,26 +108,52 @@ fn print_setup(agent: &Path) {
 }
 
 fn status(socket: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    let ipc = ipc_socket(socket);
-    let agent = agent_endpoint(&ipc);
-    let running = ping(socket);
-    if running {
-        println!("Daemon:       running (socket {})", ipc.display());
+    let s = agent_summary(socket);
+    if s.daemon_running {
+        println!("Daemon:       running (socket {})", s.ipc.display());
     } else {
         println!("Daemon:       not running");
     }
-    let endpoint = if endpoint_listening(&agent) {
-        format!("{} (listening)", agent.display())
+    let endpoint = if s.agent_listening {
+        format!("{} (listening)", s.agent.display())
     } else {
-        format!("{} (not listening)", agent.display())
+        format!("{} (not listening)", s.agent.display())
     };
     println!("Agent socket: {endpoint}");
-    if running {
-        let counts = vault_presence_counts(socket);
+    if let Some(counts) = s.presence {
         println!("Vaults:       {counts}");
     }
-    print_setup(&agent);
+    print_setup(&s.agent);
     Ok(())
+}
+
+/// The pieces `baluard status` composes with the ssh agent report.
+pub(crate) struct AgentSummary {
+    pub daemon_running: bool,
+    pub ipc: PathBuf,
+    pub agent: PathBuf,
+    pub agent_listening: bool,
+    /// Presence counts when the daemon answers, else None.
+    pub presence: Option<String>,
+}
+
+pub(crate) fn agent_summary(socket: Option<&str>) -> AgentSummary {
+    let ipc = ipc_socket(socket);
+    let agent = agent_endpoint(&ipc);
+    let daemon_running = ping(socket);
+    let presence = if daemon_running {
+        Some(vault_presence_counts(socket))
+    } else {
+        None
+    };
+    let agent_listening = endpoint_listening(&agent);
+    AgentSummary {
+        daemon_running,
+        ipc,
+        agent,
+        agent_listening,
+        presence,
+    }
 }
 
 fn vault_presence_counts(socket: Option<&str>) -> String {
