@@ -96,7 +96,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import app.baluard.mobile.ui.theme.BaluardTheme
@@ -564,7 +564,9 @@ fun CipherAvatar(
 
     val initials = name.trim().take(2).uppercase().ifEmpty { "?" }
     val favicon = remember(faviconBytes) { faviconBytes?.let { decodeImageBitmap(it) } }
-    val surfaceLuma = MaterialTheme.colorScheme.surfaceContainer.luminance()
+    // Same gamma-encoded scale as FaviconContrast.argbLuma; Compose's own
+    // luminance() is linearized and would skew the 0.3 threshold per theme.
+    val surfaceLuma = FaviconContrast.argbLuma(MaterialTheme.colorScheme.surfaceContainer.toArgb())
     val plate = remember(faviconBytes, surfaceLuma) {
         faviconBytes
             ?.let { b -> faviconSamples(b) }

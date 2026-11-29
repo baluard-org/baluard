@@ -1,5 +1,7 @@
 package app.baluard.mobile.platform
 
+import kotlin.math.abs
+
 /** Contrast handling for favicons: a dark icon on the dark surface (or a
  *  light one in light mode) is invisible to the eye, so it gets an
  *  opposite-tone plate. Same heuristic as the desktop client: mean sRGB
@@ -33,7 +35,7 @@ object FaviconContrast {
         }
         if (weight == 0f) return null
         val iconLuma = sum / weight
-        if (Math.abs(iconLuma - bgLuma) >= 0.3f) return null
+        if (abs(iconLuma - bgLuma) >= 0.3f) return null
         // A plate only fires when the icon hugs the surface extreme, so the
         // plate tone follows the icon's own tone, not the surface: comparing
         // against the surface flips wrong when a light antialiasing fringe

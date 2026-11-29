@@ -48,6 +48,16 @@ class FaviconContrastTest {
     }
 
     @Test
+    fun platesExactlyAtThresholdAndSkipsJustAbove() {
+        // luma 0.302: |0.302 - 0.107| < 0.3 -> plate fires
+        val edge = pixels(0xFF4D4D4D.toInt())
+        assertEquals(FaviconPlate.LIGHT, FaviconContrast.plateDecision(edge, darkBg))
+        // luma 0.451: |0.451 - 0.107| >= 0.3 -> no plate
+        val above = pixels(0xFF737373.toInt())
+        assertNull(FaviconContrast.plateDecision(above, darkBg))
+    }
+
+    @Test
     fun ignoresFullyTransparentIcons() {
         val transparent = pixels(0x00000000, 0x20FFFFFF)
         assertNull(FaviconContrast.plateDecision(transparent, darkBg))
