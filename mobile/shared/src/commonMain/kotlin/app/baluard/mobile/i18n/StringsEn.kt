@@ -195,6 +195,7 @@ internal val EN: Map<String, String> = mapOf(
     "detail.notesParsed" to "Parsed",
     "detail.notesCode" to "Code",
     "detail.copyNotes" to "Copy all notes",
+    "detail.notesEmpty" to "No notes in this entry.",
     "share.openRow" to "Open shared file",
     "share.openDesc" to "Received a shared item from someone? Open the file they sent.",
     "share.passTitle" to "Shared file passphrase",

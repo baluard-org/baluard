@@ -186,6 +186,7 @@ internal val FR: Map<String, String> = mapOf(
     "detail.notesParsed" to "Formate",
     "detail.notesCode" to "Code",
     "detail.copyNotes" to "Copier toutes les notes",
+    "detail.notesEmpty" to "Aucune note dans cet élément.",
     "share.openRow" to "Ouvrir un élément partagé",
     "share.openDesc" to "Vous avez reçu un élément partagé ? Ouvrez le fichier envoyé.",
     "share.passTitle" to "Phrase secrète du fichier partagé",
