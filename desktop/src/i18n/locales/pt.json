@@ -236,6 +236,8 @@
     "restore": "Restaurar",
     "copyNotes": "Copiar notas",
     "viewNotes": "Ver notas",
+    "notesParsed": "Formatado",
+    "notesCode": "Código",
     "copyCode": "Copiar código",
     "totpUnavailable": "Código indisponível",
     "retry": "Tentar novamente",

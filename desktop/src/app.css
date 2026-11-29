@@ -697,6 +697,27 @@ select option {
 .notes-md > :first-child { margin-top: 0; }
 .notes-md > :last-child { margin-bottom: 0; }
 
+/* Notes code view: raw notes with a line-number gutter. The numbers are
+   ::before pseudo-element content, which the browser never includes in
+   selections or copies, so a user's copy stays clean of gutter noise. */
+.notes-code {
+  counter-reset: notes-line;
+}
+.notes-code-line {
+  counter-increment: notes-line;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.notes-code-line::before {
+  content: counter(notes-line);
+  display: inline-block;
+  width: 2.5em;
+  margin-right: 1em;
+  text-align: right;
+  color: var(--color-muted);
+  user-select: none;
+}
+
 /* Sync indicator: top-right of the window on every platform. macOS parks
    it in the titlebar drag band; elsewhere the native titlebar already
    separates the webview from the OS window edge, so the same offset lands

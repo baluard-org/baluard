@@ -228,6 +228,8 @@
     "subfolderPlaceholder": "Nombre de la subcarpeta",
     "copyNotes": "Copiar notas",
     "viewNotes": "Ver notas",
+    "notesParsed": "Formateado",
+    "notesCode": "Código",
     "untitled": "Sin título",
     "itemType": "Elemento de {type}",
     "confirmPassword": "Confirmar contraseña",

@@ -269,6 +269,8 @@
     "subfolderPlaceholder": "Subfolder name",
     "copyNotes": "Copy notes",
     "viewNotes": "View notes",
+    "notesParsed": "Parsed",
+    "notesCode": "Code",
     "untitled": "Untitled",
     "itemType": "{type} Item",
     "confirmPassword": "Confirm Password",

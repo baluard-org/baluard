@@ -292,6 +292,9 @@ describe("CipherDetail (SecureNote)", () => {
   };
 
   beforeEach(() => {
+    // Fresh mount per test: an open notes dialog from a previous test
+    // would otherwise shadow the document-scoped testid queries below.
+    cleanup();
     daemonMock.mockReset();
     clipboardMock.mockClear();
     vaultMock.folders.mockReturnValue([]);
@@ -338,5 +341,49 @@ describe("CipherDetail (SecureNote)", () => {
     await waitFor(() => expect(document.getElementById("notes-view-dialog")).not.toBeNull());
     const dialog = document.getElementById("notes-view-dialog");
     expect(dialog.textContent).toContain("router admin");
+  });
+
+  it("notes modal subheader toggles to the raw code view with one gutter number per line", async () => {
+    const md = {
+      ...NOTE_CIPHER,
+      notes: "# Wifi\n\npassword on the sticker\n\n- never share it",
+    };
+    const { container } = render(() => (
+      <CipherDetail cipher={md} setViewCipher={vi.fn()} onEdit={vi.fn()} />
+    ));
+    fireEvent.click(container.querySelector('[title*="viewNotes"]'));
+    await waitFor(() => expect(document.getElementById("notes-view-dialog")).not.toBeNull());
+    const dialog = document.getElementById("notes-view-dialog");
+    // Parsed default: markdown is rendered, no raw source shown.
+    expect(document.querySelector('[data-testid="notes-view-parsed"]').getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelector("h1")?.textContent).toBe("Wifi");
+    expect(document.querySelector('[data-testid="notes-code-view"]')).toBeNull();
+    // Switch to code: raw source, one line per source line, gutter via ::before.
+    fireEvent.click(document.querySelector('[data-testid="notes-view-code"]'));
+    await waitFor(() => expect(document.querySelector('[data-testid="notes-code-view"]')).not.toBeNull());
+    const code = document.querySelector('[data-testid="notes-code-view"]');
+    const lineEls = code.querySelectorAll(".notes-code-line");
+    expect(lineEls.length).toBe(5);
+    expect(lineEls[0].textContent).toBe("# Wifi");
+    expect(code.querySelector("h1")).toBeNull();
+    // The gutter must render as pseudo-element content (excluded from
+    // selection/copy by the browser), not as selectable text.
+    expect(lineEls[0].getAttribute("class")).toContain("notes-code-line");
+    expect(document.querySelector('[data-testid="notes-view-code"]').getAttribute("aria-pressed")).toBe("true");
+    // Toggling back restores the parsed markdown.
+    fireEvent.click(document.querySelector('[data-testid="notes-view-parsed"]'));
+    await waitFor(() => expect(document.querySelector('[data-testid="notes-code-view"]')).toBeNull());
+    expect(dialog.querySelector("h1")?.textContent).toBe("Wifi");
+  });
+
+  it("notes modal copy-all button writes the raw notes to the clipboard", async () => {
+    const md = { ...NOTE_CIPHER, notes: "router admin / see sticker" };
+    const { container } = render(() => (
+      <CipherDetail cipher={md} setViewCipher={vi.fn()} onEdit={vi.fn()} />
+    ));
+    fireEvent.click(container.querySelector('[title*="viewNotes"]'));
+    await waitFor(() => expect(document.getElementById("notes-view-dialog")).not.toBeNull());
+    fireEvent.click(document.querySelector('[data-testid="notes-copy-all"]'));
+    await waitFor(() => expect(clipboardMock).toHaveBeenCalledWith("router admin / see sticker"));
   });
 });

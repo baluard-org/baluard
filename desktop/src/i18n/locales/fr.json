@@ -269,6 +269,8 @@
     "subfolderPlaceholder": "Nom du sous-dossier",
     "copyNotes": "Copier les notes",
     "viewNotes": "Afficher les notes",
+    "notesParsed": "Formaté",
+    "notesCode": "Code",
     "untitled": "Sans titre",
     "itemType": "Élément {type}",
     "confirmPassword": "Confirmer le mot de passe",
