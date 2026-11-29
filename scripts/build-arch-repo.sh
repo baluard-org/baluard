@@ -120,7 +120,7 @@ done
 # rsync mirror needs no site-authored exclusion.
 cat > "$OUT/arch/baluard.conf" <<EOF
 [baluard]
-SigLevel = Required DatabaseOptional
+SigLevel = Required DatabaseRequired
 Server = https://packages.baluard.app/arch/x86_64
 EOF
 

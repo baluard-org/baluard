@@ -9,7 +9,7 @@ use sha2::{Sha256, Sha512};
 use zeroize::ZeroizeOnDrop;
 
 /// Parsed TOTP parameters from an `otpauth://` URI.
-#[derive(Debug, Clone, ZeroizeOnDrop)]
+#[derive(Clone, ZeroizeOnDrop)]
 pub struct TotpParams {
     /// Base32-encoded secret (raw bytes after decoding).
     pub secret: Vec<u8>,
@@ -21,6 +21,18 @@ pub struct TotpParams {
     pub digits: u32,
     /// Optional issuer (extracted from URI).
     pub issuer: Option<String>,
+}
+
+impl std::fmt::Debug for TotpParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpParams")
+            .field("secret", &"**redacted**")
+            .field("algorithm", &self.algorithm)
+            .field("period", &self.period)
+            .field("digits", &self.digits)
+            .field("issuer", &self.issuer)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, zeroize::Zeroize, Default)]

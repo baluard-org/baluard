@@ -90,8 +90,8 @@ pub fn verify_host_key(host: &str, port: u16, key_type: &str, key: &[u8]) -> Hos
             }
             idx += 1;
         }
-        if marker_ca {
-            // CA chains are not host keys; we verify host keys only.
+        if marker_ca || idx + 2 >= parts.len() {
+            // CA chains are not host keys; lines without host+type+key are invalid.
             continue;
         }
         // Hashed entries (|1|salt|hash): Debian/Ubuntu default to

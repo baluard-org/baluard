@@ -94,7 +94,7 @@ impl std::fmt::Debug for PairingSecret {
 }
 
 /// One row in the pairing file.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PairingEntry {
     /// Stable id; also the key in the daemon's bridge-token registry.
     pub pairing_id: PairingId,
@@ -106,6 +106,31 @@ pub struct PairingEntry {
     pub secret: String,
     /// Unix epoch seconds when paired.
     pub created_at: u64,
+}
+
+impl std::fmt::Debug for PairingEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingEntry")
+            .field("pairing_id", &self.pairing_id)
+            .field("name", &self.name)
+            .field("browser", &self.browser)
+            .field("secret", &"**redacted**")
+            .field("created_at", &self.created_at)
+            .finish()
+    }
+}
+
+impl zeroize::Zeroize for PairingEntry {
+    fn zeroize(&mut self) {
+        self.secret.zeroize();
+    }
+}
+
+impl Drop for PairingEntry {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
 }
 
 /// The whole pairing file.
@@ -168,7 +193,9 @@ impl PairingFile {
                 std::fs::create_dir_all(parent).map_err(|e| PairingError::Io(e.to_string()))?;
             }
         }
-        let json = serde_json::to_string(self).map_err(|e| PairingError::Corrupt(e.to_string()))?;
+        let json = zeroize::Zeroizing::new(
+            serde_json::to_string(self).map_err(|e| PairingError::Corrupt(e.to_string()))?,
+        );
         crate::secret_file::write_secret_file(path, json.as_bytes())
             .map_err(|e| PairingError::Io(e.to_string()))?;
         Ok(())

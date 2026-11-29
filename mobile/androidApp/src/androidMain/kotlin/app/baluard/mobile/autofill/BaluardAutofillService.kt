@@ -171,6 +171,8 @@ class BaluardAutofillService : AutofillService() {
         var username: String? = null
         var password: String? = null
         var webDomain: String? = null
+        var webScheme: String? = null
+        val browser = A11yUri.isBrowserPackage(packageName)
         var packageName: String? = null
 
         for (context in request.fillContexts) {
@@ -194,7 +196,10 @@ class BaluardAutofillService : AutofillService() {
                             FieldKind.Other -> Unit
                         }
                     }
-                    if (webDomain == null) node.webDomain?.let { webDomain = it }
+                    if (browser && webDomain == null) {
+                        node.webDomain?.let { webDomain = it }
+                        if (webScheme == null) node.webScheme?.let { webScheme = it }
+                    }
                 }
             }
         }
@@ -210,7 +215,7 @@ class BaluardAutofillService : AutofillService() {
         }
 
         if (username == null && password == null) return null
-        val target = FieldHeuristics.targetFor(packageName, webDomain)
+        val target = FieldHeuristics.targetFor(packageName, webDomain, webScheme)
         return AutofillSavePrefill(username, password, target)
     }
 

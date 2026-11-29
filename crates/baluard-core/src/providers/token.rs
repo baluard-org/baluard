@@ -99,7 +99,18 @@ fn keyring_error(e: &keyring::Error) -> super::types::ProviderError {
 
 /// Path for file-based token fallback when OS keyring is unavailable.
 fn token_file_path(key: &str) -> PathBuf {
-    data_dir().join("tokens").join(format!("{key}.json"))
+    let safe_name = if key.is_empty()
+        || key.contains('/')
+        || key.contains('\\')
+        || key.contains("..")
+        || key.contains('\0')
+    {
+        use sha2::{Digest, Sha256};
+        format!("sha256-{}", hex::encode(Sha256::digest(key.as_bytes())))
+    } else {
+        key.to_string()
+    };
+    data_dir().join("tokens").join(format!("{safe_name}.json"))
 }
 
 /// True when this build has a real, persistent OS keyring backend.

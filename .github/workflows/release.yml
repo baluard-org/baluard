@@ -24,7 +24,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   audit:
@@ -44,6 +44,7 @@ jobs:
           cargo audit --file desktop/src-tauri/Cargo.lock
 
   linux:
+    needs: [audit]
     runs-on: ubuntu-24.04
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
@@ -102,6 +103,11 @@ jobs:
           cp target/release/baluard-daemon "desktop/src-tauri/binaries/baluard-daemon-$TRIPLE"
           cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 
+      - name: Install desktop dependencies
+        run: |
+          cd desktop
+          npm ci
+
       - name: Build desktop bundles (deb, rpm, appimage)
         env:
           # linuxdeploy's strip pass fails on .relr.dyn sections (the local
@@ -114,7 +120,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           cd desktop
-          npm ci
           npm run tauri build -- --bundles deb,rpm,appimage
 
       - name: Collect CLI + daemon archives
@@ -135,6 +140,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: [audit]
     runs-on: macos-14
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
@@ -153,6 +159,7 @@ jobs:
       - name: Signing mode
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
         run: |
           # H2: the same placeholder gate the Linux job runs; this job
           # produces the signed macOS updater artifact.
@@ -165,7 +172,7 @@ jobs:
             echo "TAURI_SIGNING_PRIVATE_KEY is empty; the release cannot sign updater artifacts.";
             exit 1;
           fi
-          if [ -n "${{ secrets.APPLE_CERTIFICATE_P12 }}" ]; then
+          if [ -n "$APPLE_CERTIFICATE_P12" ]; then
             echo "APPLE_SIGNING_IDENTITY=Developer ID Application" >> "$GITHUB_ENV"
           else
             echo "MACOS_ADHOC=1" >> "$GITHUB_ENV"
@@ -183,13 +190,17 @@ jobs:
           cp target/release/baluard-daemon "desktop/src-tauri/binaries/baluard-daemon-$TRIPLE"
           cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 
+      - name: Install desktop dependencies
+        run: |
+          cd desktop
+          npm ci
+
       - name: Build desktop bundle (dmg + updatable app)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           cd desktop
-          npm ci
           # The "app" target produces the signed .app.tar.gz the updater
           # installs; the dmg stays the first-install shape.
           npm run tauri build -- --bundles dmg,app
@@ -211,6 +222,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: [audit]
     runs-on: windows-latest
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.tag != '') }} # publish-only dispatch skips the builds
     steps:
@@ -226,8 +238,10 @@ jobs:
       # Trusted Signing). Without it the installer is unsigned.
       - name: Signing mode
         shell: bash
+        env:
+          WINDOWS_SIGNING_CERT: ${{ secrets.WINDOWS_SIGNING_CERT }}
         run: |
-          if [ -n "${{ secrets.WINDOWS_SIGNING_CERT }}" ]; then
+          if [ -n "$WINDOWS_SIGNING_CERT" ]; then
             echo "WINDOWS_SIGNING=1" >> "$GITHUB_ENV"
           else
             echo "WINDOWS_UNSIGNED=1" >> "$GITHUB_ENV"
@@ -263,6 +277,8 @@ jobs:
 
   release:
     needs: [audit, linux, macos, windows]
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       # the staging script lives in the repo; the old flow ran on gh alone
@@ -318,6 +334,8 @@ jobs:
   # earlier would point clients at downloads that are not live yet.
   publish-updates:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     env:
       # Never interpolate a dispatch input straight into shell: env indirection only.
@@ -353,7 +371,9 @@ jobs:
             --tag "$TAG" \
             --artifacts-dir release-assets \
             --notes-file notes.md \
-            --out latest.json
+            --out latest.json \
+            --strict \
+            --require-stamped
 
       - name: Upload the manifest to its channel (manifest moves, artifacts don't)
         env:

@@ -17,6 +17,7 @@ data class FieldView(
     val text: String?,
     val htmlAutocomplete: String?,
     val webDomain: String?,
+    val webScheme: String? = null,
     // Chromium compat fields carry HTML metadata via htmlInfo and NOTHING
     // else (no class name, no inputType, no hints) - these drive detection
     // for Brave/Chrome fills.
@@ -194,9 +195,19 @@ object FieldHeuristics {
      * domain (assumed https; stored URIs are https-scoped), native apps from
      * the package name.
      */
-    fun targetFor(packageName: String?, webDomain: String?): String? {
+    fun targetFor(
+        packageName: String?,
+        webDomain: String?,
+        webScheme: String? = null,
+    ): String? {
         val domain = webDomain?.trim()?.lowercase()
-        if (!domain.isNullOrEmpty()) return "https://$domain"
+        if (!domain.isNullOrEmpty()) {
+            val scheme = when (webScheme?.trim()?.lowercase()) {
+                "http" -> "http"
+                else -> "https"
+            }
+            return "$scheme://$domain"
+        }
         val pkg = packageName?.trim()
         if (!pkg.isNullOrEmpty()) return "androidapp://$pkg"
         return null

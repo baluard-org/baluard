@@ -29,14 +29,14 @@ jobs:
       APK_ABI: arm64-v8a
       CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -53,7 +53,7 @@ jobs:
         with:
           build-scan-publish: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-linux-android
 
@@ -75,9 +75,11 @@ jobs:
           test -s "androidApp/src/main/jniLibs/$APK_ABI/libbaluard_uniffi.so"
 
       - name: Restore keystore
+        env:
+          BALUARD_DEBUG_KEYSTORE_B64: ${{ secrets.BALUARD_DEBUG_KEYSTORE_B64 }}
         run: |
           mkdir -p mobile/keystore
-          echo "${{ secrets.BALUARD_DEBUG_KEYSTORE_B64 }}" | base64 -d > mobile/keystore/debug.keystore
+          printf '%s' "$BALUARD_DEBUG_KEYSTORE_B64" | base64 -d > mobile/keystore/debug.keystore
 
       - name: Build APK
         working-directory: mobile

@@ -184,6 +184,10 @@ pub async fn handle_mcp_route(
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
             }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot manage MCP pairings");
+            }
+            MCP_REGISTRY.bind_vault(&slug, &state.vault_path);
             let actor = session_actor(peer);
             audit_best_effort("mcp_paired", &slug, &actor, "requested");
             // Bind slug -> path so the runtime lock hook can clear this
@@ -225,6 +229,10 @@ pub async fn handle_mcp_route(
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
             }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot manage MCP pairings");
+            }
+            MCP_REGISTRY.bind_vault(&slug, &state.vault_path);
             let other_vault = MCP_REGISTRY
                 .pairing_views()
                 .iter()
@@ -258,6 +266,10 @@ pub async fn handle_mcp_route(
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
             }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot manage MCP pairings");
+            }
+            MCP_REGISTRY.bind_vault(&slug, &state.vault_path);
             let known = MCP_REGISTRY
                 .pairing_views()
                 .iter()
@@ -652,6 +664,9 @@ pub async fn stdio_session_start(
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| parent_exe.clone());
+    if let Ok((_, state)) = host.snapshot_target(Some(vault_slug)).await {
+        MCP_REGISTRY.bind_vault(vault_slug, &state.vault_path);
+    }
     let request_id = match host.pending_requests().push(
         Some(vault_slug.to_string()),
         baluard_runtime::agents::PeerBinding::new(parent_pid, parent_exe.clone(), parent_start),

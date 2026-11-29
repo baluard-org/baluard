@@ -1926,7 +1926,7 @@ pub fn handle_legacy(
 
 fn prompt_yes_no(prompt: &str) -> Result<bool, Box<dyn std::error::Error>> {
     if std::env::var_os("BALUARD_NO_PROMPT").is_some() {
-        return Ok(true);
+        return Err("confirmation prompt disabled via BALUARD_NO_PROMPT".into());
     }
     eprint!("{prompt} [y/N] ");
     use std::io::Write;
@@ -5813,6 +5813,104 @@ pub fn handle_vaults(action: &VaultAction, cli: &Cli) -> Result<(), Box<dyn std:
     }
 }
 
+/// Live vault rows from the daemon, None when --direct or unreachable.
+fn daemon_vault_rows(cli: &Cli) -> Option<Vec<serde_json::Value>> {
+    if cli.direct {
+        return None;
+    }
+    (|| {
+        let resp = client::request_to("vaults.list", "", cli.socket.as_deref()).ok()?;
+        if !resp.success {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&resp.payload).ok()?;
+        v.get("vaults").and_then(|a| a.as_array()).cloned()
+    })()
+}
+
+/// `baluard status`: one-glance machine state. Read-only everywhere — the
+/// daemon is asked for live vault state, the registry is read directly when
+/// the daemon is down.
+pub fn handle_status(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    println!("Baluard {}", env!("CARGO_PKG_VERSION"));
+
+    let ssh = crate::commands::ssh::agent_summary(cli.socket.as_deref());
+    if ssh.daemon_running {
+        println!("Daemon:       running (socket {})", ssh.ipc.display());
+    } else {
+        println!("Daemon:       not running");
+    }
+    let agent = if ssh.agent_listening {
+        format!("{} (listening)", ssh.agent.display())
+    } else {
+        format!("{} (not listening)", ssh.agent.display())
+    };
+    println!("SSH agent:    {agent}");
+
+    if let Some(rows) = daemon_vault_rows(cli) {
+        if let Some(counts) = &ssh.presence {
+            println!("Vaults:       {counts}");
+        }
+        let active = rows
+            .iter()
+            .find(|r| r["active"].as_bool().unwrap_or(false))
+            .and_then(|r| r["slug"].as_str());
+        println!("Active vault: {}", active.unwrap_or("none"));
+        println!();
+        println!(
+            "  {:<24} {:<20} {:<10} {:<10} PROVIDER",
+            "SLUG", "NAME", "STATE", "ACTIVE"
+        );
+        println!("  {}", "-".repeat(82));
+        for row in &rows {
+            let slug = row["slug"].as_str().unwrap_or("");
+            let name = row["display_name"].as_str().unwrap_or("");
+            let presence = row["presence"].as_str().unwrap_or("closed");
+            let active_marker = if row["active"].as_bool().unwrap_or(false) {
+                "*"
+            } else {
+                " "
+            };
+            let provider = row["provider"].as_str().unwrap_or("");
+            println!(
+                "  {:<24} {:<20} {:<10} {:<9} {}",
+                slug, name, presence, active_marker, provider
+            );
+        }
+    } else {
+        // Daemon not reachable: fall back to a registry-only read.
+        let reg = baluard_core::vault::registry::VaultRegistry::load_locked().unwrap_or_default();
+        println!("Vaults:       (registry only — start the daemon for live state)");
+        println!(
+            "Active vault: {}",
+            reg.active_vault.as_deref().unwrap_or("none")
+        );
+        if reg.vaults.is_empty() {
+            println!("No vaults registered.");
+            println!("Create one with: baluard init");
+        } else {
+            println!();
+            println!("  {:<24} {:<20} PATH", "SLUG", "NAME");
+            println!("  {}", "-".repeat(80));
+            let mut slugs: Vec<&str> = reg.vaults.keys().map(|s| s.as_str()).collect();
+            slugs.sort();
+            for slug in slugs {
+                let entry = reg
+                    .vaults
+                    .get(slug)
+                    .expect("slug sourced from vaults.keys()");
+                println!(
+                    "  {:<24} {:<20} {}",
+                    slug,
+                    entry.display_name,
+                    entry.path.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `baluard vaults copy-items <source> <target>`: the founding flow
 /// (family-spaces step 8b). Daemon-only — both vaults must be unlocked
 /// in the daemon so the copy bridges two open sessions. Ids are
@@ -6052,18 +6150,7 @@ fn vaults_add(
 /// read when the daemon is not running.
 fn vaults_list(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // Try the daemon first for live state, unless --direct was requested.
-    let daemon_rows: Option<Vec<serde_json::Value>> = if cli.direct {
-        None
-    } else {
-        (|| {
-            let resp = client::request_to("vaults.list", "", cli.socket.as_deref()).ok()?;
-            if !resp.success {
-                return None;
-            }
-            let v: serde_json::Value = serde_json::from_str(&resp.payload).ok()?;
-            v.get("vaults").and_then(|a| a.as_array()).cloned()
-        })()
-    };
+    let daemon_rows: Option<Vec<serde_json::Value>> = daemon_vault_rows(cli);
 
     if let Some(rows) = daemon_rows {
         if rows.is_empty() {

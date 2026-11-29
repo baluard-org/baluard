@@ -3477,20 +3477,60 @@ impl VaultState {
     pub(crate) fn build_icon_client() -> Option<reqwest::Client> {
         reqwest::Client::builder()
             .timeout(Self::HEAVY_PROBE_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() > 5 {
-                    return attempt.error("too many redirects");
-                }
-                let url = attempt.url();
-                if url.scheme() != "https"
-                    || !Self::host_fetchable_str(url.host_str().unwrap_or(""))
-                {
-                    return attempt.stop();
-                }
-                attempt.follow()
-            }))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok()
+    }
+
+    /// Perform an HTTPS GET with manual redirect handling (up to 5 hops),
+    /// re-running both syntax and DNS-layer SSRF checks on every redirect target.
+    async fn get_icon_checked(
+        client: &reqwest::Client,
+        start_url: &str,
+        cap: std::time::Duration,
+    ) -> Option<reqwest::Response> {
+        let mut current = reqwest::Url::parse(start_url).ok()?;
+        for _ in 0..=5 {
+            if current.scheme() != "https" {
+                return None;
+            }
+            let host = current.host_str()?.to_string();
+            if !Self::host_fetchable_str(&host) || !Self::host_resolves_public(&host).await {
+                return None;
+            }
+            let resp = client.get(current.clone()).timeout(cap).send().await.ok()?;
+            if resp.status().is_redirection() {
+                let loc = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)?
+                    .to_str()
+                    .ok()?;
+                current = current.join(loc).ok()?;
+                continue;
+            }
+            return Some(resp);
+        }
+        None
+    }
+
+    async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {
+        if let Some(len) = resp.content_length()
+            && len > max_bytes as u64
+        {
+            return None;
+        }
+        let mut out = Vec::with_capacity(
+            resp.content_length()
+                .map(|l| (l as usize).min(max_bytes))
+                .unwrap_or(0),
+        );
+        while let Some(chunk) = resp.chunk().await.ok()? {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return None;
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Some(out)
     }
 
     /// One icon GET: returns base64 JSON when the response looks like a
@@ -3502,16 +3542,9 @@ impl VaultState {
         url: &str,
         cap: std::time::Duration,
     ) -> Option<String> {
-        let resp = client.get(url).timeout(cap).send().await.ok()?;
-        // Cap before buffering: content-length lies get the response
-        // dropped instead of read into memory.
-        if let Some(len) = resp.content_length()
-            && len > 16_384
-        {
-            return None;
-        }
-        let data = resp.bytes().await.ok()?;
-        if data.len() < 4 || data.len() > 16_384 || !Self::looks_like_image(&data) {
+        let resp = Self::get_icon_checked(client, url, cap).await?;
+        let data = Self::read_bounded_body(resp, 16_384).await?;
+        if data.len() < 4 || !Self::looks_like_image(&data) {
             return None;
         }
         let mime = if data.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
@@ -3603,9 +3636,13 @@ impl VaultState {
                     return Self::ip_is_blocklisted(std::net::IpAddr::V4(mapped));
                 }
                 v6.is_loopback()
+                    || v6.is_multicast()
+                    || v6.is_unspecified()
                     || matches!(v6.segments(), [0xfe80..=0xfebf, ..]) // link-local
                     || matches!(v6.segments(), [0xfc00..=0xfdff, ..]) // ULA
-                    || v6.is_unspecified()
+                    || matches!(v6.segments(), [0x0064, 0xff9b, ..]) // NAT64
+                    || matches!(v6.segments(), [0x2002, ..]) // 6to4
+                    || matches!(v6.segments(), [0x2001, 0x0000, ..]) // Teredo
             }
         }
     }
@@ -3616,22 +3653,13 @@ impl VaultState {
     /// come back, and every candidate must be https + fetchable by name.
     async fn scrape_icon_links(client: &reqwest::Client, domain: &str) -> Vec<String> {
         let page_url = format!("https://{domain}/");
-        let resp = match client
-            .get(&page_url)
-            .timeout(Self::PAGE_PROBE_TIMEOUT)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
-        };
-        let body = match resp.bytes().await {
-            Ok(b) => b,
-            Err(_) => return Vec::new(),
-        };
-        if body.len() > 262_144 {
+        let Some(resp) = Self::get_icon_checked(client, &page_url, Self::PAGE_PROBE_TIMEOUT).await
+        else {
             return Vec::new();
-        }
+        };
+        let Some(body) = Self::read_bounded_body(resp, 262_144).await else {
+            return Vec::new();
+        };
         let html = String::from_utf8_lossy(&body);
         let base = match url::Url::parse(&page_url) {
             Ok(u) => u,

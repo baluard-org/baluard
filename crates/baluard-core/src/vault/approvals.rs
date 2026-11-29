@@ -221,7 +221,7 @@ fn remove_matching(vault_path: &Path, kind: &str, digest: &str) -> Result<(), Ba
                 "format": 1,
                 "kind": op.kind,
                 "params_digest": op.params_digest,
-                "nonce": op.nonce,
+                "nonce": op.nonce.as_deref().unwrap_or(""),
                 "initiated_at": op.initiated_at,
                 "initiated_by": op.initiated_by.to_string(),
                 "consumed_at": consumed_at,
@@ -260,7 +260,7 @@ fn tombstoned(vault_path: &Path, kind: &str, digest: &str, nonce: &str) -> bool 
         }
         if v["kind"].as_str() == Some(kind)
             && v["params_digest"].as_str() == Some(digest)
-            && v["nonce"].as_str() == Some(nonce)
+            && v["nonce"].as_str().unwrap_or("") == nonce
         {
             return true;
         }
@@ -455,7 +455,7 @@ pub fn consume_other_of_kind(
                 "format": 1,
                 "kind": op.kind,
                 "params_digest": op.params_digest,
-                "nonce": op.nonce,
+                "nonce": op.nonce.as_deref().unwrap_or(""),
                 "initiated_at": op.initiated_at,
                 "initiated_by": op.initiated_by.to_string(),
                 "consumed_at": consumed_at,

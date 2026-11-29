@@ -22,6 +22,7 @@ open class BaluardApplication : Application() {
         // this the worker's vault never has its token-sealing key.
         if (!Application.getProcessName().endsWith(":autofill")) {
             TokenEncryption.install(this)
+            app.baluard.mobile.autofill.AutofillSaveToken.sweepExpired()
         }
     }
 }

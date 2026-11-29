@@ -45,6 +45,7 @@ object FormParser {
         var usernameId: Any? = null
         var passwordId: Any? = null
         var webDomain: String? = null
+        var webScheme: String? = null
         var urlBarText: String? = null
         // Last editable input-like row BEFORE the first password row: the
         // preceding-field username promotion candidate.
@@ -59,7 +60,10 @@ object FormParser {
                         passwordId = node.autofillId
                         // Browsers report per-field origins; the password
                         // field's own domain beats the document-level one.
-                        if (browser) node.webDomain?.let { webDomain = it }
+                        if (browser) {
+                            node.webDomain?.let { webDomain = it }
+                            node.webScheme?.let { webScheme = it }
+                        }
                     }
                 }
                 FieldKind.Username -> {
@@ -84,7 +88,10 @@ object FormParser {
             if (urlBarText == null && browser && A11yUri.isUrlBar(node.idEntry)) {
                 node.text?.toString()?.takeIf { it.isNotBlank() }?.let { urlBarText = it }
             }
-            if (webDomain == null) node.webDomain?.let { webDomain = it }
+            if (browser && webDomain == null) {
+                node.webDomain?.let { webDomain = it }
+                if (webScheme == null) node.webScheme?.let { webScheme = it }
+            }
         }
 
         // Preceding-field promotion (Bitwarden parity): password present but
@@ -97,7 +104,7 @@ object FormParser {
         }
 
         if (usernameId == null && passwordId == null) return null
-        val target = webDomain?.let { FieldHeuristics.targetFor(packageName, it) }
+        val target = webDomain?.let { FieldHeuristics.targetFor(packageName, it, webScheme) }
             ?: urlBarText?.let { A11yUri.normalize(it) }
             ?: FieldHeuristics.targetFor(packageName, null)
             ?: return null

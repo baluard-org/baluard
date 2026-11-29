@@ -263,6 +263,14 @@ impl ForgeProvider for GitLabProvider {
             .or_else(|| d["verification_uri"].as_str())
             .ok_or_else(|| ProviderError::Api("missing verification_uri".into()))?
             .to_string();
+        let parsed = url::Url::parse(&verification_uri)
+            .map_err(|e| ProviderError::Api(format!("invalid verification_uri: {e}")))?;
+        let base_scheme = url::Url::parse(&self.base())
+            .map(|u| u.scheme().to_string())
+            .unwrap_or_else(|_| "https".to_string());
+        if parsed.scheme() != "https" && !(base_scheme == "http" && parsed.scheme() == "http") {
+            return Err(ProviderError::Api("verification_uri must use https".into()));
+        }
 
         Ok(DeviceFlowSession {
             provider: Provider::GitLab,

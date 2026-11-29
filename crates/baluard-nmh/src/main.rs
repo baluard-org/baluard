@@ -65,7 +65,18 @@ fn init_debug_log_file() {
                 Ok(md) if md.file_type().is_file() => {}
                 _ => return,
             }
-            match std::fs::OpenOptions::new().append(true).open(&path) {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.append(true);
+            #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                const O_NOFOLLOW: i32 = 0o400_000;
+                #[cfg(target_os = "macos")]
+                const O_NOFOLLOW: i32 = 0x0100;
+                opts.custom_flags(O_NOFOLLOW);
+            }
+            match opts.open(&path) {
                 Ok(f) => f,
                 Err(_) => return,
             }

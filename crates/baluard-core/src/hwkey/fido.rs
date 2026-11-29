@@ -464,7 +464,8 @@ mod real {
         fn make_credential(&self, vault_id: Uuid) -> Result<PackedAttestation, TokenError> {
             let dev = open_single()?;
             let mut challenge = [0u8; 32];
-            getrandom::fill(&mut challenge);
+            getrandom::fill(&mut challenge)
+                .map_err(|e| TokenError::Device(format!("os entropy: {e}")))?;
             let user = PublicKeyCredentialUserEntity::new(Some(vault_id.as_bytes()), None, None);
             let args = MakeCredentialArgsBuilder::new(super::RP_ID, &challenge)
                 .without_pin_and_uv()

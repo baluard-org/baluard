@@ -169,11 +169,20 @@ mod update {
     }
 
     fn remove_any(path: &Path) -> std::io::Result<()> {
-        if path.is_dir() {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
             std::fs::remove_dir_all(path)
         } else {
             std::fs::remove_file(path)
         }
+    }
+
+    fn is_single_normal_name(name: &str) -> bool {
+        if name.is_empty() || name == "." || name == ".." {
+            return false;
+        }
+        let mut comps = Path::new(name).components();
+        matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
     }
 
     fn backup_path(install: &Path, name: &std::ffi::OsStr) -> PathBuf {
@@ -208,11 +217,11 @@ mod update {
             use std::io::Write;
             let mut out = std::io::BufWriter::new(std::fs::File::create(&journal)?);
             for (target, backup) in applied {
-                let backup_text = backup
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                writeln!(out, "{}\t{}", target.display(), backup_text)?;
+                let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let has_backup = if backup.is_some() { "1" } else { "0" };
+                writeln!(out, "{name}\t{has_backup}")?;
             }
             out.flush()
         };
@@ -297,14 +306,17 @@ mod update {
             return;
         };
         for line in text.lines().rev() {
-            let Some((target, backup)) = line.split_once('\t') else {
+            let Some((name, flag)) = line.split_once('\t') else {
                 continue;
             };
-            let target = PathBuf::from(target);
-            if backup.is_empty() {
+            if !is_single_normal_name(name) {
+                continue;
+            }
+            let target = install.join(name);
+            if flag == "0" {
                 let _ = remove_any(&target);
-            } else {
-                let backup = PathBuf::from(backup);
+            } else if flag == "1" {
+                let backup = backup_path(install, std::ffi::OsStr::new(name));
                 if backup.exists() {
                     let _ = remove_any(&target);
                     let _ = std::fs::rename(&backup, &target);
@@ -442,6 +454,15 @@ mod win {
                 std::process::exit(0);
             }
             EntryMode::ApplyUpdate(staging) => {
+                let expected_staging = exe_dir.join(STAGING_DIR);
+                let valid_staging = std::fs::symlink_metadata(&staging)
+                    .is_ok_and(|m| !m.file_type().is_symlink())
+                    && std::fs::canonicalize(&staging).ok()
+                        == std::fs::canonicalize(&expected_staging).ok()
+                    && expected_staging.is_dir();
+                if !valid_staging {
+                    fatal_gui("invalid update staging directory");
+                }
                 // Hold the lock for the whole swap; the OS releases it on
                 // exit, so a killed launcher cannot strand it.
                 let lock = match acquire_update_lock(&exe_dir, 0) {
@@ -715,12 +736,7 @@ mod update_tests {
         std::fs::write(install.join("baluard.exe"), "new-cli").unwrap(); // pure-new copy in flight
         std::fs::write(
             install.join("update-staging/journal.txt"),
-            format!(
-                "{}\t{}\n{}\t\n",
-                install.join("baluard-desktop.exe").display(),
-                install.join("update-backup/baluard-desktop.exe").display(),
-                install.join("baluard.exe").display()
-            ),
+            "baluard-desktop.exe\t1\nbaluard.exe\t0\n",
         )
         .unwrap();
 

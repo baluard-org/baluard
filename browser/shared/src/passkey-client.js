@@ -347,8 +347,11 @@ export function createPasskeyClient(send, opts = {}) {
     // sender.origin is the sending document's scheme+host+port as seen from
     // the isolated world. The tab url always describes the top frame and can
     // drift from the sending document, so it is fallback-only.
+    if (sender && sender.origin === "null") {
+      throw { name: ErrName.SECURITY };
+    }
     const origin =
-      typeof sender?.origin === "string" && sender.origin !== "" && sender.origin !== "null"
+      typeof sender?.origin === "string" && sender.origin !== ""
         ? sender.origin
         : originOf(senderUrlOf(sender));
     if (!isValidWebAuthnOrigin(origin)) {
@@ -419,9 +422,9 @@ export function createPasskeyClient(send, opts = {}) {
   // forever. Conditional ceremonies keep the page pending per spec; only
   // the candidate offering stops.
   function armTimeout(session) {
-    const ms =
-      Number(session.options && session.options.timeout) ||
-      (session.requiresUv ? 300_000 : 120_000);
+    const def = session.requiresUv ? 300_000 : 120_000;
+    const raw = Number(session.options && session.options.timeout);
+    const ms = Number.isFinite(raw) && raw > 0 ? Math.min(Math.max(raw, 10_000), 600_000) : def;
     session.expiresAt = Date.now() + ms;
     session.timer = setTimeout(() => {
       if (!sessions.has(session.id)) return;
@@ -625,8 +628,11 @@ export function createPasskeyClient(send, opts = {}) {
   // a restored session must never surface to a page it was not parked for.
   function activeConditionalForTab(sender) {
     const tabId = sender && sender.tab && sender.tab.id;
+    if (sender && sender.origin === "null") {
+      return null;
+    }
     const origin =
-      typeof sender?.origin === "string" && sender.origin !== "" && sender.origin !== "null"
+      typeof sender?.origin === "string" && sender.origin !== ""
         ? sender.origin
         : originOf(senderUrlOf(sender));
     for (const s of sessions.values()) {

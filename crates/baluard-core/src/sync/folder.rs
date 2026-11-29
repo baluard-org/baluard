@@ -228,6 +228,14 @@ fn quarantine_conflicts_in(dir: &Path, quarantine: &Path) -> Result<usize, SyncE
 }
 
 fn move_to_quarantine(src: &Path, name: &str, quarantine: &Path) -> Result<(), SyncError> {
+    if let Ok(meta) = std::fs::symlink_metadata(quarantine)
+        && meta.file_type().is_symlink()
+    {
+        return Err(SyncError::Git(format!(
+            "refusing symlinked quarantine directory {}",
+            quarantine.display()
+        )));
+    }
     std::fs::create_dir_all(quarantine)
         .map_err(|e| SyncError::Git(format!("create quarantine dir: {e}")))?;
     let mut dst = quarantine.join(name);

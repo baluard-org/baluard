@@ -71,6 +71,12 @@ pub enum BaluardError {
     InvalidInput { detail: String },
 }
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for BaluardError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::SecurityKey { detail: e.reason }
+    }
+}
+
 impl From<baluard_core::error::CryptoError> for BaluardError {
     fn from(e: baluard_core::error::CryptoError) -> Self {
         Self::Crypto {

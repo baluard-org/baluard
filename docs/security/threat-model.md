@@ -46,7 +46,7 @@ The client never holds a vault key. It holds a token that *permits the daemon* t
 1. A same-UID process that did not take part in the unlock exchange holds no capability and is refused (T2, R7-2). The CLI stores its session token in the OS keyring (audit C2 closed); a plaintext `baluard.tok` file exists only as a fallback when no keyring service is available.
 2. Authority is **per-vault scoped**: a token minted for vault A is rejected for a vault B operation (multi-vault, Phase 6).
 3. Capabilities are **revocable and short-lived**: tokens die on lock, on close, and on daemon shutdown. One carve-out (ADR 0114, Accepted 2026-11-20): the phone-tether signing credential (T17) lives until pairing revocation, not until lock — it must survive daemon restarts to be useful, so the daily caps, phone consent, and revocation carry the bound instead.
-4. The transport is **authenticated**: `0600` socket, peer-credential UID check (SO_PEERCRED on Linux, getpeereid on macOS). Windows has no transport yet (see T2).
+4. The transport is **authenticated**: `0600` socket, peer-credential UID check (SO_PEERCRED on Linux, getpeereid on macOS), and user-SID owner-only DACL on Windows named pipes.
 
 The session token is a capability in the object-capability sense: it is the only authority the client holds, it grants a scoped set of operations, and it does not expose the underlying secrets. This is why "token-gated IPC" and "capability-based authorization" name the same mechanism in Baluard.
 

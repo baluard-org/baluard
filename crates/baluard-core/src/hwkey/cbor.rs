@@ -149,7 +149,11 @@ impl Value {
         }
         match major {
             0 => Ok((Value::Unsigned(arg), rest)),
-            1 => Ok((Value::Negative(-1 - (arg as i64)), rest)),
+            1 => {
+                let n = i64::try_from(arg).map_err(|_| DecodeError)?;
+                let neg = (-1i64).checked_sub(n).ok_or(DecodeError)?;
+                Ok((Value::Negative(neg), rest))
+            }
             2 => {
                 let len = usize::try_from(arg).map_err(|_| DecodeError)?;
                 let (data, rest) = take(len, rest)?;
@@ -287,7 +291,8 @@ pub fn item_end(bytes: &[u8]) -> Option<usize> {
                 Some(bytes.len() - rest.len())
             }
             6 => {
-                skip(rest, depth + 1)?;
+                let used = skip(rest, depth + 1)?;
+                rest = &rest[used..];
                 Some(bytes.len() - rest.len())
             }
             _ => None,

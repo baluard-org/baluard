@@ -1609,13 +1609,24 @@ pub struct GeneratorParams {
 }
 
 /// A single generator history entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct GeneratorHistoryEntry {
     pub value: String,
     pub kind: GeneratorKind,
     pub params: GeneratorParams,
     /// Unix timestamp when generated.
     pub created_at: u64,
+}
+
+impl std::fmt::Debug for GeneratorHistoryEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeneratorHistoryEntry")
+            .field("value", &"**redacted**")
+            .field("kind", &self.kind)
+            .field("params", &self.params)
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 impl zeroize::Zeroize for GeneratorHistoryEntry {
@@ -1814,7 +1825,7 @@ impl CipherEnvelopeData {
 }
 
 /// Decrypted cipher data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Cipher {
     pub id: CipherId,
     pub name: String,
@@ -1839,6 +1850,30 @@ pub struct Cipher {
     pub archived: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+impl std::fmt::Debug for Cipher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cipher")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("folder_id", &self.folder_id)
+            .field("kind", &self.kind)
+            .field("favorite", &self.favorite)
+            .field("reprompt", &self.reprompt)
+            .field("notes", &self.notes.as_ref().map(|_| "**redacted**"))
+            .field("custom_fields", &self.custom_fields)
+            .field("key_epoch", &self.key_epoch)
+            .field("update_seq", &self.update_seq)
+            .field("tier", &self.tier)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("password_history", &self.password_history)
+            .field("attachments", &self.attachments)
+            .field("archived", &self.archived)
+            .field("tags", &self.tags)
+            .finish()
+    }
 }
 
 impl Drop for Cipher {

@@ -267,6 +267,15 @@ pub async fn open_contact_view(
         // Fresh disposable clone each open: the view holds no local
         // writes by design, so re-downloading is both simplest and the
         // only way the contact ever sees current data.
+        if body.kit_id.is_empty()
+            || body.kit_id.len() > 64
+            || !body
+                .kit_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(VaultError::Corrupt("legacy kit has an invalid kit_id".into()).into());
+        }
         let view_root = baluard_core::paths::data_dir().join("legacy-view");
         std::fs::create_dir_all(&view_root)
             .map_err(|e| VaultError::Metadata(format!("creating view dir: {e}")))?;
@@ -397,7 +406,7 @@ pub async fn open_contact_view(
 
         Ok(ContactViewOpened {
             handle,
-            kit_id: body.kit_id,
+            kit_id: body.kit_id.clone(),
             owner_note: letter_text(letter),
             silence_days,
             window_days: record.window_days,

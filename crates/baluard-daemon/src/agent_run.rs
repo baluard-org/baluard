@@ -904,8 +904,26 @@ pub async fn run_start(
         truncated: false,
     }));
     let run_id = uuid::Uuid::new_v4().to_string();
-    if let Ok(mut map) = STREAMING_RUNS.lock() {
-        map.insert(run_id.clone(), std::sync::Arc::clone(&session));
+    let over_cap = if let Ok(mut map) = STREAMING_RUNS.lock() {
+        map.retain(|_, existing| {
+            existing
+                .lock()
+                .map(|g| !(g.done && g.last_output_at.elapsed() >= Duration::from_secs(300)))
+                .unwrap_or(false)
+        });
+        if map.len() >= 32 {
+            true
+        } else {
+            map.insert(run_id.clone(), std::sync::Arc::clone(&session));
+            false
+        }
+    } else {
+        false
+    };
+    if over_cap {
+        kill_process_group(&child);
+        let _ = child.kill().await;
+        return err_response("too many active agent runs");
     }
 
     let stdout_task = tokio::spawn(pump_stream_to_session(
@@ -1091,7 +1109,15 @@ pub async fn run_signal(
     let Some(session) = session else {
         return ok_resp(serde_json::json!({"delivered": false}).to_string(), None);
     };
-    let pid = session.lock().ok().and_then(|guard| guard.pid);
+    let pid = {
+        let Ok(guard) = session.lock() else {
+            return err_response("agent run session lock poisoned");
+        };
+        if guard.peer.pid != peer.pid && !pid_in_process_tree(&guard.peer, &chain) {
+            return err_response("agent run session belongs to another process");
+        }
+        guard.pid
+    };
     #[cfg(unix)]
     if let Some(pid) = pid {
         // SAFETY: `pid` is the live process-group leader spawned with

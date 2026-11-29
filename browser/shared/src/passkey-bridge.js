@@ -32,6 +32,7 @@ export function createPasskeyBridge(env) {
 
   // Mirror the page script's gates so a stray injection stays inert.
   if (doc.contentType && doc.contentType !== "text/html") return null;
+  if (loc.origin === "null") return null;
   const hostname = loc.hostname;
   const isLocal =
     loc.protocol === "http:" &&
@@ -177,13 +178,15 @@ export function createPasskeyBridge(env) {
     if (!msg || msg.sender !== SENDER_TAG) return;
     if (msg.type === MsgType.HELLO) {
       // Install-time context announcement (no ceremony attached).
-      if (msg.contextId && typeof msg.contextId === "string") pageContextId = msg.contextId;
+      if (!pageContextId && msg.contextId && typeof msg.contextId === "string") {
+        pageContextId = msg.contextId;
+      }
       return;
     }
     if (msg.type !== MsgType.CREATE && msg.type !== MsgType.GET) return;
     if (!msg.sessionId || !msg.data || typeof msg.data !== "object") return;
     if (!msg.contextId || typeof msg.contextId !== "string") return;
-    pageContextId = msg.contextId;
+    if (!pageContextId) pageContextId = msg.contextId;
     if (destroyed) {
       // Re-enable re-arms the wrap via fresh injection; this bridge stopped
       // reconnecting at destroy, so a live ceremony re-opens the channel.

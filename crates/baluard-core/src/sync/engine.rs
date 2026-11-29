@@ -7381,6 +7381,10 @@ impl SyncEngine {
             let commit = repo
                 .find_commit(*oid)
                 .map_err(|e| SyncError::Git(format!("walk: {e}")))?;
+            let commit_tree = commit
+                .tree()
+                .map_err(|e| SyncError::Git(format!("commit tree: {e}")))?;
+            Self::reject_unsafe_tree_modes(&commit_tree)?;
             if let Some(roster) = Self::roster_for_commit(repo, &commit, &mut roster_cache)? {
                 let outcome = self
                     .verify_commit_against_roster(repo, *oid, &roster)
@@ -8978,6 +8982,9 @@ impl SyncEngine {
     ) -> bool {
         let parse_tree = |t: &git2::Tree<'_>| -> Option<crate::devices::DeviceRegistry> {
             let entry = t.get_path(Path::new("meta/devices.json")).ok()?;
+            if entry.filemode() != i32::from(git2::FileMode::Blob) {
+                return None;
+            }
             let blob = repo.find_blob(entry.id()).ok()?;
             let s = std::str::from_utf8(blob.content()).ok()?;
             serde_json::from_str(s).ok()

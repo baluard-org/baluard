@@ -217,7 +217,7 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
             return err_response("rate-limited: pairing revoked");
         }
     }
-    if req.action.as_str() == "bridge.match"
+    if matches!(req.action.as_str(), "bridge.match" | "passkey.list")
         && !host.bridge().write().await.charge_match(&pairing_id)
     {
         return err_response("rate-limited: too many match requests");

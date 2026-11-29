@@ -161,8 +161,9 @@ impl HardwareKeyStore for SecureEnclaveStore {
         let peer_bytes = eph
             .public_key_bytes()
             .map_err(|e| VaultError::Metadata(format!("hwkey ephemeral pubkey: {e}")))?;
-        let mut peer = [0u8; 65];
-        peer.copy_from_slice(&peer_bytes);
+        let peer: [u8; 65] = peer_bytes
+            .try_into()
+            .map_err(|_| VaultError::Metadata("hwkey ephemeral pubkey length".into()))?;
         let secret = derive(binding, &chip, &peer)?;
         Ok((Handshake(peer.to_vec()), secret))
     }
@@ -171,8 +172,15 @@ impl HardwareKeyStore for SecureEnclaveStore {
         &self,
         binding: &str,
         handshake: &Handshake,
-        _consent: crate::hwkey::HwConsent,
+        consent: crate::hwkey::HwConsent,
     ) -> Result<SharedSecret, BaluardError> {
+        let expected_prefix = match consent {
+            crate::hwkey::HwConsent::Silent => "baluard-hw:",
+            crate::hwkey::HwConsent::PerUse => "baluard-hwc:",
+        };
+        if !binding.starts_with(expected_prefix) {
+            return Err(VaultError::Metadata("hwkey binding/consent mismatch".into()).into());
+        }
         let chip = SecureEnclaveKey::get(binding.as_bytes())
             .map_err(|_| crate::hwkey::hw_unavailable_error())?;
         derive(binding, &chip, &handshake.0)
@@ -198,9 +206,12 @@ fn derive(
     peer: &[u8],
 ) -> Result<SharedSecret, BaluardError> {
     let _ = binding;
-    let secret =
-        secure_enclave_rs::derive_shared_secret(chip, peer, 32, &[]).map_err(map_se_err)?;
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&secret);
+    let secret = zeroize::Zeroizing::new(
+        secure_enclave_rs::derive_shared_secret(chip, peer, 32, &[]).map_err(map_se_err)?,
+    );
+    let out: [u8; 32] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| VaultError::Metadata("hwkey shared secret length".into()))?;
     Ok(Zeroizing::new(out))
 }

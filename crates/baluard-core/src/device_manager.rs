@@ -1017,14 +1017,16 @@ impl DeviceManager {
                 crate::vault::members::member_id_for_device(vp, *dev_id)
                     .and_then(|m| {
                         member_rows.iter().find(|r| r.id == m).map(|r| {
-                            matches!(
-                                r.role,
-                                crate::vault::members::MemberRole::Owner
-                                    | crate::vault::members::MemberRole::Admin
-                            )
+                            r.removed.is_none()
+                                && r.reset.is_none()
+                                && matches!(
+                                    r.role,
+                                    crate::vault::members::MemberRole::Owner
+                                        | crate::vault::members::MemberRole::Admin
+                                )
                         })
                     })
-                    .unwrap_or(true) // no member row = legacy device = admin-equivalent
+                    .unwrap_or(false)
             });
         }
         let (new_root, tx) = crate::keys::rotation::initiate_epoch_rotation(

@@ -104,7 +104,8 @@ pub struct SessionVerdict {
 struct Volatile {
     yolo: HashMap<String, YoloWindow>,
     read_grants: HashMap<ReadGrantKey, Instant>,
-    caps: HashMap<String, CapMeter>,
+    read_caps: HashMap<String, CapMeter>,
+    search_caps: HashMap<String, CapMeter>,
     sessions: HashMap<String, McpSession>,
     /// slug -> vault path, bound at pair/tool-call time so the runtime
     /// lock path (which knows paths, not slugs) can clear volatile state.
@@ -243,7 +244,8 @@ impl McpRegistry {
         // and caps for this pairing cannot outlive their row.
         let mut vol = self.volatile.write().unwrap();
         vol.yolo.remove(pairing_id);
-        vol.caps.remove(pairing_id);
+        vol.read_caps.remove(pairing_id);
+        vol.search_caps.remove(pairing_id);
         vol.read_grants.retain(|k, _| k.pairing_id != pairing_id);
         drop(vol);
         if removed {
@@ -272,7 +274,8 @@ impl McpRegistry {
             .map(|p| p.id.clone())
             .collect();
         vol.yolo.retain(|id, _| ids.contains(id));
-        vol.caps.retain(|id, _| ids.contains(id));
+        vol.read_caps.retain(|id, _| ids.contains(id));
+        vol.search_caps.retain(|id, _| ids.contains(id));
         vol.read_grants.retain(|k, _| ids.contains(&k.pairing_id));
         drop(vol);
         if removed > 0 {
@@ -375,18 +378,24 @@ impl McpRegistry {
 
     pub fn charge_read(&self, pairing_id: &str) -> CapOutcome {
         let mut vol = self.volatile.write().unwrap();
-        vol.caps.entry(pairing_id.to_string()).or_default().charge(
-            crate::policy::SECRET_READS_PER_DAY,
-            crate::policy::SECRET_BURST_PER_MINUTE,
-        )
+        vol.read_caps
+            .entry(pairing_id.to_string())
+            .or_default()
+            .charge(
+                crate::policy::SECRET_READS_PER_DAY,
+                crate::policy::SECRET_BURST_PER_MINUTE,
+            )
     }
 
     pub fn charge_search(&self, pairing_id: &str) -> CapOutcome {
         let mut vol = self.volatile.write().unwrap();
-        vol.caps.entry(pairing_id.to_string()).or_default().charge(
-            crate::policy::SEARCH_CAP_PER_DAY,
-            crate::policy::SEARCH_BURST_PER_MINUTE,
-        )
+        vol.search_caps
+            .entry(pairing_id.to_string())
+            .or_default()
+            .charge(
+                crate::policy::SEARCH_CAP_PER_DAY,
+                crate::policy::SEARCH_BURST_PER_MINUTE,
+            )
     }
 
     // ── Stdio sessions ───────────────────────────────────────────────────

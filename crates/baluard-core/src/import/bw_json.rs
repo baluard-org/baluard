@@ -258,7 +258,13 @@ fn parse_iso8601_to_unix(s: &str) -> Option<u64> {
     let min: i64 = tparts.next()?.parse().ok()?;
     let sec: i64 = tparts.next()?.parse().ok()?;
 
-    if year < 1970 {
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
         return None;
     }
 

@@ -58,8 +58,12 @@ class OriginValidator(
                     // Every allowlisted browser relays the page origin;
                     // allowlist membership alone must not mint rp-id-shaped
                     // origins, so rp.id containment is re-checked here.
-                    val originHost = runCatching { java.net.URI(origin).host }.getOrNull()
-                    if (originHost == null ||
+                    val parsedOrigin = runCatching { java.net.URI(origin) }.getOrNull()
+                    val originHost = parsedOrigin?.host
+                    val originScheme = parsedOrigin?.scheme?.lowercase()
+                    val schemeAllowed = originScheme == "https" ||
+                        (originScheme == "http" && allowLocal && originHost != null && OriginRules.isLocalRpHost(originHost))
+                    if (!schemeAllowed || originHost == null ||
                         !OriginRules.rpIdCoversOriginHost(relyingPartyId, originHost)
                     ) {
                         OriginDecision.Refused("rp id is not covered by the browser origin")

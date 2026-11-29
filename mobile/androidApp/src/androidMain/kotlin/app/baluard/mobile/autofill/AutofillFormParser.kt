@@ -98,6 +98,7 @@ object AutofillFormParser {
             text = node.text?.toString(),
             htmlAutocomplete = attr("autocomplete"),
             webDomain = node.webDomain,
+            webScheme = node.webScheme,
             htmlTag = node.htmlInfo?.tag,
             htmlType = attr("type"),
             htmlName = attr("name"),

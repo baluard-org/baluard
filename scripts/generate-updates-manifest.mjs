@@ -49,9 +49,11 @@ const KNOWN_FLAGS = new Set([
 ]);
 const REQUIRED_FLAGS = ["tag", "artifacts-dir", "out"];
 
+const BOOLEAN_FLAGS = new Set(["strict", "require-stamped"]);
+
 function parseArgs(argv) {
   const out = {};
-  for (let i = 2; i < argv.length; i += 2) {
+  for (let i = 2; i < argv.length; ) {
     const key = argv[i]?.replace(/^--/, "");
     // A typo like --artifact-dir would silently map to undefined and the
     // missing-required check below would blame the wrong flag.
@@ -59,7 +61,13 @@ function parseArgs(argv) {
       console.error(`unknown flag --${key} (expected: ${[...KNOWN_FLAGS].map((f) => `--${f}`).join(", ")})`);
       process.exit(2);
     }
-    out[key] = argv[i + 1] ?? true;
+    if (BOOLEAN_FLAGS.has(key)) {
+      out[key] = true;
+      i += 1;
+    } else {
+      out[key] = argv[i + 1] ?? true;
+      i += 2;
+    }
   }
   return out;
 }

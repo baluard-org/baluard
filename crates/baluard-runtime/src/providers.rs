@@ -932,8 +932,16 @@ pub fn enroll_device_pre_unlock(
     // sign. Must land BEFORE the caller's unlock spawns the pull tail.
     commit_enrollment_bundle(vault_path, result.device_id, None);
 
-    let mut handle = VaultHandle::open(vault_path)?;
-    handle.unlock(master_password)?;
+    let handle = match VaultHandle::open(vault_path).and_then(|mut h| {
+        h.unlock(master_password)?;
+        Ok(h)
+    }) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = std::fs::remove_file(&privkey_path);
+            return Err(e);
+        }
+    };
     Ok(handle)
 }
 

@@ -95,16 +95,20 @@ export function isTextLike(input) {
 export function isVisible(el) {
   if (!el || !el.getBoundingClientRect) return false;
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.width < 2 || rect.height < 2) return false;
   // Reject negative off-screen positioning in document coordinates so
   // honeypots (left: -9999px / top: -9999px) fail while scrolled forms stay valid.
   const docRight = rect.right + (window.scrollX || 0);
   const docBottom = rect.bottom + (window.scrollY || 0);
   if (docRight <= 0 || docBottom <= 0) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === "none" || style.visibility === "hidden") return false;
-  if (style.opacity !== undefined && style.opacity !== "" && Number(style.opacity) === 0) {
-    return false;
+  let cur = el;
+  while (cur && cur.nodeType === 1) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    if (style.opacity !== undefined && style.opacity !== "" && Number(style.opacity) < 0.1) {
+      return false;
+    }
+    cur = cur.parentElement;
   }
   return true;
 }

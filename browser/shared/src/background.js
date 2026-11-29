@@ -221,6 +221,8 @@ function withTimeout(promise, ms) {
 // Extract the trustworthy URL for a content-script sender. Returns "" when
 // the sender is not a tab or the URL is not a normal web page (fail closed).
 export function senderUrl(sender) {
+  if (sender && typeof sender.frameId === "number" && sender.frameId !== 0) return "";
+  if (sender && sender.origin === "null") return "";
   const url = sender && sender.tab && sender.tab.url;
   if (!url) return "";
   if (!url.startsWith("http://") && !url.startsWith("https://")) return "";

@@ -353,7 +353,11 @@ fn request_with_session(
     // Decode varint length with bounds checking
     let (resp_len, offset) = decode_varint_checked(&buf).context("Invalid response varint")?;
 
-    let resp_end = offset + resp_len as usize;
+    let resp_len_usize =
+        usize::try_from(resp_len).context("Response frame length overflows usize")?;
+    let resp_end = offset
+        .checked_add(resp_len_usize)
+        .context("Response frame offset overflows usize")?;
     if resp_end > buf.len() {
         bail!(
             "Response frame truncated: declared {} bytes but only {} available",

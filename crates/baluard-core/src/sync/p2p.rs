@@ -256,57 +256,71 @@ pub async fn fetch_and_integrate_from_peer(
         ))
         .into());
     }
-    let conn = endpoint
-        .connect(peer_addr, P2P_ALPN)
-        .await
-        .map_err(|e| SyncError::Git(format!("p2p connect: {e}")))?;
-    let remote_id = conn
-        .remote_node_id()
-        .map_err(|e| SyncError::Git(format!("p2p remote node id: {e}")))?;
-    if !authorizer.is_allowed(&remote_id) {
-        conn.close(1u32.into(), b"unauthorized peer");
-        return Err(SyncError::Git(format!("p2p peer not in roster: {remote_id}")).into());
-    }
-
-    let vp_tip = vault_path.to_path_buf();
-    let local_tip = tokio::task::spawn_blocking(move || -> Option<String> {
-        let repo = Repository::open(&vp_tip).ok()?;
-        let oid = repo.head().ok()?.peel_to_commit().ok()?.id();
-        Some(oid.to_string())
-    })
-    .await
-    .map_err(|e| SyncError::Git(format!("p2p local tip join: {e}")))?;
-
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| SyncError::Git(format!("p2p open_bi: {e}")))?;
-    let hello = P2pHello {
-        branch: branch.to_string(),
-        tip_oid: local_tip,
-    };
-    let hello_bytes =
-        serde_json::to_vec(&hello).map_err(|e| SyncError::Git(format!("p2p encode hello: {e}")))?;
-    write_frame(&mut send, &hello_bytes).await?;
-    let _ = send.finish();
-
-    let header_bytes = read_frame(&mut recv, MAX_CONTROL_BYTES).await?;
-    let header: P2pServerHeader = serde_json::from_slice(&header_bytes)
-        .map_err(|e| SyncError::Git(format!("p2p invalid header: {e}")))?;
-
-    let pack = if header.pack_len > 0 {
-        let bytes = read_frame(&mut recv, MAX_PACK_BYTES).await?;
-        if bytes.len() != header.pack_len as usize {
-            return Err(SyncError::Git(format!(
-                "p2p pack length mismatch: header {} != frame {}",
-                header.pack_len,
-                bytes.len()
-            ))
-            .into());
+    let mut rev_rx = authorizer.subscribe();
+    let remote_node_id = peer_addr.node_id;
+    let transfer = async {
+        let conn = endpoint
+            .connect(peer_addr, P2P_ALPN)
+            .await
+            .map_err(|e| SyncError::Git(format!("p2p connect: {e}")))?;
+        let remote_id = conn
+            .remote_node_id()
+            .map_err(|e| SyncError::Git(format!("p2p remote node id: {e}")))?;
+        if !authorizer.is_allowed(&remote_id) {
+            conn.close(1u32.into(), b"unauthorized peer");
+            return Err(BaluardError::from(SyncError::Git(format!(
+                "p2p peer not in roster: {remote_id}"
+            ))));
         }
-        bytes
-    } else {
-        Vec::new()
+
+        let vp_tip = vault_path.to_path_buf();
+        let local_tip = tokio::task::spawn_blocking(move || -> Option<String> {
+            let repo = Repository::open(&vp_tip).ok()?;
+            let oid = repo.head().ok()?.peel_to_commit().ok()?.id();
+            Some(oid.to_string())
+        })
+        .await
+        .map_err(|e| SyncError::Git(format!("p2p local tip join: {e}")))?;
+
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| SyncError::Git(format!("p2p open_bi: {e}")))?;
+        let hello = P2pHello {
+            branch: branch.to_string(),
+            tip_oid: local_tip,
+        };
+        let hello_bytes = serde_json::to_vec(&hello)
+            .map_err(|e| SyncError::Git(format!("p2p encode hello: {e}")))?;
+        write_frame(&mut send, &hello_bytes).await?;
+        let _ = send.finish();
+
+        let header_bytes = read_frame(&mut recv, MAX_CONTROL_BYTES).await?;
+        let header: P2pServerHeader = serde_json::from_slice(&header_bytes)
+            .map_err(|e| SyncError::Git(format!("p2p invalid header: {e}")))?;
+
+        let pack = if header.pack_len > 0 {
+            let bytes = read_frame(&mut recv, MAX_PACK_BYTES).await?;
+            if bytes.len() != header.pack_len as usize {
+                return Err(SyncError::Git(format!(
+                    "p2p pack length mismatch: header {} != frame {}",
+                    header.pack_len,
+                    bytes.len()
+                ))
+                .into());
+            }
+            bytes
+        } else {
+            Vec::new()
+        };
+        Ok((header, pack))
+    };
+
+    let (header, pack) = tokio::select! {
+        res = transfer => res?,
+        _ = wait_for_revocation(&mut rev_rx, remote_node_id) => {
+            return Err(SyncError::Git("p2p peer revoked mid-transfer".into()).into());
+        }
     };
 
     let Some(tip_str) = header.tip_oid else {
@@ -378,10 +392,15 @@ async fn read_frame(
             "p2p frame too large: {len} > {max_bytes}"
         )));
     }
-    let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf)
-        .await
-        .map_err(|e| SyncError::Git(format!("p2p read body: {e}")))?;
+    let mut buf = Vec::with_capacity(len.min(65_536));
+    let mut chunk = [0u8; 65_536];
+    while buf.len() < len {
+        let want = (len - buf.len()).min(chunk.len());
+        recv.read_exact(&mut chunk[..want])
+            .await
+            .map_err(|e| SyncError::Git(format!("p2p read body: {e}")))?;
+        buf.extend_from_slice(&chunk[..want]);
+    }
     Ok(buf)
 }
 

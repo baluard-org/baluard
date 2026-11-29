@@ -425,7 +425,18 @@ pub fn consume_ownership_contest(vault_path: &Path) {
     if let Some(record) = load_ownership_contest(vault_path) {
         let marker = vault_path.join("meta/contests/ownership-claim.cancelled");
         if std::fs::create_dir_all(marker.parent().unwrap_or(vault_path)).is_ok() {
-            let _ = std::fs::write(&marker, record.nonce.as_bytes());
+            let mut nonces: std::collections::BTreeSet<String> = std::fs::read_to_string(&marker)
+                .map(|raw| {
+                    raw.lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            nonces.insert(record.nonce);
+            let joined = nonces.into_iter().collect::<Vec<_>>().join("\n");
+            let _ = std::fs::write(&marker, joined.as_bytes());
         }
     }
     let _ = std::fs::remove_file(path);
@@ -447,7 +458,7 @@ pub fn ownership_contest_elapsed(
     let marker = vault_path.join("meta/contests/ownership-claim.cancelled");
     if marker.exists()
         && let Ok(text) = std::fs::read_to_string(&marker)
-        && text.trim() == record.nonce
+        && text.lines().any(|line| line.trim() == record.nonce)
     {
         return None;
     }

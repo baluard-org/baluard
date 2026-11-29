@@ -3,7 +3,7 @@
 //! D22: All commits signed with device's Ed25519 signing key.
 //! D14: Quorum signatures for device enrollment/revocation.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::error::CryptoError;
 
@@ -26,7 +26,7 @@ pub fn verify(
     signature: &Signature,
 ) -> Result<(), CryptoError> {
     verifying_key
-        .verify(message, signature)
+        .verify_strict(message, signature)
         .map_err(|_| CryptoError::SignatureInvalid)
 }
 

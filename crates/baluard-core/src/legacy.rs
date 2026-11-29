@@ -152,8 +152,24 @@ pub struct LegacyStore {
     pub origin_url: String,
 }
 
+impl zeroize::Zeroize for LegacyStore {
+    fn zeroize(&mut self) {
+        self.lk_seed.zeroize();
+        self.ek.zeroize();
+        self.kit_letter.zeroize();
+        self.kit_armor.zeroize();
+    }
+}
+
+impl Drop for LegacyStore {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
+}
+
 /// The contact-side kit contents, recovered by `open_kit`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct KitBody {
     pub format: u8,
     pub vault_id: String,
@@ -168,6 +184,37 @@ pub struct KitBody {
     pub owner_name: String,
     pub created_at: u64,
     pub window_days: u64,
+}
+
+impl std::fmt::Debug for KitBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KitBody")
+            .field("format", &self.format)
+            .field("vault_id", &self.vault_id)
+            .field("kit_id", &self.kit_id)
+            .field("repo_ssh_url", &self.repo_ssh_url)
+            .field("deploy_private_key", &"**redacted**")
+            .field("ek", &"**redacted**")
+            .field("lk_public", &self.lk_public)
+            .field("owner_name", &self.owner_name)
+            .field("created_at", &self.created_at)
+            .field("window_days", &self.window_days)
+            .finish()
+    }
+}
+
+impl zeroize::Zeroize for KitBody {
+    fn zeroize(&mut self) {
+        self.deploy_private_key.zeroize();
+        self.ek.zeroize();
+    }
+}
+
+impl Drop for KitBody {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
+    }
 }
 
 /// The contact-visible lifecycle phase, derived by `derive_phase`.
@@ -614,8 +661,18 @@ pub fn open_kit(armor: &str, passphrase: &str) -> Result<KitBody, BaluardError> 
     };
     let body_json = aead::decrypt(&kek, &envelope)
         .map_err(|_| VaultError::Corrupt("wrong passphrase or damaged file".into()))?;
-    serde_json::from_slice(&body_json)
-        .map_err(|_| VaultError::Corrupt("wrong passphrase or damaged file".into()).into())
+    let body: KitBody = serde_json::from_slice(&body_json)
+        .map_err(|_| VaultError::Corrupt("wrong passphrase or damaged file".into()))?;
+    if body.kit_id.is_empty()
+        || body.kit_id.len() > 64
+        || !body
+            .kit_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(VaultError::Corrupt("legacy kit has an invalid kit_id".into()).into());
+    }
+    Ok(body)
 }
 
 /// Derive the contact-visible phase. `last_activity_day` is the newest of
@@ -1215,7 +1272,7 @@ pub fn heartbeat(
     let mut alive = AliveRecord {
         version: 1,
         vault_id: record.vault_id,
-        kit_id: store.kit_id,
+        kit_id: store.kit_id.clone(),
         seq: record.seq.max(last_seq) + 1,
         day: today,
         owner_signature: None,
@@ -1352,7 +1409,7 @@ pub fn resend(
             VaultError::InvalidOperation("this kit was closed; make a new one".into()).into(),
         );
     }
-    Ok((store.kit_armor, store.kit_id))
+    Ok((store.kit_armor.clone(), store.kit_id.clone()))
 }
 
 #[cfg(test)]

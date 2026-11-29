@@ -383,6 +383,9 @@ pub async fn handle_agent_route(
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
             }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot change agent policy");
+            }
             if !state.is_unlocked().await {
                 return err_response(format!("Vault '{slug}' is locked"));
             }
@@ -411,6 +414,10 @@ pub async fn handle_agent_route(
                 purpose @ (baluard_runtime::agents::PendingPurpose::McpRead
                 | baluard_runtime::agents::PendingPurpose::McpSession) => {
                     let _ = purpose;
+                    crate::mcp::MCP_REGISTRY.bind_vault(
+                        audit_pending.vault_slug.as_deref().unwrap_or(&slug),
+                        &state.vault_path,
+                    );
                     crate::mcp::complete_mcp_approval(&audit_pending, payload.duration_secs)
                 }
             };
@@ -443,6 +450,9 @@ pub async fn handle_agent_route(
             };
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
+            }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot change agent policy");
             }
             let pending = host.pending_requests().get(&payload.request_id);
             // Deny must respect the same vault boundary as approve: a
@@ -480,6 +490,9 @@ pub async fn handle_agent_route(
             };
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
+            }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot change agent policy");
             }
             state.revoke_agent_grants();
             let audit_peer = peer.cloned().unwrap_or_else(|| PeerBinding {
@@ -542,6 +555,11 @@ pub async fn handle_agent_route(
         "agents.run_signal" => crate::agent_run::run_signal(req, host, peer).await,
         "agents.inject" => crate::agent_run::inject(req, host, peer).await,
         "agents.mcp_start" => {
+            if let Some(peer) = peer
+                && !check_agent_request_rate(peer)
+            {
+                return err_response("agent request rate limit exceeded");
+            }
             // ADR 0116 stdio session bootstrap: peer-bound, no user token.
             let slug = extract_slug(&req.payload).unwrap_or_default();
             let slug = if slug.is_empty() {
@@ -601,6 +619,9 @@ pub async fn handle_agent_route(
             };
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
+            }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot change agent policy");
             }
             if enabled {
                 let Some(password) = payload.master_password.as_deref() else {
@@ -679,6 +700,9 @@ pub async fn handle_agent_route(
             };
             if let Err(resp) = verify_user(req, &state).await {
                 return resp;
+            }
+            if state.is_contact_view() {
+                return err_response("read-only legacy contact view cannot change agent policy");
             }
             let current = crate::ssh_agent_policy::load();
             let enabled = payload.enabled.unwrap_or(current.enabled);

@@ -486,9 +486,13 @@ fn self_update_from(
     }
 
     println!("Updating baluard {current} -> {latest} ...");
-    let archive = download(client, download_base, asset)?;
-    let sums = download(client, download_base, "SHA256SUMS")?;
-    let sig = download(client, download_base, "SHA256SUMS.sig")?;
+    let release_base = format!(
+        "{}/{REPO}/releases/download/v{latest}",
+        download_base.trim_end_matches('/')
+    );
+    let archive = download(client, &release_base, asset)?;
+    let sums = download(client, &release_base, "SHA256SUMS")?;
+    let sig = download(client, &release_base, "SHA256SUMS.sig")?;
 
     let sums = String::from_utf8(sums).context("SHA256SUMS is not valid UTF-8")?;
     let sig = String::from_utf8(sig).context("SHA256SUMS.sig is not valid UTF-8")?;

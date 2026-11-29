@@ -146,7 +146,9 @@ fn send_request_with_token(
         slug: slug.to_string(),
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
     };
-    let mut body = req.encode_to_vec();
+    let body = zeroize::Zeroizing::new(req.encode_to_vec());
+    req.payload.zeroize();
+    req.session_token.zeroize();
 
     let mut header = Vec::with_capacity(10);
     encode_varint(body.len() as u64, &mut header);
@@ -156,17 +158,15 @@ fn send_request_with_token(
     stream.write_all(&body).map_err(|e| format!("Write: {e}"))?;
     stream.flush().map_err(|e| format!("Flush: {e}"))?;
     stream.shutdown().map_err(|e| format!("Shutdown: {e}"))?;
-
-    // Zeroize wire bytes and the request copies (payload may carry passwords).
-    body.zeroize();
-    req.payload.zeroize();
-    req.session_token.zeroize();
+    drop(body);
 
     // One length-prefixed response frame; read_to_end would hang on
     // Windows, where the client cannot half-close the pipe.
-    let buf = stream
-        .read_frame(MAX_RESPONSE_SIZE as usize)
-        .map_err(|e| format!("Read: {e}"))?;
+    let buf = zeroize::Zeroizing::new(
+        stream
+            .read_frame(MAX_RESPONSE_SIZE as usize)
+            .map_err(|e| format!("Read: {e}"))?,
+    );
     if buf.is_empty() {
         return Err("Daemon closed connection".into());
     }
@@ -884,6 +884,7 @@ async fn save_recovery_phrase(
 ) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
 
+    let phrase = zeroize::Zeroizing::new(phrase);
     let sheet_format = match format.as_str() {
         "txt" => baluard_core::recovery_sheet::SheetFormat::Txt,
         "pdf" => baluard_core::recovery_sheet::SheetFormat::Pdf,
@@ -968,6 +969,160 @@ mod clipboard_conceal {
         windows_mark();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         log::debug!("[desktop] clipboard concealment: no platform marker on this OS");
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn write_atomic(value: &str) -> bool {
+        use objc2_app_kit::NSPasteboard;
+        use objc2_foundation::{NSData, NSString};
+
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let utf8 = NSString::from_str("public.utf8-plain-text");
+        let text_data = NSData::with_bytes(value.as_bytes());
+        if !pb.setData_forType(Some(&text_data), &utf8) {
+            return false;
+        }
+        let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
+        let empty = NSData::new();
+        let _ = pb.setData_forType(Some(&empty), &concealed);
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn clear_if_sha256(expected: &[u8; 32]) {
+        use objc2_app_kit::NSPasteboard;
+        use objc2_foundation::NSString;
+        use sha2::{Digest, Sha256};
+
+        let pb = NSPasteboard::generalPasteboard();
+        let utf8 = NSString::from_str("public.utf8-plain-text");
+        if let Some(data) = pb.dataForType(&utf8) {
+            let bytes = unsafe { data.as_bytes_unchecked() };
+            let got: [u8; 32] = Sha256::digest(bytes).into();
+            if &got == expected {
+                pb.clearContents();
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn write_atomic(value: &str) -> bool {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn CloseClipboard() -> i32;
+            fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+            fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+            fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+            fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+        }
+        const CF_UNICODETEXT: u32 = 13;
+        const GMEM_MOVEABLE: u32 = 0x0002;
+        const GMEM_ZEROINIT: u32 = 0x0040;
+        let mut utf16: Vec<u16> = value.encode_utf16().collect();
+        utf16.push(0);
+        let byte_len = utf16.len() * 2;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return false;
+            }
+            if EmptyClipboard() == 0 {
+                CloseClipboard();
+                return false;
+            }
+            let h_text = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, byte_len);
+            if h_text.is_null() {
+                CloseClipboard();
+                return false;
+            }
+            let p_text = GlobalLock(h_text);
+            if !p_text.is_null() {
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), p_text as *mut u16, utf16.len());
+                GlobalUnlock(h_text);
+            }
+            let wrote = !SetClipboardData(CF_UNICODETEXT, h_text).is_null();
+            if !wrote {
+                GlobalFree(h_text);
+                CloseClipboard();
+                return false;
+            }
+            for name in [
+                "ExcludeClipboardContentFromMonitorProcessing",
+                "CanIncludeInClipboardHistory",
+            ] {
+                let mut wide: Vec<u16> = name.encode_utf16().collect();
+                wide.push(0);
+                let fmt = RegisterClipboardFormatW(wide.as_ptr());
+                if fmt != 0 {
+                    let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4);
+                    if !h.is_null() {
+                        let p = GlobalLock(h);
+                        if !p.is_null() {
+                            (p as *mut u32).write_unaligned(0);
+                            GlobalUnlock(h);
+                        }
+                        if SetClipboardData(fmt, h).is_null() {
+                            GlobalFree(h);
+                        }
+                    }
+                }
+            }
+            CloseClipboard();
+        }
+        true
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn clear_if_sha256(expected: &[u8; 32]) {
+        use sha2::{Digest, Sha256};
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn OpenClipboard(hwnd_new_owner: *mut c_void) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn CloseClipboard() -> i32;
+            fn GetClipboardData(u_format: u32) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+            fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+            fn GlobalSize(h_mem: *mut c_void) -> usize;
+        }
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return;
+            }
+            let h = GetClipboardData(CF_UNICODETEXT);
+            let mut matches = false;
+            if !h.is_null() {
+                let size = GlobalSize(h);
+                let ptr = GlobalLock(h);
+                if !ptr.is_null() && size >= 2 {
+                    let slice = std::slice::from_raw_parts(ptr as *const u16, size / 2);
+                    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                    let text = String::from_utf16_lossy(&slice[..end]);
+                    let got: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+                    matches = &got == expected;
+                }
+                if !ptr.is_null() {
+                    GlobalUnlock(h);
+                }
+            }
+            if matches {
+                EmptyClipboard();
+            }
+            CloseClipboard();
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1061,6 +1216,43 @@ mod clipboard_conceal {
 async fn clipboard_mark_concealed(app: AppHandle) -> Result<(), String> {
     app.run_on_main_thread(clipboard_conceal::mark_current)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clipboard_write_concealed(
+    app: AppHandle,
+    value: String,
+    auto_clear_ms: u64,
+) -> Result<bool, String> {
+    let value = zeroize::Zeroizing::new(value);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (app, value, auto_clear_ms);
+        return Ok(false);
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        use sha2::{Digest, Sha256};
+        let digest: [u8; 32] = Sha256::digest(value.as_bytes()).into();
+        let val_for_write = value.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let ok = clipboard_conceal::write_atomic(&val_for_write);
+            let _ = tx.send(ok);
+        })
+        .map_err(|e| e.to_string())?;
+        let wrote = rx.recv().unwrap_or(false);
+        if wrote && auto_clear_ms > 0 {
+            let app_clear = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(auto_clear_ms)).await;
+                let _ = app_clear.run_on_main_thread(move || {
+                    clipboard_conceal::clear_if_sha256(&digest);
+                });
+            });
+        }
+        Ok(wrote)
+    }
 }
 
 /// What closing the main window does. Quit lets the close proceed so the
@@ -1323,15 +1515,16 @@ async fn backup_save_encrypted(
         // The passphrase lives only in a zeroized wrapper and the payload
         // carrying it is scrubbed after the request (§8).
         let passphrase = zeroize::Zeroizing::new(passphrase);
-        let payload = serde_json::json!({
-            "format": "baluard-encrypted",
-            "passphrase": passphrase.as_str(),
-            "out_path": out_path.to_string_lossy(),
-        })
-        .to_string();
+        let payload = zeroize::Zeroizing::new(
+            serde_json::json!({
+                "format": "baluard-encrypted",
+                "passphrase": passphrase.as_str(),
+                "out_path": out_path.to_string_lossy(),
+            })
+            .to_string(),
+        );
         let (data, _) = send_request_with_token("vault.export", &payload, &token, &slug)?;
-        let mut payload = payload;
-        payload.zeroize();
+        drop(payload);
         let v: serde_json::Value =
             serde_json::from_str(&data).map_err(|e| format!("Unexpected export response: {e}"))?;
         Ok(BackupSaveResult {
@@ -1396,15 +1589,16 @@ async fn backup_import_encrypted(
         // The passphrase lives only in a zeroized wrapper and the payload
         // carrying it is scrubbed after the request (§8).
         let passphrase = zeroize::Zeroizing::new(passphrase);
-        let payload = serde_json::json!({
-            "format": "baluard-encrypted",
-            "passphrase": passphrase.as_str(),
-            "in_path": in_path.to_string_lossy(),
-        })
-        .to_string();
+        let payload = zeroize::Zeroizing::new(
+            serde_json::json!({
+                "format": "baluard-encrypted",
+                "passphrase": passphrase.as_str(),
+                "in_path": in_path.to_string_lossy(),
+            })
+            .to_string(),
+        );
         let (data, _) = send_request_with_token("vault.import", &payload, &token, &slug)?;
-        let mut payload = payload;
-        payload.zeroize();
+        drop(payload);
         Ok(Some(data))
     })
     .await
@@ -1899,6 +2093,9 @@ pub fn run() {
             pending: std::sync::Mutex::new(None),
         })
         .setup(|app| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_content_protected(true);
+            }
             // Deep links: macOS (and mobile) deliver scheme opens as events on
             // the running instance; the single-instance hook above covers the
             // relaunch path on Windows and Linux. Windows needs the per-user
@@ -2320,6 +2517,7 @@ pub fn run() {
             backup_import_encrypted,
             export_save_plain,
             clipboard_mark_concealed,
+            clipboard_write_concealed,
             get_desktop_prefs,
             set_run_in_background,
             set_close_to_tray,

@@ -3689,8 +3689,8 @@ async fn handle_legacy_contact_view(
         Err(e) => return err_response(e.to_string()),
     };
 
-    let slug =
-        baluard_core::vault::slug::normalize_slug(&format!("legacy-view-{}", &opened.kit_id[..8]));
+    let kit_prefix: String = opened.kit_id.chars().take(8).collect();
+    let slug = baluard_core::vault::slug::normalize_slug(&format!("legacy-view-{kit_prefix}"));
     let target = opened.handle.path.clone();
     let vault_name = opened.vault_name.clone();
     let owner_note = opened.owner_note.clone();

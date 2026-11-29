@@ -21,6 +21,13 @@ import { invoke } from "@tauri-apps/api/core";
 
 export async function copyToClipboard(value, opts = {}) {
   const autoClearMs = opts.autoClearMs ?? 60000;
+  try {
+    const handled = await invoke("clipboard_write_concealed", { value, autoClearMs });
+    if (handled) return;
+  } catch {
+    // Not running under Tauri or unsupported platform: fall back to web clipboard.
+  }
+
   await navigator.clipboard.writeText(value);
 
   try {

@@ -22,16 +22,6 @@
         }
       ]
     },
-    {
-      "identifier": "shell:allow-spawn",
-      "allow": [
-        {
-          "name": "baluard-daemon",
-          "sidecar": true
-        }
-      ]
-    },
-    "shell:allow-kill",
     "biometry:default",
     "dialog:default",
     "notification:default",
