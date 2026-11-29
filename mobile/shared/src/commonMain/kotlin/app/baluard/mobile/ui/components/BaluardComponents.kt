@@ -2,7 +2,10 @@ package app.baluard.mobile.ui.components
 
 import androidx.compose.foundation.text.KeyboardOptions
 import app.baluard.mobile.platform.Clock
+import app.baluard.mobile.platform.FaviconContrast
+import app.baluard.mobile.platform.FaviconPlate
 import app.baluard.mobile.platform.decodeImageBitmap
+import app.baluard.mobile.platform.faviconSamples
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -93,6 +96,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import app.baluard.mobile.ui.theme.BaluardTheme
@@ -560,12 +564,24 @@ fun CipherAvatar(
 
     val initials = name.trim().take(2).uppercase().ifEmpty { "?" }
     val favicon = remember(faviconBytes) { faviconBytes?.let { decodeImageBitmap(it) } }
+    val surfaceLuma = MaterialTheme.colorScheme.surfaceContainer.luminance()
+    val plate = remember(faviconBytes, surfaceLuma) {
+        faviconBytes
+            ?.let { b -> faviconSamples(b) }
+            ?.let { px -> FaviconContrast.plateDecision(px, surfaceLuma) }
+    }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(12.dp))
-            .background(if (favicon != null) SolidColor(MaterialTheme.colorScheme.surfaceContainer) else gradientBrush)
+            .background(
+                when (plate) {
+                    FaviconPlate.LIGHT -> SolidColor(Color(FaviconContrast.plateColor(FaviconPlate.LIGHT)))
+                    FaviconPlate.DARK -> SolidColor(Color(FaviconContrast.plateColor(FaviconPlate.DARK)))
+                    null -> if (favicon != null) SolidColor(MaterialTheme.colorScheme.surfaceContainer) else gradientBrush
+                },
+            )
             .border(
                 width = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),

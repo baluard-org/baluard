@@ -9,6 +9,20 @@ import java.io.ByteArrayOutputStream
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? =
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 
+actual fun faviconSamples(bytes: ByteArray): IntArray? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= 24 || bounds.outHeight / (sample * 2) >= 24) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+    val pixels = IntArray(bmp.width * bmp.height)
+    bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+    bmp.recycle()
+    return pixels
+}
+
 actual fun prepareAvatarImage(bytes: ByteArray): Pair<ByteArray, String>? {
     val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
     // Longest edge 512px keeps avatars crisp at every display size while
