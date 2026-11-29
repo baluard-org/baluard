@@ -6,6 +6,11 @@ Notable user-facing changes per release.
 
 No user-facing changes yet.
 
+## 0.9.7 - 2026-11-29
+
+- All apps: dependency refresh across the Rust stack, desktop, browser, and Android toolchains. Behavior stays the same, and a vault made by any earlier version still opens untouched.
+- Android: the Baluard icon next to each account in the system passkey sheets now carries the app's grey background, matching the icon in the provider header instead of reading as a white tile.
+
 ## 0.9.6 - 2026-11-28
 
 - CLI: `baluard backup-extract` turns a backup zip plus the recovery phrase into a full offline dump (entries and decrypted attachments as owner-only plaintext), no installed app or restore ceremony needed.
