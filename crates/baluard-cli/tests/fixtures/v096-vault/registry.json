@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "vaults": {
+    "baluard-fixture": {
+      "slug": "baluard-fixture",
+      "display_name": "Fix",
+      "path": "/var/tmp/esteban/interope.PTwD/data/vaults/baluard-fixture",
+      "last_opened": 1795919521,
+      "vault_id": "52f0787a-6166-4d87-9ce5-90074cac4aa5",
+      "merge_ceiling_seen": false
+    }
+  },
+  "active_vault": "baluard-fixture"
+}
