@@ -30,6 +30,12 @@ ignore = [
     "RUSTSEC-2026-0099",
     "RUSTSEC-2026-0104",
     "RUSTSEC-2026-0382",
+    # Ride-along (2026-11-29): curve25519-dalek 4.1.3 held by crypto_box 0.9.1
+    # under the same iroh 0.35 pin; the fix ships in dalek 5.1, a crypto_box
+    # major away. AVX-512 backend needs nightly or explicit target features
+    # (releases build on stable), x25519 x-only math is unaffected, and the
+    # ed25519 failure mode is invalid-signature, not invalid-accept.
+    "RUSTSEC-2026-0620",
     # Family 2: the zip crate, patched only in 9.x; blocked on the desktop
     # extraction rewrite. Bounded exposure: signed-bytes + size cap + zipslip
     # guard before any entry is written.

@@ -11,10 +11,14 @@ run. A semver-compatible `cargo update` sweep cleared 9. The remaining 29
 vulnerabilities sit behind dependency-MAJOR moves that are release-cycle
 work, not lockfile work:
 
-1. **iroh 0.35 pin (22 findings).** `hickory-proto` (16), `hickory-resolver`
+1. **iroh 0.35 pin (22 findings + 1 ride-along).** `hickory-proto` (16), `hickory-resolver`
    (1), and `rustls-webpki` 0.102.8 (5) are all held by iroh 0.35's own
    dependency pins; the hickory fixes ship in 0.26.x and webpki in
-   0.103.16+, both outside what iroh 0.35 permits. Bumping iroh reopens the
+   0.103.16+, both outside what iroh 0.35 permits. The 2026-11-29
+   ride-along is curve25519-dalek 4.1.3 (RUSTSEC-2026-0620, AVX-512
+   scalar multiplication) held by crypto_box 0.9.1 under the same pin;
+   stable-toolchain builds never select the affected backend and the
+   ed25519 failure mode is fail-closed. Bumping iroh reopens the
    vendored `netwatch` patch (documented in docs/dev/release-protocol.md, build matrix) and requires a
    macOS leg rerun per the release runbook.
 2. **zip 2.6 → 9 (6 findings).** The zip crate's advisories fix only in the
