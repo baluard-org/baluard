@@ -74,7 +74,7 @@ open class RustBuffer : Structure() {
     internal fun alloc(size: ULong = 0UL) =
       uniffiRustCall { status ->
         // Note: need to convert the size to a `Long` value to make this work with JVM.
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rustbuffer_alloc(size.toLong(), status)
+        UniffiLib.ffi_baluard_uniffi_rustbuffer_alloc(size.toLong(), status)
       }.also {
         if (it.data == null) {
           throw RuntimeException("RustBuffer.alloc() returned null data pointer (size=$size)")
@@ -95,49 +95,15 @@ open class RustBuffer : Structure() {
 
     internal fun free(buf: RustBuffer.ByValue) =
       uniffiRustCall { status ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rustbuffer_free(buf, status)
+        UniffiLib.ffi_baluard_uniffi_rustbuffer_free(buf, status)
       }
   }
 
   @Suppress("TooGenericExceptionThrown")
   fun asByteBuffer() =
-    this.data?.getByteBuffer(0, this.len.toLong())?.also {
+    this.data?.getByteBuffer(0, this.len)?.also {
       it.order(ByteOrder.BIG_ENDIAN)
     }
-}
-
-/**
- * The equivalent of the `*mut RustBuffer` type.
- * Required for callbacks taking in an out pointer.
- *
- * Size is the sum of all values in the struct.
- *
- * @suppress
- */
-class RustBufferByReference : ByReference(16) {
-  /**
-   * Set the pointed-to `RustBuffer` to the given value.
-   */
-  fun setValue(value: RustBuffer.ByValue) {
-    // NOTE: The offsets are as they are in the C-like struct.
-    val pointer = getPointer()
-    pointer.setLong(0, value.capacity)
-    pointer.setLong(8, value.len)
-    pointer.setPointer(16, value.data)
-  }
-
-  /**
-   * Get a `RustBuffer.ByValue` from this reference.
-   */
-  fun getValue(): RustBuffer.ByValue {
-    val pointer = getPointer()
-    val value = RustBuffer.ByValue()
-    value.writeField("capacity", pointer.getLong(0))
-    value.writeField("len", pointer.getLong(8))
-    value.writeField("data", pointer.getLong(16))
-
-    return value
-  }
 }
 
 // This is a helper for safely passing byte references into the rust code.
@@ -155,6 +121,69 @@ internal open class ForeignBytes : Structure() {
   class ByValue :
     ForeignBytes(),
     Structure.ByValue
+}
+
+// Converter for `&[u8]` / `[ByRef] bytes` AND `&mut [u8]` / `[ByMutRef] bytes`
+// arguments.
+//
+// Both take the identical zero-copy path: a direct `ByteBuffer`'s native
+// address is handed to Rust as a borrow for the duration of the (synchronous)
+// call. For `&mut [u8]` arguments Rust may WRITE through this pointer, and the
+// writes land directly in the caller's `ByteBuffer` — there is no read-only
+// direct-buffer distinction at the JNA layer, so callers that pass a buffer
+// they expect to stay unmodified must not use a `&mut [u8]` function.
+//
+// Only `lower` is valid — zero-copy byte buffers only flow foreign -> Rust,
+// and only in argument position. `lift`, `read`, `write`, and
+// `allocationSize` have no sound implementation here and all panic at
+// runtime. The `FfiConverter` interface is implemented so that the
+// compiler enforces the full method set (rather than relying on eyeball).
+//
+// The provided `ByteBuffer` MUST be direct — only direct buffers have a
+// stable native address that JNA can expose via `getDirectBufferPointer`.
+// Rust borrows [position, limit); position and limit are not changed.
+// The returned `ForeignBytes.ByValue` is only valid for the duration of
+// the FFI call; the Rust side treats it as a borrow.
+internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, ForeignBytes.ByValue> {
+  override fun lower(value: java.nio.ByteBuffer): ForeignBytes.ByValue {
+    require(value.isDirect) { "UniFFI zero-copy &[u8] requires a direct ByteBuffer. Use ByteBuffer.allocateDirect()." }
+    val remaining = value.remaining()
+    val fb = ForeignBytes.ByValue()
+    fb.len = remaining
+    // Zero-length direct buffers: skip getDirectBufferPointer (platform-variable behavior)
+    // and pass null. The Rust side treats (null, 0) as &[].
+    // getDirectBufferPointer ignores position(), so offset the pointer by it.
+    fb.data =
+      if (remaining == 0) {
+        null
+      } else {
+        com.sun.jna.Native
+          .getDirectBufferPointer(value)
+          ?.share(value.position().toLong())
+      }
+    return fb
+  }
+
+  override fun lift(value: ForeignBytes.ByValue): java.nio.ByteBuffer =
+    error("ByRef bytes cannot be lifted: zero-copy &[u8] only flows foreign->Rust")
+
+  override fun read(buf: java.nio.ByteBuffer): java.nio.ByteBuffer =
+    error(
+      "ByRef bytes cannot be read from a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.",
+    )
+
+  override fun write(
+    value: java.nio.ByteBuffer,
+    buf: java.nio.ByteBuffer,
+  ): Unit =
+    error(
+      "ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.",
+    )
+
+  override fun allocationSize(value: java.nio.ByteBuffer): ULong =
+    error(
+      "ByRef bytes have no RustBuffer allocation size: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.",
+    )
 }
 
 /**
@@ -290,29 +319,81 @@ interface UniffiRustCallStatusErrorHandler<E> {
   fun lift(error_buf: RustBuffer.ByValue): E
 }
 
+/**
+ * Reusable native memory for the `RustCallStatus` out-parameter of Kotlin -> Rust calls.
+ *
+ * Every FFI function that can fail takes a pointer to a `RustCallStatus`, which Rust writes to
+ * only when the call fails. Passing a `UniffiRustCallStatus` JNA `Structure` for it means
+ * allocating the Structure (and its nested `RustBuffer` and native `Memory`) on every call, and
+ * JNA copying it to and from native memory by reflection before and after the call. That costs
+ * far more than the call itself. Instead, FFI functions take the status as a plain `Pointer` to
+ * this buffer, and a `Structure` is only built when Rust reports an error.
+ *
+ * Rust expects the caller to have set the status to success before the call, and leaves it alone
+ * when the call succeeds. One buffer per thread is enough, even when a call re-enters Rust from a
+ * callback interface on the same thread, as long as whoever reads a failure also resets the
+ * buffer (`takeFailure`). The buffer is then all zeros at every moment except between Rust
+ * writing a failure and the caller reading it, so an inner call's failure can't become the
+ * result of the call it's nested in, and a successful call reads the zeros Rust left untouched.
+ *
+ * Thread safety: each thread has its own buffer (a `ThreadLocal`), and Rust only writes to the
+ * status during the call, on the calling thread, so a buffer is never shared between threads.
+ *
+ * @suppress
+ */
+internal object UniffiRustCallStatusBuffer {
+  private val size: Int = UniffiRustCallStatus().size()
+
+  // Not `ThreadLocal.withInitial`, which needs Android API level 26.
+  private val buffer =
+    object : ThreadLocal<com.sun.jna.Memory>() {
+      override fun initialValue() =
+        com.sun.jna
+          .Memory(size.toLong())
+          .also { it.clear() }
+    }
+
+  // get() is nullable on some platforms (Android) and not on others (JDK).
+  // `!!` ensures it works in both environments.
+  // `get()` never returns a null value since we implement `initialValue()`.
+  fun get(): Pointer = buffer.get()!!
+
+  /** Copy a failed call's status out for the error handlers and reset the buffer to success. */
+  fun takeFailure(buffer: Pointer): UniffiRustCallStatus {
+    val status = UniffiRustCallStatus()
+    status.pointer.write(0, buffer.getByteArray(0, size), 0, size)
+    status.read()
+    buffer.setByte(0, UNIFFI_CALL_SUCCESS)
+    return status
+  }
+}
+
 // Helpers for calling Rust
 // In practice we usually need to be synchronized to call this safely, so it doesn't
 // synchronize itself
 
 // Call a rust function that returns a Result<>.  Pass in the Error class companion that corresponds to the Err
+//
+// `callback` receives a pointer to the `RustCallStatus` to pass to the FFI function.
 private inline fun <U, E : kotlin.Exception> uniffiRustCallWithError(
   errorHandler: UniffiRustCallStatusErrorHandler<E>,
-  callback: (UniffiRustCallStatus) -> U,
+  callback: (Pointer) -> U,
 ): U {
-  var status = UniffiRustCallStatus()
+  val status = UniffiRustCallStatusBuffer.get()
   val return_value = callback(status)
-  uniffiCheckCallStatus(errorHandler, status)
+  // `code` is the first field, a single byte.
+  if (status.getByte(0) != UNIFFI_CALL_SUCCESS) {
+    uniffiHandleCallError(errorHandler, UniffiRustCallStatusBuffer.takeFailure(status))
+  }
   return return_value
 }
 
-// Check UniffiRustCallStatus and throw an error if the call wasn't successful
-private fun <E : kotlin.Exception> uniffiCheckCallStatus(
+// Throw the exception for a failed call's UniffiRustCallStatus
+private fun <E : kotlin.Exception> uniffiHandleCallError(
   errorHandler: UniffiRustCallStatusErrorHandler<E>,
   status: UniffiRustCallStatus,
-) {
-  if (status.isSuccess()) {
-    return
-  } else if (status.isError()) {
+): Nothing {
+  if (status.isError()) {
     throw errorHandler.lift(status.error_buf)
   } else if (status.isPanic()) {
     // when the rust code sees a panic, it tries to construct a rustbuffer
@@ -324,7 +405,7 @@ private fun <E : kotlin.Exception> uniffiCheckCallStatus(
       throw InternalException("Rust panic")
     }
   } else {
-    throw InternalException("Unknown rust call status: $status.code")
+    throw InternalException("Unknown rust call status: ${status.code}")
   }
 }
 
@@ -341,8 +422,7 @@ object UniffiNullRustCallStatusErrorHandler : UniffiRustCallStatusErrorHandler<I
 }
 
 // Call a rust function that returns a plain value
-private inline fun <U> uniffiRustCall(callback: (UniffiRustCallStatus) -> U): U =
-  uniffiRustCallWithError(UniffiNullRustCallStatusErrorHandler, callback)
+private inline fun <U> uniffiRustCall(callback: (Pointer) -> U): U = uniffiRustCallWithError(UniffiNullRustCallStatusErrorHandler, callback)
 
 internal inline fun <T> uniffiTraitInterfaceCall(
   callStatus: UniffiRustCallStatus,
@@ -351,9 +431,15 @@ internal inline fun <T> uniffiTraitInterfaceCall(
 ) {
   try {
     writeReturn(makeCall())
-  } catch (e: kotlin.Exception) {
+  } catch (e: kotlin.Throwable) {
+    val err =
+      try {
+        e.stackTraceToString()
+      } catch (_: Throwable) {
+        ""
+      }
     callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
-    callStatus.error_buf = FfiConverterString.lower(e.toString())
+    callStatus.error_buf = FfiConverterString.lower(err)
   }
 }
 
@@ -365,34 +451,53 @@ internal inline fun <T, reified E : Throwable> uniffiTraitInterfaceCallWithError
 ) {
   try {
     writeReturn(makeCall())
-  } catch (e: kotlin.Exception) {
+  } catch (e: kotlin.Throwable) {
     if (e is E) {
       callStatus.code = UNIFFI_CALL_ERROR
       callStatus.error_buf = lowerError(e)
     } else {
+      val err =
+        try {
+          e.stackTraceToString()
+        } catch (_: Throwable) {
+          ""
+        }
       callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
-      callStatus.error_buf = FfiConverterString.lower(e.toString())
+      callStatus.error_buf = FfiConverterString.lower(err)
     }
   }
 }
+
+// Initial value and increment amount for handles.
+// These ensure that Kotlin-generated handles always have the lowest bit set
+private const val UNIFFI_HANDLEMAP_INITIAL = 1.toLong()
+private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
 
 // Map handles to objects
 //
 // This is used pass an opaque 64-bit handle representing a foreign object to the Rust code.
 internal class UniffiHandleMap<T : Any> {
   private val map = ConcurrentHashMap<Long, T>()
+
+  // Start
   private val counter =
     java.util.concurrent.atomic
-      .AtomicLong(0)
+      .AtomicLong(UNIFFI_HANDLEMAP_INITIAL)
 
   val size: Int
     get() = map.size
 
   // Insert a new object into the handle map and get a handle for it
   fun insert(obj: T): Long {
-    val handle = counter.getAndAdd(1)
+    val handle = counter.getAndAdd(UNIFFI_HANDLEMAP_DELTA)
     map.put(handle, obj)
     return handle
+  }
+
+  // Clone a handle, creating a new one
+  fun clone(handle: Long): Long {
+    val obj = map.get(handle) ?: throw InternalException("UniffiHandleMap.clone: Invalid handle")
+    return insert(obj)
   }
 
   // Get an object from the handle map
@@ -413,9 +518,6 @@ private fun findLibraryName(componentName: String): String {
   return "baluard_uniffi"
 }
 
-private inline fun <reified Lib : Library> loadIndirect(componentName: String): Lib =
-  Native.load<Lib>(findLibraryName(componentName), Lib::class.java)
-
 // Define FFI callback types
 internal interface UniffiRustFutureContinuationCallback : com.sun.jna.Callback {
   fun callback(
@@ -424,7 +526,7 @@ internal interface UniffiRustFutureContinuationCallback : com.sun.jna.Callback {
   )
 }
 
-internal interface UniffiForeignFutureFree : com.sun.jna.Callback {
+internal interface UniffiForeignFutureDroppedCallback : com.sun.jna.Callback {
   fun callback(`handle`: Long)
 }
 
@@ -432,35 +534,39 @@ internal interface UniffiCallbackInterfaceFree : com.sun.jna.Callback {
   fun callback(`handle`: Long)
 }
 
+internal interface UniffiCallbackInterfaceClone : com.sun.jna.Callback {
+  fun callback(`handle`: Long): Long
+}
+
 @Structure.FieldOrder("handle", "free")
-internal open class UniffiForeignFuture(
+internal open class UniffiForeignFutureDroppedCallbackStruct(
   @JvmField internal var `handle`: Long = 0.toLong(),
-  @JvmField internal var `free`: UniffiForeignFutureFree? = null,
+  @JvmField internal var `free`: UniffiForeignFutureDroppedCallback? = null,
 ) : Structure() {
   class UniffiByValue(
     `handle`: Long = 0.toLong(),
-    `free`: UniffiForeignFutureFree? = null,
-  ) : UniffiForeignFuture(`handle`, `free`),
+    `free`: UniffiForeignFutureDroppedCallback? = null,
+  ) : UniffiForeignFutureDroppedCallbackStruct(`handle`, `free`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFuture) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureDroppedCallbackStruct) {
     `handle` = other.`handle`
     `free` = other.`free`
   }
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU8(
+internal open class UniffiForeignFutureResultU8(
   @JvmField internal var `returnValue`: Byte = 0.toByte(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Byte = 0.toByte(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructU8(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultU8(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructU8) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultU8) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -469,22 +575,22 @@ internal open class UniffiForeignFutureStructU8(
 internal interface UniffiForeignFutureCompleteU8 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructU8.UniffiByValue,
+    `result`: UniffiForeignFutureResultU8.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI8(
+internal open class UniffiForeignFutureResultI8(
   @JvmField internal var `returnValue`: Byte = 0.toByte(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Byte = 0.toByte(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructI8(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultI8(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructI8) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultI8) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -493,22 +599,22 @@ internal open class UniffiForeignFutureStructI8(
 internal interface UniffiForeignFutureCompleteI8 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructI8.UniffiByValue,
+    `result`: UniffiForeignFutureResultI8.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU16(
+internal open class UniffiForeignFutureResultU16(
   @JvmField internal var `returnValue`: Short = 0.toShort(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Short = 0.toShort(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructU16(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultU16(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructU16) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultU16) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -517,22 +623,22 @@ internal open class UniffiForeignFutureStructU16(
 internal interface UniffiForeignFutureCompleteU16 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructU16.UniffiByValue,
+    `result`: UniffiForeignFutureResultU16.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI16(
+internal open class UniffiForeignFutureResultI16(
   @JvmField internal var `returnValue`: Short = 0.toShort(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Short = 0.toShort(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructI16(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultI16(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructI16) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultI16) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -541,22 +647,22 @@ internal open class UniffiForeignFutureStructI16(
 internal interface UniffiForeignFutureCompleteI16 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructI16.UniffiByValue,
+    `result`: UniffiForeignFutureResultI16.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU32(
+internal open class UniffiForeignFutureResultU32(
   @JvmField internal var `returnValue`: Int = 0,
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Int = 0,
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructU32(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultU32(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructU32) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultU32) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -565,22 +671,22 @@ internal open class UniffiForeignFutureStructU32(
 internal interface UniffiForeignFutureCompleteU32 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructU32.UniffiByValue,
+    `result`: UniffiForeignFutureResultU32.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI32(
+internal open class UniffiForeignFutureResultI32(
   @JvmField internal var `returnValue`: Int = 0,
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Int = 0,
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructI32(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultI32(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructI32) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultI32) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -589,22 +695,22 @@ internal open class UniffiForeignFutureStructI32(
 internal interface UniffiForeignFutureCompleteI32 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructI32.UniffiByValue,
+    `result`: UniffiForeignFutureResultI32.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU64(
+internal open class UniffiForeignFutureResultU64(
   @JvmField internal var `returnValue`: Long = 0.toLong(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Long = 0.toLong(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructU64(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultU64(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructU64) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultU64) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -613,22 +719,22 @@ internal open class UniffiForeignFutureStructU64(
 internal interface UniffiForeignFutureCompleteU64 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructU64.UniffiByValue,
+    `result`: UniffiForeignFutureResultU64.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI64(
+internal open class UniffiForeignFutureResultI64(
   @JvmField internal var `returnValue`: Long = 0.toLong(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Long = 0.toLong(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructI64(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultI64(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructI64) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultI64) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -637,22 +743,22 @@ internal open class UniffiForeignFutureStructI64(
 internal interface UniffiForeignFutureCompleteI64 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructI64.UniffiByValue,
+    `result`: UniffiForeignFutureResultI64.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructF32(
+internal open class UniffiForeignFutureResultF32(
   @JvmField internal var `returnValue`: Float = 0.0f,
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Float = 0.0f,
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructF32(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultF32(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructF32) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultF32) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -661,22 +767,22 @@ internal open class UniffiForeignFutureStructF32(
 internal interface UniffiForeignFutureCompleteF32 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructF32.UniffiByValue,
+    `result`: UniffiForeignFutureResultF32.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructF64(
+internal open class UniffiForeignFutureResultF64(
   @JvmField internal var `returnValue`: Double = 0.0,
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: Double = 0.0,
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructF64(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultF64(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructF64) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultF64) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -685,46 +791,22 @@ internal open class UniffiForeignFutureStructF64(
 internal interface UniffiForeignFutureCompleteF64 : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructF64.UniffiByValue,
+    `result`: UniffiForeignFutureResultF64.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructPointer(
-  @JvmField internal var `returnValue`: Pointer = Pointer.NULL,
-  @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-) : Structure() {
-  class UniffiByValue(
-    `returnValue`: Pointer = Pointer.NULL,
-    `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructPointer(`returnValue`, `callStatus`),
-    Structure.ByValue
-
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructPointer) {
-    `returnValue` = other.`returnValue`
-    `callStatus` = other.`callStatus`
-  }
-}
-
-internal interface UniffiForeignFutureCompletePointer : com.sun.jna.Callback {
-  fun callback(
-    `callbackData`: Long,
-    `result`: UniffiForeignFutureStructPointer.UniffiByValue,
-  )
-}
-
-@Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructRustBuffer(
+internal open class UniffiForeignFutureResultRustBuffer(
   @JvmField internal var `returnValue`: RustBuffer.ByValue = RustBuffer.ByValue(),
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `returnValue`: RustBuffer.ByValue = RustBuffer.ByValue(),
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructRustBuffer(`returnValue`, `callStatus`),
+  ) : UniffiForeignFutureResultRustBuffer(`returnValue`, `callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructRustBuffer) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultRustBuffer) {
     `returnValue` = other.`returnValue`
     `callStatus` = other.`callStatus`
   }
@@ -733,20 +815,20 @@ internal open class UniffiForeignFutureStructRustBuffer(
 internal interface UniffiForeignFutureCompleteRustBuffer : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructRustBuffer.UniffiByValue,
+    `result`: UniffiForeignFutureResultRustBuffer.UniffiByValue,
   )
 }
 
 @Structure.FieldOrder("callStatus")
-internal open class UniffiForeignFutureStructVoid(
+internal open class UniffiForeignFutureResultVoid(
   @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
   class UniffiByValue(
     `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-  ) : UniffiForeignFutureStructVoid(`callStatus`),
+  ) : UniffiForeignFutureResultVoid(`callStatus`),
     Structure.ByValue
 
-  internal fun uniffiSetValue(other: UniffiForeignFutureStructVoid) {
+  internal fun uniffiSetValue(other: UniffiForeignFutureResultVoid) {
     `callStatus` = other.`callStatus`
   }
 }
@@ -754,7 +836,7 @@ internal open class UniffiForeignFutureStructVoid(
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
   fun callback(
     `callbackData`: Long,
-    `result`: UniffiForeignFutureStructVoid.UniffiByValue,
+    `result`: UniffiForeignFutureResultVoid.UniffiByValue,
   )
 }
 
@@ -808,655 +890,1020 @@ internal interface UniffiCallbackInterfaceMobileHardwareTransportMethod5 : com.s
   )
 }
 
-@Structure.FieldOrder("protocol", "supportsExtendedApdu", "transceive", "write", "read", "shutdown", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "protocol", "supportsExtendedApdu", "transceive", "write", "read", "shutdown")
 internal open class UniffiVTableCallbackInterfaceMobileHardwareTransport(
+  @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+  @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
   @JvmField internal var `protocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
   @JvmField internal var `supportsExtendedApdu`: UniffiCallbackInterfaceMobileHardwareTransportMethod1? = null,
   @JvmField internal var `transceive`: UniffiCallbackInterfaceMobileHardwareTransportMethod2? = null,
   @JvmField internal var `write`: UniffiCallbackInterfaceMobileHardwareTransportMethod3? = null,
   @JvmField internal var `read`: UniffiCallbackInterfaceMobileHardwareTransportMethod4? = null,
   @JvmField internal var `shutdown`: UniffiCallbackInterfaceMobileHardwareTransportMethod5? = null,
-  @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
   class UniffiByValue(
+    `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     `protocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
     `supportsExtendedApdu`: UniffiCallbackInterfaceMobileHardwareTransportMethod1? = null,
     `transceive`: UniffiCallbackInterfaceMobileHardwareTransportMethod2? = null,
     `write`: UniffiCallbackInterfaceMobileHardwareTransportMethod3? = null,
     `read`: UniffiCallbackInterfaceMobileHardwareTransportMethod4? = null,
     `shutdown`: UniffiCallbackInterfaceMobileHardwareTransportMethod5? = null,
-    `uniffiFree`: UniffiCallbackInterfaceFree? = null,
   ) : UniffiVTableCallbackInterfaceMobileHardwareTransport(
+      `uniffiFree`,
+      `uniffiClone`,
       `protocol`,
       `supportsExtendedApdu`,
       `transceive`,
       `write`,
       `read`,
       `shutdown`,
-      `uniffiFree`,
     ),
     Structure.ByValue
 
   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobileHardwareTransport) {
+    `uniffiFree` = other.`uniffiFree`
+    `uniffiClone` = other.`uniffiClone`
     `protocol` = other.`protocol`
     `supportsExtendedApdu` = other.`supportsExtendedApdu`
     `transceive` = other.`transceive`
     `write` = other.`write`
     `read` = other.`read`
     `shutdown` = other.`shutdown`
-    `uniffiFree` = other.`uniffiFree`
   }
 }
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
-internal interface UniffiLib : Library {
-  companion object {
-    internal val INSTANCE: UniffiLib by lazy {
-      loadIndirect<UniffiLib>(componentName = "baluard_uniffi")
-        .also { lib: UniffiLib ->
-          uniffiCheckContractApiVersion(lib)
-          uniffiCheckApiChecksums(lib)
-          uniffiCallbackInterfaceMobileHardwareTransport.register(lib)
-        }
-    }
-
-    // The Cleaner for the whole library
-    internal val CLEANER: UniffiCleaner by lazy {
-      UniffiCleaner.create()
-    }
+// For large crates we prevent `MethodTooLargeException` (see #2340)
+// N.B. the name of the extension is very misleading, since it is
+// rather `InterfaceTooLargeException`, caused by too many methods
+// in the interface for large crates.
+//
+// By splitting the otherwise huge interface into two parts
+// * UniffiLib (this)
+// * IntegrityCheckingUniffiLib
+// And all checksum methods are put into `IntegrityCheckingUniffiLib`
+// we allow for ~2x as many methods in the UniffiLib interface.
+//
+// Note: above all written when we used JNA's `loadIndirect` etc.
+// We now use JNA's "direct mapping" - unclear if same considerations apply exactly.
+internal object IntegrityCheckingUniffiLib {
+  init {
+    Native.register(IntegrityCheckingUniffiLib::class.java, findLibraryName(componentName = "baluard_uniffi"))
+    uniffiCheckContractApiVersion(this)
+    uniffiCheckApiChecksums(this)
   }
 
-  fun uniffi_baluard_uniffi_fn_clone_mobileclonejob(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Pointer
+  internal fun ensureInitialized() = Unit
 
-  fun uniffi_baluard_uniffi_fn_free_mobileclonejob(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Unit
+  external fun uniffi_baluard_uniffi_checksum_func_background_fetch(): Int
 
-  fun uniffi_baluard_uniffi_fn_method_mobileclonejob_cancel(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Unit
+  external fun uniffi_baluard_uniffi_checksum_func_clone_vault_start(): Int
 
-  fun uniffi_baluard_uniffi_fn_method_mobileclonejob_wait_done(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_checksum_func_clone_vault_start_custom(): Int
 
-  fun uniffi_baluard_uniffi_fn_clone_mobiledeviceflow(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Pointer
+  external fun uniffi_baluard_uniffi_checksum_func_connect_pat(): Int
 
-  fun uniffi_baluard_uniffi_fn_free_mobiledeviceflow(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Unit
+  external fun uniffi_baluard_uniffi_checksum_func_create_vault(): Int
 
-  fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_expires_at(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_checksum_func_create_vault_with_recovery(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_derive_kek_for_vault(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_enroll_device_with_phrase(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_generate_passphrase(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_generate_password(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_generate_recovery_phrase(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_git_hostkey_trust(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_git_probe(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_init_data_dir(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_list_vault_repos(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_mobile_version(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_open_shared_guest(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_open_vault(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_provider_disconnect(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_recover_kit_for_path(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_recovery_sheet_bytes(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_set_token_encryption_key(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_start_device_flow(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_web_oauth_start(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_func_web_oauth_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobileclonejob_cancel(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobileclonejob_wait_done(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_expires_at(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_poll(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_user_code(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_verification_uri(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_activate_autosync_after_remote(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_activity_events(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_activity_refusals(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_add_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_ack(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_compact(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_delete(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_download(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_resolve(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_trust(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_query(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_get(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_set(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_create(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_delete(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_grant(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_rename(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_request_access(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_approve(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_deny(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_mine(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_withdraw(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_revoke(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collections_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_import_card(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_mark_verified(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_remove(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_create_tag(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_folder(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_id(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_name(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_revoke(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_data(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_encrypted_backup(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_guest_reveal(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_cancel(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_start(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_fetch_favicon(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_add(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_clear(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_pending_conflict_details(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_settings(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_git_credentials_set(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_git_remote_url(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_create(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_delete(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_add(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_remove(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_rename(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_groups_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_health_report(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_data(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_encrypted_backup(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_shared_package(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_is_admin_device(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_is_unlocked(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_introduce(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_poll(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_approve(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_deny(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_stage(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_archived_ciphers(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_ciphers(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_folders(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_tags(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_totp_ciphers(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_trash_ciphers(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_lock(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_claim(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_invite(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_approve(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_file(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_remove(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_replace_device(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_reset(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_set_role(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_transfer(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_members_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_ack(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_my_contact_card(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_my_role(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_entries(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_forget(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_link(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_links(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_publish(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_read(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_resync(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_revoke(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_unpublish(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_disable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_enable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_sync(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_consume_assertion(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_assert(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_register(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_store_registered(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_reprompt_verify(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict_keep_both(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_restore_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_rotate_recovery_phrase(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_autosync_allowed(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_custom(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_folder(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_disable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_enable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_prepare(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_get(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_set(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_offline_tick(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_background(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_foreground(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_mutation(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_unlock(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_pull_now(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_totp_code(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unarchive_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_kek(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_update_cipher(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_vault_diagnostics(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_vault_id(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_disable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_enable(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_status(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transceive(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_write(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_read(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_shutdown(): Int
+
+  external fun ffi_baluard_uniffi_uniffi_contract_version(): Int
+}
+
+internal object UniffiLib {
+  // The Cleaner for the whole library
+  internal val CLEANER: UniffiCleaner by lazy {
+    UniffiCleaner.create()
+  }
+
+  init {
+    Native.register(UniffiLib::class.java, findLibraryName(componentName = "baluard_uniffi"))
+    uniffiEnsureInitialized()
+    uniffiCallbackInterfaceMobileHardwareTransport.register(this)
+  }
+
+  internal fun ensureInitialized() = Unit
+
+  external fun uniffi_baluard_uniffi_fn_clone_mobileclonejob(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_poll(`ptr`: Pointer): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_user_code(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): RustBuffer.ByValue
-
-  fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_verification_uri(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): RustBuffer.ByValue
-
-  fun uniffi_baluard_uniffi_fn_clone_mobilehardwaretransport(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Pointer
-
-  fun uniffi_baluard_uniffi_fn_free_mobilehardwaretransport(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_free_mobileclonejob(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_init_callback_vtable_mobilehardwaretransport(
-    `vtable`: UniffiVTableCallbackInterfaceMobileHardwareTransport,
+  external fun uniffi_baluard_uniffi_fn_method_mobileclonejob_cancel(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_method_mobileclonejob_wait_done(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_clone_mobiledeviceflow(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_free_mobiledeviceflow(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Unit
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_expires_at(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_poll(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_user_code(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_supports_extended_apdu(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Byte
-
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transceive(
-    `ptr`: Pointer,
-    `request`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_method_mobiledeviceflow_verification_uri(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_write(
-    `ptr`: Pointer,
-    `report`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_clone_mobilevault(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_free_mobilevault(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_read(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): RustBuffer.ByValue
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_activate_autosync_after_remote(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_shutdown(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Unit
-
-  fun uniffi_baluard_uniffi_fn_clone_mobilevault(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Pointer
-
-  fun uniffi_baluard_uniffi_fn_free_mobilevault(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Unit
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_activate_autosync_after_remote(`ptr`: Pointer): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_activity_events(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_activity_events(
+    `ptr`: Long,
     `limit`: Long,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_activity_refusals(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_activity_refusals(
+    `ptr`: Long,
     `limit`: Long,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_add_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_add_cipher(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_archive_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_archive_cipher(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_ack(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_ack(
+    `ptr`: Long,
     `tip`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_compact(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_compact(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_delete(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_delete(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_download(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_download(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_resolve(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_resolve(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_upload(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_upload(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_reject(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_reject(
+    `ptr`: Long,
     `package`: RustBuffer.ByValue,
     `domain`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_trust(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_trust(
+    `ptr`: Long,
     `package`: RustBuffer.ByValue,
     `domain`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_query(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_query(
+    `ptr`: Long,
     `target`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_avatar_get(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_avatar_get(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_avatar_set(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_avatar_set(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_set(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_set(
+    `ptr`: Long,
     `entries`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_create(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_create(
+    `ptr`: Long,
     `name`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_delete(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_delete(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_grant(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_grant(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_rename(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_rename(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
     `name`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_request_access(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_request_access(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_approve(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_approve(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_deny(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_deny(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_mine(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_mine(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_withdraw(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_withdraw(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_revoke(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_revoke(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_collections_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_collections_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_import_card(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_import_card(
+    `ptr`: Long,
     `card`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_mark_verified(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_mark_verified(
+    `ptr`: Long,
     `pubkey`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_remove(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_contact_remove(
+    `ptr`: Long,
     `pubkey`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_create_folder(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_create_folder(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_create_tag(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_create_tag(
+    `ptr`: Long,
     `name`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_cipher(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_folder(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_folder(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
+    `ptr`: Long,
     `name`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_device_id(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_device_id(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_device_name(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_device_name(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_device_revoke(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_device_revoke(
+    `ptr`: Long,
     `deviceId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_export_data(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_export_data(
+    `ptr`: Long,
     `format`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_export_encrypted_backup(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_export_encrypted_backup(
+    `ptr`: Long,
     `passphrase`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_export_guest_reveal(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_export_guest_reveal(
+    `ptr`: Long,
     `cipherId`: RustBuffer.ByValue,
     `expiresAt`: Long,
     `includeTotp`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_cancel(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_cancel(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_start(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_start(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_status(
-    `ptr`: Pointer,
-    uniffi_out_err: UniffiRustCallStatus,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_status(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_fetch_favicon(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_fetch_favicon(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_add(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_add(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_clear(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_clear(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_get_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_get_cipher(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
     `decrypt`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_get_pending_conflict_details(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_get_pending_conflict_details(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_get_settings(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_get_settings(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_git_credentials_set(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_git_credentials_set(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_git_remote_url(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_git_remote_url(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_group_create(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_group_create(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_group_delete(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_group_delete(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_group_member_add(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_group_member_add(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_group_member_remove(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_group_member_remove(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_group_rename(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_group_rename(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_groups_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_groups_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_disable(
-    `ptr`: Pointer,
-    `transport`: Pointer,
-  ): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_health_report(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_enable(
-    `ptr`: Pointer,
-    `transport`: Pointer,
-  ): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_status(
-    `ptr`: Pointer,
-    `platformCapable`: Byte,
-  ): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_health_report(`ptr`: Pointer): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_import_data(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_import_data(
+    `ptr`: Long,
     `format`: RustBuffer.ByValue,
     `data`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_import_encrypted_backup(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_import_encrypted_backup(
+    `ptr`: Long,
     `passphrase`: RustBuffer.ByValue,
     `container`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_import_shared_package(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_import_shared_package(
+    `ptr`: Long,
     `packageB64`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_is_admin_device(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_is_admin_device(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_is_unlocked(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_is_unlocked(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_introduce(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_introduce(
+    `ptr`: Long,
     `code`: RustBuffer.ByValue,
     `password`: RustBuffer.ByValue,
     `deviceName`: RustBuffer.ByValue,
     `email`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_poll(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_poll(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_approve(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_approve(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_deny(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_deny(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_stage(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_stage(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_archived_ciphers(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_archived_ciphers(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_ciphers(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_ciphers(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_folders(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_folders(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_tags(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_tags(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_totp_ciphers(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_totp_ciphers(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_list_trash_ciphers(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_list_trash_ciphers(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_lock(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_lock(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_claim(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_claim(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_invite(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_invite(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_approve(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_approve(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
     `offlineOverride`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_file(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_file(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_remove(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_remove(
+    `ptr`: Long,
     `memberIds`: RustBuffer.ByValue,
     `offlineOverride`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_replace_device(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_replace_device(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
     `revokeDevice`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_reset(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_reset(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_set_role(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_set_role(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
     `role`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_member_transfer(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_member_transfer(
+    `ptr`: Long,
     `memberId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_members_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_members_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_ack(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_ack(
+    `ptr`: Long,
     `tip`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_my_contact_card(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_my_contact_card(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_my_role(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_my_role(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_notices_list(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_notices_list(
+    `ptr`: Long,
     `refreshTransport`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_open_shared_contact(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_open_shared_contact(
+    `ptr`: Long,
     `revealB64`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_entries(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_entries(
+    `ptr`: Long,
     `outboxId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_forget(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_forget(
+    `ptr`: Long,
     `outboxId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_link(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_link(
+    `ptr`: Long,
     `outboxPath`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_links(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_links(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_publish(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_publish(
+    `ptr`: Long,
     `outboxPath`: RustBuffer.ByValue,
     `cipherId`: RustBuffer.ByValue,
     `contactPubkey`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_read(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_read(
+    `ptr`: Long,
     `outboxId`: RustBuffer.ByValue,
     `cipherId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_resync(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_resync(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_revoke(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_revoke(
+    `ptr`: Long,
     `outboxPath`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_unpublish(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_outbox_unpublish(
+    `ptr`: Long,
     `outboxPath`: RustBuffer.ByValue,
     `cipherId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_disable(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_disable(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_enable(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_enable(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_sync(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_p2p_sync(
+    `ptr`: Long,
     `peerNodeId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_consume_assertion(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_consume_assertion(
+    `ptr`: Long,
     `ceremonyId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_assert(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_assert(
+    `ptr`: Long,
     `requestJson`: RustBuffer.ByValue,
     `origin`: RustBuffer.ByValue,
     `credentialId`: RustBuffer.ByValue,
@@ -1465,8 +1912,8 @@ internal interface UniffiLib : Library {
     `userVerified`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_register(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_register(
+    `ptr`: Long,
     `requestJson`: RustBuffer.ByValue,
     `origin`: RustBuffer.ByValue,
     `clientDataJson`: RustBuffer.ByValue,
@@ -1474,91 +1921,91 @@ internal interface UniffiLib : Library {
     `userVerified`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_store_registered(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_passkey_store_registered(
+    `ptr`: Long,
     `ceremonyId`: RustBuffer.ByValue,
     `cipherId`: RustBuffer.ByValue,
     `newLogin`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_rename_folder(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_rename_folder(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_reprompt_verify(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_reprompt_verify(
+    `ptr`: Long,
     `masterPassword`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict(
+    `ptr`: Long,
     `verdict`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict_keep_both(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict_keep_both(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_restore_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_restore_cipher(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_rotate_recovery_phrase(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_rotate_recovery_phrase(
+    `ptr`: Long,
     `oldPassword`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_set_autosync_allowed(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_set_autosync_allowed(
+    `ptr`: Long,
     `allowed`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_set_collection(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_set_collection(
+    `ptr`: Long,
     `cipherId`: RustBuffer.ByValue,
     `collectionId`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_set_settings(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_set_settings(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync(
+    `ptr`: Long,
     `provider`: RustBuffer.ByValue,
     `repoName`: RustBuffer.ByValue,
     `cloneUrl`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_custom(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_custom(
+    `ptr`: Long,
     `cloneUrl`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_folder(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_folder(
+    `ptr`: Long,
     `folderPath`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_should_auto_lock(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_should_auto_lock(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_flip(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_flip(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_disable(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_disable(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_enable(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_enable(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_prepare(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_prepare(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_get(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_get(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_set(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_set(
+    `ptr`: Long,
     `inviteAuthority`: RustBuffer.ByValue,
     `allowViewerExport`: RustBuffer.ByValue,
     `guestEnabled`: RustBuffer.ByValue,
@@ -1568,97 +2015,158 @@ internal interface UniffiLib : Library {
     `collectionCreateAuthority`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_space_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_ssh_generate_key(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_ssh_generate_key(
+    `ptr`: Long,
     `keyType`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_now(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_now(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_offline_tick(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_offline_tick(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_background(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_background(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_foreground(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_foreground(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_mutation(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_mutation(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_unlock(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_unlock(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_pull_now(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_pull_now(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_status(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_status(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_totp_code(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_totp_code(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_unarchive_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_unarchive_cipher(
+    `ptr`: Long,
     `id`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock(
+    `ptr`: Long,
     `masterPassword`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_kek(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_kek(
+    `ptr`: Long,
     `kek`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key(
-    `ptr`: Pointer,
-    `masterPassword`: RustBuffer.ByValue,
-    `transport`: Pointer,
-  ): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key_and_kek(
-    `ptr`: Pointer,
-    `kek`: RustBuffer.ByValue,
-    `transport`: Pointer,
-  ): Long
-
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_update_cipher(
-    `ptr`: Pointer,
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_update_cipher(
+    `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_vault_diagnostics(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_vault_diagnostics(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_method_mobilevault_vault_id(`ptr`: Pointer): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_vault_id(`ptr`: Long): Long
 
-  fun uniffi_baluard_uniffi_fn_func_background_fetch(`path`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_disable(
+    `ptr`: Long,
+    `transport`: Long,
+  ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_clone_vault_start(
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_enable(
+    `ptr`: Long,
+    `transport`: Long,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_hardware_status(
+    `ptr`: Long,
+    `platformCapable`: Byte,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key(
+    `ptr`: Long,
+    `masterPassword`: RustBuffer.ByValue,
+    `transport`: Long,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key_and_kek(
+    `ptr`: Long,
+    `kek`: RustBuffer.ByValue,
+    `transport`: Long,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_clone_mobilehardwaretransport(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_free_mobilehardwaretransport(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Unit
+
+  external fun uniffi_baluard_uniffi_fn_init_callback_vtable_mobilehardwaretransport(
+    `vtable`: UniffiVTableCallbackInterfaceMobileHardwareTransport,
+  ): Unit
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
+  ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_supports_extended_apdu(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
+  ): Byte
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transceive(
+    `ptr`: Long,
+    `request`: RustBuffer.ByValue,
+    uniffi_out_err: Pointer,
+  ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_write(
+    `ptr`: Long,
+    `report`: RustBuffer.ByValue,
+    uniffi_out_err: Pointer,
+  ): Unit
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_read(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
+  ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_shutdown(
+    `ptr`: Long,
+    uniffi_out_err: Pointer,
+  ): Unit
+
+  external fun uniffi_baluard_uniffi_fn_func_background_fetch(`path`: RustBuffer.ByValue): Long
+
+  external fun uniffi_baluard_uniffi_fn_func_clone_vault_start(
     `provider`: RustBuffer.ByValue,
     `cloneUrl`: RustBuffer.ByValue,
     `localPath`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_clone_vault_start_custom(
+  external fun uniffi_baluard_uniffi_fn_func_clone_vault_start_custom(
     `cloneUrl`: RustBuffer.ByValue,
     `localPath`: RustBuffer.ByValue,
     `credentialsJson`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_connect_pat(
+  external fun uniffi_baluard_uniffi_fn_func_connect_pat(
     `provider`: RustBuffer.ByValue,
     `token`: RustBuffer.ByValue,
     `config`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_create_vault(
+  external fun uniffi_baluard_uniffi_fn_func_create_vault(
     `path`: RustBuffer.ByValue,
     `masterPassword`: RustBuffer.ByValue,
     `deviceName`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_create_vault_with_recovery(
+  external fun uniffi_baluard_uniffi_fn_func_create_vault_with_recovery(
     `path`: RustBuffer.ByValue,
     `displayName`: RustBuffer.ByValue,
     `masterPassword`: RustBuffer.ByValue,
@@ -1666,709 +2174,292 @@ internal interface UniffiLib : Library {
     `family`: Byte,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_derive_kek_for_vault(
+  external fun uniffi_baluard_uniffi_fn_func_derive_kek_for_vault(
     `vaultPath`: RustBuffer.ByValue,
     `password`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_enroll_device_with_phrase(
+  external fun uniffi_baluard_uniffi_fn_func_enroll_device_with_phrase(
     `vaultPath`: RustBuffer.ByValue,
     `masterPassword`: RustBuffer.ByValue,
     `recoveryPhrase`: RustBuffer.ByValue,
     `deviceName`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_generate_passphrase(
+  external fun uniffi_baluard_uniffi_fn_func_generate_passphrase(
     `config`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_func_generate_password(
+  external fun uniffi_baluard_uniffi_fn_func_generate_password(
     `config`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(uniffi_out_err: UniffiRustCallStatus): RustBuffer.ByValue
+  external fun uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(uniffi_out_err: Pointer): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_func_git_hostkey_trust(`attemptId`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_func_git_hostkey_trust(`attemptId`: RustBuffer.ByValue): Long
 
-  fun uniffi_baluard_uniffi_fn_func_git_probe(
+  external fun uniffi_baluard_uniffi_fn_func_git_probe(
     `url`: RustBuffer.ByValue,
     `credentialsJson`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_init_data_dir(
+  external fun uniffi_baluard_uniffi_fn_func_init_data_dir(
     `dataDir`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_func_list_vault_repos(`provider`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_func_list_vault_repos(`provider`: RustBuffer.ByValue): Long
 
-  fun uniffi_baluard_uniffi_fn_func_mobile_version(uniffi_out_err: UniffiRustCallStatus): Int
+  external fun uniffi_baluard_uniffi_fn_func_mobile_version(uniffi_out_err: Pointer): Int
 
-  fun uniffi_baluard_uniffi_fn_func_open_shared_guest(
+  external fun uniffi_baluard_uniffi_fn_func_open_shared_guest(
     `revealB64`: RustBuffer.ByValue,
     `passphrase`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_open_vault(`path`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_func_open_vault(`path`: RustBuffer.ByValue): Long
 
-  fun uniffi_baluard_uniffi_fn_func_provider_disconnect(`provider`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_func_provider_disconnect(`provider`: RustBuffer.ByValue): Long
 
-  fun uniffi_baluard_uniffi_fn_func_recover_kit_for_path(
+  external fun uniffi_baluard_uniffi_fn_func_recover_kit_for_path(
     `vaultPath`: RustBuffer.ByValue,
     `phrase`: RustBuffer.ByValue,
     `newPassword`: RustBuffer.ByValue,
     `deviceName`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_recovery_sheet_bytes(
+  external fun uniffi_baluard_uniffi_fn_func_recovery_sheet_bytes(
     `format`: RustBuffer.ByValue,
     `title`: RustBuffer.ByValue,
     `warning`: RustBuffer.ByValue,
     `phrase`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun uniffi_baluard_uniffi_fn_func_set_token_encryption_key(
+  external fun uniffi_baluard_uniffi_fn_func_set_token_encryption_key(
     `key`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun uniffi_baluard_uniffi_fn_func_start_device_flow(
+  external fun uniffi_baluard_uniffi_fn_func_start_device_flow(
     `provider`: RustBuffer.ByValue,
     `config`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_web_oauth_start(
+  external fun uniffi_baluard_uniffi_fn_func_web_oauth_start(
     `provider`: RustBuffer.ByValue,
     `config`: RustBuffer.ByValue,
   ): Long
 
-  fun uniffi_baluard_uniffi_fn_func_web_oauth_status(`provider`: RustBuffer.ByValue): Long
+  external fun uniffi_baluard_uniffi_fn_func_web_oauth_status(`provider`: RustBuffer.ByValue): Long
 
-  fun ffi_baluard_uniffi_rustbuffer_alloc(
+  external fun ffi_baluard_uniffi_rustbuffer_alloc(
     `size`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun ffi_baluard_uniffi_rustbuffer_from_bytes(
+  external fun ffi_baluard_uniffi_rustbuffer_from_bytes(
     `bytes`: ForeignBytes.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun ffi_baluard_uniffi_rustbuffer_free(
+  external fun ffi_baluard_uniffi_rustbuffer_free(
     `buf`: RustBuffer.ByValue,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Unit
 
-  fun ffi_baluard_uniffi_rustbuffer_reserve(
+  external fun ffi_baluard_uniffi_rustbuffer_reserve(
     `buf`: RustBuffer.ByValue,
     `additional`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun ffi_baluard_uniffi_rust_future_poll_u8(
+  external fun ffi_baluard_uniffi_rust_future_poll_u8(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_u8(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_u8(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_u8(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_u8(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_u8(
+  external fun ffi_baluard_uniffi_rust_future_complete_u8(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Byte
-
-  fun ffi_baluard_uniffi_rust_future_poll_i8(
-    `handle`: Long,
-    `callback`: UniffiRustFutureContinuationCallback,
-    `callbackData`: Long,
-  ): Unit
-
-  fun ffi_baluard_uniffi_rust_future_cancel_i8(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_free_i8(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_complete_i8(
-    `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Byte
-
-  fun ffi_baluard_uniffi_rust_future_poll_u16(
-    `handle`: Long,
-    `callback`: UniffiRustFutureContinuationCallback,
-    `callbackData`: Long,
-  ): Unit
-
-  fun ffi_baluard_uniffi_rust_future_cancel_u16(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_free_u16(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_complete_u16(
-    `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Short
-
-  fun ffi_baluard_uniffi_rust_future_poll_i16(
-    `handle`: Long,
-    `callback`: UniffiRustFutureContinuationCallback,
-    `callbackData`: Long,
-  ): Unit
-
-  fun ffi_baluard_uniffi_rust_future_cancel_i16(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_free_i16(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_complete_i16(
-    `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Short
-
-  fun ffi_baluard_uniffi_rust_future_poll_u32(
-    `handle`: Long,
-    `callback`: UniffiRustFutureContinuationCallback,
-    `callbackData`: Long,
-  ): Unit
-
-  fun ffi_baluard_uniffi_rust_future_cancel_u32(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_free_u32(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_complete_u32(
-    `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Int
 
-  fun ffi_baluard_uniffi_rust_future_poll_i32(
+  external fun ffi_baluard_uniffi_rust_future_poll_i8(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_i32(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_i8(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_i32(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_i8(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_i32(
+  external fun ffi_baluard_uniffi_rust_future_complete_i8(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
+  ): Byte
+
+  external fun ffi_baluard_uniffi_rust_future_poll_u16(
+    `handle`: Long,
+    `callback`: UniffiRustFutureContinuationCallback,
+    `callbackData`: Long,
+  ): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_cancel_u16(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_free_u16(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_complete_u16(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
   ): Int
 
-  fun ffi_baluard_uniffi_rust_future_poll_u64(
+  external fun ffi_baluard_uniffi_rust_future_poll_i16(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_u64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_i16(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_u64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_i16(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_u64(
+  external fun ffi_baluard_uniffi_rust_future_complete_i16(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
+  ): Short
+
+  external fun ffi_baluard_uniffi_rust_future_poll_u32(
+    `handle`: Long,
+    `callback`: UniffiRustFutureContinuationCallback,
+    `callbackData`: Long,
+  ): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_cancel_u32(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_free_u32(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_complete_u32(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Int
+
+  external fun ffi_baluard_uniffi_rust_future_poll_i32(
+    `handle`: Long,
+    `callback`: UniffiRustFutureContinuationCallback,
+    `callbackData`: Long,
+  ): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_cancel_i32(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_free_i32(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_complete_i32(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
+  ): Int
+
+  external fun ffi_baluard_uniffi_rust_future_poll_u64(
+    `handle`: Long,
+    `callback`: UniffiRustFutureContinuationCallback,
+    `callbackData`: Long,
+  ): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_cancel_u64(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_free_u64(`handle`: Long): Unit
+
+  external fun ffi_baluard_uniffi_rust_future_complete_u64(
+    `handle`: Long,
+    uniffi_out_err: Pointer,
   ): Long
 
-  fun ffi_baluard_uniffi_rust_future_poll_i64(
+  external fun ffi_baluard_uniffi_rust_future_poll_i64(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_i64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_i64(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_i64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_i64(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_i64(
+  external fun ffi_baluard_uniffi_rust_future_complete_i64(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Long
 
-  fun ffi_baluard_uniffi_rust_future_poll_f32(
+  external fun ffi_baluard_uniffi_rust_future_poll_f32(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_f32(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_f32(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_f32(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_f32(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_f32(
+  external fun ffi_baluard_uniffi_rust_future_complete_f32(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Float
 
-  fun ffi_baluard_uniffi_rust_future_poll_f64(
+  external fun ffi_baluard_uniffi_rust_future_poll_f64(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_f64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_f64(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_f64(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_f64(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_f64(
+  external fun ffi_baluard_uniffi_rust_future_complete_f64(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Double
 
-  fun ffi_baluard_uniffi_rust_future_poll_pointer(
+  external fun ffi_baluard_uniffi_rust_future_poll_rust_buffer(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_pointer(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_rust_buffer(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_pointer(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_rust_buffer(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_pointer(
+  external fun ffi_baluard_uniffi_rust_future_complete_rust_buffer(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Pointer
-
-  fun ffi_baluard_uniffi_rust_future_poll_rust_buffer(
-    `handle`: Long,
-    `callback`: UniffiRustFutureContinuationCallback,
-    `callbackData`: Long,
-  ): Unit
-
-  fun ffi_baluard_uniffi_rust_future_cancel_rust_buffer(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_free_rust_buffer(`handle`: Long): Unit
-
-  fun ffi_baluard_uniffi_rust_future_complete_rust_buffer(
-    `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
-  fun ffi_baluard_uniffi_rust_future_poll_void(
+  external fun ffi_baluard_uniffi_rust_future_poll_void(
     `handle`: Long,
     `callback`: UniffiRustFutureContinuationCallback,
     `callbackData`: Long,
   ): Unit
 
-  fun ffi_baluard_uniffi_rust_future_cancel_void(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_cancel_void(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_free_void(`handle`: Long): Unit
+  external fun ffi_baluard_uniffi_rust_future_free_void(`handle`: Long): Unit
 
-  fun ffi_baluard_uniffi_rust_future_complete_void(
+  external fun ffi_baluard_uniffi_rust_future_complete_void(
     `handle`: Long,
-    uniffi_out_err: UniffiRustCallStatus,
+    uniffi_out_err: Pointer,
   ): Unit
-
-  fun uniffi_baluard_uniffi_checksum_func_background_fetch(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_clone_vault_start(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_clone_vault_start_custom(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_connect_pat(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_create_vault(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_create_vault_with_recovery(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_derive_kek_for_vault(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_enroll_device_with_phrase(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_generate_passphrase(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_generate_password(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_generate_recovery_phrase(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_git_hostkey_trust(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_git_probe(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_init_data_dir(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_list_vault_repos(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_mobile_version(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_open_shared_guest(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_open_vault(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_provider_disconnect(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_recover_kit_for_path(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_recovery_sheet_bytes(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_set_token_encryption_key(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_start_device_flow(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_web_oauth_start(): Short
-
-  fun uniffi_baluard_uniffi_checksum_func_web_oauth_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobileclonejob_cancel(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobileclonejob_wait_done(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_expires_at(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_poll(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_user_code(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_verification_uri(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transceive(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_write(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_read(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_shutdown(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_activate_autosync_after_remote(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_activity_events(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_activity_refusals(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_add_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_ack(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_compact(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_delete(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_download(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_resolve(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_trust(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_query(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_get(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_set(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_create(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_delete(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_grant(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_rename(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_request_access(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_approve(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_deny(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_mine(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_withdraw(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_revoke(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_collections_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_import_card(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_mark_verified(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_remove(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_create_tag(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_folder(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_id(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_name(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_revoke(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_data(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_encrypted_backup(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_guest_reveal(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_cancel(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_start(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_fetch_favicon(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_add(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_clear(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_pending_conflict_details(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_get_settings(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_git_credentials_set(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_git_remote_url(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_create(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_delete(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_add(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_remove(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_group_rename(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_groups_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_disable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_enable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_health_report(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_data(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_encrypted_backup(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_import_shared_package(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_is_admin_device(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_is_unlocked(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_introduce(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_poll(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_approve(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_deny(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_stage(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_archived_ciphers(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_ciphers(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_folders(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_tags(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_totp_ciphers(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_list_trash_ciphers(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_lock(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_claim(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_invite(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_approve(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_file(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_remove(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_replace_device(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_reset(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_set_role(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_member_transfer(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_members_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_ack(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_my_contact_card(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_my_role(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_entries(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_forget(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_link(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_links(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_publish(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_read(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_resync(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_revoke(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_unpublish(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_disable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_enable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_sync(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_consume_assertion(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_assert(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_register(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_store_registered(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_reprompt_verify(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict_keep_both(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_restore_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_rotate_recovery_phrase(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_autosync_allowed(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_custom(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_folder(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_disable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_enable(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_prepare(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_get(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_set(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_offline_tick(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_background(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_foreground(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_mutation(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_unlock(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_pull_now(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_status(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_totp_code(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_unarchive_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_kek(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_update_cipher(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_vault_diagnostics(): Short
-
-  fun uniffi_baluard_uniffi_checksum_method_mobilevault_vault_id(): Short
-
-  fun ffi_baluard_uniffi_uniffi_contract_version(): Int
 }
 
-private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
+private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
   // Get the bindings contract version from our ComponentInterface
-  val bindings_contract_version = 26
+  val bindings_contract_version = 33
   // Get the scaffolding contract version by calling the into the dylib
   val scaffolding_contract_version = lib.ffi_baluard_uniffi_uniffi_contract_version()
   if (bindings_contract_version != scaffolding_contract_version) {
@@ -2377,614 +2468,624 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 }
 
 @Suppress("UNUSED_PARAMETER")
-private fun uniffiCheckApiChecksums(lib: UniffiLib) {
-  if (lib.uniffi_baluard_uniffi_checksum_func_background_fetch() != 29073.toShort()) {
+private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_background_fetch() and 0xFFFF) != 17698) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_clone_vault_start() != 40767.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_clone_vault_start() and 0xFFFF) != 42761) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_clone_vault_start_custom() != 52156.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_clone_vault_start_custom() and 0xFFFF) != 31848) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_connect_pat() != 41335.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_connect_pat() and 0xFFFF) != 22025) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_create_vault() != 45715.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_create_vault() and 0xFFFF) != 44280) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_create_vault_with_recovery() != 21643.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_create_vault_with_recovery() and 0xFFFF) != 45484) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_derive_kek_for_vault() != 44722.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_derive_kek_for_vault() and 0xFFFF) != 15973) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_enroll_device_with_phrase() != 64412.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_enroll_device_with_phrase() and 0xFFFF) != 55084) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_generate_passphrase() != 30245.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_generate_passphrase() and 0xFFFF) != 49977) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_generate_password() != 60990.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_generate_password() and 0xFFFF) != 37019) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_generate_recovery_phrase() != 12798.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_generate_recovery_phrase() and 0xFFFF) != 6458) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_git_hostkey_trust() != 20498.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_git_hostkey_trust() and 0xFFFF) != 44087) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_git_probe() != 63765.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_git_probe() and 0xFFFF) != 24370) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_init_data_dir() != 61336.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_init_data_dir() and 0xFFFF) != 63822) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_list_vault_repos() != 52494.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_list_vault_repos() and 0xFFFF) != 15509) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_mobile_version() != 3142.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_mobile_version() and 0xFFFF) != 1736) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_open_shared_guest() != 9243.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_open_shared_guest() and 0xFFFF) != 60745) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_open_vault() != 29550.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_open_vault() and 0xFFFF) != 52453) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_provider_disconnect() != 36787.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_provider_disconnect() and 0xFFFF) != 51450) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_recover_kit_for_path() != 24018.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_recover_kit_for_path() and 0xFFFF) != 13640) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_recovery_sheet_bytes() != 63933.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_recovery_sheet_bytes() and 0xFFFF) != 45641) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_set_token_encryption_key() != 11628.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_set_token_encryption_key() and 0xFFFF) != 57946) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_start_device_flow() != 26346.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_start_device_flow() and 0xFFFF) != 25451) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_web_oauth_start() != 58617.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_web_oauth_start() and 0xFFFF) != 57719) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_func_web_oauth_status() != 21807.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_func_web_oauth_status() and 0xFFFF) != 44728) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobileclonejob_cancel() != 22663.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobileclonejob_cancel() and 0xFFFF) != 49826) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobileclonejob_wait_done() != 16443.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobileclonejob_wait_done() and 0xFFFF) != 52857) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_expires_at() != 12934.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_expires_at() and 0xFFFF) != 9662) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_poll() != 47965.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_poll() and 0xFFFF) != 18159) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_user_code() != 18245.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_user_code() and 0xFFFF) != 18355) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_verification_uri() != 32094.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiledeviceflow_verification_uri() and 0xFFFF) != 29001) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol() != 64382.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activate_autosync_after_remote() and 0xFFFF) != 47335) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu() != 13168.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activity_events() and 0xFFFF) != 16275) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transceive() != 48383.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activity_refusals() and 0xFFFF) != 29181) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_write() != 57277.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_add_cipher() and 0xFFFF) != 21901) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_read() != 15283.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list() and 0xFFFF) != 57380) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_shutdown() != 4916.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher() and 0xFFFF) != 61150) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activate_autosync_after_remote() != 31614.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_ack() and 0xFFFF) != 44875) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activity_events() != 26452.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_compact() and 0xFFFF) != 21592) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_activity_refusals() != 26698.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_delete() and 0xFFFF) != 15877) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_add_cipher() != 57931.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_download() and 0xFFFF) != 40248) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list() != 25750.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_resolve() and 0xFFFF) != 55873) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher() != 4306.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_status() and 0xFFFF) != 53476) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_ack() != 57022.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload() and 0xFFFF) != 21143) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_compact() != 21575.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject() and 0xFFFF) != 4483) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_delete() != 56681.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_trust() and 0xFFFF) != 22911) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_download() != 46864.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_query() and 0xFFFF) != 3488) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_resolve() != 20146.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_get() and 0xFFFF) != 355) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_status() != 53366.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set() and 0xFFFF) != 45147) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload() != 17305.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list() and 0xFFFF) != 10793) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject() != 56312.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_set() and 0xFFFF) != 64508) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_trust() != 12209.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_create() and 0xFFFF) != 32150) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_query() != 51395.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_delete() and 0xFFFF) != 53088) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_get() != 6242.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_grant() and 0xFFFF) != 44388) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set() != 44545.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_rename() and 0xFFFF) != 55214) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list() != 10134.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_request_access() and 0xFFFF) != 7062) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_set() != 10467.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_approve() and 0xFFFF) != 26120) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_create() != 10302.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_deny() and 0xFFFF) != 13020) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_delete() != 29516.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_list() and 0xFFFF) != 13342) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_grant() != 15807.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_mine() and 0xFFFF) != 62255) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_rename() != 53466.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_withdraw() and 0xFFFF) != 26314) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_request_access() != 42130.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_revoke() and 0xFFFF) != 59754) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_approve() != 41654.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collections_list() and 0xFFFF) != 56271) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_deny() != 32446.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_import_card() and 0xFFFF) != 48257) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_list() != 58318.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_mark_verified() and 0xFFFF) != 64815) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_mine() != 54637.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_remove() and 0xFFFF) != 62243) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_requests_withdraw() != 18401.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list() and 0xFFFF) != 48954) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_revoke() != 51221.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder() and 0xFFFF) != 41879) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collections_list() != 41165.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_create_tag() and 0xFFFF) != 58385) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_import_card() != 18740.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_cipher() and 0xFFFF) != 64344) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_mark_verified() != 21754.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_folder() and 0xFFFF) != 44172) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contact_remove() != 33582.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag() and 0xFFFF) != 16675) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list() != 42237.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_id() and 0xFFFF) != 3249) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder() != 29428.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_name() and 0xFFFF) != 20263) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_create_tag() != 57371.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_revoke() and 0xFFFF) != 11242) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_cipher() != 8844.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list() and 0xFFFF) != 18265) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_folder() != 24330.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_data() and 0xFFFF) != 36995) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag() != 38373.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_encrypted_backup() and 0xFFFF) != 5444) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_id() != 15613.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_guest_reveal() and 0xFFFF) != 54532) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_name() != 63685.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_cancel() and 0xFFFF) != 48227) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_revoke() != 49495.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_start() and 0xFFFF) != 10148) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list() != 54563.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_status() and 0xFFFF) != 4502) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_data() != 22198.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_fetch_favicon() and 0xFFFF) != 53276) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_encrypted_backup() != 48696.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_add() and 0xFFFF) != 38741) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_guest_reveal() != 38902.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_clear() and 0xFFFF) != 53354) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_cancel() != 28746.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_list() and 0xFFFF) != 375) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_start() != 5332.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_cipher() and 0xFFFF) != 20705) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_favicon_backfill_status() != 33593.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_pending_conflict_details() and 0xFFFF) != 14818) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_fetch_favicon() != 64896.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_settings() and 0xFFFF) != 54805) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_add() != 61066.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_git_credentials_set() and 0xFFFF) != 25536) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_clear() != 61798.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_git_remote_url() and 0xFFFF) != 18995) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_generator_history_list() != 36053.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_create() and 0xFFFF) != 14800) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_cipher() != 45666.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_delete() and 0xFFFF) != 32699) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_pending_conflict_details() != 42467.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_add() and 0xFFFF) != 38299) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_get_settings() != 44276.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_remove() and 0xFFFF) != 38599) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_git_credentials_set() != 54670.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_rename() and 0xFFFF) != 4858) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_git_remote_url() != 28756.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_groups_list() and 0xFFFF) != 7642) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_create() != 31990.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_health_report() and 0xFFFF) != 44205) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_delete() != 42050.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_data() and 0xFFFF) != 51477) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_add() != 22814.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_encrypted_backup() and 0xFFFF) != 52905) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_member_remove() != 15089.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_shared_package() and 0xFFFF) != 20668) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_group_rename() != 24642.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_is_admin_device() and 0xFFFF) != 16358) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_groups_list() != 22798.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_is_unlocked() and 0xFFFF) != 6887) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_disable() != 43475.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_introduce() and 0xFFFF) != 27093) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_enable() != 36261.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_poll() and 0xFFFF) != 39367) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_status() != 3307.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_approve() and 0xFFFF) != 22862) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_health_report() != 18356.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_deny() and 0xFFFF) != 47121) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_data() != 4508.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_list() and 0xFFFF) != 31517) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_encrypted_backup() != 49590.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_stage() and 0xFFFF) != 58559) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_import_shared_package() != 29109.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_archived_ciphers() and 0xFFFF) != 36065) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_is_admin_device() != 15991.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_ciphers() and 0xFFFF) != 49643) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_is_unlocked() != 31920.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_folders() and 0xFFFF) != 50233) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_introduce() != 42458.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_tags() and 0xFFFF) != 2690) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_poll() != 43730.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_totp_ciphers() and 0xFFFF) != 7094) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_approve() != 47142.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_trash_ciphers() and 0xFFFF) != 5826) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_deny() != 27063.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_lock() and 0xFFFF) != 62063) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_list() != 37935.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_claim() and 0xFFFF) != 19815) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_join_requests_stage() != 38778.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_invite() and 0xFFFF) != 49564) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_archived_ciphers() != 27383.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_approve() and 0xFFFF) != 1892) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_ciphers() != 52080.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_file() and 0xFFFF) != 13111) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_folders() != 40784.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_list() and 0xFFFF) != 31191) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_tags() != 18832.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_remove() and 0xFFFF) != 22231) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_totp_ciphers() != 26672.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_replace_device() and 0xFFFF) != 30885) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_list_trash_ciphers() != 1741.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_reset() and 0xFFFF) != 28423) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_lock() != 39822.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_set_role() and 0xFFFF) != 53094) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_claim() != 6235.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_transfer() and 0xFFFF) != 47885) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_invite() != 53433.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_members_list() and 0xFFFF) != 55879) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_approve() != 48635.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_ack() and 0xFFFF) != 19745) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_file() != 30956.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_status() and 0xFFFF) != 32585) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_leave_list() != 43185.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_my_contact_card() and 0xFFFF) != 12389) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_remove() != 46301.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_my_role() and 0xFFFF) != 23275) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_replace_device() != 32950.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list() and 0xFFFF) != 43148) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_reset() != 8510.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact() and 0xFFFF) != 17230) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_set_role() != 20685.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_entries() and 0xFFFF) != 8588) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_member_transfer() != 445.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_forget() and 0xFFFF) != 33438) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_members_list() != 29779.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_link() and 0xFFFF) != 4324) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_ack() != 23261.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_links() and 0xFFFF) != 38361) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_msg_board_status() != 32278.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_list() and 0xFFFF) != 18334) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_my_contact_card() != 10077.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_publish() and 0xFFFF) != 43335) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_my_role() != 24739.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_read() and 0xFFFF) != 12255) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list() != 44938.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_resync() and 0xFFFF) != 22823) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact() != 22263.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_revoke() and 0xFFFF) != 25493) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_entries() != 44482.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_unpublish() and 0xFFFF) != 53111) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_forget() != 29921.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_disable() and 0xFFFF) != 11550) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_link() != 14807.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_enable() and 0xFFFF) != 43968) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_links() != 63565.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_status() and 0xFFFF) != 28563) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_list() != 11472.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_sync() and 0xFFFF) != 31064) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_publish() != 53177.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_consume_assertion() and 0xFFFF) != 3711) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_read() != 4012.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_assert() and 0xFFFF) != 63487) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_resync() != 25849.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_register() and 0xFFFF) != 57712) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_revoke() != 65091.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_store_registered() and 0xFFFF) != 14262) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_outbox_unpublish() != 17207.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list() and 0xFFFF) != 64090) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_disable() != 26874.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder() and 0xFFFF) != 21150) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_enable() != 55634.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_reprompt_verify() and 0xFFFF) != 1777) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_status() != 16786.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict() and 0xFFFF) != 11909) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_p2p_sync() != 37468.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict_keep_both() and 0xFFFF) != 53410) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_consume_assertion() != 28749.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_restore_cipher() and 0xFFFF) != 51067) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_assert() != 9138.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_rotate_recovery_phrase() and 0xFFFF) != 42128) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_provider_register() != 43887.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_autosync_allowed() and 0xFFFF) != 40736) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_store_registered() != 26442.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection() and 0xFFFF) != 41075) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list() != 28869.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings() and 0xFFFF) != 9486) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder() != 19757.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync() and 0xFFFF) != 62055) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_reprompt_verify() != 30567.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_custom() and 0xFFFF) != 46728) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict() != 14251.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_folder() and 0xFFFF) != 6301) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_resolve_conflict_keep_both() != 19671.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock() and 0xFFFF) != 11585) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_restore_cipher() != 15451.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip() and 0xFFFF) != 33170) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_rotate_recovery_phrase() != 51277.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_disable() and 0xFFFF) != 37004) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_autosync_allowed() != 21113.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_enable() and 0xFFFF) != 9698) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection() != 45662.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_status() and 0xFFFF) != 52140) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings() != 36932.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_prepare() and 0xFFFF) != 597) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync() != 18821.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_get() and 0xFFFF) != 48912) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_custom() != 32129.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_set() and 0xFFFF) != 31239) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync_folder() != 62981.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_status() and 0xFFFF) != 31845) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock() != 5891.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key() and 0xFFFF) != 17943) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip() != 43702.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now() and 0xFFFF) != 32835) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_disable() != 15817.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_offline_tick() and 0xFFFF) != 31407) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_enable() != 9181.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_background() and 0xFFFF) != 47981) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_status() != 41304.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_foreground() and 0xFFFF) != 54315) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_prepare() != 48404.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_mutation() and 0xFFFF) != 4784) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_get() != 19637.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_unlock() and 0xFFFF) != 61903) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_settings_set() != 3228.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_pull_now() and 0xFFFF) != 47612) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_status() != 58379.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_status() and 0xFFFF) != 64156) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key() != 42401.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_totp_code() and 0xFFFF) != 3822) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now() != 23599.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unarchive_cipher() and 0xFFFF) != 24420) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_offline_tick() != 35820.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock() and 0xFFFF) != 13125) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_background() != 54022.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_kek() and 0xFFFF) != 50138) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_foreground() != 56474.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_update_cipher() and 0xFFFF) != 40189) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_mutation() != 35220.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_vault_diagnostics() and 0xFFFF) != 34750) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_on_unlock() != 40414.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_vault_id() and 0xFFFF) != 64943) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_pull_now() != 60465.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_disable() and 0xFFFF) != 65082) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_status() != 496.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_enable() and 0xFFFF) != 43667) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_totp_code() != 25833.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_hardware_status() and 0xFFFF) != 53224) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unarchive_cipher() != 49005.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key() and 0xFFFF) != 35009) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock() != 48804.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek() and 0xFFFF) != 20884) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_kek() != 17868.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol() and 0xFFFF) != 34598) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key() != 57523.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu() and 0xFFFF) != 892) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek() != 24325.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transceive() and 0xFFFF) != 38961) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_update_cipher() != 61017.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_write() and 0xFFFF) != 63891) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_vault_diagnostics() != 28547.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_read() and 0xFFFF) != 16828) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if (lib.uniffi_baluard_uniffi_checksum_method_mobilevault_vault_id() != 48325.toShort()) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_shutdown() and 0xFFFF) != 43715) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
+}
+
+/**
+ * @suppress
+ */
+public fun uniffiEnsureInitialized() {
+  // Call arbitrary methods on IntegrityCheckingUniffiLib and UniffiLib to ensure that
+  // their init blocks run. This ensures initialization across crates works as expected.
+  IntegrityCheckingUniffiLib.ensureInitialized()
+  UniffiLib.ensureInitialized()
 }
 
 // Async support
 // Async return type handlers
 
 internal const val UNIFFI_RUST_FUTURE_POLL_READY = 0.toByte()
-internal const val UNIFFI_RUST_FUTURE_POLL_MAYBE_READY = 1.toByte()
+internal const val UNIFFI_RUST_FUTURE_POLL_WAKE = 1.toByte()
 
 internal val uniffiContinuationHandleMap = UniffiHandleMap<CancellableContinuation<Byte>>()
 
@@ -3001,7 +3102,8 @@ internal object uniffiRustFutureContinuationCallbackImpl : UniffiRustFutureConti
 internal suspend fun <T, F, E : kotlin.Exception> uniffiRustCallAsync(
   rustFuture: Long,
   pollFunc: (Long, UniffiRustFutureContinuationCallback, Long) -> Unit,
-  completeFunc: (Long, UniffiRustCallStatus) -> F,
+  // Takes a pointer to the call status, see `UniffiRustCallStatusBuffer`.
+  completeFunc: (Long, Pointer) -> F,
   freeFunc: (Long) -> Unit,
   liftFunc: (F) -> T,
   errorHandler: UniffiRustCallStatusErrorHandler<E>,
@@ -3018,6 +3120,9 @@ internal suspend fun <T, F, E : kotlin.Exception> uniffiRustCallAsync(
         }
     } while (pollResult != UNIFFI_RUST_FUTURE_POLL_READY)
 
+    // Polling takes no call status. Completing does, and runs on whichever thread resumed
+    // this coroutine. That's fine: the call doesn't suspend, so it acquires and releases a
+    // status buffer of that thread around a single synchronous FFI call.
     return liftFunc(
       uniffiRustCallWithError(errorHandler, { status -> completeFunc(rustFuture, status) }),
     )
@@ -3041,9 +3146,38 @@ interface Disposable {
 
   companion object {
     fun destroy(vararg args: Any?) {
-      args
-        .filterIsInstance<Disposable>()
-        .forEach(Disposable::destroy)
+      for (arg in args) {
+        when (arg) {
+          is Disposable -> {
+            arg.destroy()
+          }
+
+          is ArrayList<*> -> {
+            for (idx in arg.indices) {
+              val element = arg[idx]
+              if (element is Disposable) {
+                element.destroy()
+              }
+            }
+          }
+
+          is Map<*, *> -> {
+            for (element in arg.values) {
+              if (element is Disposable) {
+                element.destroy()
+              }
+            }
+          }
+
+          is Iterable<*> -> {
+            for (element in arg) {
+              if (element is Disposable) {
+                element.destroy()
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -3064,11 +3198,131 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
   }
 
 /**
+ * Placeholder object used to signal that we're constructing an interface with a FFI handle.
+ *
+ * This is the first argument for interface constructors that input a raw handle. It exists is that
+ * so we can avoid signature conflicts when an interface has a regular constructor than inputs a
+ * Long.
+ *
+ * @suppress
+ * */
+object UniffiWithHandle
+
+/**
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
  * */
-object NoPointer
+object NoHandle // Magic number for the Rust proxy to call using the same mechanism as every other method,
+
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface : Any> : FfiConverter<CallbackInterface, Long> {
+  internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+  internal fun drop(handle: Long) {
+    handleMap.remove(handle)
+  }
+
+  override fun lift(value: Long): CallbackInterface = handleMap.get(value)
+
+  override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+  override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+  override fun allocationSize(value: CallbackInterface) = 8UL
+
+  override fun write(
+    value: CallbackInterface,
+    buf: ByteBuffer,
+  ) {
+    buf.putLong(lower(value))
+  }
+}
+
+/**
+ * The cleaner interface for Object finalization code to run.
+ * This is the entry point to any implementation that we're using.
+ *
+ * The cleaner registers objects and returns cleanables, so now we are
+ * defining a `UniffiCleaner` with a `UniffiClenaer.Cleanable` to abstract the
+ * different implmentations available at compile time.
+ *
+ * @suppress
+ */
+interface UniffiCleaner {
+  interface Cleanable {
+    fun clean()
+  }
+
+  fun register(
+    value: Any,
+    cleanUpTask: Runnable,
+  ): UniffiCleaner.Cleanable
+
+  companion object
+}
+
+// The fallback Jna cleaner, which is available for both Android, and the JVM.
+private class UniffiJnaCleaner : UniffiCleaner {
+  private val cleaner =
+    com.sun.jna.internal.Cleaner
+      .getCleaner()
+
+  override fun register(
+    value: Any,
+    cleanUpTask: Runnable,
+  ): UniffiCleaner.Cleanable = UniffiJnaCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class UniffiJnaCleanable(
+  private val cleanable: com.sun.jna.internal.Cleaner.Cleanable,
+) : UniffiCleaner.Cleanable {
+  override fun clean() = cleanable.clean()
+}
+
+// We decide at uniffi binding generation time whether we were
+// using Android or not.
+// There are further runtime checks to chose the correct implementation
+// of the cleaner.
+private fun UniffiCleaner.Companion.create(): UniffiCleaner =
+  try {
+    // For safety's sake: if the library hasn't been run in android_cleaner = true
+    // mode, but is being run on Android, then we still need to think about
+    // Android API versions.
+    // So we check if java.lang.ref.Cleaner is there, and use that…
+    java.lang.Class.forName("java.lang.ref.Cleaner")
+    JavaLangRefCleaner()
+  } catch (e: ClassNotFoundException) {
+    // … otherwise, fallback to the JNA cleaner.
+    UniffiJnaCleaner()
+  }
+
+private class JavaLangRefCleaner : UniffiCleaner {
+  val cleaner =
+    java.lang.ref.Cleaner
+      .create()
+
+  override fun register(
+    value: Any,
+    cleanUpTask: Runnable,
+  ): UniffiCleaner.Cleanable = JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class JavaLangRefCleanable(
+  val cleanable: java.lang.ref.Cleaner.Cleanable,
+) : UniffiCleaner.Cleanable {
+  override fun clean() = cleanable.clean()
+}
 
 /**
  * @suppress
@@ -3212,21 +3466,18 @@ public object FfiConverterByteArray : FfiConverterRustBuffer<ByteArray> {
   }
 }
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3251,13 +3502,13 @@ public object FfiConverterByteArray : FfiConverterRustBuffer<ByteArray> {
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3309,81 +3560,6 @@ public object FfiConverterByteArray : FfiConverterRustBuffer<ByteArray> {
 // [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
 //
 
-/**
- * The cleaner interface for Object finalization code to run.
- * This is the entry point to any implementation that we're using.
- *
- * The cleaner registers objects and returns cleanables, so now we are
- * defining a `UniffiCleaner` with a `UniffiClenaer.Cleanable` to abstract the
- * different implmentations available at compile time.
- *
- * @suppress
- */
-interface UniffiCleaner {
-  interface Cleanable {
-    fun clean()
-  }
-
-  fun register(
-    value: Any,
-    cleanUpTask: Runnable,
-  ): UniffiCleaner.Cleanable
-
-  companion object
-}
-
-// The fallback Jna cleaner, which is available for both Android, and the JVM.
-private class UniffiJnaCleaner : UniffiCleaner {
-  private val cleaner =
-    com.sun.jna.internal.Cleaner
-      .getCleaner()
-
-  override fun register(
-    value: Any,
-    cleanUpTask: Runnable,
-  ): UniffiCleaner.Cleanable = UniffiJnaCleanable(cleaner.register(value, cleanUpTask))
-}
-
-private class UniffiJnaCleanable(
-  private val cleanable: com.sun.jna.internal.Cleaner.Cleanable,
-) : UniffiCleaner.Cleanable {
-  override fun clean() = cleanable.clean()
-}
-
-// We decide at uniffi binding generation time whether we were
-// using Android or not.
-// There are further runtime checks to chose the correct implementation
-// of the cleaner.
-private fun UniffiCleaner.Companion.create(): UniffiCleaner =
-  try {
-    // For safety's sake: if the library hasn't been run in android_cleaner = true
-    // mode, but is being run on Android, then we still need to think about
-    // Android API versions.
-    // So we check if java.lang.ref.Cleaner is there, and use that…
-    java.lang.Class.forName("java.lang.ref.Cleaner")
-    JavaLangRefCleaner()
-  } catch (e: ClassNotFoundException) {
-    // … otherwise, fallback to the JNA cleaner.
-    UniffiJnaCleaner()
-  }
-
-private class JavaLangRefCleaner : UniffiCleaner {
-  val cleaner =
-    java.lang.ref.Cleaner
-      .create()
-
-  override fun register(
-    value: Any,
-    cleanUpTask: Runnable,
-  ): UniffiCleaner.Cleanable = JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
-}
-
-private class JavaLangRefCleanable(
-  val cleanable: java.lang.ref.Cleaner.Cleanable,
-) : UniffiCleaner.Cleanable {
-  override fun clean() = cleanable.clean()
-}
-
 public interface MobileCloneJobInterface {
   fun `cancel`()
 
@@ -3401,27 +3577,38 @@ open class MobileCloneJob :
   Disposable,
   AutoCloseable,
   MobileCloneJobInterface {
-  constructor(pointer: Pointer) {
-    this.pointer = pointer
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  /**
+   * @suppress
+   */
+  @Suppress("UNUSED_PARAMETER")
+  constructor(withHandle: UniffiWithHandle, handle: Long) {
+    this.handle = handle
+    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
   }
 
   /**
+   * @suppress
+   *
    * This constructor can be used to instantiate a fake object. Only used for tests. Any
    * attempt to actually use an object constructed this way will fail as there is no
    * connected Rust object.
    */
   @Suppress("UNUSED_PARAMETER")
-  constructor(noPointer: NoPointer) {
-    this.pointer = null
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  constructor(noHandle: NoHandle) {
+    this.handle = 0
+    this.cleanable = null
   }
 
-  protected val pointer: Pointer?
-  protected val cleanable: UniffiCleaner.Cleanable
+  protected val handle: Long
+  protected val cleanable: UniffiCleaner.Cleanable?
 
   private val wasDestroyed = AtomicBoolean(false)
   private val callCounter = AtomicLong(1)
+
+  /**
+   * Whether the current object has been destroyed and its reference is gone in the Rust side.
+   */
+  val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
   override fun destroy() {
     // Only allow a single call to this method.
@@ -3429,7 +3616,7 @@ open class MobileCloneJob :
     if (this.wasDestroyed.compareAndSet(false, true)) {
       // This decrement always matches the initial count of 1 given at creation time.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -3439,7 +3626,7 @@ open class MobileCloneJob :
     this.destroy()
   }
 
-  internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+  internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
     // Check and increment the call counter, to keep the object alive.
     // This needs a compare-and-set retry loop in case of concurrent updates.
     do {
@@ -3451,13 +3638,13 @@ open class MobileCloneJob :
         throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
       }
     } while (!this.callCounter.compareAndSet(c, c + 1L))
-    // Now we can safely do the method call without the pointer being freed concurrently.
+    // Now we can safely do the method call without the handle being freed concurrently.
     try {
-      return block(this.uniffiClonePointer())
+      return block(this.uniffiCloneHandle())
     } finally {
       // This decrement always matches the increment we performed above.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -3465,26 +3652,44 @@ open class MobileCloneJob :
   // Use a static inner class instead of a closure so as not to accidentally
   // capture `this` as part of the cleanable's action.
   private class UniffiCleanAction(
-    private val pointer: Pointer?,
+    private val handle: Long,
   ) : Runnable {
     override fun run() {
-      pointer?.let { ptr ->
-        uniffiRustCall { status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_free_mobileclonejob(ptr, status)
-        }
+      if (handle == 0.toLong()) {
+        // Fake object created with `NoHandle`, don't try to free.
+        return
+      }
+      uniffiRustCall { status ->
+        UniffiLib.uniffi_baluard_uniffi_fn_free_mobileclonejob(handle, status)
       }
     }
   }
 
-  fun uniffiClonePointer(): Pointer =
-    uniffiRustCall { status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_clone_mobileclonejob(pointer!!, status)
+  /**
+   * @suppress
+   */
+  fun uniffiCloneHandle(): Long {
+    if (handle == 0.toLong()) {
+      throw InternalException("uniffiCloneHandle() called on NoHandle object")
     }
+    return uniffiRustCall { status ->
+      UniffiLib.uniffi_baluard_uniffi_fn_clone_mobileclonejob(handle, status).also {
+        // Use a reachability fence to ensure this object isn't finalized while `handle` is
+        // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+        // finalize this object and free the handle before Rust can clone it.
+        java.lang.ref.Reference
+          .reachabilityFence(this)
+      }
+    }
+  }
 
   override fun `cancel`() =
-    callWithPointer {
+    callWithHandle {
       uniffiRustCall { _status ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobileclonejob_cancel(it, _status)
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobileclonejob_cancel(
+          it,
+          _status,
+        )
       }
     }
 
@@ -3497,36 +3702,35 @@ open class MobileCloneJob :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `waitDone`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobileclonejob_wait_done(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobileclonejob_wait_done(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
 
+  /**
+   * @suppress
+   */
   companion object
 }
 
 /**
  * @suppress
  */
-public object FfiConverterTypeMobileCloneJob : FfiConverter<MobileCloneJob, Pointer> {
-  override fun lower(value: MobileCloneJob): Pointer = value.uniffiClonePointer()
+public object FfiConverterTypeMobileCloneJob : FfiConverter<MobileCloneJob, Long> {
+  override fun lower(value: MobileCloneJob): Long = value.uniffiCloneHandle()
 
-  override fun lift(value: Pointer): MobileCloneJob = MobileCloneJob(value)
+  override fun lift(value: Long): MobileCloneJob = MobileCloneJob(UniffiWithHandle, value)
 
-  override fun read(buf: ByteBuffer): MobileCloneJob {
-    // The Rust code always writes pointers as 8 bytes, and will
-    // fail to compile if they don't fit.
-    return lift(Pointer(buf.getLong()))
-  }
+  override fun read(buf: ByteBuffer): MobileCloneJob = lift(buf.getLong())
 
   override fun allocationSize(value: MobileCloneJob) = 8UL
 
@@ -3534,27 +3738,22 @@ public object FfiConverterTypeMobileCloneJob : FfiConverter<MobileCloneJob, Poin
     value: MobileCloneJob,
     buf: ByteBuffer,
   ) {
-    // The Rust code always expects pointers written as 8 bytes,
-    // and will fail to compile if they don't fit.
-    buf.putLong(Pointer.nativeValue(lower(value)))
+    buf.putLong(lower(value))
   }
 }
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3579,13 +3778,13 @@ public object FfiConverterTypeMobileCloneJob : FfiConverter<MobileCloneJob, Poin
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3653,27 +3852,38 @@ open class MobileDeviceFlow :
   Disposable,
   AutoCloseable,
   MobileDeviceFlowInterface {
-  constructor(pointer: Pointer) {
-    this.pointer = pointer
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  /**
+   * @suppress
+   */
+  @Suppress("UNUSED_PARAMETER")
+  constructor(withHandle: UniffiWithHandle, handle: Long) {
+    this.handle = handle
+    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
   }
 
   /**
+   * @suppress
+   *
    * This constructor can be used to instantiate a fake object. Only used for tests. Any
    * attempt to actually use an object constructed this way will fail as there is no
    * connected Rust object.
    */
   @Suppress("UNUSED_PARAMETER")
-  constructor(noPointer: NoPointer) {
-    this.pointer = null
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  constructor(noHandle: NoHandle) {
+    this.handle = 0
+    this.cleanable = null
   }
 
-  protected val pointer: Pointer?
-  protected val cleanable: UniffiCleaner.Cleanable
+  protected val handle: Long
+  protected val cleanable: UniffiCleaner.Cleanable?
 
   private val wasDestroyed = AtomicBoolean(false)
   private val callCounter = AtomicLong(1)
+
+  /**
+   * Whether the current object has been destroyed and its reference is gone in the Rust side.
+   */
+  val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
   override fun destroy() {
     // Only allow a single call to this method.
@@ -3681,7 +3891,7 @@ open class MobileDeviceFlow :
     if (this.wasDestroyed.compareAndSet(false, true)) {
       // This decrement always matches the initial count of 1 given at creation time.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -3691,7 +3901,7 @@ open class MobileDeviceFlow :
     this.destroy()
   }
 
-  internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+  internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
     // Check and increment the call counter, to keep the object alive.
     // This needs a compare-and-set retry loop in case of concurrent updates.
     do {
@@ -3703,13 +3913,13 @@ open class MobileDeviceFlow :
         throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
       }
     } while (!this.callCounter.compareAndSet(c, c + 1L))
-    // Now we can safely do the method call without the pointer being freed concurrently.
+    // Now we can safely do the method call without the handle being freed concurrently.
     try {
-      return block(this.uniffiClonePointer())
+      return block(this.uniffiCloneHandle())
     } finally {
       // This decrement always matches the increment we performed above.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -3717,27 +3927,45 @@ open class MobileDeviceFlow :
   // Use a static inner class instead of a closure so as not to accidentally
   // capture `this` as part of the cleanable's action.
   private class UniffiCleanAction(
-    private val pointer: Pointer?,
+    private val handle: Long,
   ) : Runnable {
     override fun run() {
-      pointer?.let { ptr ->
-        uniffiRustCall { status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_free_mobiledeviceflow(ptr, status)
-        }
+      if (handle == 0.toLong()) {
+        // Fake object created with `NoHandle`, don't try to free.
+        return
+      }
+      uniffiRustCall { status ->
+        UniffiLib.uniffi_baluard_uniffi_fn_free_mobiledeviceflow(handle, status)
       }
     }
   }
 
-  fun uniffiClonePointer(): Pointer =
-    uniffiRustCall { status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_clone_mobiledeviceflow(pointer!!, status)
+  /**
+   * @suppress
+   */
+  fun uniffiCloneHandle(): Long {
+    if (handle == 0.toLong()) {
+      throw InternalException("uniffiCloneHandle() called on NoHandle object")
     }
+    return uniffiRustCall { status ->
+      UniffiLib.uniffi_baluard_uniffi_fn_clone_mobiledeviceflow(handle, status).also {
+        // Use a reachability fence to ensure this object isn't finalized while `handle` is
+        // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+        // finalize this object and free the handle before Rust can clone it.
+        java.lang.ref.Reference
+          .reachabilityFence(this)
+      }
+    }
+  }
 
   override fun `expiresAt`(): kotlin.ULong =
     FfiConverterULong.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_expires_at(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_expires_at(
+            it,
+            _status,
+          )
         }
       },
     )
@@ -3746,20 +3974,14 @@ open class MobileDeviceFlow :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `poll`(): MobileDeviceFlowStatus =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_poll(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_poll(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterTypeMobileDeviceFlowStatus.lift(it) },
       // Error FFI converter
@@ -3768,38 +3990,43 @@ open class MobileDeviceFlow :
 
   override fun `userCode`(): kotlin.String =
     FfiConverterString.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_user_code(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_user_code(
+            it,
+            _status,
+          )
         }
       },
     )
 
   override fun `verificationUri`(): kotlin.String =
     FfiConverterString.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_verification_uri(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobiledeviceflow_verification_uri(
+            it,
+            _status,
+          )
         }
       },
     )
 
+  /**
+   * @suppress
+   */
   companion object
 }
 
 /**
  * @suppress
  */
-public object FfiConverterTypeMobileDeviceFlow : FfiConverter<MobileDeviceFlow, Pointer> {
-  override fun lower(value: MobileDeviceFlow): Pointer = value.uniffiClonePointer()
+public object FfiConverterTypeMobileDeviceFlow : FfiConverter<MobileDeviceFlow, Long> {
+  override fun lower(value: MobileDeviceFlow): Long = value.uniffiCloneHandle()
 
-  override fun lift(value: Pointer): MobileDeviceFlow = MobileDeviceFlow(value)
+  override fun lift(value: Long): MobileDeviceFlow = MobileDeviceFlow(UniffiWithHandle, value)
 
-  override fun read(buf: ByteBuffer): MobileDeviceFlow {
-    // The Rust code always writes pointers as 8 bytes, and will
-    // fail to compile if they don't fit.
-    return lift(Pointer(buf.getLong()))
-  }
+  override fun read(buf: ByteBuffer): MobileDeviceFlow = lift(buf.getLong())
 
   override fun allocationSize(value: MobileDeviceFlow) = 8UL
 
@@ -3807,27 +4034,22 @@ public object FfiConverterTypeMobileDeviceFlow : FfiConverter<MobileDeviceFlow, 
     value: MobileDeviceFlow,
     buf: ByteBuffer,
   ) {
-    // The Rust code always expects pointers written as 8 bytes,
-    // and will fail to compile if they don't fit.
-    buf.putLong(Pointer.nativeValue(lower(value)))
+    buf.putLong(lower(value))
   }
 }
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3852,13 +4074,13 @@ public object FfiConverterTypeMobileDeviceFlow : FfiConverter<MobileDeviceFlow, 
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3944,27 +4166,38 @@ open class MobileHardwareTransportImpl :
   Disposable,
   AutoCloseable,
   MobileHardwareTransport {
-  constructor(pointer: Pointer) {
-    this.pointer = pointer
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  /**
+   * @suppress
+   */
+  @Suppress("UNUSED_PARAMETER")
+  constructor(withHandle: UniffiWithHandle, handle: Long) {
+    this.handle = handle
+    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
   }
 
   /**
+   * @suppress
+   *
    * This constructor can be used to instantiate a fake object. Only used for tests. Any
    * attempt to actually use an object constructed this way will fail as there is no
    * connected Rust object.
    */
   @Suppress("UNUSED_PARAMETER")
-  constructor(noPointer: NoPointer) {
-    this.pointer = null
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  constructor(noHandle: NoHandle) {
+    this.handle = 0
+    this.cleanable = null
   }
 
-  protected val pointer: Pointer?
-  protected val cleanable: UniffiCleaner.Cleanable
+  protected val handle: Long
+  protected val cleanable: UniffiCleaner.Cleanable?
 
   private val wasDestroyed = AtomicBoolean(false)
   private val callCounter = AtomicLong(1)
+
+  /**
+   * Whether the current object has been destroyed and its reference is gone in the Rust side.
+   */
+  val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
   override fun destroy() {
     // Only allow a single call to this method.
@@ -3972,7 +4205,7 @@ open class MobileHardwareTransportImpl :
     if (this.wasDestroyed.compareAndSet(false, true)) {
       // This decrement always matches the initial count of 1 given at creation time.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -3982,7 +4215,7 @@ open class MobileHardwareTransportImpl :
     this.destroy()
   }
 
-  internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+  internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
     // Check and increment the call counter, to keep the object alive.
     // This needs a compare-and-set retry loop in case of concurrent updates.
     do {
@@ -3994,13 +4227,13 @@ open class MobileHardwareTransportImpl :
         throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
       }
     } while (!this.callCounter.compareAndSet(c, c + 1L))
-    // Now we can safely do the method call without the pointer being freed concurrently.
+    // Now we can safely do the method call without the handle being freed concurrently.
     try {
-      return block(this.uniffiClonePointer())
+      return block(this.uniffiCloneHandle())
     } finally {
       // This decrement always matches the increment we performed above.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -4008,27 +4241,45 @@ open class MobileHardwareTransportImpl :
   // Use a static inner class instead of a closure so as not to accidentally
   // capture `this` as part of the cleanable's action.
   private class UniffiCleanAction(
-    private val pointer: Pointer?,
+    private val handle: Long,
   ) : Runnable {
     override fun run() {
-      pointer?.let { ptr ->
-        uniffiRustCall { status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_free_mobilehardwaretransport(ptr, status)
-        }
+      if (handle == 0.toLong()) {
+        // Fake object created with `NoHandle`, don't try to free.
+        return
+      }
+      uniffiRustCall { status ->
+        UniffiLib.uniffi_baluard_uniffi_fn_free_mobilehardwaretransport(handle, status)
       }
     }
   }
 
-  fun uniffiClonePointer(): Pointer =
-    uniffiRustCall { status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_clone_mobilehardwaretransport(pointer!!, status)
+  /**
+   * @suppress
+   */
+  fun uniffiCloneHandle(): Long {
+    if (handle == 0.toLong()) {
+      throw InternalException("uniffiCloneHandle() called on NoHandle object")
     }
+    return uniffiRustCall { status ->
+      UniffiLib.uniffi_baluard_uniffi_fn_clone_mobilehardwaretransport(handle, status).also {
+        // Use a reachability fence to ensure this object isn't finalized while `handle` is
+        // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+        // finalize this object and free the handle before Rust can clone it.
+        java.lang.ref.Reference
+          .reachabilityFence(this)
+      }
+    }
+  }
 
   override fun `protocol`(): MobileTransportProtocol =
     FfiConverterTypeMobileTransportProtocol.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(
+            it,
+            _status,
+          )
         }
       },
     )
@@ -4036,9 +4287,12 @@ open class MobileHardwareTransportImpl :
   @Throws(BaluardException::class)
   override fun `supportsExtendedApdu`(): kotlin.Boolean =
     FfiConverterBoolean.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCallWithError(BaluardException) { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_supports_extended_apdu(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_supports_extended_apdu(
+            it,
+            _status,
+          )
         }
       },
     )
@@ -4049,9 +4303,9 @@ open class MobileHardwareTransportImpl :
   @Throws(BaluardException::class)
   override fun `transceive`(`request`: kotlin.ByteArray): kotlin.ByteArray =
     FfiConverterByteArray.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCallWithError(BaluardException) { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transceive(
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transceive(
             it,
             FfiConverterByteArray.lower(`request`),
             _status,
@@ -4065,65 +4319,43 @@ open class MobileHardwareTransportImpl :
    */
   @Throws(BaluardException::class)
   override fun `write`(`report`: kotlin.ByteArray) =
-    callWithPointer {
+    callWithHandle {
       uniffiRustCallWithError(BaluardException) { _status ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_write(it, FfiConverterByteArray.lower(`report`), _status)
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_write(
+          it,
+          FfiConverterByteArray.lower(`report`),
+          _status,
+        )
       }
     }
 
   @Throws(BaluardException::class)
   override fun `read`(): kotlin.ByteArray =
     FfiConverterByteArray.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCallWithError(BaluardException) { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_read(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_read(
+            it,
+            _status,
+          )
         }
       },
     )
 
   override fun `shutdown`() =
-    callWithPointer {
+    callWithHandle {
       uniffiRustCall { _status ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_shutdown(it, _status)
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_shutdown(
+          it,
+          _status,
+        )
       }
     }
 
+  /**
+   * @suppress
+   */
   companion object
-}
-
-// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-internal const val IDX_CALLBACK_FREE = 0
-
-// Callback return codes
-internal const val UNIFFI_CALLBACK_SUCCESS = 0
-internal const val UNIFFI_CALLBACK_ERROR = 1
-internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
-
-/**
- * @suppress
- */
-public abstract class FfiConverterCallbackInterface<CallbackInterface : Any> : FfiConverter<CallbackInterface, Long> {
-  internal val handleMap = UniffiHandleMap<CallbackInterface>()
-
-  internal fun drop(handle: Long) {
-    handleMap.remove(handle)
-  }
-
-  override fun lift(value: Long): CallbackInterface = handleMap.get(value)
-
-  override fun read(buf: ByteBuffer) = lift(buf.getLong())
-
-  override fun lower(value: CallbackInterface) = handleMap.insert(value)
-
-  override fun allocationSize(value: CallbackInterface) = 8UL
-
-  override fun write(
-    value: CallbackInterface,
-    buf: ByteBuffer,
-  ) {
-    buf.putLong(lower(value))
-  }
 }
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -4242,15 +4474,20 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
     }
   }
 
+  internal object uniffiClone : UniffiCallbackInterfaceClone {
+    override fun callback(handle: Long): Long = FfiConverterTypeMobileHardwareTransport.handleMap.clone(handle)
+  }
+
   internal var vtable =
     UniffiVTableCallbackInterfaceMobileHardwareTransport.UniffiByValue(
+      uniffiFree,
+      uniffiClone,
       `protocol`,
       `supportsExtendedApdu`,
       `transceive`,
       `write`,
       `read`,
       `shutdown`,
-      uniffiFree,
     )
 
   // Registers the foreign callback with the Rust side.
@@ -4263,18 +4500,31 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
 /**
  * @suppress
  */
-public object FfiConverterTypeMobileHardwareTransport : FfiConverter<MobileHardwareTransport, Pointer> {
+public object FfiConverterTypeMobileHardwareTransport : FfiConverter<MobileHardwareTransport, Long> {
   internal val handleMap = UniffiHandleMap<MobileHardwareTransport>()
 
-  override fun lower(value: MobileHardwareTransport): Pointer = Pointer(handleMap.insert(value))
-
-  override fun lift(value: Pointer): MobileHardwareTransport = MobileHardwareTransportImpl(value)
-
-  override fun read(buf: ByteBuffer): MobileHardwareTransport {
-    // The Rust code always writes pointers as 8 bytes, and will
-    // fail to compile if they don't fit.
-    return lift(Pointer(buf.getLong()))
+  override fun lower(value: MobileHardwareTransport): Long {
+    if (value is MobileHardwareTransportImpl) {
+      // Rust-implemented object.  Clone the handle and return it
+      return value.uniffiCloneHandle()
+    } else {
+      // Kotlin object, generate a new vtable handle and return that.
+      return handleMap.insert(value)
+    }
   }
+
+  override fun lift(value: Long): MobileHardwareTransport {
+    if ((value and 1.toLong()) == 0.toLong()) {
+      // Rust-generated handle, construct a new class that uses the handle to implement the
+      // interface
+      return MobileHardwareTransportImpl(UniffiWithHandle, value)
+    } else {
+      // Kotlin-generated handle, get the object from the handle map
+      return handleMap.remove(value)
+    }
+  }
+
+  override fun read(buf: ByteBuffer): MobileHardwareTransport = lift(buf.getLong())
 
   override fun allocationSize(value: MobileHardwareTransport) = 8UL
 
@@ -4282,27 +4532,22 @@ public object FfiConverterTypeMobileHardwareTransport : FfiConverter<MobileHardw
     value: MobileHardwareTransport,
     buf: ByteBuffer,
   ) {
-    // The Rust code always expects pointers written as 8 bytes,
-    // and will fail to compile if they don't fit.
-    buf.putLong(Pointer.nativeValue(lower(value)))
+    buf.putLong(lower(value))
   }
 }
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -4327,13 +4572,13 @@ public object FfiConverterTypeMobileHardwareTransport : FfiConverter<MobileHardw
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -4817,16 +5062,6 @@ public interface MobileVaultInterface {
    * List user groups. Returns {"groups": [{id, name, members: [uuid]}]}.
    */
   suspend fun `groupsList`(): kotlin.String
-
-  suspend fun `hardwareDisable`(`transport`: MobileHardwareTransport): kotlin.String
-
-  suspend fun `hardwareEnable`(`transport`: MobileHardwareTransport): kotlin.String
-
-  /**
-   * Platform capability comes from Android (NFC or USB host support); no
-   * reader session opens for this status call.
-   */
-  suspend fun `hardwareStatus`(`platformCapable`: kotlin.Boolean): kotlin.String
 
   /**
    * Password health report: {"weak": [...], "reused": [...], "old": [...]}
@@ -5467,16 +5702,6 @@ public interface MobileVaultInterface {
    */
   suspend fun `unlockWithKek`(`kek`: kotlin.ByteArray)
 
-  suspend fun `unlockWithSecurityKey`(
-    `masterPassword`: kotlin.String,
-    `transport`: MobileHardwareTransport,
-  )
-
-  suspend fun `unlockWithSecurityKeyAndKek`(
-    `kek`: kotlin.ByteArray,
-    `transport`: MobileHardwareTransport,
-  )
-
   /**
    * Update an existing cipher (JSON payload). Parses `kind` from the
    * payload (does NOT clone the existing kind).
@@ -5497,6 +5722,26 @@ public interface MobileVaultInterface {
    */
   suspend fun `vaultId`(): kotlin.String
 
+  suspend fun `hardwareDisable`(`transport`: MobileHardwareTransport): kotlin.String
+
+  suspend fun `hardwareEnable`(`transport`: MobileHardwareTransport): kotlin.String
+
+  /**
+   * Platform capability comes from Android (NFC or USB host support); no
+   * reader session opens for this status call.
+   */
+  suspend fun `hardwareStatus`(`platformCapable`: kotlin.Boolean): kotlin.String
+
+  suspend fun `unlockWithSecurityKey`(
+    `masterPassword`: kotlin.String,
+    `transport`: MobileHardwareTransport,
+  )
+
+  suspend fun `unlockWithSecurityKeyAndKek`(
+    `kek`: kotlin.ByteArray,
+    `transport`: MobileHardwareTransport,
+  )
+
   companion object
 }
 
@@ -5509,27 +5754,38 @@ open class MobileVault :
   Disposable,
   AutoCloseable,
   MobileVaultInterface {
-  constructor(pointer: Pointer) {
-    this.pointer = pointer
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  /**
+   * @suppress
+   */
+  @Suppress("UNUSED_PARAMETER")
+  constructor(withHandle: UniffiWithHandle, handle: Long) {
+    this.handle = handle
+    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
   }
 
   /**
+   * @suppress
+   *
    * This constructor can be used to instantiate a fake object. Only used for tests. Any
    * attempt to actually use an object constructed this way will fail as there is no
    * connected Rust object.
    */
   @Suppress("UNUSED_PARAMETER")
-  constructor(noPointer: NoPointer) {
-    this.pointer = null
-    this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+  constructor(noHandle: NoHandle) {
+    this.handle = 0
+    this.cleanable = null
   }
 
-  protected val pointer: Pointer?
-  protected val cleanable: UniffiCleaner.Cleanable
+  protected val handle: Long
+  protected val cleanable: UniffiCleaner.Cleanable?
 
   private val wasDestroyed = AtomicBoolean(false)
   private val callCounter = AtomicLong(1)
+
+  /**
+   * Whether the current object has been destroyed and its reference is gone in the Rust side.
+   */
+  val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
   override fun destroy() {
     // Only allow a single call to this method.
@@ -5537,7 +5793,7 @@ open class MobileVault :
     if (this.wasDestroyed.compareAndSet(false, true)) {
       // This decrement always matches the initial count of 1 given at creation time.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -5547,7 +5803,7 @@ open class MobileVault :
     this.destroy()
   }
 
-  internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+  internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
     // Check and increment the call counter, to keep the object alive.
     // This needs a compare-and-set retry loop in case of concurrent updates.
     do {
@@ -5559,13 +5815,13 @@ open class MobileVault :
         throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
       }
     } while (!this.callCounter.compareAndSet(c, c + 1L))
-    // Now we can safely do the method call without the pointer being freed concurrently.
+    // Now we can safely do the method call without the handle being freed concurrently.
     try {
-      return block(this.uniffiClonePointer())
+      return block(this.uniffiCloneHandle())
     } finally {
       // This decrement always matches the increment we performed above.
       if (this.callCounter.decrementAndGet() == 0L) {
-        cleanable.clean()
+        cleanable?.clean()
       }
     }
   }
@@ -5573,21 +5829,36 @@ open class MobileVault :
   // Use a static inner class instead of a closure so as not to accidentally
   // capture `this` as part of the cleanable's action.
   private class UniffiCleanAction(
-    private val pointer: Pointer?,
+    private val handle: Long,
   ) : Runnable {
     override fun run() {
-      pointer?.let { ptr ->
-        uniffiRustCall { status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_free_mobilevault(ptr, status)
-        }
+      if (handle == 0.toLong()) {
+        // Fake object created with `NoHandle`, don't try to free.
+        return
+      }
+      uniffiRustCall { status ->
+        UniffiLib.uniffi_baluard_uniffi_fn_free_mobilevault(handle, status)
       }
     }
   }
 
-  fun uniffiClonePointer(): Pointer =
-    uniffiRustCall { status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_clone_mobilevault(pointer!!, status)
+  /**
+   * @suppress
+   */
+  fun uniffiCloneHandle(): Long {
+    if (handle == 0.toLong()) {
+      throw InternalException("uniffiCloneHandle() called on NoHandle object")
     }
+    return uniffiRustCall { status ->
+      UniffiLib.uniffi_baluard_uniffi_fn_clone_mobilevault(handle, status).also {
+        // Use a reachability fence to ensure this object isn't finalized while `handle` is
+        // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+        // finalize this object and free the handle before Rust can clone it.
+        java.lang.ref.Reference
+          .reachabilityFence(this)
+      }
+    }
+  }
 
   /**
    * Activate the autosync coordinator when the vault has a remote. The
@@ -5599,16 +5870,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `activateAutosyncAfterRemote`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_activate_autosync_after_remote(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_activate_autosync_after_remote(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -5622,21 +5893,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `activityEvents`(`limit`: kotlin.ULong): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_activity_events(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_activity_events(
+          uniffiHandle,
           FfiConverterULong.lower(`limit`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5651,21 +5916,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `activityRefusals`(`limit`: kotlin.ULong): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_activity_refusals(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_activity_refusals(
+          uniffiHandle,
           FfiConverterULong.lower(`limit`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5680,21 +5939,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `addCipher`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_add_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_add_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5710,20 +5963,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `approvalsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5737,17 +5984,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `archiveCipher`(`id`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_archive_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_archive_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -5761,21 +6008,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachAck`(`tip`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_ack(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_ack(
+          uniffiHandle,
           FfiConverterString.lower(`tip`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5793,21 +6034,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachCompact`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_compact(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_compact(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5822,21 +6057,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachDelete`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_delete(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_delete(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5851,21 +6080,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachDownload`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_download(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_download(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5882,20 +6105,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachResolve`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_resolve(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_resolve(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5914,20 +6131,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachStatus`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5942,21 +6153,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `attachUpload`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_attach_upload(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_attach_upload(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -5973,18 +6178,18 @@ open class MobileVault :
     `package`: kotlin.String,
     `domain`: kotlin.String,
   ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_reject(
-        thisPtr,
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_reject(
+        uniffiHandle,
         FfiConverterString.lower(`package`),
         FfiConverterString.lower(`domain`),
       )
     },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
     // lift function
-    { Unit },
+    { },
     // Error FFI converter
     BaluardException.ErrorHandler,
   )
@@ -6000,18 +6205,18 @@ open class MobileVault :
     `package`: kotlin.String,
     `domain`: kotlin.String,
   ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_trust(
-        thisPtr,
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_trust(
+        uniffiHandle,
         FfiConverterString.lower(`package`),
         FfiConverterString.lower(`domain`),
       )
     },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
     // lift function
-    { Unit },
+    { },
     // Error FFI converter
     BaluardException.ErrorHandler,
   )
@@ -6029,21 +6234,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `autofillQuery`(`target`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_query(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_query(
+          uniffiHandle,
           FfiConverterString.lower(`target`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6058,20 +6257,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `avatarGet`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_avatar_get(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_avatar_get(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6086,17 +6279,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `avatarSet`(`payload`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_avatar_set(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_avatar_set(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -6109,20 +6302,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionCatalogList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6138,21 +6325,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionCatalogSet`(`entries`: List<MobileCatalogInput>): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_set(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_set(
+          uniffiHandle,
           FfiConverterSequenceTypeMobileCatalogInput.lower(`entries`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6166,21 +6347,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionCreate`(`name`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_create(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_create(
+          uniffiHandle,
           FfiConverterString.lower(`name`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6195,21 +6370,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionDelete`(`id`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_delete(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_delete(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6225,21 +6394,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionGrant`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_grant(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_grant(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6256,22 +6419,16 @@ open class MobileVault :
     `name`: kotlin.String,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_rename(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_rename(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
           FfiConverterString.lower(`name`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6287,21 +6444,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestAccess`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_request_access(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_request_access(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6316,21 +6467,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestsApprove`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_approve(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_approve(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6344,21 +6489,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestsDeny`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_deny(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_deny(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6372,20 +6511,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6400,20 +6533,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestsMine`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_mine(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_mine(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6428,21 +6555,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRequestsWithdraw`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_withdraw(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_requests_withdraw(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6456,21 +6577,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionRevoke`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collection_revoke(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collection_revoke(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6486,20 +6601,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `collectionsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_collections_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_collections_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6514,21 +6623,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `contactImportCard`(`card`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_contact_import_card(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_contact_import_card(
+          uniffiHandle,
           FfiConverterString.lower(`card`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6543,21 +6646,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `contactMarkVerified`(`pubkey`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_contact_mark_verified(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_contact_mark_verified(
+          uniffiHandle,
           FfiConverterString.lower(`pubkey`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6571,21 +6668,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `contactRemove`(`pubkey`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_contact_remove(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_contact_remove(
+          uniffiHandle,
           FfiConverterString.lower(`pubkey`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6600,20 +6691,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `contactsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6627,21 +6712,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `createFolder`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_create_folder(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_create_folder(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6655,21 +6734,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `createTag`(`name`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_create_tag(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_create_tag(
+          uniffiHandle,
           FfiConverterString.lower(`name`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6683,17 +6756,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deleteCipher`(`id`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_delete_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_delete_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -6705,17 +6778,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deleteFolder`(`id`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_delete_folder(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_delete_folder(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -6727,21 +6800,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deleteTag`(`name`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
+          uniffiHandle,
           FfiConverterString.lower(`name`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6755,20 +6822,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deviceId`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_device_id(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_device_id(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6778,20 +6839,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deviceName`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_device_name(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_device_name(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6807,21 +6862,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `deviceRevoke`(`deviceId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_device_revoke(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_device_revoke(
+          uniffiHandle,
           FfiConverterString.lower(`deviceId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6836,20 +6885,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `devicesList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6868,21 +6911,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `exportData`(`format`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_export_data(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_export_data(
+          uniffiHandle,
           FfiConverterString.lower(`format`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6901,21 +6938,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `exportEncryptedBackup`(`passphrase`: kotlin.String): EncryptedBackup =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_export_encrypted_backup(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_export_encrypted_backup(
+          uniffiHandle,
           FfiConverterString.lower(`passphrase`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterTypeEncryptedBackup.lift(it) },
       // Error FFI converter
@@ -6938,23 +6969,17 @@ open class MobileVault :
     `includeTotp`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_export_guest_reveal(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_export_guest_reveal(
+          uniffiHandle,
           FfiConverterString.lower(`cipherId`),
           FfiConverterULong.lower(`expiresAt`),
           FfiConverterBoolean.lower(`includeTotp`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -6965,9 +6990,12 @@ open class MobileVault :
    * Stop a running backfill; counts keep what completed before the stop.
    */
   override fun `faviconBackfillCancel`() =
-    callWithPointer {
+    callWithHandle {
       uniffiRustCall { _status ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_cancel(it, _status)
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_cancel(
+          it,
+          _status,
+        )
       }
     }
 
@@ -6980,20 +7008,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `faviconBackfillStart`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_start(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_start(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7005,9 +7027,12 @@ open class MobileVault :
    */
   override fun `faviconBackfillStatus`(): kotlin.String =
     FfiConverterString.lift(
-      callWithPointer {
+      callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_status(it, _status)
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_favicon_backfill_status(
+            it,
+            _status,
+          )
         }
       },
     )
@@ -7021,21 +7046,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `fetchFavicon`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_fetch_favicon(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_fetch_favicon(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7049,21 +7068,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `generatorHistoryAdd`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_add(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_add(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7077,16 +7090,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `generatorHistoryClear`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_clear(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_clear(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -7098,20 +7111,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `generatorHistoryList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_generator_history_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7130,22 +7137,16 @@ open class MobileVault :
     `decrypt`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_get_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_get_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
           FfiConverterBoolean.lower(`decrypt`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7159,20 +7160,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `getPendingConflictDetails`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_get_pending_conflict_details(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_get_pending_conflict_details(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7186,20 +7181,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `getSettings`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_get_settings(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_get_settings(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7216,21 +7205,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `gitCredentialsSet`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_git_credentials_set(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_git_credentials_set(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7244,20 +7227,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `gitRemoteUrl`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_git_remote_url(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_git_remote_url(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7271,21 +7248,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupCreate`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_group_create(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_group_create(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7301,21 +7272,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupDelete`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_group_delete(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_group_delete(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7329,21 +7294,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupMemberAdd`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_group_member_add(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_group_member_add(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7357,21 +7316,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupMemberRemove`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_group_member_remove(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_group_member_remove(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7385,21 +7338,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupRename`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_group_rename(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_group_rename(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7413,99 +7360,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `groupsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_groups_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_groups_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
-      // lift function
-      { FfiConverterString.lift(it) },
-      // Error FFI converter
-      BaluardException.ErrorHandler,
-    )
-
-  @Throws(BaluardException::class)
-  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-  override suspend fun `hardwareDisable`(`transport`: MobileHardwareTransport): kotlin.String =
-    uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_disable(
-          thisPtr,
-          FfiConverterTypeMobileHardwareTransport.lower(`transport`),
-        )
-      },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
-      // lift function
-      { FfiConverterString.lift(it) },
-      // Error FFI converter
-      BaluardException.ErrorHandler,
-    )
-
-  @Throws(BaluardException::class)
-  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-  override suspend fun `hardwareEnable`(`transport`: MobileHardwareTransport): kotlin.String =
-    uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_enable(
-          thisPtr,
-          FfiConverterTypeMobileHardwareTransport.lower(`transport`),
-        )
-      },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
-      // lift function
-      { FfiConverterString.lift(it) },
-      // Error FFI converter
-      BaluardException.ErrorHandler,
-    )
-
-  /**
-   * Platform capability comes from Android (NFC or USB host support); no
-   * reader session opens for this status call.
-   */
-  @Throws(BaluardException::class)
-  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-  override suspend fun `hardwareStatus`(`platformCapable`: kotlin.Boolean): kotlin.String =
-    uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_status(
-          thisPtr,
-          FfiConverterBoolean.lower(`platformCapable`),
-        )
-      },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7520,20 +7382,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `healthReport`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_health_report(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_health_report(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7553,22 +7409,16 @@ open class MobileVault :
     `data`: kotlin.ByteArray,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_import_data(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_import_data(
+          uniffiHandle,
           FfiConverterString.lower(`format`),
           FfiConverterByteArray.lower(`data`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7586,22 +7436,16 @@ open class MobileVault :
     `container`: kotlin.ByteArray,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_import_encrypted_backup(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_import_encrypted_backup(
+          uniffiHandle,
           FfiConverterString.lower(`passphrase`),
           FfiConverterByteArray.lower(`container`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7617,21 +7461,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `importSharedPackage`(`packageB64`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_import_shared_package(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_import_shared_package(
+          uniffiHandle,
           FfiConverterString.lower(`packageB64`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7642,14 +7480,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `isAdminDevice`(): kotlin.Boolean =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_is_admin_device(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_is_admin_device(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_i8(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
       // lift function
       { FfiConverterBoolean.lift(it) },
       // Error FFI converter
@@ -7662,14 +7500,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `isUnlocked`(): kotlin.Boolean =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_is_unlocked(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_is_unlocked(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_i8(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
       // lift function
       { FfiConverterBoolean.lift(it) },
       // Error FFI converter
@@ -7694,24 +7532,18 @@ open class MobileVault :
     `email`: kotlin.String?,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_introduce(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_introduce(
+          uniffiHandle,
           FfiConverterString.lower(`code`),
           FfiConverterString.lower(`password`),
           FfiConverterString.lower(`deviceName`),
           FfiConverterOptionalString.lower(`email`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7729,20 +7561,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `joinPoll`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_poll(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_poll(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7757,21 +7583,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `joinRequestsApprove`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_approve(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_approve(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7785,21 +7605,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `joinRequestsDeny`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_deny(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_deny(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7815,20 +7629,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `joinRequestsList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7845,21 +7653,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `joinRequestsStage`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_stage(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_join_requests_stage(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7873,20 +7675,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listArchivedCiphers`(): List<MobileCipherMeta> =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_archived_ciphers(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_archived_ciphers(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterSequenceTypeMobileCipherMeta.lift(it) },
       // Error FFI converter
@@ -7901,20 +7697,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listCiphers`(): List<MobileCipherMeta> =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_ciphers(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_ciphers(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterSequenceTypeMobileCipherMeta.lift(it) },
       // Error FFI converter
@@ -7928,20 +7718,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listFolders`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_folders(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_folders(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7955,20 +7739,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listTags`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_tags(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_tags(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -7982,20 +7760,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listTotpCiphers`(): List<MobileCipherMeta> =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_totp_ciphers(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_totp_ciphers(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterSequenceTypeMobileCipherMeta.lift(it) },
       // Error FFI converter
@@ -8009,20 +7781,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `listTrashCiphers`(): List<MobileCipherMeta> =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_list_trash_ciphers(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_list_trash_ciphers(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterSequenceTypeMobileCipherMeta.lift(it) },
       // Error FFI converter
@@ -8037,16 +7803,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `lock`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_lock(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_lock(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -8061,21 +7827,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberClaim`(`memberId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_claim(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_claim(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8091,21 +7851,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberInvite`(`payload`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_invite(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_invite(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8125,22 +7879,16 @@ open class MobileVault :
     `offlineOverride`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_approve(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_approve(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
           FfiConverterBoolean.lower(`offlineOverride`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8155,20 +7903,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberLeaveFile`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_file(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_file(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8183,20 +7925,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberLeaveList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_leave_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8216,22 +7952,16 @@ open class MobileVault :
     `offlineOverride`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_remove(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_remove(
+          uniffiHandle,
           FfiConverterSequenceString.lower(`memberIds`),
           FfiConverterBoolean.lower(`offlineOverride`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8252,22 +7982,16 @@ open class MobileVault :
     `revokeDevice`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_replace_device(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_replace_device(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
           FfiConverterBoolean.lower(`revokeDevice`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8283,21 +8007,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberReset`(`memberId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_reset(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_reset(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8316,22 +8034,16 @@ open class MobileVault :
     `role`: kotlin.String,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_set_role(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_set_role(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
           FfiConverterString.lower(`role`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8346,21 +8058,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `memberTransfer`(`memberId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_member_transfer(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_member_transfer(
+          uniffiHandle,
           FfiConverterString.lower(`memberId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8375,20 +8081,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `membersList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_members_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_members_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8404,21 +8104,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `msgBoardAck`(`tip`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_ack(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_ack(
+          uniffiHandle,
           FfiConverterString.lower(`tip`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8437,20 +8131,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `msgBoardStatus`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_msg_board_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8465,20 +8153,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `myContactCard`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_my_contact_card(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_my_contact_card(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8494,20 +8176,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `myRole`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_my_role(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_my_role(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8522,21 +8198,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `noticesList`(`refreshTransport`: kotlin.Boolean): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_notices_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_notices_list(
+          uniffiHandle,
           FfiConverterBoolean.lower(`refreshTransport`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8553,21 +8223,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `openSharedContact`(`revealB64`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_open_shared_contact(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_open_shared_contact(
+          uniffiHandle,
           FfiConverterString.lower(`revealB64`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8581,21 +8245,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxEntries`(`outboxId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_entries(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_entries(
+          uniffiHandle,
           FfiConverterString.lower(`outboxId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8609,17 +8267,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxForget`(`outboxId`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_forget(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_forget(
+          uniffiHandle,
           FfiConverterString.lower(`outboxId`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -8631,21 +8289,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxLink`(`outboxPath`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_link(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_link(
+          uniffiHandle,
           FfiConverterString.lower(`outboxPath`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8659,20 +8311,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxLinks`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_links(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_links(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8686,20 +8332,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8717,23 +8357,17 @@ open class MobileVault :
     `contactPubkey`: kotlin.String,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_publish(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_publish(
+          uniffiHandle,
           FfiConverterString.lower(`outboxPath`),
           FfiConverterString.lower(`cipherId`),
           FfiConverterString.lower(`contactPubkey`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8750,22 +8384,16 @@ open class MobileVault :
     `cipherId`: kotlin.String,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_read(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_read(
+          uniffiHandle,
           FfiConverterString.lower(`outboxId`),
           FfiConverterString.lower(`cipherId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8779,20 +8407,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxResync`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_resync(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_resync(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8806,17 +8428,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `outboxRevoke`(`outboxPath`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_revoke(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_revoke(
+          uniffiHandle,
           FfiConverterString.lower(`outboxPath`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -8831,22 +8453,16 @@ open class MobileVault :
     `cipherId`: kotlin.String,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_unpublish(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_outbox_unpublish(
+          uniffiHandle,
           FfiConverterString.lower(`outboxPath`),
           FfiConverterString.lower(`cipherId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8859,16 +8475,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `p2pDisable`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_disable(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_disable(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -8880,20 +8496,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `p2pEnable`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_enable(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_enable(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8906,20 +8516,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `p2pStatus`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8933,21 +8537,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `p2pSync`(`peerNodeId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_sync(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_p2p_sync(
+          uniffiHandle,
           FfiConverterString.lower(`peerNodeId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8962,21 +8560,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `passkeyConsumeAssertion`(`ceremonyId`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_consume_assertion(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_consume_assertion(
+          uniffiHandle,
           FfiConverterString.lower(`ceremonyId`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -8998,9 +8590,9 @@ open class MobileVault :
     `userVerified`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_assert(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_assert(
+          uniffiHandle,
           FfiConverterString.lower(`requestJson`),
           FfiConverterString.lower(`origin`),
           FfiConverterString.lower(`credentialId`),
@@ -9009,15 +8601,9 @@ open class MobileVault :
           FfiConverterBoolean.lower(`userVerified`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9042,9 +8628,9 @@ open class MobileVault :
     `userVerified`: kotlin.Boolean,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_register(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_provider_register(
+          uniffiHandle,
           FfiConverterString.lower(`requestJson`),
           FfiConverterString.lower(`origin`),
           FfiConverterOptionalString.lower(`clientDataJson`),
@@ -9052,15 +8638,9 @@ open class MobileVault :
           FfiConverterBoolean.lower(`userVerified`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9079,23 +8659,17 @@ open class MobileVault :
     `newLogin`: kotlin.String?,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_store_registered(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_passkey_store_registered(
+          uniffiHandle,
           FfiConverterString.lower(`ceremonyId`),
           FfiConverterOptionalString.lower(`cipherId`),
           FfiConverterOptionalString.lower(`newLogin`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9111,20 +8685,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `policiesList`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9138,17 +8706,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `renameFolder`(`payload`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_rename_folder(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_rename_folder(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -9166,15 +8734,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `repromptVerify`(`masterPassword`: kotlin.String): kotlin.ULong =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_reprompt_verify(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_reprompt_verify(
+          uniffiHandle,
           FfiConverterString.lower(`masterPassword`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_u64(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
       // lift function
       { FfiConverterULong.lift(it) },
       // Error FFI converter
@@ -9191,21 +8759,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `resolveConflict`(`verdict`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict(
+          uniffiHandle,
           FfiConverterString.lower(`verdict`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9219,20 +8781,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `resolveConflictKeepBoth`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict_keep_both(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_resolve_conflict_keep_both(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9246,17 +8802,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `restoreCipher`(`id`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_restore_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_restore_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -9270,21 +8826,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `rotateRecoveryPhrase`(`oldPassword`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_rotate_recovery_phrase(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_rotate_recovery_phrase(
+          uniffiHandle,
           FfiConverterString.lower(`oldPassword`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9299,17 +8849,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `setAutosyncAllowed`(`allowed`: kotlin.Boolean) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_set_autosync_allowed(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_set_autosync_allowed(
+          uniffiHandle,
           FfiConverterBoolean.lower(`allowed`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9324,18 +8874,18 @@ open class MobileVault :
     `cipherId`: kotlin.String,
     `collectionId`: kotlin.String?,
   ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_set_collection(
-        thisPtr,
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_set_collection(
+        uniffiHandle,
         FfiConverterString.lower(`cipherId`),
         FfiConverterOptionalString.lower(`collectionId`),
       )
     },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
     // lift function
-    { Unit },
+    { },
     // Error FFI converter
     BaluardException.ErrorHandler,
   )
@@ -9347,17 +8897,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `setSettings`(`payload`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_set_settings(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_set_settings(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -9377,23 +8927,17 @@ open class MobileVault :
     `cloneUrl`: kotlin.String?,
   ): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync(
+          uniffiHandle,
           FfiConverterTypeMobileProvider.lower(`provider`),
           FfiConverterString.lower(`repoName`),
           FfiConverterOptionalString.lower(`cloneUrl`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9411,21 +8955,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `setupSyncCustom`(`cloneUrl`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_custom(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_custom(
+          uniffiHandle,
           FfiConverterString.lower(`cloneUrl`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9440,21 +8978,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `setupSyncFolder`(`folderPath`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_folder(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_setup_sync_folder(
+          uniffiHandle,
           FfiConverterString.lower(`folderPath`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9469,14 +9001,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `shouldAutoLock`(): kotlin.Boolean =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_should_auto_lock(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_should_auto_lock(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_i8(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
       // lift function
       { FfiConverterBoolean.lift(it) },
       // Error FFI converter
@@ -9492,20 +9024,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceFlip`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_flip(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_flip(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9520,20 +9046,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceKitDisable`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_disable(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_disable(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9548,20 +9068,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceKitEnable`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_enable(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_enable(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9575,20 +9089,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceKitStatus`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_kit_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9604,20 +9112,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spacePrepare`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_prepare(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_prepare(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9632,20 +9134,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceSettingsGet`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_get(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_get(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9671,9 +9167,9 @@ open class MobileVault :
     `quorumAdminOps`: kotlin.ULong?,
     `collectionCreateAuthority`: kotlin.String?,
   ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_set(
-        thisPtr,
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_settings_set(
+        uniffiHandle,
         FfiConverterOptionalString.lower(`inviteAuthority`),
         FfiConverterOptionalBoolean.lower(`allowViewerExport`),
         FfiConverterOptionalBoolean.lower(`guestEnabled`),
@@ -9683,11 +9179,11 @@ open class MobileVault :
         FfiConverterOptionalString.lower(`collectionCreateAuthority`),
       )
     },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
     // lift function
-    { Unit },
+    { },
     // Error FFI converter
     BaluardException.ErrorHandler,
   )
@@ -9700,20 +9196,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `spaceStatus`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_space_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9729,21 +9219,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `sshGenerateKey`(`keyType`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_ssh_generate_key(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_ssh_generate_key(
+          uniffiHandle,
           FfiConverterString.lower(`keyType`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9759,20 +9243,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncNow`(): SyncPullOutcome =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_now(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_now(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterTypeSyncPullOutcome.lift(it) },
       // Error FFI converter
@@ -9786,16 +9264,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncOfflineTick`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_offline_tick(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_offline_tick(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9807,16 +9285,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncOnBackground`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_background(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_background(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9827,16 +9305,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncOnForeground`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_foreground(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_foreground(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9847,16 +9325,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncOnMutation`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_mutation(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_mutation(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9867,16 +9345,16 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncOnUnlock`() =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_unlock(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_on_unlock(
+          uniffiHandle,
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
     )
@@ -9891,20 +9369,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncPullNow`(): SyncPullOutcome =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_pull_now(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_pull_now(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterTypeSyncPullOutcome.lift(it) },
       // Error FFI converter
@@ -9917,20 +9389,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `syncStatus`(): MobileSyncStatus =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_sync_status(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_sync_status(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterTypeMobileSyncStatus.lift(it) },
       // Error FFI converter
@@ -9945,21 +9411,15 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `totpCode`(`id`: kotlin.String): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_totp_code(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_totp_code(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -9973,17 +9433,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `unarchiveCipher`(`id`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_unarchive_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_unarchive_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`id`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -9997,17 +9457,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `unlock`(`masterPassword`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_unlock(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_unlock(
+          uniffiHandle,
           FfiConverterString.lower(`masterPassword`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -10027,64 +9487,20 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `unlockWithKek`(`kek`: kotlin.ByteArray) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_kek(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_kek(
+          uniffiHandle,
           FfiConverterByteArray.lower(`kek`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
-
-  @Throws(BaluardException::class)
-  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-  override suspend fun `unlockWithSecurityKey`(
-    `masterPassword`: kotlin.String,
-    `transport`: MobileHardwareTransport,
-  ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key(
-        thisPtr,
-        FfiConverterString.lower(`masterPassword`),
-        FfiConverterTypeMobileHardwareTransport.lower(`transport`),
-      )
-    },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
-    // lift function
-    { Unit },
-    // Error FFI converter
-    BaluardException.ErrorHandler,
-  )
-
-  @Throws(BaluardException::class)
-  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-  override suspend fun `unlockWithSecurityKeyAndKek`(
-    `kek`: kotlin.ByteArray,
-    `transport`: MobileHardwareTransport,
-  ) = uniffiRustCallAsync(
-    callWithPointer { thisPtr ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key_and_kek(
-        thisPtr,
-        FfiConverterByteArray.lower(`kek`),
-        FfiConverterTypeMobileHardwareTransport.lower(`transport`),
-      )
-    },
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
-    // lift function
-    { Unit },
-    // Error FFI converter
-    BaluardException.ErrorHandler,
-  )
 
   /**
    * Update an existing cipher (JSON payload). Parses `kind` from the
@@ -10094,17 +9510,17 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `updateCipher`(`payload`: kotlin.String) =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_update_cipher(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_update_cipher(
+          uniffiHandle,
           FfiConverterString.lower(`payload`),
         )
       },
-      { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
-      { Unit },
+      { },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -10118,20 +9534,14 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `vaultDiagnostics`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_vault_diagnostics(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_vault_diagnostics(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
@@ -10147,42 +9557,140 @@ open class MobileVault :
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
   override suspend fun `vaultId`(): kotlin.String =
     uniffiRustCallAsync(
-      callWithPointer { thisPtr ->
-        UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_method_mobilevault_vault_id(
-          thisPtr,
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_vault_id(
+          uniffiHandle,
         )
       },
-      {
-        future,
-        callback,
-        continuation,
-        ->
-        UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-      },
-      { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-      { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
 
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `hardwareDisable`(`transport`: MobileHardwareTransport): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_disable(
+          uniffiHandle,
+          FfiConverterTypeMobileHardwareTransport.lower(`transport`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `hardwareEnable`(`transport`: MobileHardwareTransport): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_enable(
+          uniffiHandle,
+          FfiConverterTypeMobileHardwareTransport.lower(`transport`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Platform capability comes from Android (NFC or USB host support); no
+   * reader session opens for this status call.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `hardwareStatus`(`platformCapable`: kotlin.Boolean): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_hardware_status(
+          uniffiHandle,
+          FfiConverterBoolean.lower(`platformCapable`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `unlockWithSecurityKey`(
+    `masterPassword`: kotlin.String,
+    `transport`: MobileHardwareTransport,
+  ) = uniffiRustCallAsync(
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key(
+        uniffiHandle,
+        FfiConverterString.lower(`masterPassword`),
+        FfiConverterTypeMobileHardwareTransport.lower(`transport`),
+      )
+    },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
+    // lift function
+    { },
+    // Error FFI converter
+    BaluardException.ErrorHandler,
+  )
+
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `unlockWithSecurityKeyAndKek`(
+    `kek`: kotlin.ByteArray,
+    `transport`: MobileHardwareTransport,
+  ) = uniffiRustCallAsync(
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_unlock_with_security_key_and_kek(
+        uniffiHandle,
+        FfiConverterByteArray.lower(`kek`),
+        FfiConverterTypeMobileHardwareTransport.lower(`transport`),
+      )
+    },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
+    // lift function
+    { },
+    // Error FFI converter
+    BaluardException.ErrorHandler,
+  )
+
+  /**
+   * @suppress
+   */
   companion object
 }
 
 /**
  * @suppress
  */
-public object FfiConverterTypeMobileVault : FfiConverter<MobileVault, Pointer> {
-  override fun lower(value: MobileVault): Pointer = value.uniffiClonePointer()
+public object FfiConverterTypeMobileVault : FfiConverter<MobileVault, Long> {
+  override fun lower(value: MobileVault): Long = value.uniffiCloneHandle()
 
-  override fun lift(value: Pointer): MobileVault = MobileVault(value)
+  override fun lift(value: Long): MobileVault = MobileVault(UniffiWithHandle, value)
 
-  override fun read(buf: ByteBuffer): MobileVault {
-    // The Rust code always writes pointers as 8 bytes, and will
-    // fail to compile if they don't fit.
-    return lift(Pointer(buf.getLong()))
-  }
+  override fun read(buf: ByteBuffer): MobileVault = lift(buf.getLong())
 
   override fun allocationSize(value: MobileVault) = 8UL
 
@@ -10190,9 +9698,7 @@ public object FfiConverterTypeMobileVault : FfiConverter<MobileVault, Pointer> {
     value: MobileVault,
     buf: ByteBuffer,
   ) {
-    // The Rust code always expects pointers written as 8 bytes,
-    // and will fail to compile if they don't fit.
-    buf.putLong(Pointer.nativeValue(lower(value)))
+    buf.putLong(lower(value))
   }
 }
 
@@ -10379,11 +9885,11 @@ data class MobileCreateResult(
 ) : Disposable {
   @Suppress("UNNECESSARY_SAFE_CALL") // codegen is much simpler if we unconditionally emit safe calls here
   override fun destroy() {
-    Disposable.destroy(this.`vault`)
-
-    Disposable.destroy(this.`recoveryPhrase`)
-
-    Disposable.destroy(this.`kitPhrase`)
+    Disposable.destroy(
+      this.`vault`,
+      this.`recoveryPhrase`,
+      this.`kitPhrase`,
+    )
   }
 
   companion object
@@ -11354,10 +10860,10 @@ public object FfiConverterSequenceTypeMobileRepo : FfiConverterRustBuffer<List<M
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `backgroundFetch`(`path`: kotlin.String): kotlin.Boolean =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_background_fetch(FfiConverterString.lower(`path`)),
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_i8(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_background_fetch(FfiConverterString.lower(`path`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
     // lift function
     { FfiConverterBoolean.lift(it) },
     // Error FFI converter
@@ -11372,20 +10878,14 @@ suspend fun `cloneVaultStart`(
   `localPath`: kotlin.String,
 ): MobileCloneJob =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_clone_vault_start(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_clone_vault_start(
       FfiConverterTypeMobileProvider.lower(`provider`),
       FfiConverterString.lower(`cloneUrl`),
       FfiConverterString.lower(`localPath`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileCloneJob.lift(it) },
     // Error FFI converter
@@ -11406,20 +10906,14 @@ suspend fun `cloneVaultStartCustom`(
   `credentialsJson`: kotlin.String?,
 ): MobileCloneJob =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_clone_vault_start_custom(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_clone_vault_start_custom(
       FfiConverterString.lower(`cloneUrl`),
       FfiConverterString.lower(`localPath`),
       FfiConverterOptionalString.lower(`credentialsJson`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileCloneJob.lift(it) },
     // Error FFI converter
@@ -11433,16 +10927,16 @@ suspend fun `connectPat`(
   `token`: kotlin.String,
   `config`: MobileProviderConfig,
 ) = uniffiRustCallAsync(
-  UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_connect_pat(
+  UniffiLib.uniffi_baluard_uniffi_fn_func_connect_pat(
     FfiConverterTypeMobileProvider.lower(`provider`),
     FfiConverterString.lower(`token`),
     FfiConverterTypeMobileProviderConfig.lower(`config`),
   ),
-  { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-  { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-  { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+  { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+  { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+  { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
   // lift function
-  { Unit },
+  { },
   // Error FFI converter
   BaluardException.ErrorHandler,
 )
@@ -11458,20 +10952,14 @@ suspend fun `createVault`(
   `deviceName`: kotlin.String,
 ): MobileVault =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_create_vault(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_create_vault(
       FfiConverterString.lower(`path`),
       FfiConverterString.lower(`masterPassword`),
       FfiConverterString.lower(`deviceName`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileVault.lift(it) },
     // Error FFI converter
@@ -11494,22 +10982,16 @@ suspend fun `createVaultWithRecovery`(
   `family`: kotlin.Boolean,
 ): MobileCreateResult =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_create_vault_with_recovery(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_create_vault_with_recovery(
       FfiConverterString.lower(`path`),
       FfiConverterOptionalString.lower(`displayName`),
       FfiConverterString.lower(`masterPassword`),
       FfiConverterString.lower(`deviceName`),
       FfiConverterBoolean.lower(`family`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterTypeMobileCreateResult.lift(it) },
     // Error FFI converter
@@ -11527,19 +11009,13 @@ suspend fun `deriveKekForVault`(
   `password`: kotlin.String,
 ): kotlin.ByteArray =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_derive_kek_for_vault(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_derive_kek_for_vault(
       FfiConverterString.lower(`vaultPath`),
       FfiConverterString.lower(`password`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterByteArray.lift(it) },
     // Error FFI converter
@@ -11555,21 +11031,15 @@ suspend fun `enrollDeviceWithPhrase`(
   `deviceName`: kotlin.String,
 ): MobileVault =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_enroll_device_with_phrase(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_enroll_device_with_phrase(
       FfiConverterString.lower(`vaultPath`),
       FfiConverterString.lower(`masterPassword`),
       FfiConverterString.lower(`recoveryPhrase`),
       FfiConverterString.lower(`deviceName`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileVault.lift(it) },
     // Error FFI converter
@@ -11584,7 +11054,7 @@ suspend fun `enrollDeviceWithPhrase`(
 fun `generatePassphrase`(`config`: PassphraseConfig): kotlin.String =
   FfiConverterString.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_generate_passphrase(FfiConverterTypePassphraseConfig.lower(`config`), _status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_passphrase(FfiConverterTypePassphraseConfig.lower(`config`), _status)
     },
   )
 
@@ -11596,7 +11066,7 @@ fun `generatePassphrase`(`config`: PassphraseConfig): kotlin.String =
 fun `generatePassword`(`config`: PasswordConfig): kotlin.String =
   FfiConverterString.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_generate_password(FfiConverterTypePasswordConfig.lower(`config`), _status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_password(FfiConverterTypePasswordConfig.lower(`config`), _status)
     },
   )
 
@@ -11608,7 +11078,7 @@ fun `generatePassword`(`config`: PasswordConfig): kotlin.String =
 fun `generateRecoveryPhrase`(): MobileRecoveryPhrase =
   FfiConverterTypeMobileRecoveryPhrase.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(_status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(_status)
     },
   )
 
@@ -11622,16 +11092,10 @@ fun `generateRecoveryPhrase`(): MobileRecoveryPhrase =
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `gitHostkeyTrust`(`attemptId`: kotlin.String): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_git_hostkey_trust(FfiConverterString.lower(`attemptId`)),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_git_hostkey_trust(FfiConverterString.lower(`attemptId`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter
@@ -11651,19 +11115,13 @@ suspend fun `gitProbe`(
   `credentialsJson`: kotlin.String?,
 ): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_git_probe(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_git_probe(
       FfiConverterString.lower(`url`),
       FfiConverterOptionalString.lower(`credentialsJson`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter
@@ -11675,23 +11133,17 @@ suspend fun `gitProbe`(
  */
 fun `initDataDir`(`dataDir`: kotlin.String) =
   uniffiRustCall { _status ->
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_init_data_dir(FfiConverterString.lower(`dataDir`), _status)
+    UniffiLib.uniffi_baluard_uniffi_fn_func_init_data_dir(FfiConverterString.lower(`dataDir`), _status)
   }
 
 @Throws(BaluardException::class)
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `listVaultRepos`(`provider`: MobileProvider): List<MobileRepo> =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_list_vault_repos(FfiConverterTypeMobileProvider.lower(`provider`)),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_list_vault_repos(FfiConverterTypeMobileProvider.lower(`provider`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterSequenceTypeMobileRepo.lift(it) },
     // Error FFI converter
@@ -11704,7 +11156,7 @@ suspend fun `listVaultRepos`(`provider`: MobileProvider): List<MobileRepo> =
 fun `mobileVersion`(): kotlin.UInt =
   FfiConverterUInt.lift(
     uniffiRustCall { _status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_mobile_version(_status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_mobile_version(_status)
     },
   )
 
@@ -11724,19 +11176,13 @@ suspend fun `openSharedGuest`(
   `passphrase`: kotlin.String,
 ): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_open_shared_guest(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_open_shared_guest(
       FfiConverterString.lower(`revealB64`),
       FfiConverterString.lower(`passphrase`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter
@@ -11753,16 +11199,10 @@ suspend fun `openSharedGuest`(
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `openVault`(`path`: kotlin.String): MobileVault =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_open_vault(FfiConverterString.lower(`path`)),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_open_vault(FfiConverterString.lower(`path`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileVault.lift(it) },
     // Error FFI converter
@@ -11773,12 +11213,12 @@ suspend fun `openVault`(`path`: kotlin.String): MobileVault =
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `providerDisconnect`(`provider`: MobileProvider) =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_provider_disconnect(FfiConverterTypeMobileProvider.lower(`provider`)),
-    { future, callback, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_void(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_provider_disconnect(FfiConverterTypeMobileProvider.lower(`provider`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
     // lift function
-    { Unit },
+    { },
     // Error FFI converter
     BaluardException.ErrorHandler,
   )
@@ -11799,21 +11239,15 @@ suspend fun `recoverKitForPath`(
   `deviceName`: kotlin.String,
 ): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_recover_kit_for_path(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_recover_kit_for_path(
       FfiConverterString.lower(`vaultPath`),
       FfiConverterString.lower(`phrase`),
       FfiConverterString.lower(`newPassword`),
       FfiConverterString.lower(`deviceName`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter
@@ -11836,7 +11270,7 @@ fun `recoverySheetBytes`(
 ): kotlin.ByteArray =
   FfiConverterByteArray.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_recovery_sheet_bytes(
+      UniffiLib.uniffi_baluard_uniffi_fn_func_recovery_sheet_bytes(
         FfiConverterString.lower(`format`),
         FfiConverterString.lower(`title`),
         FfiConverterString.lower(`warning`),
@@ -11856,7 +11290,7 @@ fun `recoverySheetBytes`(
 @Throws(BaluardException::class)
 fun `setTokenEncryptionKey`(`key`: kotlin.ByteArray) =
   uniffiRustCallWithError(BaluardException) { _status ->
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_set_token_encryption_key(FfiConverterByteArray.lower(`key`), _status)
+    UniffiLib.uniffi_baluard_uniffi_fn_func_set_token_encryption_key(FfiConverterByteArray.lower(`key`), _status)
   }
 
 @Throws(BaluardException::class)
@@ -11866,19 +11300,13 @@ suspend fun `startDeviceFlow`(
   `config`: MobileProviderConfig,
 ): MobileDeviceFlow =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_start_device_flow(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_start_device_flow(
       FfiConverterTypeMobileProvider.lower(`provider`),
       FfiConverterTypeMobileProviderConfig.lower(`config`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_pointer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_pointer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_pointer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
     // lift function
     { FfiConverterTypeMobileDeviceFlow.lift(it) },
     // Error FFI converter
@@ -11897,19 +11325,13 @@ suspend fun `webOauthStart`(
   `config`: MobileProviderConfig,
 ): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_web_oauth_start(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_web_oauth_start(
       FfiConverterTypeMobileProvider.lower(`provider`),
       FfiConverterTypeMobileProviderConfig.lower(`config`),
     ),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter
@@ -11924,16 +11346,10 @@ suspend fun `webOauthStart`(
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `webOauthStatus`(`provider`: MobileProvider): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.INSTANCE.uniffi_baluard_uniffi_fn_func_web_oauth_status(FfiConverterTypeMobileProvider.lower(`provider`)),
-    {
-      future,
-      callback,
-      continuation,
-      ->
-      UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation)
-    },
-    { future, continuation -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
-    { future -> UniffiLib.INSTANCE.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+    UniffiLib.uniffi_baluard_uniffi_fn_func_web_oauth_status(FfiConverterTypeMobileProvider.lower(`provider`)),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
     // lift function
     { FfiConverterString.lift(it) },
     // Error FFI converter

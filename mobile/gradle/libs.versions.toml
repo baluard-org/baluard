@@ -1,8 +1,8 @@
 [versions]
 kotlin = "2.4.10"
-agp = "8.7.0"           # Android Gradle Plugin. 8.7+ for Kotlin 2.x + Compose MP.
-compose-multiplatform = "1.7.0"
-androidx-activityCompose = "1.9.3"
+agp = "8.13.0"          # Android Gradle Plugin. 8.13 is the last 8.x line; 9.x needs the KMP library-plugin migration.
+compose-multiplatform = "1.9.3"   # 1.10+ needs compileSdk 37, which needs AGP 9.x
+androidx-activityCompose = "1.13.0"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activityCompose" }

@@ -6,7 +6,7 @@
 # (mobile/shared/src/commonMain/kotlin/xyz/actitud/baluard/baluard_uniffi.kt) and
 # in sync by default; regenerating unnecessarily churns the file.
 #
-# UniFFI 0.28 ships no standalone bindgen binary, so this builds a one-off runner
+# UniFFI 0.33 ships no standalone bindgen binary, so this builds a one-off runner
 # in a temp dir (kept out of the repo) that calls library_mode::generate_bindings.
 # See docs/dev/dev-setup-mobile.md Step 5.
 set -euo pipefail
@@ -78,7 +78,7 @@ name = "uniffi-bindgen-runner"
 path = "src/main.rs"
 
 [dependencies]
-uniffi_bindgen = "=0.28.3"
+uniffi_bindgen = "=0.33.0"
 anyhow = "1"
 camino = "1"
 EOF
@@ -95,21 +95,23 @@ fn main() -> Result<()> {
     let out_dir  = PathBuf::from(args.next().ok_or_else(|| anyhow!("missing <out_dir>"))?);
     let config   = PathBuf::from(args.next().ok_or_else(|| anyhow!("missing <uniffi.toml>"))?);
 
-    let library = Utf8Path::from_path(&library).ok_or_else(|| anyhow!("non-utf8 cdylib path"))?;
-    let out_dir = Utf8Path::from_path(&out_dir).ok_or_else(|| anyhow!("non-utf8 out_dir"))?;
-    let config  = Utf8Path::from_path(&config).ok_or_else(|| anyhow!("non-utf8 uniffi.toml path"))?;
+    let library = Utf8Path::from_path(&library).ok_or_else(|| anyhow!("non-utf8 cdylib path"))?.to_path_buf();
+    let out_dir = Utf8Path::from_path(&out_dir).ok_or_else(|| anyhow!("non-utf8 out_dir path"))?.to_path_buf();
+    let config  = Utf8Path::from_path(&config).ok_or_else(|| anyhow!("non-utf8 uniffi.toml path"))?.to_path_buf();
 
-    uniffi_bindgen::library_mode::generate_bindings(
-        library,
-        None,
-        &uniffi_bindgen::bindings::KotlinBindingGenerator,
-        &uniffi_bindgen::EmptyCrateConfigSupplier,
-        Some(config),
+    uniffi_bindgen::bindings::generate(uniffi_bindgen::bindings::GenerateOptions {
+        languages: vec![uniffi_bindgen::bindings::TargetLanguage::Kotlin],
+        source: library,
+        features: vec![],
+        all_features: false,
+        no_default_features: false,
+        target: None,
         out_dir,
-        true, // try_format_code
-    )?;
-    println!("bindings generated to {out_dir}");
-    Ok(())
+        config_override: Some(config),
+        format: true,
+        crate_filter: Some("baluard_uniffi".to_string()),
+        metadata_no_deps: false,
+    })
 }
 EOF
 

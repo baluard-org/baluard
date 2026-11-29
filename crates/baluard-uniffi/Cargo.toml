@@ -28,7 +28,7 @@ uuid = { workspace = true }
 openssl-sys = { version = "0.9", features = ["vendored"] }
 
 [dev-dependencies]
-uniffi_bindgen = "0.28"
+uniffi_bindgen = "0.33"
 tokio = { workspace = true, features = ["macros", "rt"] }
 tempfile = "3"
 serde_json = { workspace = true }
