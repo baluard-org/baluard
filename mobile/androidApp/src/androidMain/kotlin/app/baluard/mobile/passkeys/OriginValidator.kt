@@ -62,7 +62,7 @@ class OriginValidator(
                     val originHost = parsedOrigin?.host
                     val originScheme = parsedOrigin?.scheme?.lowercase()
                     val schemeAllowed = originScheme == "https" ||
-                        (originScheme == "http" && allowLocal && originHost != null && OriginRules.isLocalRpHost(originHost))
+                        (originScheme == "http" && allowLocal && originHost != null && OriginRules.isLocalRpHost(originHost, allowLocal))
                     if (!schemeAllowed || originHost == null ||
                         !OriginRules.rpIdCoversOriginHost(relyingPartyId, originHost)
                     ) {

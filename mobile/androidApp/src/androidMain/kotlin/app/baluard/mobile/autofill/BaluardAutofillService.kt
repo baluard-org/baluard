@@ -17,6 +17,7 @@ import androidx.annotation.RequiresApi
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 import app.baluard.mobile.MainActivity
+import app.baluard.mobile.platform.A11yUri
 import app.baluard.mobile.platform.AutofillSavePrefill
 import app.baluard.mobile.platform.FieldHeuristics
 import app.baluard.mobile.platform.FieldKind
