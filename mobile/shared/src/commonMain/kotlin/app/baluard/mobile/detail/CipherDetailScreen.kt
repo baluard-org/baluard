@@ -95,6 +95,7 @@ fun CipherDetailScreen(
     detailViewModel: CipherDetailViewModel,
     totpViewModel: TotpViewModel,
     onEdit: () -> Unit,
+    onOpenNotes: () -> Unit,
     onBack: () -> Unit,
     revision: Int = 0,
 ) {
@@ -105,7 +106,6 @@ fun CipherDetailScreen(
     val attachmentSaver = rememberRecoverySheetSaver()
     // M7: a non-browser URI waiting for the user's confirmation to launch.
     var pendingExternalUri by remember { mutableStateOf<String?>(null) }
-    var showNotesView by remember { mutableStateOf(false) }
     var historyExpanded by remember(cipherId) { mutableStateOf(false) }
 
     // Notes links ride the same M7 gate as vault URIs: browser schemes
@@ -581,7 +581,7 @@ fun CipherDetailScreen(
                             )
                         }
                         TextButton(
-                            onClick = { showNotesView = true },
+                            onClick = onOpenNotes,
                             modifier = Modifier.align(Alignment.End),
                         ) {
                             Icon(
@@ -754,70 +754,6 @@ fun CipherDetailScreen(
         )
     }
 
-    // Notes reading view (expand): a roomier surface for long notes.
-    if (showNotesView && state != null) {
-        Dialog(
-            onDismissRequest = { showNotesView = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 32.dp)
-                    .heightIn(max = 720.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-            ) {
-                Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = t("edit.notes").uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = state.name,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = { showNotesView = false }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = t("common.close"),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    BaluardDivider()
-                    Column(
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                    ) {
-                        if (looksLikeMarkdown(state.notes ?: "")) {
-                            MarkdownText(text = state.notes ?: "", onLinkClick = { uri -> handleNoteLink(uri) })
-                        } else {
-                            Text(
-                                text = state.notes ?: "",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /** G18: stand-in for a sensitive row while the master-password grant is

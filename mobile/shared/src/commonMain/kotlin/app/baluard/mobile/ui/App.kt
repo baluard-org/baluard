@@ -56,6 +56,7 @@ import app.baluard.mobile.data.vaultTimeoutToken
 import app.baluard.mobile.data.vaultTimeoutMinutes
 import app.baluard.mobile.detail.CipherDetailScreen
 import app.baluard.mobile.detail.CipherDetailViewModel
+import app.baluard.mobile.detail.NotesScreen
 import app.baluard.mobile.edit.EditCipherScreen
 import app.baluard.mobile.edit.EditCipherViewModel
 import app.baluard.mobile.onboarding.CreateVaultScreen
@@ -117,6 +118,7 @@ import kotlinx.coroutines.launch
 internal sealed interface Nav {
     data object List : Nav
     data class Detail(val cipherId: String) : Nav
+    data class Notes(val cipherId: String) : Nav
     data class Edit(val cipherId: String?) : Nav
     data object Generator : Nav
     data object Settings : Nav
@@ -139,7 +141,7 @@ private fun navDepth(nav: Nav): Int = when (nav) {
     is Nav.Detail, Nav.Generator, Nav.Settings, is Nav.EntryList, Nav.CategoryList, Nav.TagList -> 1
     // Settings sub-pages sit one level below Settings: back animates a pop.
     Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.Diagnostics -> 2
-    is Nav.Edit -> 2
+    is Nav.Edit, is Nav.Notes -> 2
 }
 
 /**
@@ -150,6 +152,7 @@ private fun navDepth(nav: Nav): Int = when (nav) {
  */
 internal fun predictiveBackDestination(nav: Nav, origin: Nav?): Nav? = when (nav) {
     Nav.List -> null
+    is Nav.Notes -> Nav.Detail(nav.cipherId)
     is Nav.Detail, is Nav.Edit -> origin ?: Nav.List
     Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.Diagnostics -> Nav.Settings
     else -> Nav.List
@@ -444,6 +447,11 @@ fun App(
             },
             onBack = {
                 when {
+                    unlocked && nav is Nav.Notes -> {
+                        // Back from the notes screen lands on its detail,
+                        // which still sits on its own origin below.
+                        nav = Nav.Detail(checkNotNull(nav as? Nav.Notes).cipherId)
+                    }
                     unlocked && (nav is Nav.Detail || nav is Nav.Edit) -> {
                         // Back from the detail/edit stack returns to the list
                         // the entry was opened from (hub when origin is null).
@@ -865,11 +873,19 @@ fun App(
                                     detailViewModel = detailVm,
                                     totpViewModel = totpVm,
                                     onEdit = { nav = Nav.Edit(n.cipherId) },
+                                    onOpenNotes = { nav = Nav.Notes(n.cipherId) },
                                     onBack = {
                                         nav = detailOrigin ?: Nav.List
                                         detailOrigin = null
                                     },
                                     revision = saveRevision,
+                                )
+
+                                is Nav.Notes -> NotesScreen(
+                                    vault = vault,
+                                    cipherId = n.cipherId,
+                                    viewModel = detailVm,
+                                    onBack = { nav = Nav.Detail(n.cipherId) },
                                 )
 
                                 is Nav.Edit -> EditCipherScreen(
