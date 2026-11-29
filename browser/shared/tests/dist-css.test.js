@@ -24,8 +24,10 @@ describe("popup css canary (no html-escaped selectors)", () => {
       const js = distPopup(target);
       expect(js.includes("&amp;")).toBe(false);
       // The state-painting selectors must exist raw; .toggle.on is the one
-      // whose absence made the settings toggles look dead.
-      expect(js.includes("&.on")).toBe(true);
+      // whose absence made the settings toggles look dead. Vite 5 emitted
+      // the nested form (&.on), vite 8 resolves it to the flat selector,
+      // so accept either shape but never an html-escaped one.
+      expect(js.includes("&.on") || js.includes(".toggle.on")).toBe(true);
     });
   }
 });

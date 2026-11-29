@@ -15,14 +15,14 @@
     "@choochmeque/tauri-plugin-biometry-api": "0.2.8",
     "@solid-primitives/refs": "3.0.0",
     "@solid-primitives/transition-group": "2.0.0",
-    "@solidjs/web": "2.0.3",
-    "@tauri-apps/api": "2.12.5",
+    "@solidjs/web": "2.0.4",
+    "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-autostart": "2.7.0",
     "@tauri-apps/plugin-dialog": "2.8.4",
     "@tauri-apps/plugin-opener": "2.7.3",
     "dompurify": "^3.4.17",
     "marked": "^18.1.2",
-    "solid-js": "2.0.3"
+    "solid-js": "2.0.4"
   },
   "devDependencies": {
     "@solidjs/testing-library": "1.0.0-rc.2",
@@ -32,7 +32,7 @@
     "jsdom": "^29.1.1",
     "tailwindcss": "^4.0.0",
     "vite": "^8.0.0",
-    "vitest": "^4.1.8"
+    "vitest": "^5.1.2"
   },
   "optionalDependencies": {
     "@rollup/rollup-darwin-arm64": "^4.61.1",

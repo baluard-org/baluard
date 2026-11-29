@@ -1,5 +1,5 @@
-import { render } from "solid-js/web";
-import { createSignal, Show, For, onMount, onCleanup, createEffect } from "solid-js";
+import { render } from "@solidjs/web";
+import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "solid-js";
 import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.js";
 import { originOf } from "./url.js";
 import { probePasskeyPageState } from "./passkey-probe.js";
@@ -813,12 +813,13 @@ async function isStillUnpaired() {
   }
 }
 
-onMount(() => {
+onSettled(() => {
   const iv = setInterval(() => setNowSec(Date.now() / 1000), 500);
   onCleanup(() => clearInterval(iv));
 });
-onMount(boot);
-onMount(async () => {
+onSettled(() => void boot());
+onSettled(() => {
+  void (async () => {
   const s = await getSettings();
   setInlineAutofill(Boolean(s.inlineAutofill));
   setCopyTotpEnabled(Boolean(s.copyTotp));
@@ -835,6 +836,7 @@ onMount(async () => {
     !flags.passkeysWorldUnsupported &&
       typeof chrome.scripting?.registerContentScripts === "function"
   );
+  })();
 });
 
 // Flip the setting. The service worker listens for the storage change and
@@ -885,12 +887,12 @@ async function toggleDefaultMgr() {
 function App() {
   const t = (k) => (STRINGS[detectLocale()] || STRINGS.en)[k] || k;
   // Reads all three gates so boot-order and toggle flips re-probe.
-  createEffect(() => {
-    const open = settingsOpen();
-    const enabled = passkeysEnabled();
-    const supported = passkeysSupported();
-    if (open && enabled && supported) void refreshPasskeyDiagnostics();
-  });
+  createEffect(
+    () => [settingsOpen(), passkeysEnabled(), passkeysSupported()],
+    ([open, enabled, supported]) => {
+      if (open && enabled && supported) void refreshPasskeyDiagnostics();
+    },
+  );
 
   return (
     <div class="baluard-popup">
@@ -1197,8 +1199,7 @@ function App() {
                     </button>
                     {/* A row without the flag comes from a daemon older than 0.1.7. */}
                     <button
-                      class="btn-icon"
-                      classList={{ "totp-ring": Boolean(m.totp && m.totp_period) }}
+                      class={["btn-icon", { "totp-ring": Boolean(m.totp && m.totp_period) }]}
                       style={{ "--totp-sweep": totpSweepDeg(m) }}
                       onClick={() => copyTotp(m)}
                       disabled={m.totp === false}
@@ -1316,14 +1317,20 @@ function PasskeyPopout(props) {
     if (r.payload.gone) setTimeout(() => window.close(), 400);
   }
 
+  // Synchronous dedupe gate: Solid 2 batches signal writes per task, so a
+  // second keydown handler in the same dispatch batch still reads busy()
+  // as false even after setBusy(true).
+  let deciding = false;
   async function decide(decision) {
     // One decision per ceremony: a rapid double Enter/click must not push
     // the assertion twice to the service worker.
-    if (busy()) return;
+    if (busy() || deciding) return;
+    deciding = true;
     setBusy(true);
     const r = await chrome.runtime
       .sendMessage({ action: "passkey.ui.decide", sessionId: props.sessionId, decision })
       .catch(() => null);
+    deciding = false;
     setBusy(false);
     if (!r || !r.ok) {
       setView({ gone: true });
@@ -1335,7 +1342,7 @@ function PasskeyPopout(props) {
     await pull();
   }
 
-  onMount(() => {
+  onSettled(() => {
     document.body.classList.add("is-popout");
     void pull();
   });

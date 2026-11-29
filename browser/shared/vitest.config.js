@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import solid from "vite-plugin-solid";
+import solid from "@solidjs/vite-plugin";
 
 // Vitest config for the browser extension. Defaults to jsdom for DOM-heavy
 // tests (content.js form fill, popup settings toggles) but lets individual
