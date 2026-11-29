@@ -51,30 +51,31 @@ export default function CipherAvatar(props) {
   // inline style overrides the chip's background class while it is active.
   const [plate, setPlate] = createSignal(null);
   let boxRef;
-  createEffect(() => {
-    const src = faviconSrc();
-    resolvedTheme(); // recompute when the theme flips
-    if (!src || !boxRef) {
-      setPlate(null);
-      return;
-    }
-    const bgLuma =
-      hexLuma(getComputedStyle(boxRef).getPropertyValue("--color-sidebar")) ?? 0.11;
-    let cancelled = false;
-    plateForSource(src, bgLuma, (s) => {
-      const img = new Image();
-      img.src = s;
-      return new Promise((resolve, reject) => {
-        img.onload = () => resolve(decodeViaCanvas(s, img));
-        img.onerror = reject;
+  createEffect(
+    () => [faviconSrc(), resolvedTheme(), boxRef],
+    ([src, , box]) => {
+      if (!src || !box) {
+        setPlate(null);
+        return;
+      }
+      const bgLuma =
+        hexLuma(getComputedStyle(box).getPropertyValue("--color-sidebar")) ?? 0.11;
+      let cancelled = false;
+      plateForSource(src, bgLuma, (s) => {
+        const img = new Image();
+        img.src = s;
+        return new Promise((resolve, reject) => {
+          img.onload = () => resolve(decodeViaCanvas(s, img));
+          img.onerror = reject;
+        });
+      }).then((p) => {
+        if (!cancelled) setPlate(p);
       });
-    }).then((p) => {
-      if (!cancelled) setPlate(p);
-    });
-    onCleanup(() => {
-      cancelled = true;
-    });
-  });
+      onCleanup(() => {
+        cancelled = true;
+      });
+    },
+  );
 
   const plateStyle = () => {
     if (!plate()) return undefined;

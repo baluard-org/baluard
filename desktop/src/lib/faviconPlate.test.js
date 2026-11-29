@@ -59,6 +59,15 @@ describe("faviconPlateDecision", () => {
     expect(faviconPlateDecision(mid, LIGHT_BG)).toBeNull();
   });
 
+  it("plates exactly at the 0.3 threshold and skips just above it", () => {
+    // luma 0.30: |0.30 - 0.107| < 0.3 -> plate fires
+    const edge = rgba([[77, 77, 77, 255]]); // ~0.302
+    expect(faviconPlateDecision(edge, DARK_BG)).toBe("light");
+    // luma 0.45: |0.45 - 0.107| >= 0.3 -> no plate
+    const above = rgba([[115, 115, 115, 255]]); // ~0.451
+    expect(faviconPlateDecision(above, DARK_BG)).toBeNull();
+  });
+
   it("ignores fully transparent icons", () => {
     const transparent = rgba([
       [0, 0, 0, 0],
