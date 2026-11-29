@@ -238,6 +238,7 @@
     "viewNotes": "Ver notas",
     "notesParsed": "Formatado",
     "notesCode": "Código",
+    "notesEmpty": "Sem notas neste item.",
     "copyCode": "Copiar código",
     "totpUnavailable": "Código indisponível",
     "retry": "Tentar novamente",

@@ -271,6 +271,7 @@
     "viewNotes": "Afficher les notes",
     "notesParsed": "Formaté",
     "notesCode": "Code",
+    "notesEmpty": "Aucune note dans cet élément.",
     "untitled": "Sans titre",
     "itemType": "Élément {type}",
     "confirmPassword": "Confirmer le mot de passe",

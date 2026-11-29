@@ -12,7 +12,7 @@ import { SECTION_LABEL } from "../lib/helpers.js";
 import { buildAttachDownloadPayload } from "../lib/payload.js";
 import { looksLikeMarkdown } from "../lib/markdown.js";
 import MarkdownContent from "./MarkdownContent.jsx";
-import { IconX, IconCopy, IconCheck, IconLinkSimple, IconDownload, IconPencil, IconArchive, IconTrash, IconRefresh, IconFingerprint, IconEye, IconEyeOff, IconLock } from "./Icon.jsx";
+import { IconX, IconCopy, IconCheck, IconLinkSimple, IconDownload, IconPencil, IconArchive, IconTrash, IconRefresh, IconFingerprint, IconEye, IconEyeOff, IconLock, IconNote } from "./Icon.jsx";
 import CopyableField from "./CopyableField.jsx";
 import TotpWidget, { totpSeedOf } from "./TotpWidget.jsx";
 
@@ -156,7 +156,7 @@ export default function CipherDetail(props) {
   const [showShare, setShowShare] = createSignal(false);
   const [showNotesModal, setShowNotesModal] = createSignal(false);
   const [notesViewMode, setNotesViewMode] = createSignal("parsed"); // "parsed" | "code"
-  const [copiedNotesAll, setCopiedNotesAll] = createSignal(false);
+  const [copiedNotesAll, copyNotesAll] = useCopyFeedback();
 
   async function deletePasskey() {
     const pk = showPasskeyDelete();
@@ -1016,35 +1016,40 @@ export default function CipherDetail(props) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="notes-view-title"
-          class="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+          class="fixed inset-0 bg-black/55 backdrop-blur-[2px] motion-fade flex items-center justify-center z-50 p-4"
           onClick={(e) => { if (e.target === e.currentTarget) setShowNotesModal(false); }}
         >
           <FocusTrap containerRef={() => document.getElementById("notes-view-dialog")} onEscape={() => setShowNotesModal(false)} />
-          <div id="notes-view-dialog" class="bg-[var(--color-sidebar)] border border-[var(--color-border)] rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
-            <div class="flex items-center justify-between px-6 py-4 border-b border-[var(--color-border)] shrink-0">
-              <div class="min-w-0">
-                <p class="text-[10px] text-[var(--color-muted)] font-extrabold uppercase tracking-wider">{t("entry.notes")}</p>
-                <h3 id="notes-view-title" class="text-lg font-bold text-[var(--color-text)] truncate">{cipher()?.name}</h3>
+          <div id="notes-view-dialog" class="motion-modal bg-[var(--color-sidebar)] border border-[var(--color-border)] rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div class="flex items-center justify-between gap-4 px-6 py-4 border-b border-[var(--color-border)] shrink-0">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary-strong)] shrink-0">
+                  <IconNote class="w-4 h-4" />
+                </div>
+                <div class="min-w-0">
+                  <p class="text-[10px] text-[var(--color-muted)] font-extrabold uppercase tracking-wider">{t("entry.notes")}</p>
+                  <h3 id="notes-view-title" class="text-base font-bold text-[var(--color-text)] truncate">{cipher()?.name || t("entry.untitled")}</h3>
+                </div>
               </div>
               <button
                 onClick={() => setShowNotesModal(false)}
-                class="p-2 text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)] rounded-xl transition-colors cursor-pointer shrink-0"
+                class="p-2 text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)] rounded-xl transition-all active:scale-95 cursor-pointer shrink-0"
                 title={t("entry.close")}
                 aria-label={t("entry.close")}
               >
                 <IconX class="w-5 h-5" />
               </button>
             </div>
-            <div class="flex items-center justify-between px-6 py-2.5 border-b border-[var(--color-border)] shrink-0 gap-3">
-              <div class="flex items-center rounded-lg overflow-hidden border border-[var(--color-border)]">
+            <div class="flex items-center justify-between px-6 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-card)]/55 shrink-0 gap-3">
+              <div class="inline-flex items-center p-0.5 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] gap-0.5">
                 <button
                   onClick={() => setNotesViewMode("parsed")}
                   aria-pressed={notesViewMode() === "parsed" ? "true" : "false"}
                   data-testid="notes-view-parsed"
-                  class={`px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  class={`px-3 py-1.5 rounded-[9px] text-xs font-bold transition-all duration-150 cursor-pointer ${
                     notesViewMode() === "parsed"
-                      ? "bg-[var(--color-primary)] text-[var(--color-primary-text)]"
-                      : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)]"
+                      ? "bg-[var(--color-primary)] text-[var(--color-primary-text)] shadow-sm"
+                      : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)]/60"
                   }`}
                 >
                   {t("entry.notesParsed")}
@@ -1053,53 +1058,65 @@ export default function CipherDetail(props) {
                   onClick={() => setNotesViewMode("code")}
                   aria-pressed={notesViewMode() === "code" ? "true" : "false"}
                   data-testid="notes-view-code"
-                  class={`px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer border-l border-[var(--color-border)] ${
+                  class={`px-3 py-1.5 rounded-[9px] text-xs font-bold transition-all duration-150 cursor-pointer ${
                     notesViewMode() === "code"
-                      ? "bg-[var(--color-primary)] text-[var(--color-primary-text)]"
-                      : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)]"
+                      ? "bg-[var(--color-primary)] text-[var(--color-primary-text)] shadow-sm"
+                      : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)]/60"
                   }`}
                 >
                   {t("entry.notesCode")}
                 </button>
               </div>
               <button
-                onClick={async () => {
-                  await copyToClipboard(cipher()?.notes || "");
-                  setCopiedNotesAll(true);
-                  setTimeout(() => setCopiedNotesAll(false), 1800);
-                }}
+                onClick={() => copyNotesAll(cipher()?.notes || "")}
                 data-testid="notes-copy-all"
-                class="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)] rounded-lg transition-colors cursor-pointer shrink-0"
+                class={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all cursor-pointer shrink-0 ${
+                  copiedNotesAll()
+                    ? "border-[var(--color-success)]/40 bg-[var(--color-success)]/10 text-[var(--color-primary-strong)]"
+                    : "border-[var(--color-border)] bg-[var(--color-card)]/70 text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-card)]"
+                }`}
                 title={t("entry.copyNotes")}
               >
                 <Show when={copiedNotesAll()} fallback={<IconCopy class="w-3.5 h-3.5" />}>
-                  <IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" />
+                  <span class="copy-feedback"><IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" /></span>
                 </Show>
-                {t("entry.copyNotes")}
+                {copiedNotesAll() ? t("generator.copied") : t("entry.copyNotes")}
               </button>
             </div>
-            <div class="flex-1 overflow-y-auto overflow-x-auto px-6 py-4">
-              <Show
-                when={notesViewMode() === "code"}
-                fallback={
+            <div class="flex-1 overflow-y-auto overflow-x-auto px-6 py-5 bg-[var(--color-bg)]/35">
+              <div class="rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] p-5">
+                <Show
+                  when={(cipher()?.notes || "").trim()}
+                  fallback={
+                    <div class="flex flex-col items-center justify-center py-10 text-center text-[var(--color-muted)]">
+                      <IconNote class="w-8 h-8 opacity-45 mb-2.5" />
+                      <p class="text-sm">{t("entry.notesEmpty")}</p>
+                    </div>
+                  }
+                >
                   <Show
-                    when={notesIsMarkdown()}
+                    when={notesViewMode() === "code"}
                     fallback={
-                      <div class="whitespace-pre-wrap text-sm text-[var(--color-text)] leading-relaxed font-semibold select-text">
-                        {cipher()?.notes}
-                      </div>
+                      <Show
+                        when={notesIsMarkdown()}
+                        fallback={
+                          <div class="notes-panel-enter whitespace-pre-wrap text-sm text-[var(--color-text)] leading-relaxed font-semibold select-text">
+                            {cipher()?.notes}
+                          </div>
+                        }
+                      >
+                        <MarkdownContent text={cipher()?.notes || ""} class="notes-md notes-panel-enter text-sm text-[var(--color-text)] leading-relaxed select-text" />
+                      </Show>
                     }
                   >
-                    <MarkdownContent text={cipher()?.notes || ""} class="notes-md text-sm text-[var(--color-text)] leading-relaxed select-text" />
+                    <div class="notes-code notes-panel-enter text-xs leading-relaxed select-text font-mono" data-testid="notes-code-view">
+                      {notesCodeLines().map((line, i) => (
+                        <div class="notes-code-line" key={i}>{line === "" ? " " : line}</div>
+                      ))}
+                    </div>
                   </Show>
-                }
-              >
-                <div class="notes-code text-xs leading-relaxed select-text font-mono" data-testid="notes-code-view">
-                  {notesCodeLines().map((line, i) => (
-                    <div class="notes-code-line" key={i}>{line === "" ? " " : line}</div>
-                  ))}
-                </div>
-              </Show>
+                </Show>
+              </div>
             </div>
           </div>
         </div>

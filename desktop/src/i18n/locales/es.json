@@ -230,6 +230,7 @@
     "viewNotes": "Ver notas",
     "notesParsed": "Formateado",
     "notesCode": "Código",
+    "notesEmpty": "Sin notas en esta entrada.",
     "untitled": "Sin título",
     "itemType": "Elemento de {type}",
     "confirmPassword": "Confirmar contraseña",

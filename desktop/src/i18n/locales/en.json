@@ -271,6 +271,7 @@
     "viewNotes": "View notes",
     "notesParsed": "Parsed",
     "notesCode": "Code",
+    "notesEmpty": "No notes in this entry.",
     "untitled": "Untitled",
     "itemType": "{type} Item",
     "confirmPassword": "Confirm Password",

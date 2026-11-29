@@ -532,7 +532,8 @@ select option {
   .animate-conflict-panel,
   .copy-feedback,
   .animate-shake,
-  .motion-progress-indeterminate {
+  .motion-progress-indeterminate,
+  .notes-panel-enter {
     animation-duration: 0.001ms;
   }
   .motion-window-morph,
@@ -675,7 +676,9 @@ select option {
 }
 .notes-md blockquote {
   border-left: 3px solid var(--color-border);
-  padding-left: 0.8em;
+  background: var(--color-sidebar);
+  border-radius: 0 0.45em 0.45em 0;
+  padding: 0.4em 0.85em;
   margin: 0.6em 0;
   color: var(--color-muted);
 }
@@ -700,21 +703,37 @@ select option {
 /* Notes code view: raw notes with a line-number gutter. The numbers are
    ::before pseudo-element content, which the browser never includes in
    selections or copies, so a user's copy stays clean of gutter noise. */
+.notes-panel-enter {
+  animation: motionFade var(--motion-duration-fast) var(--motion-ease-emphasized) both;
+}
 .notes-code {
   counter-reset: notes-line;
+  font-variant-numeric: tabular-nums;
 }
 .notes-code-line {
   counter-increment: notes-line;
   white-space: pre-wrap;
   word-break: break-word;
+  padding: 0.0625rem 0.5rem 0.0625rem 0;
+  border-radius: 0.25rem;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+.notes-code-line:hover {
+  background-color: rgba(255, 255, 255, 0.03);
+}
+.light-theme .notes-code-line:hover {
+  background-color: rgba(0, 0, 0, 0.03);
 }
 .notes-code-line::before {
   content: counter(notes-line);
   display: inline-block;
-  width: 2.5em;
-  margin-right: 1em;
+  width: 2.75em;
+  padding-right: 0.75em;
+  margin-right: 0.85em;
+  border-right: 1px solid var(--color-border);
   text-align: right;
   color: var(--color-muted);
+  opacity: 0.65;
   user-select: none;
 }
 
