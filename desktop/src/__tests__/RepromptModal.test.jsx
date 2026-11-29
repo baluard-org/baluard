@@ -28,12 +28,12 @@ describe("RepromptModal portal event delivery", () => {
   beforeEach(() => {
     cleanup();
     const store = new Map();
-    globalThis.localStorage = {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
       getItem: (k) => store.get(k) ?? null,
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k),
       clear: () => store.clear(),
-    };
+    } });
     daemonMock.mockReset();
     daemonMock.mockResolvedValue({ success: true, payload: "" });
     delete window.__baluardReprompt;

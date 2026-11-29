@@ -30,12 +30,12 @@ describe("i18n provider", () => {
     // The vitest node env has no localStorage; the i18n module reads the
     // global at call time, so a stub drives both boot and persistence.
     const store = new Map();
-    globalThis.localStorage = {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
       getItem: (k) => store.get(k) ?? null,
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k),
       clear: () => store.clear(),
-    };
+    } });
   });
 
   it("boots in the stored locale, not English", async () => {
