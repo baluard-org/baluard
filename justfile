@@ -25,6 +25,9 @@ zlib_lib    := absolute_path(join(home_directory(), ".linuxbrew/opt/zlib-ng-comp
 # pkg-config shadows the system one and never searches /usr/lib64/pkgconfig,
 # which breaks gdk/webkit resolution for the desktop build.
 linuxbrew_env := if os == "linux" && path_exists(libgit2_lib) { "PKG_CONFIG_PATH=" + libgit2_pkg + ":" + openssl_pkg + ":/usr/lib64/pkgconfig:/usr/share/pkgconfig:$PKG_CONFIG_PATH LD_LIBRARY_PATH=" + libgit2_lib + ":" + zlib_lib + ":" + openssl_lib + ":$LD_LIBRARY_PATH" } else { "" }
+# Heavy recipes build through cargo-gc where installed to keep target/ bounded;
+# plain cargo elsewhere (CI, containers, hosts without the tool).
+cargo_cmd := shell("command -v cargo-gc >/dev/null 2>&1 && echo 'cargo gc' || echo 'cargo'")
 
 # ── Default ─────────────────────────────────────────────────────────────────
 
@@ -131,7 +134,7 @@ _sysdeps-desktop:
 
 # Build all Rust crates (debug)
 build: _sysdeps-core
-	{{ linuxbrew_env }} cargo build
+	{{ linuxbrew_env }} {{ cargo_cmd }} build
 
 # Build optimized release binaries (daemon and CLI carry fido2 so a
 # locally installed daemon and --direct both manage security-key seals)
@@ -344,7 +347,7 @@ release-status tag packages-sha="":
 # fast; dev boxes do not). The env var routes keyring-backed paths to their
 # fail-closed fallbacks (crate::keyring_disabled).
 test: _sysdeps-core
-	BALUARD_DISABLE_KEYRING=1 BALUARD_DISABLE_HWKEY=1 {{ linuxbrew_env }} cargo test
+	BALUARD_DISABLE_KEYRING=1 BALUARD_DISABLE_HWKEY=1 {{ linuxbrew_env }} {{ cargo_cmd }} test
 
 # Run tests in release mode
 # See the BALUARD_DISABLE_KEYRING note on `test`.
@@ -353,19 +356,19 @@ test-release:
 
 # Run core library tests only
 test-core:
-	{{ linuxbrew_env }} cargo test -p baluard-core
+	{{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-core
 
 # Run CLI integration tests only (spawns the baluard binary against temp vaults)
 test-cli:
-	{{ linuxbrew_env }} cargo test -p baluard-cli
+	{{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-cli
 
 # E2E harness (Phase 1): builds the cli + daemon binaries
 # with the e2e-hooks transport relaxation, then runs the e2e integration
 # target against the real daemon. Excluded from `just test` by design:
 # `cargo test -p baluard-cli` alone leaves the daemon binary stale.
 test-e2e:
-	{{ linuxbrew_env }} cargo build -p baluard-cli -p baluard-daemon --features baluard-cli/e2e-hooks,baluard-daemon/e2e-hooks
-	BALUARD_DISABLE_KEYRING=1 BALUARD_E2E=1 {{ linuxbrew_env }} cargo test -p baluard-cli --test e2e --features baluard-cli/e2e-hooks
+	{{ linuxbrew_env }} {{ cargo_cmd }} build -p baluard-cli -p baluard-daemon --features baluard-cli/e2e-hooks,baluard-daemon/e2e-hooks
+	BALUARD_DISABLE_KEYRING=1 BALUARD_E2E=1 {{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-cli --test e2e --features baluard-cli/e2e-hooks
 
 # Desktop E2E (Phase 3): the real app headless via tauri-driver. Needs
 # tauri-driver (cargo install tauri-driver --locked), Xvfb, and a fresh
@@ -407,7 +410,7 @@ decrypt-vector:
 
 # Run native messaging host tests (stdio<->daemon bridge)
 test-nmh:
-	{{ linuxbrew_env }} cargo test -p baluard-nmh
+	{{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-nmh
 
 # Run browser extension tests (vitest + jsdom, mock chrome.* APIs)
 test-browser:
@@ -419,7 +422,7 @@ test-entitlements:
 
 # Run tests with output
 test-verbose:
-	{{ linuxbrew_env }} cargo test -- --nocapture
+	{{ linuxbrew_env }} {{ cargo_cmd }} test -- --nocapture
 
 # ── Lint & Format ───────────────────────────────────────────────────────────
 
@@ -433,7 +436,7 @@ fmt:
 
 # Run clippy
 lint:
-	{{ linuxbrew_env }} cargo clippy --all-targets -- -D warnings
+	{{ linuxbrew_env }} {{ cargo_cmd }} clippy --all-targets -- -D warnings
 
 # Run clippy with --fix
 lint-fix:
