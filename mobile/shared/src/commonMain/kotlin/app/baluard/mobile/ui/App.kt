@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -1025,6 +1026,14 @@ fun App(
                                                 slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() } +
                                                 fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
                                             )
+                                    } else if (predictiveBack != null) {
+                                        // Gesture-driven back on predictive-back Androids: the
+                                        // shrink transform already carries the exit, the
+                                        // destination was visible as the preview. Slide-fade
+                                        // would fight it; keep only the settle fade.
+                                        EnterTransition.None.togetherWith(
+                                            fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
+                                        )
                                     } else {
                                         (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
                                          fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
