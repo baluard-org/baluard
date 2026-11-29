@@ -3,9 +3,6 @@ package app.baluard.mobile.passkeys
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.graphics.BlendMode
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.CancellationSignal
@@ -232,31 +229,16 @@ class BaluardCredentialProviderService : CredentialProviderService() {
         )
     }
 
-    // The sheet composites entry icons onto its default white squircle, so the
-    // bitmap pre-composes the launcher tile cropped to the launcher-visible
-    // 72dp viewport; DST keeps any sheet recolor pass a no-op.
-    private val brandIcon: Icon by lazy {
-        try {
-            val d = resources.displayMetrics.density
-            val side = (ROW_ICON_DP * d).toInt()
-            val inset = (LAYER_INSET_DP * d).toInt()
-            val bmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            for (layer in listOf(R.drawable.ic_launcher_background, R.mipmap.ic_launcher_foreground)) {
-                val layerDrawable = getDrawable(layer) ?: continue
-                layerDrawable.setBounds(-inset, -inset, side + inset, side + inset)
-                layerDrawable.draw(canvas)
-            }
-            Icon.createWithBitmap(bmp).setTintBlendMode(BlendMode.DST)
-        } catch (e: Exception) {
-            Icon.createWithResource(this, R.drawable.logo_baluard_lock)
-        }
-    }
+    // Entry icons cross a binder into the credential sheet, which renders
+    // resource icons reliably but drops composed bitmaps (they show up as a
+    // blank white squircle). The adaptive launcher mipmap is the exact tile
+    // the sheet already draws for the provider header and unlock row, and a
+    // resource id keeps the parcel tiny (PM-20176 bitmap size class avoided).
+    private val brandIcon: Icon
+        get() = Icon.createWithResource(this, R.mipmap.ic_launcher)
 
     companion object {
         private const val TAG = "BaluardCredProvider"
-        private const val ROW_ICON_DP = 72f
-        private const val LAYER_INSET_DP = 18f
         const val BUNDLE_KEY_REQUEST_JSON = "androidx.credentials.BUNDLE_KEY_REQUEST_JSON"
         const val ACTION_CREATE_PASSKEY = "app.baluard.mobile.ACTION_CREATE_PASSKEY"
         const val ACTION_GET_PASSKEY = "app.baluard.mobile.ACTION_GET_PASSKEY"
