@@ -1,5 +1,7 @@
-import { Show } from "solid-js";
+import { Show, createSignal, createEffect, onCleanup } from "solid-js";
 import { getCuratedColor, getDomainInitials } from "../lib/utils.js";
+import { resolvedTheme } from "../context/themeSignal.js";
+import { hexLuma, plateForSource, decodeViaCanvas } from "../lib/faviconPlate.js";
 
 /**
  * Colored avatar circle with initials derived from the cipher name.
@@ -44,8 +46,43 @@ export default function CipherAvatar(props) {
       : `${base} ${getCuratedColor(props.name)}`;
   };
 
+  // A dark favicon on the dark chip (or light on light) is invisible; the
+  // plate decision puts an opposite-tone backing behind such icons. The
+  // inline style overrides the chip's background class while it is active.
+  const [plate, setPlate] = createSignal(null);
+  let boxRef;
+  createEffect(() => {
+    const src = faviconSrc();
+    resolvedTheme(); // recompute when the theme flips
+    if (!src || !boxRef) {
+      setPlate(null);
+      return;
+    }
+    const bgLuma =
+      hexLuma(getComputedStyle(boxRef).getPropertyValue("--color-sidebar")) ?? 0.11;
+    let cancelled = false;
+    plateForSource(src, bgLuma, (s) => {
+      const img = new Image();
+      img.src = s;
+      return new Promise((resolve, reject) => {
+        img.onload = () => resolve(decodeViaCanvas(s, img));
+        img.onerror = reject;
+      });
+    }).then((p) => {
+      if (!cancelled) setPlate(p);
+    });
+    onCleanup(() => {
+      cancelled = true;
+    });
+  });
+
+  const plateStyle = () => {
+    if (!plate()) return undefined;
+    return { background: plate() === "light" ? "#ededee" : "#17191d" };
+  };
+
   return (
-    <div class={containerCls()}>
+    <div class={containerCls()} style={plateStyle()} ref={boxRef}>
       <Show when={faviconSrc()} fallback={getDomainInitials(props.name)}>
         <img
           src={faviconSrc()}
