@@ -306,7 +306,14 @@ object AutofillSession {
      */
     suspend fun addUri(vaultPath: String?, id: String, uri: String): Boolean {
         val v = resolve(vaultPath) ?: return false
-        return runCatching { v.autofillAddUri(id, uri) }.getOrDefault(false)
+        val added = runCatching { v.autofillAddUri(id, uri) }.getOrDefault(false)
+        if (added) {
+            // Arm the debounced remote push (same call the app makes after
+            // its own edits); best effort - if this process dies before the
+            // 5s window, the app's next sync flushes the local commit.
+            runCatching { v.syncOnMutation() }
+        }
+        return added
     }
 
     /** Record a user REJECTION: the picker never suggests the pairing again. */

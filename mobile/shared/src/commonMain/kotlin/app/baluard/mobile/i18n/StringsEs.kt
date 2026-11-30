@@ -785,7 +785,7 @@ internal val ES: Map<String, String> = mapOf(
     "autofill.actionAutofill" to "Autocompletar",
     "autofill.actionAutofillSave" to "Autocompletar y guardar",
     "autofill.actionCopyUsername" to "Copiar usuario",
-    "autofill.actionCopyPassword" to "Copiar contrasena",
+    "autofill.actionCopyPassword" to "Copiar contrase\u00f1a",
     "autofill.actionCopyTotp" to "Copiar TOTP",
     "autofill.actionViewEdit" to "Ver / editar",
     "autofill.uriSaved" to "Enlace guardado en la entrada",

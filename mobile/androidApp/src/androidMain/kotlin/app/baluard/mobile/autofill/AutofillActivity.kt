@@ -489,8 +489,10 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
      * explicit Cancel row closes the picker entirely, returning to the
      * app/site the request came from.
      */
+    private var sheet: Dialog? = null
+
     private fun showActionSheet(target: String, all: Boolean, match: AutofillSession.Match) {
-        val dialog = Dialog(this)
+        val dialog = Dialog(this).also { sheet = it }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
@@ -543,9 +545,10 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
         }
         row("autofill.actionCopyUsername") { copyCredentialAndClose(match, username = true) }
         row("autofill.actionCopyPassword") { copyCredentialAndClose(match, username = false) }
-        if (match.totp) {
-            row("autofill.actionCopyTotp") { copyTotpAndClose(match) }
-        }
+        // Always offered: Match.totp only fills on the biometric path, and
+        // gating on it hid the row for every search-matched entry. The
+        // copy itself answers "Nothing to copy" when no seed exists.
+        row("autofill.actionCopyTotp") { copyTotpAndClose(match) }
         row("autofill.actionViewEdit") { openEntryAndFinish(match) }
         row("common.cancel") { finish() }
         val scroll = ScrollView(this)
@@ -836,6 +839,10 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
     }
 
     override fun onDestroy() {
+        // A system-initiated destroy with the menu open would otherwise
+        // leak the dialog window (WindowLeaked).
+        sheet?.dismiss()
+        sheet = null
         AppContextHolder.clearActivity(this)
         super.onDestroy()
     }

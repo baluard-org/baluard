@@ -7259,15 +7259,13 @@ impl VaultState {
             }
             data.uris
                 .push(baluard_core::types::LoginUri::new(uri.to_string()));
+            // id + kind only: update_cipher PATCH-carries every omitted
+            // field, so shipping the phase-1 snapshot's metadata would
+            // clobber a concurrent editor's name/notes changes. The kind
+            // stays whole-replacement (it must, to carry the new uri) -
+            // that narrow race is accepted.
             serde_json::json!({
                 "id": c.id.to_string(),
-                "name": c.name,
-                "favorite": c.favorite,
-                "reprompt": c.reprompt,
-                "notes": c.notes,
-                "folder_id": c.folder_id,
-                "tags": c.tags,
-                "custom_fields": c.custom_fields,
                 "kind": serde_json::to_value(&kind)
                     .map_err(|e| format!("Serialize failed: {e}"))?,
             })

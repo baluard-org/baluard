@@ -740,7 +740,7 @@ internal val PT: Map<String, String> = mapOf(
     "autofill.pickLogin" to "Escolher credencial",
     "autofill.actionAutofill" to "Preencher",
     "autofill.actionAutofillSave" to "Preencher e salvar",
-    "autofill.actionCopyUsername" to "Copiar usuario",
+    "autofill.actionCopyUsername" to "Copiar usu\u00e1rio",
     "autofill.actionCopyPassword" to "Copiar senha",
     "autofill.actionCopyTotp" to "Copiar TOTP",
     "autofill.actionViewEdit" to "Ver / editar",

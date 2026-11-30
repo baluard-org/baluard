@@ -47,9 +47,11 @@ class MainActivity : FragmentActivity() {
      *  opened, until App consumes it (nav jump). */
     private var openCipherId by mutableStateOf<String?>(null)
 
-    /** Vault of the handed-off entry, honored on cold start only: warm
-     *  launches keep the running session's vault (a hot vault switch on
-     *  an unlocked App would reset its state mid-session). */
+    /** Vault of the handed-off entry. AutofillSession merges unlocked
+     *  vaults, so the entry may live outside the session vault; App keys
+     *  its path state on this param, so setting it on a warm handoff
+     *  switches vaults (re-locking first, the unlock screen then lands on
+     *  the handed-off detail). */
     private var openCipherVault by mutableStateOf<String?>(null)
 
     /**
@@ -269,6 +271,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         extractAutofillSave(intent)?.let { autofillSavePrefill = it }
         extractPasskeyRequest(intent)?.let { passkeyRequest = it }
+        intent?.getStringExtra(EXTRA_OPEN_VAULT_PATH)?.let { openCipherVault = it }
         intent?.getStringExtra(EXTRA_OPEN_CIPHER_ID)?.let { openCipherId = it }
     }
 
