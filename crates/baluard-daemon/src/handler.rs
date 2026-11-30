@@ -2527,7 +2527,11 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
                 matches.push(tag(m, &slug, &name));
             }
         }
-        // Personal first, then favorite, then name, then slug (plan 4.11).
+        // Personal first, then favorite, then the name-hit tier, then
+        // name, then slug (plan 4.11). The tier restores the per-vault
+        // two-tier order search_state_meta produced; without it the merge
+        // would flatten name matches in with username-only matches.
+        let ql = query.to_lowercase();
         matches.sort_by_key(|m| {
             let slug = m["vault_slug"].as_str().unwrap_or_default();
             let vr = vault_rank
@@ -2535,10 +2539,15 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
                 .find(|(_, s, _)| s == slug)
                 .cloned()
                 .unwrap_or((true, slug.to_string(), String::new()));
+            let name_hit = m["name"]
+                .as_str()
+                .map(|n| n.to_lowercase().contains(&ql))
+                .unwrap_or(false);
             (
                 vr.0,
                 !m["favorite"].as_bool().unwrap_or(false),
-                m["name"].as_str().unwrap_or_default().to_string(),
+                !name_hit,
+                m["name"].as_str().unwrap_or_default().to_lowercase(),
                 slug.to_string(),
             )
         });
@@ -2578,21 +2587,25 @@ fn organize_meta_matches(
     metas: Vec<baluard_core::types::CipherMeta>,
     q: &str,
 ) -> impl Iterator<Item = baluard_core::types::CipherMeta> {
-    let (mut high, mut low): (Vec<_>, Vec<_>) = metas
-        .into_iter()
-        .filter(|m| {
-            m.name.to_lowercase().contains(q)
-                || m.username
-                    .as_deref()
-                    .map(|u| u.to_lowercase().contains(q))
-                    .unwrap_or(false)
-        })
-        .partition(|m| m.name.to_lowercase().contains(q));
-    let by_name = |a: &baluard_core::types::CipherMeta, b: &baluard_core::types::CipherMeta| {
-        a.name.to_lowercase().cmp(&b.name.to_lowercase())
-    };
-    high.sort_by(by_name);
-    low.sort_by(by_name);
+    let mut high = Vec::new();
+    let mut low = Vec::new();
+    for m in metas {
+        let name_hit = m.name.to_lowercase().contains(q);
+        let username_hit = m
+            .username
+            .as_deref()
+            .map(|u| u.to_lowercase().contains(q))
+            .unwrap_or(false);
+        if name_hit || username_hit {
+            if name_hit {
+                high.push(m);
+            } else {
+                low.push(m);
+            }
+        }
+    }
+    high.sort_by_cached_key(|m| m.name.to_lowercase());
+    low.sort_by_cached_key(|m| m.name.to_lowercase());
     high.into_iter().chain(low)
 }
 
@@ -8141,7 +8154,8 @@ mod tests {
     }
 
     /// Search ordering: name matches before username-only matches, each
-    /// tier alphabetical (Bitwarden parity with desktop/mobile).
+    /// tier alphabetical (Bitwarden parity with desktop/mobile). An entry
+    /// hit by BOTH name and username stays in the high tier.
     #[test]
     fn search_puts_name_matches_before_username_matches() {
         let meta = |name: &str, username: Option<&str>| {
@@ -8160,13 +8174,15 @@ mod tests {
         };
         let rows = vec![
             meta("Zeta", Some("alice")),
-            meta("Alfa", Some("bob")),
+            meta("Alice Web", Some("alice")),
             meta("Mike", Some("alice2")),
         ];
         let out: Vec<String> = organize_meta_matches(rows, "alice")
             .map(|m| m.name)
             .collect();
-        assert_eq!(out, ["Mike", "Zeta"]);
+        // "Alice Web" matches by name AND username and still leads the high
+        // tier; the username-only hits follow alphabetically.
+        assert_eq!(out, ["Alice Web", "Mike", "Zeta"]);
     }
 
     /// IPC handshake: pre-field (0) and current clients pass; a client
