@@ -142,7 +142,7 @@ mod update {
 
     pub const UPDATE_ARG: &str = "--apply-update";
     const BACKUP_DIR: &str = "update-backup";
-    const STAGING_DIR: &str = "update-staging";
+    pub(crate) const STAGING_DIR: &str = "update-staging";
     const JOURNAL: &str = "journal.txt";
     /// Per-operation retry window: renames wait out the old desktop and
     /// its webview processes exiting. Each operation gets its OWN window:
@@ -454,7 +454,7 @@ mod win {
                 std::process::exit(0);
             }
             EntryMode::ApplyUpdate(staging) => {
-                let expected_staging = exe_dir.join(STAGING_DIR);
+                let expected_staging = exe_dir.join(update::STAGING_DIR);
                 let valid_staging = std::fs::symlink_metadata(&staging)
                     .is_ok_and(|m| !m.file_type().is_symlink())
                     && std::fs::canonicalize(&staging).ok()
