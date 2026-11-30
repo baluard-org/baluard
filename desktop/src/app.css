@@ -271,7 +271,7 @@
   --color-danger-strong: #7d2e29; /* widget brick, text-safe */
   /* Secret character classes (digits/symbols colored apart from letters) */
   --color-digit: #334199;         /* widget pill indigo */
-  --color-symbol: #b45309;        /* widget burnt orange */
+  --color-symbol: #94400a;        /* burnt orange, accent-strong darkened to >=4.5:1 on surface */
 }
 
 /* Global focus outlines for keyboard navigation accessibility */

@@ -753,13 +753,13 @@ fun SectionCard(
 /**
  * Digits and symbols tint apart from letters so secrets transcribe at a
  * glance; class colors mirror the desktop --color-digit/--color-symbol
- * tokens (EstebanForge widget sky/orange on dark, indigo/burnt on light).
+ * tokens (EstebanForge widget sky/orange on dark, indigo/deep burnt on light, both >= 4.5:1).
  */
 @Composable
 fun colorizedSecret(text: String): AnnotatedString = buildAnnotatedString {
     val dark = BaluardTheme.colors.isDark
     val digit = if (dark) Color(0xFF75B3F8) else Color(0xFF334199)
-    val symbol = if (dark) Color(0xFFEF9B5E) else Color(0xFFB45309)
+    val symbol = if (dark) Color(0xFFEF9B5E) else Color(0xFF94400A)
     text.forEach { ch ->
         val styled = ch.isDigit() || !ch.isLetterOrDigit()
         if (styled) pushStyle(SpanStyle(color = if (ch.isDigit()) digit else symbol))
