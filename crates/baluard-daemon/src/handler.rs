@@ -858,7 +858,9 @@ fn discard_orphan_registry_error() -> Option<String> {
 /// delegates to `route_request`. The snapshot is taken ONCE per request so a
 /// mid-request `switch` cannot re-route an in-flight operation.
 pub async fn route_host_request(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
-    route_host_request_with_peer(req, host, None).await
+    // See the note in route_request: the host dispatcher nests every host
+    // action's future inline, so its coroutine is stack-fat in debug builds.
+    Box::pin(route_host_request_with_peer(req, host, None)).await
 }
 
 pub async fn route_host_request_with_peer(
@@ -869,7 +871,7 @@ pub async fn route_host_request_with_peer(
     if let Some(msg) = ipc_version_refusal(req.ipc_version) {
         return err_response(msg);
     }
-    let mut resp = route_host_request_inner(req, host, peer).await;
+    let mut resp = Box::pin(route_host_request_inner(req, host, peer)).await;
     resp.ipc_version = baluard_core::IPC_PROTOCOL_VERSION;
     resp.ipc_min_version = baluard_core::IPC_PROTOCOL_MIN;
     resp.ipc_max_version = baluard_core::IPC_PROTOCOL_MAX;
@@ -4369,7 +4371,10 @@ async fn handle_vault_clone_finalize(
 /// token check here is per-vault (constant-time compare against THIS vault's
 /// token only). A vault-A token is rejected for a vault-B operation.
 async fn route_request(req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
-    route_request_inner(req, state, true).await
+    // The dispatcher's coroutine carries every action arm's locals; in debug
+    // builds that frame alone exceeds the 2 MiB default thread stack, so it
+    // lives on the heap (a no-op for the release optimizer).
+    Box::pin(route_request_inner(req, state, true)).await
 }
 
 async fn route_request_inner(
