@@ -5,7 +5,7 @@ Notable user-facing changes per release.
 ## [UNRELEASED]
 
 - Redesigned the light theme (Baluard Light): warm paper surfaces with deep green and burnt-orange accents, and a softer logo shadow.
-- Search now surfaces entries whose name contains the term first, with deeper matches (username, URIs, notes, custom fields) following; both groups are alphabetical. The home screen also loads the first 100 results and appends more as you scroll.
+- Search results now surface entries whose name matches first, with deeper matches following alphabetically (username, URIs, and notes; on Android this also includes custom fields and all entry content). The Android home screen also loads the first 100 results and appends more as you scroll.
 
 ## 0.11.0 - 2026-11-30
 

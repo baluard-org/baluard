@@ -80,6 +80,8 @@ import app.baluard.mobile.platform.VaultRegistry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 
@@ -221,6 +223,10 @@ fun VaultHomeScreen(
         },
     ) { padding ->
         val hubScroll = rememberScrollState()
+        // A new or cleared query restarts the scroll at the top: results
+        // shrink and grow, and a stale deep offset parks the hub mid-list.
+        // Lives outside the search gate so clearing resets too.
+        LaunchedEffect(query.trim()) { hubScroll.scrollTo(0) }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -431,16 +437,23 @@ fun VaultHomeScreen(
             if (query.isNotBlank()) {
                 val results = listViewModel.filtered(ciphers)
 
-                // A new query resets the window via remember(query); the
-                // effect re-runs on every scroll step while composed.
-                var searchLimit by remember(query) { mutableIntStateOf(SEARCH_PAGE_SIZE) }
-                LaunchedEffect(hubScroll.value, results.size) {
-                    if (hubScroll.maxValue > 0 &&
-                        hubScroll.value >= hubScroll.maxValue * SEARCH_LOAD_DEPTH &&
-                        searchLimit < results.size
-                    ) {
-                        searchLimit += SEARCH_PAGE_SIZE
-                    }
+                // A new query resets the window (trimmed, so trailing-space
+                // edits keep it). The scroll read lives in a snapshotFlow
+                // collector, NOT an effect key: a key read subscribes this
+                // composition to every scroll pixel and re-runs filtered()
+                // per frame on large vaults.
+                var searchLimit by remember(query.trim()) { mutableIntStateOf(SEARCH_PAGE_SIZE) }
+                val resultsSize by rememberUpdatedState(results.size)
+                LaunchedEffect(query.trim()) {
+                    snapshotFlow { hubScroll.value to hubScroll.maxValue }
+                        .collect { (value, max) ->
+                            if (max > 0 &&
+                                value >= max * SEARCH_LOAD_DEPTH &&
+                                searchLimit < resultsSize
+                            ) {
+                                searchLimit += SEARCH_PAGE_SIZE
+                            }
+                        }
                 }
                 val visibleResults =
                     if (searchLimit < results.size) results.take(searchLimit) else results
