@@ -117,9 +117,11 @@ export function filterByCollection(ciphers, collectionId) {
 
 /**
  * Search ciphers by text query. Matches name, username, URIs, notes,
- * subject, and issuer. Name matches surface first; deeper matches
- * (username, URIs, notes) follow — both tiers alphabetical, so a vault
- * in creation order does not decide what lands at the top.
+ * subject, issuer, and custom field NAMES (never field values: hidden
+ * values are secrets, and value matching would reveal their presence
+ * through search). Name matches surface first; deeper matches follow —
+ * both tiers alphabetical, so a vault in creation order does not decide
+ * what lands at the top.
  */
 export function searchCiphers(ciphers, query) {
   if (!query) return ciphers;
@@ -130,7 +132,8 @@ export function searchCiphers(ciphers, query) {
     (c.uris && c.uris.some(u => (typeof u === "string" ? u : u.uri || "").toLowerCase().includes(q))) ||
     c.notes?.toLowerCase().includes(q) ||
     c.subject?.toLowerCase().includes(q) ||
-    c.issuer?.toLowerCase().includes(q)
+    c.issuer?.toLowerCase().includes(q) ||
+    (c.fields && c.fields.some(f => f.name?.toLowerCase().includes(q)))
   );
   const byName = (a, b) =>
     (a.name ?? "").localeCompare(b.name ?? "", undefined, { numeric: true, sensitivity: "base" });

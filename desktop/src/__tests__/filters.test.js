@@ -197,6 +197,19 @@ describe("searchCiphers", () => {
     ];
     expect(searchCiphers(rows, "payoneer").map(c => c.id)).toEqual(["2", "3", "1"]);
   });
+
+  // Custom field NAMES match as deeper hits; field VALUES never match,
+  // so searching a fragment of a hidden secret cannot surface its entry.
+  it("matches custom field names but never field values", () => {
+    const rows = [
+      makeCipher({ id: "1", name: "Server", fields: [{ name: "API Key", value: "sk-9f2", field_type: "Hidden" }] }),
+      makeCipher({ id: "2", name: "Notes app", fields: [{ name: "License", value: "server-123", field_type: "Text" }] }),
+    ];
+    const out = searchCiphers(rows, "api");
+    expect(out.map(c => c.id)).toEqual(["1"]);
+    expect(searchCiphers(rows, "sk-9f2").map(c => c.id)).toEqual([]);
+    expect(searchCiphers(rows, "server-123").map(c => c.id)).toEqual([]);
+  });
 });
 
 describe("CATEGORY_TYPE_MAP", () => {
