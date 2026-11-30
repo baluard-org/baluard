@@ -43,6 +43,15 @@ class MainActivity : FragmentActivity() {
     /** Captured login from the autofill save prompt, until the editor seeds. */
     private var autofillSavePrefill by mutableStateOf<AutofillSavePrefill?>(null)
 
+    /** Autofill picker "View / edit" handoff: the entry the picker wants
+     *  opened, until App consumes it (nav jump). */
+    private var openCipherId by mutableStateOf<String?>(null)
+
+    /** Vault of the handed-off entry, honored on cold start only: warm
+     *  launches keep the running session's vault (a hot vault switch on
+     *  an unlocked App would reset its state mid-session). */
+    private var openCipherVault by mutableStateOf<String?>(null)
+
     /**
      * Staged passkey provider request (G10): re-read from the intent and
      * proven ours via [PasskeyRequestManager] — intent extras alone are
@@ -171,6 +180,11 @@ class MainActivity : FragmentActivity() {
         if (savedInstanceState == null) {
             autofillSavePrefill = extractAutofillSave(intent)
             passkeyRequest = extractPasskeyRequest(intent)
+            // Plain extras carry no secret (an id is useless without the
+            // unlocked vault), so unlike the save handoff they need no
+            // sandbox token despite the exported activity.
+            openCipherVault = intent?.getStringExtra(EXTRA_OPEN_VAULT_PATH)
+            openCipherId = intent?.getStringExtra(EXTRA_OPEN_CIPHER_ID)
             if (BuildConfig.BALUARD_E2E) {
                 android.util.Log.e(
                     "PasskeyMain",
@@ -211,8 +225,11 @@ class MainActivity : FragmentActivity() {
                     .semantics { testTagsAsResourceId = true },
             ) {
                 App(
+                    vaultPath = openCipherVault,
                     savePrefill = autofillSavePrefill,
                     onSavePrefillConsumed = { autofillSavePrefill = null },
+                    openCipherId = openCipherId,
+                    onOpenCipherConsumed = { openCipherId = null },
                     passkeyRequest = passkeyRequest,
                     onPasskeyResult = { completePasskey(it) },
                     onPasskeyCancel = { cancelPasskey() },
@@ -252,6 +269,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         extractAutofillSave(intent)?.let { autofillSavePrefill = it }
         extractPasskeyRequest(intent)?.let { passkeyRequest = it }
+        intent?.getStringExtra(EXTRA_OPEN_CIPHER_ID)?.let { openCipherId = it }
     }
 
     private fun extractAutofillSave(intent: Intent?): AutofillSavePrefill? {
@@ -270,6 +288,8 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_SAVE_TOKEN = "baluard.autofill.SAVE_TOKEN"
+        const val EXTRA_OPEN_CIPHER_ID = "baluard.autofill.extra.OPEN_CIPHER_ID"
+        const val EXTRA_OPEN_VAULT_PATH = "baluard.autofill.extra.OPEN_VAULT_PATH"
     }
 
     override fun onPause() {

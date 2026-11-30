@@ -7219,6 +7219,63 @@ impl VaultState {
     }
 
     /// Clone a cipher by ID (duplicate with new UUID, empty history).
+    /// Append a fill origin to a login cipher's URI list when absent
+    /// (autofill "Autofill & save"). Returns true when the cipher changed,
+    /// false when the URI already matched. The update payload is built from
+    /// the decrypted cipher itself so no field can drop through a partial
+    /// wire round-trip; the merge in `update_cipher` re-verifies the rest.
+    /// Reprompt-protected entries are refused: background flows never
+    /// touch what demands the master password (G18).
+    pub async fn autofill_add_uri(&self, id_str: &str, uri: &str) -> Result<bool, String> {
+        // Two lock sections: update_cipher takes the write guard, so this
+        // must drop the read guard before calling it (holding both on the
+        // same task is a self-deadlock). Between the snapshot and the
+        // update a concurrent kind edit could be reverted by the stale
+        // snapshot - the same exposure every client-side edit already
+        // carries; kind replaces wholesale, so the snapshot must be whole.
+        let payload = {
+            let guard = self.inner.read().await;
+            let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
+            if !handle.is_unlocked() {
+                return Err("Vault is locked. Unlock first.".to_string());
+            }
+            let cipher_id =
+                uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
+            let existing = handle.get_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+            let c = match existing {
+                baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
+                _ => return Err("Cipher not found or vault locked".to_string()),
+            };
+            if c.reprompt {
+                return Err("Reprompt-protected entry: open Baluard to edit".to_string());
+            }
+            let mut kind = c.kind.clone();
+            let baluard_core::types::CipherKind::Login(ref mut data) = kind
+            else {
+                return Err("Not a login entry".to_string());
+            };
+            if data.uris.iter().any(|u| u.uri == uri) {
+                return Ok(false);
+            }
+            data.uris
+                .push(baluard_core::types::LoginUri::new(uri.to_string()));
+            serde_json::json!({
+                "id": c.id.to_string(),
+                "name": c.name,
+                "favorite": c.favorite,
+                "reprompt": c.reprompt,
+                "notes": c.notes,
+                "folder_id": c.folder_id,
+                "tags": c.tags,
+                "custom_fields": c.custom_fields,
+                "kind": serde_json::to_value(&kind)
+                    .map_err(|e| format!("Serialize failed: {e}"))?,
+            })
+        };
+        self.update_cipher(&payload.to_string()).await?;
+        Ok(true)
+    }
+
     pub async fn clone_cipher(&self, id_str: &str) -> Result<String, String> {
         let mut guard = self.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
@@ -12722,6 +12779,103 @@ mod app_match_context_tests {
             ..Default::default()
         };
         assert!(app_match_context(Some(&s), "androidapp://com.github.android").is_none());
+    }
+}
+
+#[cfg(test)]
+mod autofill_add_uri_tests {
+    use super::VaultState;
+
+    const PASSWORD: &str = "autofill-add-uri-suite-pw";
+
+    async fn unlocked_state(dir: &tempfile::TempDir) -> VaultState {
+        let state = VaultState::new(dir.path().to_path_buf());
+        let payload =
+            serde_json::json!({ "password": PASSWORD, "profile": "mobile_low" }).to_string();
+        state.create_vault(&payload).await.unwrap();
+        state
+    }
+
+    async fn login_id(state: &VaultState, extra: &str) -> String {
+        let raw = format!(
+            r#"{{"name":"Site","kind":{{"type":"login","data":{{"uris":[{extra}]}}}}}}"#
+        );
+        // add_cipher returns the bare generated id.
+        state.add_cipher(&raw).await.unwrap()
+    }
+
+    /// The happy path: a fill origin the entry never saw lands at the end
+    /// of the URI list, so future autofill queries match the same app.
+    #[tokio::test]
+    async fn app_uri_is_appended() {
+        let _env = crate::test_support::lock_env();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("BALUARD_DATA_DIR", dir.path());
+        }
+        let state = unlocked_state(&dir).await;
+        let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
+        assert!(state.autofill_add_uri(&id, "androidapp://com.site.app").await.unwrap());
+        let c = serde_json::from_str::<serde_json::Value>(
+            &state.get_cipher(&id, true).await.unwrap(),
+        )
+        .unwrap();
+        let uris = c["kind"]["data"]["uris"].as_array().unwrap();
+        assert_eq!(uris.len(), 2);
+        assert_eq!(uris[1]["uri"], "androidapp://com.site.app");
+    }
+
+    /// A second tap of Autofill & save must not grow the list: the same
+    /// origin is a no-op, and the kept strategy of earlier URIs is intact.
+    #[tokio::test]
+    async fn duplicate_uri_is_a_no_op() {
+        let _env = crate::test_support::lock_env();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("BALUARD_DATA_DIR", dir.path());
+        }
+        let state = unlocked_state(&dir).await;
+        let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
+        assert!(state.autofill_add_uri(&id, "androidapp://com.site.app").await.unwrap());
+        assert!(!state
+            .autofill_add_uri(&id, "androidapp://com.site.app")
+            .await
+            .unwrap());
+        let c = serde_json::from_str::<serde_json::Value>(
+            &state.get_cipher(&id, true).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(c["kind"]["data"]["uris"].as_array().unwrap().len(), 2);
+    }
+
+    /// G18: a reprompt-protected entry demands the master password, so a
+    /// background autofill flow must never write to it even when unlocked.
+    #[tokio::test]
+    async fn reprompt_entry_is_refused() {
+        let _env = crate::test_support::lock_env();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("BALUARD_DATA_DIR", dir.path());
+        }
+        let state = unlocked_state(&dir).await;
+        let raw = r#"{"name":"Bank","reprompt":true,"kind":{"type":"login","data":{}}}"#;
+        let id = state.add_cipher(raw).await.unwrap();
+        assert!(state.autofill_add_uri(&id, "androidapp://com.bank.app").await.is_err());
+    }
+
+    /// Non-login kinds have no URI list to grow: refuse instead of
+    /// silently converting the entry.
+    #[tokio::test]
+    async fn secure_note_is_refused() {
+        let _env = crate::test_support::lock_env();
+        let dir = tempfile::tempdir().unwrap();
+        unsafe {
+            std::env::set_var("BALUARD_DATA_DIR", dir.path());
+        }
+        let state = unlocked_state(&dir).await;
+        let raw = r#"{"name":"Note","kind":{"type":"secureNote"}}"#;
+        let id = state.add_cipher(raw).await.unwrap();
+        assert!(state.autofill_add_uri(&id, "androidapp://com.note.app").await.is_err());
     }
 }
 

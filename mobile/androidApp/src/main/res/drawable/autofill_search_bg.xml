@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="@color/autofill_search_bg" />
-    <corners android:radius="12dp" />
-</shape>
+<!-- Mirrors the home search field (BaluardSearchField): hairline outline
+     at rest, lime focus border when the field is active. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/autofill_search_bg" />
+            <corners android:radius="12dp" />
+            <stroke android:width="2dp" android:color="@color/autofill_lime" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/autofill_search_bg" />
+            <corners android:radius="12dp" />
+            <stroke android:width="1dp" android:color="#B31D3A3D" />
+        </shape>
+    </item>
+</selector>

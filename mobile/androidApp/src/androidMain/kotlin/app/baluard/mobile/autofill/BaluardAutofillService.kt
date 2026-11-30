@@ -75,6 +75,16 @@ class BaluardAutofillService : AutofillService() {
             return
         }
 
+        // Never serve our own UIs: the picker's search box and the unlock
+        // screen's password field are autofillable EditTexts, and serving
+        // them drew the "Open Baluard" dataset dropdown on top of Baluard's
+        // own autofill picker. Success(null) offers no datasets; the IME
+        // keeps its normal behavior.
+        if (structure.activityComponent?.packageName == packageName) {
+            callback.onSuccess(null)
+            return
+        }
+
         executor.execute {
             try {
                 val form = parseForm(structure)

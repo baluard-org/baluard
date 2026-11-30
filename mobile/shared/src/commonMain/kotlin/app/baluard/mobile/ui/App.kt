@@ -194,6 +194,10 @@ fun App(
     // prefilled create editor, after unlock if the vault was locked.
     savePrefill: app.baluard.mobile.platform.AutofillSavePrefill? = null,
     onSavePrefillConsumed: () -> Unit = {},
+    // Autofill picker "View / edit" handoff: land on the tapped entry's
+    // detail, immediately if unlocked, right after unlock otherwise.
+    openCipherId: String? = null,
+    onOpenCipherConsumed: () -> Unit = {},
     // Passkey provider fulfillment (G10 §9): the staged framework request
     // (validated at the trampoline gate) rendered as a full-screen overlay.
     passkeyRequest: app.baluard.mobile.passkeys.PasskeyUiRequest? = null,
@@ -318,6 +322,13 @@ fun App(
             if (savePrefill != null) {
                 detailOrigin = null
                 nav = Nav.Edit(null)
+            }
+        }
+        LaunchedEffect(openCipherId) {
+            if (openCipherId != null) {
+                detailOrigin = null
+                nav = Nav.Detail(openCipherId)
+                onOpenCipherConsumed()
             }
         }
         // Passkey provider unlock leg (plan §4): the sheet waits for a

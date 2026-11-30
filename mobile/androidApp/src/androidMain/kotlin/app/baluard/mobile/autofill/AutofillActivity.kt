@@ -1,6 +1,7 @@
 package app.baluard.mobile.autofill
 
 import android.app.ActivityOptions
+import android.app.Dialog
 import android.app.assist.AssistStructure
 import android.content.Intent
 import android.os.Bundle
@@ -18,6 +19,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import app.baluard.mobile.MainActivity
 import app.baluard.mobile.R
 import app.baluard.mobile.i18n.t
@@ -25,6 +27,7 @@ import app.baluard.mobile.platform.AppContextHolder
 import app.baluard.mobile.platform.Biometric
 import app.baluard.mobile.platform.FormParser
 import app.baluard.mobile.platform.VaultRegistry
+import app.baluard.mobile.platform.copyToClipboard
 
 /**
  * Trampoline + picker host for the `:autofill` process.
@@ -426,7 +429,7 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
                 ),
             )
             for (match in suggestion.matches) {
-                list.addView(entryRow(match) { onPicked(target, all = true, match) })
+                list.addView(entryRow(match) { showActionSheet(target, all = true, match) })
             }
         }
         if (matches.isEmpty() && suggestions.isEmpty()) {
@@ -437,7 +440,7 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
             )
         }
         for (match in matches) {
-            list.addView(entryRow(match) { onPicked(target, all = true, match) })
+            list.addView(entryRow(match) { showActionSheet(target, all = true, match) })
         }
         list.addView(
             rowText(t("common.cancel")).apply {
@@ -477,6 +480,142 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
         })
         wrap.addView(buttons)
         return wrap
+    }
+
+    /**
+     * The pick menu (Bitwarden-current parity): a tap fills, but the user
+     * may want a copy or the editor instead. Plain-Views dialog (D9).
+     * Outside tap or Back dismisses the menu back to the list; the
+     * explicit Cancel row closes the picker entirely, returning to the
+     * app/site the request came from.
+     */
+    private fun showActionSheet(target: String, all: Boolean, match: AutofillSession.Match) {
+        val dialog = Dialog(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
+            background = androidx.core.content.ContextCompat.getDrawable(
+                this@AutofillActivity,
+                R.drawable.autofill_card_bg,
+            )
+        }
+        box.addView(TextView(this).apply {
+            text = match.name
+            textSize = 16f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(
+                androidx.core.content.ContextCompat.getColor(
+                    this@AutofillActivity,
+                    R.color.autofill_text,
+                ),
+            )
+            setPadding(20.dp(), 16.dp(), 20.dp(), 8.dp())
+        })
+        fun row(labelKey: String, action: () -> Unit) {
+            box.addView(TextView(this).apply {
+                text = t(labelKey)
+                textSize = 15f
+                setTextColor(
+                    androidx.core.content.ContextCompat.getColor(
+                        this@AutofillActivity,
+                        R.color.autofill_text,
+                    ),
+                )
+                setPadding(20.dp(), 14.dp(), 20.dp(), 14.dp())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    dialog.dismiss()
+                    action()
+                }
+            })
+        }
+        row("autofill.actionAutofill") { onPicked(target, all, match) }
+        row("autofill.actionAutofillSave") {
+            // The fill never waits on the vault write: remember the origin
+            // in the background, tell the user, and fill now.
+            AutofillSession.scope.launch {
+                if (AutofillSession.addUri(match.vaultPath, match.id, target)) {
+                    toastMain(t("autofill.uriSaved"))
+                }
+            }
+            onPicked(target, all, match)
+        }
+        row("autofill.actionCopyUsername") { copyCredentialAndClose(match, username = true) }
+        row("autofill.actionCopyPassword") { copyCredentialAndClose(match, username = false) }
+        if (match.totp) {
+            row("autofill.actionCopyTotp") { copyTotpAndClose(match) }
+        }
+        row("autofill.actionViewEdit") { openEntryAndFinish(match) }
+        row("common.cancel") { finish() }
+        val scroll = ScrollView(this)
+        scroll.addView(box)
+        dialog.setContentView(scroll)
+        dialog.window?.setLayout(
+            android.view.WindowManager.LayoutParams.MATCH_PARENT,
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+        )
+        dialog.show()
+    }
+
+    /** Copy one half of the credential while this activity still holds
+     *  focus (Android 10+ drops unfocused clipboard writes), then close so
+     *  the user lands back in the app/site they came from. */
+    private fun copyCredentialAndClose(
+        match: AutofillSession.Match,
+        username: Boolean,
+    ) {
+        AutofillSession.scope.launch {
+            val pair = AutofillSession.credential(match.vaultPath, match.id)
+            val value = pair?.let { if (username) it.first else it.second }
+            val failKey = when {
+                pair == null -> "a11y.entryNeedsApp" // reprompt-protected or vanished
+                value == null -> "autofill.nothingStored"
+                else -> null
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                when {
+                    failKey != null -> toastMain(t(failKey))
+                    value != null && copyToClipboard(value) -> toastMain(t("common.copied"))
+                    else -> toastMain(t("autofill.unlockFailed"))
+                }
+                finish()
+            }
+        }
+    }
+
+    private fun copyTotpAndClose(match: AutofillSession.Match) {
+        AutofillSession.scope.launch {
+            val code = AutofillSession.totpCode(match.vaultPath, match.id)
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (code != null && copyToClipboard(code)) {
+                    toastMain(t("a11y.totpCopied"))
+                } else {
+                    toastMain(t("autofill.nothingStored"))
+                }
+                finish()
+            }
+        }
+    }
+
+    /** Full Baluard on the tapped entry; the picker closes underneath. */
+    private fun openEntryAndFinish(match: AutofillSession.Match) {
+        val launch = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(MainActivity.EXTRA_OPEN_CIPHER_ID, match.id)
+            match.vaultPath?.let { putExtra(MainActivity.EXTRA_OPEN_VAULT_PATH, it) }
+        }
+        startActivity(
+            launch,
+            ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle(),
+        )
+        finish()
+    }
+
+    private fun toastMain(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun onPicked(target: String, all: Boolean, match: AutofillSession.Match) {

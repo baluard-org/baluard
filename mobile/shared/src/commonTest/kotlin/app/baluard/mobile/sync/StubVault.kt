@@ -92,6 +92,11 @@ open class StubVault(
         calls += "autofillAppReject"
     }
 
+    override suspend fun autofillAddUri(id: String, uri: String): Boolean {
+        calls += "autofillAddUri"
+        return true
+    }
+
     override suspend fun shouldAutoLock(): Boolean {
         calls += "shouldAutoLock"
         return shouldLock

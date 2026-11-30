@@ -1047,6 +1047,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_add_uri(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_trust(): Int
@@ -1481,6 +1483,12 @@ internal object UniffiLib {
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_attach_upload(
     `ptr`: Long,
     `payload`: RustBuffer.ByValue,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_add_uri(
+    `ptr`: Long,
+    `id`: RustBuffer.ByValue,
+    `uri`: RustBuffer.ByValue,
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_autofill_app_reject(
@@ -2599,6 +2607,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_attach_upload() and 0xFFFF) != 21143) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_add_uri() and 0xFFFF) != 41805) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_autofill_app_reject() and 0xFFFF) != 4483) {
@@ -4729,6 +4740,16 @@ public interface MobileVaultInterface {
   suspend fun `attachUpload`(`payload`: kotlin.String): kotlin.String
 
   /**
+   * Append a fill origin to a login cipher's URI list when absent
+   * (autofill "Autofill & save"). Returns true when the cipher changed.
+   * Refused for reprompt-protected and non-login entries.
+   */
+  suspend fun `autofillAddUri`(
+    `id`: kotlin.String,
+    `uri`: kotlin.String,
+  ): kotlin.Boolean
+
+  /**
    * Record a user REJECTION for a (package, domain) pairing: the picker
    * never suggests the pairing again.
    */
@@ -6164,6 +6185,34 @@ open class MobileVault :
       { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
       // lift function
       { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Append a fill origin to a login cipher's URI list when absent
+   * (autofill "Autofill & save"). Returns true when the cipher changed.
+   * Refused for reprompt-protected and non-login entries.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `autofillAddUri`(
+    `id`: kotlin.String,
+    `uri`: kotlin.String,
+  ): kotlin.Boolean =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_autofill_add_uri(
+          uniffiHandle,
+          FfiConverterString.lower(`id`),
+          FfiConverterString.lower(`uri`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
+      // lift function
+      { FfiConverterBoolean.lift(it) },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )

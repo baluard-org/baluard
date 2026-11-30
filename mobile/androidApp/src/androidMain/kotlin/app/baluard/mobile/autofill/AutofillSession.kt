@@ -297,6 +297,18 @@ object AutofillSession {
         if (v.isUnlocked()) runCatching { v.autofillAppTrust(packageName, domain) }
     }
 
+    /**
+     * Autofill & save: append the fill origin (web URL or androidapp://
+     * package) to the entry's URI list so future autofill queries match
+     * the same app/site. Returns true when the cipher changed; false on
+     * any refusal (locked vault, reprompt, non-login) - the fill itself
+     * still proceeds, only the remembering is skipped.
+     */
+    suspend fun addUri(vaultPath: String?, id: String, uri: String): Boolean {
+        val v = resolve(vaultPath) ?: return false
+        return runCatching { v.autofillAddUri(id, uri) }.getOrDefault(false)
+    }
+
     /** Record a user REJECTION: the picker never suggests the pairing again. */
     suspend fun rejectApp(packageName: String, domain: String, vaultPath: String? = null) {
         val target = vaultPath ?: activePath ?: return

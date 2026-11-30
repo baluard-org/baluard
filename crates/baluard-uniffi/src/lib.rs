@@ -1022,6 +1022,13 @@ impl MobileVault {
         Ok(self.state.update_cipher(&payload).await?)
     }
 
+    /// Append a fill origin to a login cipher's URI list when absent
+    /// (autofill "Autofill & save"). Returns true when the cipher changed.
+    /// Refused for reprompt-protected and non-login entries.
+    pub async fn autofill_add_uri(&self, id: String, uri: String) -> Result<bool, BaluardError> {
+        Ok(self.state.autofill_add_uri(&id, &uri).await?)
+    }
+
     /// Delete a cipher by id.
     pub async fn delete_cipher(&self, id: String) -> Result<(), BaluardError> {
         Ok(self.state.delete_cipher(&id).await?)
