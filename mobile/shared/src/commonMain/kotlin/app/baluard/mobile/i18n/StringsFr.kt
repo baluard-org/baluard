@@ -8,6 +8,7 @@ internal val FR: Map<String, String> = mapOf(
     // common
     "vault.favorite" to "Favori",
     "vault.noMatch" to "Aucun élément ne correspond à vos critères",
+    "search.showing" to "Affichage de {0} sur {1}",
     "common.back" to "Retour",
     "common.pleaseWait" to "Veuillez patienter",
     "common.cancel" to "Annuler",

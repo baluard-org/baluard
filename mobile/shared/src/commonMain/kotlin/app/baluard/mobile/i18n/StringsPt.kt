@@ -6,6 +6,7 @@ package app.baluard.mobile.i18n
 internal val PT: Map<String, String> = mapOf(
     "vault.favorite" to "Favorito",
     "vault.noMatch" to "Nenhum item corresponde aos seus critérios",
+    "search.showing" to "Mostrando {0} de {1}",
     "common.back" to "Voltar",
     "common.pleaseWait" to "Aguarde",
     "common.cancel" to "Cancelar",

@@ -10,6 +10,7 @@ internal val ES: Map<String, String> = mapOf(
     "common.back" to "Atrás",
     "vault.favorite" to "Favorito",
     "vault.noMatch" to "Ningún elemento coincide con los criterios",
+    "search.showing" to "Mostrando {0} de {1}",
     "common.pleaseWait" to "Un momento",
     "common.cancel" to "Cancelar",
     "upgrade.title" to "Baluard Fellowship",

@@ -9,6 +9,7 @@ internal val EN: Map<String, String> = mapOf(
     // common
     "vault.favorite" to "Favorite",
     "vault.noMatch" to "No items matching your criteria",
+    "search.showing" to "Showing {0} of {1}",
     "common.back" to "Back",
     "common.pleaseWait" to "Please wait",
     "common.cancel" to "Cancel",

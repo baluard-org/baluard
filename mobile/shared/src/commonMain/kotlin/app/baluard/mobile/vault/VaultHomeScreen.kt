@@ -78,6 +78,7 @@ import app.baluard.mobile.detail.cipherTypeDebugTags
 import app.baluard.mobile.platform.DiscoveredVault
 import app.baluard.mobile.platform.VaultRegistry
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -95,6 +96,11 @@ import androidx.compose.ui.platform.testTag
  * Search overrides the hub with flat results across active entries.
  * Sections use the app's boxed SectionCard language with branded badges.
  */
+/** Search paging, desktop VaultView parity: render the first 100 matches,
+ *  then append 100 more each time the viewport passes 85% scroll depth. */
+private const val SEARCH_PAGE_SIZE = 100
+private const val SEARCH_LOAD_DEPTH = 0.85f
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultHomeScreen(
@@ -214,6 +220,7 @@ fun VaultHomeScreen(
             )
         },
     ) { padding ->
+        val hubScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -267,7 +274,7 @@ fun VaultHomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(hubScroll),
             ) {
             if (switchOpen) {
                 LaunchedEffect(Unit) {
@@ -423,6 +430,20 @@ fun VaultHomeScreen(
 
             if (query.isNotBlank()) {
                 val results = listViewModel.filtered(ciphers)
+
+                // A new query resets the window via remember(query); the
+                // effect re-runs on every scroll step while composed.
+                var searchLimit by remember(query) { mutableIntStateOf(SEARCH_PAGE_SIZE) }
+                LaunchedEffect(hubScroll.value, results.size) {
+                    if (hubScroll.maxValue > 0 &&
+                        hubScroll.value >= hubScroll.maxValue * SEARCH_LOAD_DEPTH &&
+                        searchLimit < results.size
+                    ) {
+                        searchLimit += SEARCH_PAGE_SIZE
+                    }
+                }
+                val visibleResults =
+                    if (searchLimit < results.size) results.take(searchLimit) else results
                 if (results.isEmpty()) {
                     // Centered empty state (same language as the section
                     // empty states): icon + title + hint.
@@ -460,7 +481,7 @@ fun VaultHomeScreen(
                         )
                     }
                 } else {
-                    results.forEach { meta ->
+                    visibleResults.forEach { meta ->
                         CipherRowCard(
                             meta = meta,
                             typeLabel = t(typeLabelKey(normalizeTypeTag(meta.cipherType))),
@@ -469,6 +490,17 @@ fun VaultHomeScreen(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp, vertical = 4.dp)
                                 .fillMaxWidth(),
+                        )
+                    }
+                    if (searchLimit < results.size) {
+                        Text(
+                            text = t("search.showing", searchLimit, results.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
                     Spacer(Modifier.height(16.dp))
