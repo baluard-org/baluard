@@ -45,6 +45,8 @@ tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 prost = "0.14"
 anyhow = "1"
 libc = "0.2"
+# clipboard auto-clear sleeps on the tauri async runtime (windows + macos arms)
+tokio = { version = "1", default-features = false, features = ["time"] }
 zeroize = { version = "1", features = ["derive"] }
 baluard-core = { path = "../../crates/baluard-core" }
 # Portable in-app updates (BALUARD_PORTABLE): verify + fetch the release
