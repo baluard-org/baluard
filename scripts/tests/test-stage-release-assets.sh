@@ -122,9 +122,9 @@ if [[ "$src_inode" == "$dst_inode" ]]; then
 fi
 
 # SHA256SUMS must list stable names only
-if grep -q "$VER" "$OUT/SHA256SUMS"; then
+if grep -qF "$VER" "$OUT/SHA256SUMS"; then
   echo "FAIL: SHA256SUMS carries versioned names" >&2
-  grep "$VER" "$OUT/SHA256SUMS" >&2
+  grep -F "$VER" "$OUT/SHA256SUMS" >&2
   exit 1
 fi
 if ! grep -q "Baluard-amd64.AppImage" "$OUT/SHA256SUMS"; then
