@@ -49,6 +49,7 @@ import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.CopiedBadge
 import app.baluard.mobile.ui.components.rememberCopied
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * Live TOTP widget styled with Baluard card, progress bar, and copy-on-tap.
@@ -137,7 +138,7 @@ fun TotpWidget(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = formattedCode,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = BaluardMono,
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = 2.sp,

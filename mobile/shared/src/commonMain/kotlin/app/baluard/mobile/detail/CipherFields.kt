@@ -30,7 +30,7 @@ internal fun normalizeTypeTag(tag: String): String = when (tag.lowercase()) {
 
 internal fun fieldsFor(tag: String): List<FieldSpec> = when (tag) {
     "login" -> listOf(
-        FieldSpec("edit.username", "username"),
+        FieldSpec("edit.username", "username", mono = true),
         FieldSpec("edit.password", "password", sensitive = true, mono = true),
     )
     "card" -> listOf(
@@ -46,7 +46,7 @@ internal fun fieldsFor(tag: String): List<FieldSpec> = when (tag) {
         FieldSpec("detail.f.firstName", "first_name"),
         FieldSpec("detail.f.middleName", "middle_name"),
         FieldSpec("detail.f.lastName", "last_name"),
-        FieldSpec("edit.username", "username"),
+        FieldSpec("edit.username", "username", mono = true),
         FieldSpec("detail.f.company", "company"),
         FieldSpec("detail.f.email", "email"),
         FieldSpec("detail.f.phone", "phone"),

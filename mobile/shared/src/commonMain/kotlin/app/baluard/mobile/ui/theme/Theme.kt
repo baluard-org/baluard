@@ -10,7 +10,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import baluard_mobile.shared.generated.resources.Res
+import baluard_mobile.shared.generated.resources.atkinson_mono_bold
+import baluard_mobile.shared.generated.resources.atkinson_mono_regular
 import baluard_mobile.shared.generated.resources.morris_roman
 import org.jetbrains.compose.resources.Font
 
@@ -185,6 +188,17 @@ fun BaluardTheme(
  * Baluard brand typeface (Morris Roman Blackletter).
  * Used when mentioning "Baluard" alone in headings/brand headers.
  */
+/**
+ * Field mono (Atkinson Hyperlegible Mono, OFL 1.1): purpose-built
+ * confusable-character disambiguation (0/O, 1/l/I) for secrets,
+ * identifiers, and note text. The family carries no ligatures.
+ */
+val BaluardMono: FontFamily
+    @Composable get() = FontFamily(
+        Font(Res.font.atkinson_mono_regular),
+        Font(Res.font.atkinson_mono_bold, FontWeight.Bold),
+    )
+
 @Composable
 fun brandFontFamily(): FontFamily {
     return FontFamily(

@@ -42,6 +42,7 @@ import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * Member-side join ceremony (§4.8-2 parity on mobile). The vault clone
@@ -234,7 +235,7 @@ fun JoinSpaceDialog(
                             text = introCode,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = BaluardMono,
                             ),
                             color = BaluardTheme.colors.textPrimary,
                             modifier = Modifier.weight(1f),

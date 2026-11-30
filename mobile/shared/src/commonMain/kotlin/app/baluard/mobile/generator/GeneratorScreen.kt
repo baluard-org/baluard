@@ -56,12 +56,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.baluard.mobile.ui.components.BaluardCard
+import app.baluard.mobile.ui.components.colorizedSecret
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTopBar
@@ -70,6 +72,7 @@ import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.components.ToggleRow
 import app.baluard.mobile.ui.components.rememberCopied
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * Password + passphrase generator styled after Baluard design language.
@@ -176,8 +179,8 @@ fun GeneratorScreen(viewModel: GeneratorViewModel, vault: MobileVault?, onBack: 
                         label = "GeneratedResultTransition",
                     ) { res ->
                         Text(
-                            text = res ?: "—",
-                            fontFamily = FontFamily.Monospace,
+                            text = res?.let { colorizedSecret(it) } ?: AnnotatedString("—"),
+                            fontFamily = BaluardMono,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp,
@@ -260,7 +263,7 @@ fun GeneratorScreen(viewModel: GeneratorViewModel, vault: MobileVault?, onBack: 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = entry.value,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = BaluardMono,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,

@@ -139,6 +139,7 @@ import app.baluard.mobile.ui.components.ToggleRow
 import app.baluard.mobile.ui.components.UpgradeSheet
 import app.baluard.mobile.ui.BackPressHandler
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /** i18n key for a pending sensitive-op kind; unknown kinds fall
  * through to the raw identifier (t() renders unknown keys verbatim). */
@@ -849,7 +850,7 @@ fun SettingsScreen(
                                                 Text(
                                                     text = "${rowIdx * 2 + colIdx + 1}. $w",
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = BaluardMono,
                                                 )
                                             }
                                         }
@@ -2136,7 +2137,7 @@ fun SettingsScreen(
                                     } else {
                                         PasswordVisualTransformation()
                                     },
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = BaluardMono),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 if (backupMode == "export") {
@@ -2165,7 +2166,7 @@ fun SettingsScreen(
                                         onValueChange = { backupPwConfirm = it },
                                         singleLine = true,
                                         label = { Text(t("settings.backupPassConfirmLabel")) },
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = BaluardMono),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Spacer(Modifier.height(6.dp))

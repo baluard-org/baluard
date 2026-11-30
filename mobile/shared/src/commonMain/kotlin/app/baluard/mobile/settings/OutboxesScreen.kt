@@ -1,5 +1,6 @@
 package app.baluard.mobile.settings
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -522,7 +523,7 @@ fun OutboxesScreen(
                             Text(
                                 text = "•".repeat(pw.length.coerceAtMost(12)),
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = BaluardMono,
                             )
                             TextButton(onClick = {
                                 copyToClipboard(pw)

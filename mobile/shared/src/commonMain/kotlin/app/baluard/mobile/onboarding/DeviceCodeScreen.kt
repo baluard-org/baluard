@@ -49,6 +49,7 @@ import app.baluard.mobile.ui.components.BaluardLogoBadge
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * RFC 8628 device-code screen styled after Baluard design language.
@@ -146,7 +147,7 @@ fun DeviceCodeScreen(
                                 fontWeight = FontWeight.ExtraBold,
                                 letterSpacing = 4.sp,
                             ),
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = BaluardMono,
                             color = BaluardTheme.colors.textPrimary,
                         )
                     }

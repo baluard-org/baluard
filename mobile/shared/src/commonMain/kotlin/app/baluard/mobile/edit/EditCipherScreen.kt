@@ -299,6 +299,7 @@ fun EditCipherScreen(
                                     value = form.values[spec.wireKey].orEmpty(),
                                     onValueChange = { viewModel.setField(spec.wireKey, it) },
                                     label = t(spec.labelKey),
+                                    mono = true,
                                     isPassword = spec.sensitive,
                                     enabled = !saving,
                                 )
@@ -380,6 +381,7 @@ fun EditCipherScreen(
                                         label = t("edit.uriField"),
                                         placeholder = t("edit.uriPlaceholder"),
                                         enabled = !saving,
+                                        mono = true,
                                         modifier = Modifier.weight(1f),
                                     )
                                     RemoveButton(t("edit.removeUri"), !saving) { viewModel.removeUri(index) }
@@ -403,6 +405,7 @@ fun EditCipherScreen(
                         onValueChange = { viewModel.setTotpUri(it) },
                         label = null,
                         placeholder = t("edit.totpUriPlaceholder"),
+                        mono = true,
                         enabled = !saving,
                     )
                 }
@@ -477,6 +480,7 @@ fun EditCipherScreen(
                     onValueChange = { viewModel.setNotes(it) },
                     // The section header names it; a field label would double it.
                     label = null,
+                    mono = true,
                     placeholder = t("edit.notesPlaceholder"),
                     singleLine = false,
                     minLines = 3,
@@ -1003,6 +1007,7 @@ private fun PasswordWithGenerator(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.testTag(E2eTags.EDIT_PASSWORD),
+            mono = true,
             label = t("edit.password"),
             isPassword = true,
             enabled = enabled,
@@ -1074,6 +1079,7 @@ private fun CardNumberField(value: String, enabled: Boolean, onValueChange: (Str
             value = formatCardNumber(value),
             onValueChange = { raw -> onValueChange(raw.filter(Char::isDigit).take(19)) },
             label = t("detail.f.number"),
+            mono = true,
             enabled = enabled,
         )
     }
@@ -1217,6 +1223,7 @@ private fun CustomFieldEditor(
                 value = field.value,
                 onValueChange = onValue,
                 label = t("edit.fieldValue"),
+                mono = true,
                 isPassword = field.fieldType == "Hidden",
                 enabled = enabled,
             )

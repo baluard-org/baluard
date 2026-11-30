@@ -1,5 +1,6 @@
 package app.baluard.mobile.detail
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -289,7 +290,10 @@ fun MarkdownText(
     val linkColor = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val codeBg = MaterialTheme.colorScheme.surfaceVariant
-    val annotated = remember(text, linkColor, muted, codeBg, style, onLinkClick) {
+    // resolve the resource-backed family in composable scope: the remember
+    // calculation and AnnotatedString builder lambdas are not @Composable.
+    val monoFont = BaluardMono
+    val annotated = remember(text, linkColor, muted, codeBg, style, onLinkClick, monoFont) {
         buildAnnotatedString {
             val blocks = parseMarkdownBlocks(text)
             blocks.forEachIndexed { index, block ->
@@ -320,7 +324,7 @@ fun MarkdownText(
                     }
                     is MdBlock.Code -> withStyle(
                         SpanStyle(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = monoFont,
                             fontSize = style.fontSize * 0.9f,
                             background = codeBg,
                             color = color,

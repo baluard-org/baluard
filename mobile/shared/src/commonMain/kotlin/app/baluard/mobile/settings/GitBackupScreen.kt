@@ -66,6 +66,7 @@ import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * Git backup as a full settings page (the old single AlertDialog crushed
@@ -610,7 +611,7 @@ fun GitBackupScreen(
                                 Text(
                                     flow.userCode(),
                                     style = MaterialTheme.typography.titleLarge,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = BaluardMono,
                                     fontWeight = FontWeight.Bold,
                                     color = BaluardTheme.colors.textPrimary,
                                 )
@@ -868,7 +869,7 @@ fun GitBackupScreen(
                             SelectionContainer(modifier = Modifier.weight(1f)) {
                                 Text(
                                     nid,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = BaluardMono),
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                             }

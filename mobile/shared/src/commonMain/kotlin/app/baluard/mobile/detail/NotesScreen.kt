@@ -71,6 +71,7 @@ import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.CopiedBadge
 import app.baluard.mobile.ui.components.rememberCopied
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 import app.baluard.mobile.ui.toast.Toast
 
 private enum class NotesViewMode { PARSED, CODE }
@@ -309,7 +310,7 @@ private fun ParsedNotesCard(
     notes: String,
     onLinkClick: (String) -> Unit,
 ) {
-    val readingStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp)
+    val readingStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = BaluardMono, lineHeight = 22.sp)
     BaluardCard(
         animateSize = false,
         contentPadding = PaddingValues(18.dp),
@@ -372,7 +373,7 @@ private fun CodeNotesView(notes: String) {
     val digits = remember(lines.size) { lines.size.toString().length.coerceAtLeast(2) }
     val gutterWidth = remember(digits) { (digits * 9 + 4).dp }
     val codeStyle = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = BaluardMono,
         fontSize = 13.sp,
         lineHeight = 20.sp,
         color = MaterialTheme.colorScheme.onSurface,

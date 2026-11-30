@@ -1,5 +1,6 @@
 package app.baluard.mobile.ui.passkey
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -149,7 +150,7 @@ fun PasskeyAssertScreen(
                 Text(
                     request.origin,
                     style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = BaluardMono,
                 )
             }
         }
@@ -182,7 +183,7 @@ fun PasskeyAssertScreen(
                                 Text(
                                     pk.credentialId.take(12) + "…",
                                     style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = BaluardMono,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }

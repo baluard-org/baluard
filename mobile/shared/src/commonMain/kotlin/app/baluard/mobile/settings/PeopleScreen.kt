@@ -60,6 +60,7 @@ import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.components.UpgradeSheet
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 
 /**
  * People & access (§4.8-7): the mobile admin surface. Invite members,
@@ -818,7 +819,7 @@ fun PeopleScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         code,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = BaluardMono,
                         fontSize = 14.sp,
                     )
                 }
@@ -951,7 +952,7 @@ fun PeopleScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         r.resetCode,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = BaluardMono,
                         fontSize = 14.sp,
                     )
                 }
@@ -1035,7 +1036,7 @@ fun PeopleScreen(
                     Text(t("people.replaceCodeBody"), style = MaterialTheme.typography.bodyMedium)
                     Text(
                         r.inviteCode,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = BaluardMono,
                         fontSize = 14.sp,
                     )
                     Text(
@@ -1106,7 +1107,7 @@ fun PeopleScreen(
                         Text(
                             code,
                             style = MaterialTheme.typography.titleMedium,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontFamily = BaluardMono,
                         )
                     }
                     verifyErr?.let {

@@ -1,5 +1,6 @@
 package app.baluard.mobile.settings
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -97,7 +98,7 @@ fun ContactsScreen(
                         Text(
                             text = card,
                             style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = BaluardMono,
                             maxLines = if (showFullCard) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -123,7 +124,7 @@ fun ContactsScreen(
                         Text(
                             text = code,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = BaluardMono,
                         )
                     }
                 }
@@ -203,7 +204,7 @@ fun ContactsScreen(
                                     Text(
                                         text = c.verificationCode,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = BaluardMono,
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

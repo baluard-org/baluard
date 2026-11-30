@@ -1,5 +1,6 @@
 package app.baluard.mobile.ui.passkey
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -142,7 +143,7 @@ fun PasskeyCreateScreen(
                 Text(
                     request.rpId,
                     style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = BaluardMono,
                 )
                 Text(
                     t("passkey.savedTo"),

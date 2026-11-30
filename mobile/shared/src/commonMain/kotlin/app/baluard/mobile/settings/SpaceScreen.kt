@@ -45,6 +45,7 @@ import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 import app.baluard.mobile.ui.toast.Toast
 
 /**
@@ -428,7 +429,7 @@ fun SpaceScreen(
                                                 Text(
                                                     text = "${rowIdx * 2 + colIdx + 1}. $w",
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    fontFamily = FontFamily.Monospace,
+                                                    fontFamily = BaluardMono,
                                                 )
                                             }
                                         }

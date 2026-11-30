@@ -1,5 +1,6 @@
 package app.baluard.mobile.ui.components
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -265,7 +266,7 @@ private fun ShareSecretRow(label: String, value: String) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = if (shown) value else "•".repeat(minOf(value.length, 12)),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BaluardMono),
                 modifier = Modifier.weight(1f),
             )
             TextButton(onClick = { shown = !shown }) {

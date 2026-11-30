@@ -1,5 +1,6 @@
 package app.baluard.mobile.onboarding
 
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -325,7 +326,7 @@ private fun WordChip(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = word,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = BaluardMono,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
             )

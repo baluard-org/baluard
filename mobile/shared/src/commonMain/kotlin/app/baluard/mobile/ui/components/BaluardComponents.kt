@@ -80,6 +80,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.Image
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -100,8 +101,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import app.baluard.mobile.ui.theme.BaluardTheme
+import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -490,6 +495,7 @@ fun BaluardTextField(
     isError: Boolean = false,
     supportingText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    mono: Boolean = false,
 ) {
     // Keyed on isPassword: a field whose type flips to Hidden mid-edit
     // (custom fields) must drop back to masked, not keep a stale revealed
@@ -507,6 +513,7 @@ fun BaluardTextField(
         enabled = enabled,
         readOnly = readOnly,
         isError = isError,
+        textStyle = LocalTextStyle.current.copy(fontFamily = if (mono) BaluardMono else LocalTextStyle.current.fontFamily),
         shape = RoundedCornerShape(12.dp),
         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
         leadingIcon = leadingIcon?.let {
@@ -744,6 +751,24 @@ fun SectionCard(
 }
 
 /**
+ * Digits and symbols tint apart from letters so secrets transcribe at a
+ * glance; class colors mirror the desktop --color-digit/--color-symbol
+ * tokens (EstebanForge widget sky/orange on dark, indigo/burnt on light).
+ */
+@Composable
+fun colorizedSecret(text: String): AnnotatedString = buildAnnotatedString {
+    val dark = BaluardTheme.colors.isDark
+    val digit = if (dark) Color(0xFF75B3F8) else Color(0xFF334199)
+    val symbol = if (dark) Color(0xFFEF9B5E) else Color(0xFFB45309)
+    text.forEach { ch ->
+        val styled = ch.isDigit() || !ch.isLetterOrDigit()
+        if (styled) pushStyle(SpanStyle(color = if (ch.isDigit()) digit else symbol))
+        append(ch)
+        if (styled) pop()
+    }
+}
+
+/**
  * Field row with copy button and animated "Copied!" feedback badge.
  */
 @Composable
@@ -785,11 +810,11 @@ fun CopyableFieldRow(
                 label = "RevealAnimation",
             ) { isRevealed ->
                 Text(
-                    text = if (isRevealed) value else "••••••••••••",
+                    text = if (isRevealed) colorizedSecret(value) else AnnotatedString("••••••••••••"),
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.Medium,
                     ),
-                    fontFamily = if (mono || (sensitive && !isRevealed)) FontFamily.Monospace else null,
+                    fontFamily = if (mono || (sensitive && !isRevealed)) BaluardMono else null,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
