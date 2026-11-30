@@ -2559,15 +2559,7 @@ async fn search_state_meta(
 ) -> Result<Vec<serde_json::Value>, String> {
     let metas = state.list_cipher_meta().await?;
     let q = query.to_lowercase();
-    Ok(metas
-        .into_iter()
-        .filter(|m| {
-            m.name.to_lowercase().contains(&q)
-                || m.username
-                    .as_deref()
-                    .map(|u| u.to_lowercase().contains(&q))
-                    .unwrap_or(false)
-        })
+    Ok(organize_meta_matches(metas, &q)
         .filter_map(|m| serde_json::to_value(&m).ok())
         .map(|mut meta| {
             if let Some(o) = meta.as_object_mut() {
@@ -2578,6 +2570,30 @@ async fn search_state_meta(
             meta
         })
         .collect())
+}
+
+/// Two-tier ordering (Bitwarden parity, mirrors desktop/mobile): name
+/// matches surface before username-only matches, each tier alphabetical.
+fn organize_meta_matches(
+    metas: Vec<baluard_core::types::CipherMeta>,
+    q: &str,
+) -> impl Iterator<Item = baluard_core::types::CipherMeta> {
+    let (mut high, mut low): (Vec<_>, Vec<_>) = metas
+        .into_iter()
+        .filter(|m| {
+            m.name.to_lowercase().contains(q)
+                || m.username
+                    .as_deref()
+                    .map(|u| u.to_lowercase().contains(q))
+                    .unwrap_or(false)
+        })
+        .partition(|m| m.name.to_lowercase().contains(q));
+    let by_name = |a: &baluard_core::types::CipherMeta, b: &baluard_core::types::CipherMeta| {
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
+    };
+    high.sort_by(by_name);
+    low.sort_by(by_name);
+    high.into_iter().chain(low)
 }
 
 /// Finalize a pairing after approval: complete_pair (write pairing file +
@@ -8109,8 +8125,8 @@ fn clone_refusal_prefixes_match_the_frontend_matcher() {
 mod tests {
     use super::{
         HOST_ACTIONS, HOST_ONLY_ACTIONS, SENTINEL_FORWARDED_ACTIONS, TOKEN_EXEMPT_ACTIONS,
-        action_requires_session_token, parse_repo_owner_name, repo_web_url_from_remote,
-        route_request,
+        action_requires_session_token, organize_meta_matches, parse_repo_owner_name,
+        repo_web_url_from_remote, route_request,
     };
     use crate::proto::GatewayRequest;
     use crate::state::VaultState;
@@ -8122,6 +8138,35 @@ mod tests {
         assert!(action_requires_session_token("vault.notes"));
         assert!(action_requires_session_token("not.an.action"));
         assert!(action_requires_session_token(""));
+    }
+
+    /// Search ordering: name matches before username-only matches, each
+    /// tier alphabetical (Bitwarden parity with desktop/mobile).
+    #[test]
+    fn search_puts_name_matches_before_username_matches() {
+        let meta = |name: &str, username: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::new_v4(),
+                "name": name,
+                "folder_id": null,
+                "cipher_type": "login",
+                "username": username,
+                "tier": "s",
+                "key_epoch": 1,
+                "update_seq": 1,
+                "updated_at": 1,
+            }))
+            .unwrap()
+        };
+        let rows = vec![
+            meta("Zeta", Some("alice")),
+            meta("Alfa", Some("bob")),
+            meta("Mike", Some("alice2")),
+        ];
+        let out: Vec<String> = organize_meta_matches(rows, "alice")
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(out, ["Mike", "Zeta"]);
     }
 
     /// IPC handshake: pre-field (0) and current clients pass; a client
