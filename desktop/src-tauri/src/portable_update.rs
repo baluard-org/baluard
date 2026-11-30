@@ -68,9 +68,7 @@ fn tag_is_newer(tag: &str, current: &str) -> bool {
         semver::Version::parse(v.trim().trim_start_matches('v')).ok()
     };
     match (parse(tag), parse(current)) {
-        (Some(a), Some(b)) => {
-            a > b && (a.pre.is_empty() || !b.pre.is_empty())
-        }
+        (Some(a), Some(b)) => a > b && (a.pre.is_empty() || !b.pre.is_empty()),
         _ => false,
     }
 }
@@ -268,7 +266,8 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
             return Err("update download exceeds its expected size".into());
         }
         hasher.update(&chunk);
-        out.write_all(&chunk).map_err(|e| format!("write download: {e}"))?;
+        out.write_all(&chunk)
+            .map_err(|e| format!("write download: {e}"))?;
         let _ = app.emit(
             "updater://progress",
             serde_json::json!({ "downloaded": received, "total": total }),
@@ -287,8 +286,7 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
     // entries and oversized archives are refused: the zip is hash-pinned,
     // so this is a size guard, not a trust boundary.
     let file = std::fs::File::open(&zip_path).map_err(|e| format!("open download: {e}"))?;
-    let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("corrupt update zip: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("corrupt update zip: {e}"))?;
     let mut extracted: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive

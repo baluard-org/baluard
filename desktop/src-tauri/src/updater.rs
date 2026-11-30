@@ -15,9 +15,7 @@ use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::UpdaterExt;
 
 #[cfg(windows)]
-use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
-};
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
 pub const PUBKEY_PLACEHOLDER: &str = "REPLACE_WITH_UPDATER_PUBLIC_KEY";
 
