@@ -42,7 +42,7 @@ export default function CipherAvatar(props) {
     // Same chip treatment (sidebar bg + border) at both sizes so the list
     // row matches the detail header instead of showing a bare floating icon.
     return faviconSrc()
-      ? `${base} bg-[var(--color-sidebar)] border border-[var(--color-border)]`
+      ? `${base} relative bg-[var(--color-sidebar)] border border-[var(--color-border)]`
       : `${base} ${getCuratedColor(props.name)}`;
   };
 
@@ -50,16 +50,19 @@ export default function CipherAvatar(props) {
   // plate decision puts an opposite-tone backing behind such icons. The
   // inline style overrides the chip's background class while it is active.
   const [plate, setPlate] = createSignal(null);
-  let boxRef;
+  // The element lands via the ref callback after this component's first
+  // effect flush, so the box must be tracked state, not a plain let: a let
+  // read once leaves the effect blind to the node and the plate never fires.
+  const [box, setBox] = createSignal(null);
   createEffect(
-    () => [faviconSrc(), resolvedTheme(), boxRef],
-    ([src, , box]) => {
-      if (!src || !box) {
+    () => [faviconSrc(), resolvedTheme(), box()],
+    ([src, , el]) => {
+      if (!src || !el) {
         setPlate(null);
         return;
       }
       const bgLuma =
-        hexLuma(getComputedStyle(box).getPropertyValue("--color-sidebar")) ?? 0.11;
+        hexLuma(getComputedStyle(el).getPropertyValue("--color-sidebar")) ?? 0.11;
       let cancelled = false;
       plateForSource(src, bgLuma, (s) => {
         const img = new Image();
@@ -77,18 +80,22 @@ export default function CipherAvatar(props) {
     },
   );
 
-  const plateStyle = () => {
-    if (!plate()) return undefined;
-    return { background: plate() === "light" ? "#ededee" : "#17191d" };
-  };
-
   return (
-    <div class={containerCls()} style={plateStyle()} ref={boxRef}>
+    <div class={containerCls()} ref={setBox}>
+      <Show when={plate()}>
+        {/* Inset plate: an opposite-tone tile behind the icon at icon scale,
+            so the bright square reads like the icons on sibling rows instead
+            of reskinning the whole container. */}
+        <div
+          class={`absolute rounded-md ${size === "lg" ? "inset-2" : "inset-1"}`}
+          style={{ background: plate() === "light" ? "#ededee" : "#17191d" }}
+        />
+      </Show>
       <Show when={faviconSrc()} fallback={getDomainInitials(props.name)}>
         <img
           src={faviconSrc()}
           alt=""
-          class={size === "lg" ? "w-8 h-8 object-contain" : "w-5 h-5 object-contain"}
+          class={`relative ${size === "lg" ? "w-8 h-8 object-contain" : "w-5 h-5 object-contain"}`}
           draggable={false}
         />
       </Show>
