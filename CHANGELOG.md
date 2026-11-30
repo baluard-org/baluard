@@ -4,6 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Android: on the vault home, the category list's View all moved from the bottom of the list to the section header, matching the favorites section; the in-list row is gone
 - Android: interface text renders one weight step lighter; the bundled Inter face reads bolder than the system font it replaced, and the weight ladder is now shifted to match.
 
 ## 0.12.0 - 2026-11-30

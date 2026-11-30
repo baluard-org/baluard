@@ -609,9 +609,20 @@ fun VaultHomeScreen(
                 SectionCard(
                     title = "${t("home.types")} (${typeRows.size})",
                     modifier = Modifier.padding(horizontal = 16.dp),
+                    trailing = {
+                        Text(
+                            text = t("home.viewAll"),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = BaluardTheme.colors.textPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpenCategories }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    },
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
-                    primaryRows.forEach { (raw, count) ->
+                    primaryRows.forEachIndexed { i, (raw, count) ->
                         val (icon, color) = cipherTypeTheme(raw)
                         SectionLinkRow(
                             label = t(typeLabelKey(normalizeTypeTag(raw))),
@@ -620,19 +631,14 @@ fun VaultHomeScreen(
                             iconColor = color,
                             onClick = { onOpenKind(EntryListKind.Type(raw)) },
                         )
-                        BaluardDivider(
-                            modifier = Modifier.padding(start = 58.dp, end = 14.dp),
-                            thickness = 0.7.dp,
-                            alpha = 0.35f,
-                        )
+                        if (i != primaryRows.size - 1) {
+                            BaluardDivider(
+                                modifier = Modifier.padding(start = 58.dp, end = 14.dp),
+                                thickness = 0.7.dp,
+                                alpha = 0.35f,
+                            )
+                        }
                     }
-                    SectionLinkRow(
-                        label = t("home.viewAllCategories"),
-                        count = cipherTypeDebugTags.size,
-                        icon = Icons.Default.Category,
-                        iconColor = MaterialTheme.colorScheme.primary,
-                        onClick = onOpenCategories,
-                    )
                 }
             }
 
