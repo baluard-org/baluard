@@ -579,9 +579,11 @@ fun CipherAvatar(
             .clip(RoundedCornerShape(12.dp))
             .background(
                 when (plate) {
-                    FaviconPlate.LIGHT -> SolidColor(Color(FaviconContrast.plateColor(FaviconPlate.LIGHT)))
-                    FaviconPlate.DARK -> SolidColor(Color(FaviconContrast.plateColor(FaviconPlate.DARK)))
+                    // Plated rows keep the container look; the plate itself is
+                    // an inset tile behind the icon so the bright square reads
+                    // at icon scale, not as a bigger container than siblings.
                     null -> if (favicon != null) SolidColor(MaterialTheme.colorScheme.surfaceContainer) else gradientBrush
+                    else -> SolidColor(MaterialTheme.colorScheme.surfaceContainer)
                 },
             )
             .border(
@@ -592,6 +594,14 @@ fun CipherAvatar(
         contentAlignment = Alignment.Center,
     ) {
         if (favicon != null) {
+            if (plate != null) {
+                Box(
+                    Modifier
+                        .size(size * 0.7f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(FaviconContrast.plateColor(plate))),
+                )
+            }
             Image(
                 bitmap = favicon,
                 contentDescription = null,
