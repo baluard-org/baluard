@@ -6,6 +6,14 @@ Notable user-facing changes per release.
 
 No user-facing changes yet.
 
+## 0.10.0 - 2026-11-29
+
+- CLI: `baluard status` shows the daemon, the SSH agent, and all registered vaults in one glance.
+- All apps: a security hardening pass across the vault core, daemon, sync, clients, and release CI.
+- Desktop and Android: notes reading is redesigned. Android opens notes in a full-screen reader and the desktop dialog gains a parsed and code view, with copy-all on both. Line numbers in the code view never end up in your copies.
+- Desktop and Android: dark favicons get an automatic contrast plate, so icons that vanish into a dark theme stay visible. Light icons get the same treatment on light themes.
+- Android: back gestures no longer play a double animation, and the Baluard icon in the system passkey sheets now uses the launcher icon so it renders in every slot.
+
 ## 0.9.7 - 2026-11-29
 
 - All apps: dependency refresh across the Rust stack, desktop, browser, and Android toolchains. Behavior stays the same, and a vault made by any earlier version still opens untouched.
