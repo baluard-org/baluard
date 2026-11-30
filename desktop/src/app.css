@@ -178,9 +178,8 @@
 
 
 :root {
-  /* Dark Mode: Deep Forest Teal / Soft Lavender / Lime Accent
-     (legacy terminal palette; see legacy-terminal.css for the source.
-     The four tokens the palette never declared are derived in-family.) */
+  /* Dark Mode: Deep Forest Teal / Soft Lavender / Lime Accent.
+     The four tokens the original palette never declared are derived in-family. */
   --color-bg: #091315;
   --color-sidebar: #0f2022;
   --color-list: #14292c;
