@@ -491,7 +491,10 @@ fun BaluardTextField(
     supportingText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
-    var passwordVisible by remember { mutableStateOf(!isPassword) }
+    // Keyed on isPassword: a field whose type flips to Hidden mid-edit
+    // (custom fields) must drop back to masked, not keep a stale revealed
+    // state from its Text era.
+    var passwordVisible by remember(isPassword) { mutableStateOf(!isPassword) }
 
     OutlinedTextField(
         value = value,

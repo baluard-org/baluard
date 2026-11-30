@@ -1217,7 +1217,7 @@ private fun CustomFieldEditor(
                 value = field.value,
                 onValueChange = onValue,
                 label = t("edit.fieldValue"),
-                isPassword = field.isHidden,
+                isPassword = field.fieldType == "Hidden",
                 enabled = enabled,
             )
         }
