@@ -19,7 +19,7 @@ import org.jetbrains.compose.resources.Font
 // sidebar #0F2022, list column #14292C, detail #193236. Mobile maps the LIST
 // column as its page bg and the sidebar tone as cards/inputs (Esteban's
 // mapping: app bg #14292C, search input and cards #0F2022).
-//   Light: Catppuccin Latte with Green Accent (#40a02b)
+//   Light: Baluard Light (Melange Redux Light base, EstebanForge widget accents).
 
 private val Lime          = Color(0xFFB3E55C)   // primary action (dark)
 private val DeepTeal      = Color(0xFF102427)   // on-primary text (both modes)
@@ -36,19 +36,22 @@ private val WarningDark   = Color(0xFFFCD34D)   // dark warning
 private val Success       = Color(0xFF10B981)   // dark success / tertiary
 private val White         = Color(0xFFFFFFFF)
 
-private val LatteBase     = Color(0xFFEFF1F5)   // light page background
-private val LatteMantle   = Color(0xFFE6E9EF)   // light surface / cards
-private val LatteCrust    = Color(0xFFDCE0E8)   // light inputs / surfaceVariant
-private val LatteSurface0 = Color(0xFFCCD0DA)   // light focused / surfaceContainerHigh
-private val LatteSurface1 = Color(0xFFBCC0CC)   // light borders / outline
-private val LatteText     = Color(0xFF4C4F69)   // light primary text
-private val LatteSubtext1 = Color(0xFF5C5F77)   // light secondary / muted (>=4.5:1 on Mantle)
-private val LatteGreen    = Color(0xFF40A02B)   // light primary action
-private val LatteGreenSoft= Color(0xFF66BF4F)   // light accent (secondary)
-private val LatteYellow   = Color(0xFFDF8E1D)   // light warning
-private val LatteYellowFg = Color(0xFF854D0E)   // light warning text
-private val LatteRed      = Color(0xFFB70F2A)   // light error (5.1-5.5:1 on light surfaces)
-private val LatteGreenDeep= Color(0xFF256015)   // light green as text/icons (4.9-6.7:1 on all surfaces)
+private val PaperBg       = Color(0xFFEDE6E0)   // light page background (desktop list column)
+private val SidebarWarm   = Color(0xFFE9E1DB)   // light cards + inputs (desktop sidebar tone)
+private val DetailWarm    = Color(0xFFE2DAD3)   // light focused / surfaceContainerHigh (desktop detail)
+private val BorderWarm    = Color(0xFFA98A78)   // light borders / outline
+private val TextWarm      = Color(0xFF423324)   // light primary text
+private val TextWarm2     = Color(0xFF54433A)   // light secondary text
+private val MutedWarm     = Color(0xFF695647)   // light muted (>=4.6:1 on all surfaces)
+private val GreenFill     = Color(0xFF34593E)   // light primary fill (7.1:1 with OnFill)
+private val GreenInk      = Color(0xFF274634)   // light green as text/icons
+private val OnFill        = Color(0xFFF6F2EE)   // ink on light fills
+private val OrangeAccent  = Color(0xFFB45309)   // light accent (totp bar, focus)
+private val OrangeInk     = Color(0xFF94400A)   // accent as text (text-safe)
+private val WarningWarm   = Color(0xFF7A5308)   // light warning (>=4.6:1 on all surfaces)
+private val SuccessWarm   = Color(0xFF376346)   // light success
+private val RedWarm       = Color(0xFF993A33)   // light error (>=4.7:1 on light surfaces)
+private val RedWarmInk    = Color(0xFF7D2E29)   // error text on tinted containers
 
 @Immutable
 data class BaluardSemanticColors(
@@ -60,9 +63,9 @@ data class BaluardSemanticColors(
     val textSecondary: Color,
     /** Primary as ink (text/icons): lime in dark, deep green in light (WCAG 1.4.3). */
     val textPrimary: Color,
-    /** Primary as a fill (buttons/progress): lime in dark, Latte green in light. */
+    /** Primary as a fill (buttons/progress): lime in dark, deep green in light. */
     val fillPrimary: Color,
-    /** Ink on fillPrimary: deep teal in both modes. */
+    /** Ink on fillPrimary: deep teal in dark, warm paper in light. */
     val onFillPrimary: Color,
 )
 
@@ -80,14 +83,14 @@ private val DarkSemanticColors = BaluardSemanticColors(
 
 private val LightSemanticColors = BaluardSemanticColors(
     isDark = false,
-    warning = LatteYellow,
-    warningContainer = Color(0xFFFEF3C7),
-    onWarning = LatteYellowFg,
-    success = LatteGreen,
-    textSecondary = LatteSubtext1,
-    textPrimary = LatteGreenDeep,
-    fillPrimary = LatteGreen,
-    onFillPrimary = DeepTeal,
+    warning = WarningWarm,
+    warningContainer = WarningWarm.copy(alpha = 0.14f),
+    onWarning = WarningWarm,
+    success = SuccessWarm,
+    textSecondary = TextWarm2,
+    textPrimary = GreenInk,
+    fillPrimary = GreenFill,
+    onFillPrimary = OnFill,
 )
 
 private val LocalBaluardColors = staticCompositionLocalOf { DarkSemanticColors }
@@ -128,40 +131,41 @@ private val BaluardDark = darkColorScheme(
 )
 
 private val BaluardLight = lightColorScheme(
-    primary                = LatteGreenDeep,
-    onPrimary              = White,
-    primaryContainer       = Color(0xFFD9EED3),
-    onPrimaryContainer     = DeepTeal,
-    secondary              = LatteGreenSoft,
-    onSecondary            = DeepTeal,
-    secondaryContainer     = LatteCrust,
-    onSecondaryContainer   = LatteText,
-    tertiary               = LatteGreen,
-    onTertiary             = DeepTeal,
-    tertiaryContainer      = Color(0xFFD9EED3),
-    onTertiaryContainer    = Color(0xFF065F46),
-    background             = LatteBase,
-    onBackground           = LatteText,
-    surface                = LatteMantle,
-    onSurface              = LatteText,
-    surfaceVariant         = LatteCrust,
-    onSurfaceVariant       = LatteSubtext1,
-    surfaceContainer       = LatteMantle,
-    surfaceContainerHigh   = LatteSurface0,
-    surfaceContainerHighest= LatteSurface0,
-    outline                = LatteSurface1,
-    outlineVariant         = LatteSurface1,
-    error                  = LatteRed,
-    onError                = White,
-    errorContainer         = Color(0xFFFEE2E2),
-    onErrorContainer       = Color(0xFF991B1B),
+    primary                = GreenFill,
+    onPrimary              = OnFill,
+    primaryContainer       = DetailWarm,
+    onPrimaryContainer     = GreenInk,
+    secondary              = OrangeAccent,
+    onSecondary            = OnFill,
+    secondaryContainer     = SidebarWarm,
+    onSecondaryContainer   = OrangeInk,
+    tertiary               = SuccessWarm,
+    onTertiary             = OnFill,
+    tertiaryContainer      = SidebarWarm,
+    onTertiaryContainer    = SuccessWarm,
+    background             = PaperBg,
+    onBackground           = TextWarm,
+    surface                = PaperBg,
+    onSurface              = TextWarm,
+    surfaceVariant         = SidebarWarm,
+    onSurfaceVariant       = MutedWarm,
+    surfaceContainer       = SidebarWarm,
+    surfaceContainerHigh   = DetailWarm,
+    surfaceContainerHighest= DetailWarm,
+    outline                = BorderWarm,
+    outlineVariant         = BorderWarm,
+    error                  = RedWarm,
+    onError                = OnFill,
+    errorContainer         = RedWarm.copy(alpha = 0.12f),
+    onErrorContainer       = RedWarmInk,
 )
 
 /**
  * Baluard brand theme.
  *
  * Colors: synced with desktop/src/app.css (dark: Deep Forest Teal / Lime Accent;
- * light: Catppuccin Latte with Green Accent). Follows OS dark-mode by default.
+ * light: Baluard Light, warm paper with deep green and burnt orange). Follows
+ * OS dark-mode by default.
  */
 @Composable
 fun BaluardTheme(

@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-No user-facing changes yet.
+- Redesigned the light theme (Baluard Light): warm paper surfaces with deep green and burnt-orange accents, and a softer logo shadow.
 
 ## 0.11.0 - 2026-11-30
 
