@@ -37,6 +37,23 @@ data class ForeignHits(
     val ciphers: List<MobileCipherMeta>,
 )
 
+/**
+ * Search result ordering (Bitwarden parity): entries whose NAME carries the
+ * term surface first; deeper matches — username, URIs, notes, custom fields —
+ * follow. Each tier is alphabetical so vault creation order does not decide
+ * what the first result page shows. Case-insensitive ordinal compare:
+ * commonMain has no locale Collator (desktop sorts numeric via localeCompare).
+ */
+internal fun <T> organizeSearchResults(
+    matches: List<T>,
+    isNameHit: (T) -> Boolean,
+    name: (T) -> String,
+): List<T> {
+    val byName = compareBy(String.CASE_INSENSITIVE_ORDER, name)
+    val (high, low) = matches.partition(isNameHit)
+    return high.sortedWith(byName) + low.sortedWith(byName)
+}
+
 class VaultListViewModel(private val repo: VaultRepository) {
     /**
      * Merged-search source (G24 §4.9), wired once by App: (query,
@@ -53,11 +70,15 @@ class VaultListViewModel(private val repo: VaultRepository) {
     fun filterForeign(hits: ForeignHits, query: String): List<MobileCipherMeta> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        return hits.ciphers.filter { m ->
-            !m.archived &&
-                (m.name.contains(q, ignoreCase = true) ||
-                    (m.username?.contains(q, ignoreCase = true) ?: false))
-        }
+        return organizeSearchResults(
+            hits.ciphers.filter { m ->
+                !m.archived &&
+                    (m.name.contains(q, ignoreCase = true) ||
+                        (m.username?.contains(q, ignoreCase = true) ?: false))
+            },
+            isNameHit = { it.name.contains(q, ignoreCase = true) },
+            name = { it.name },
+        )
     }
     private val _ciphers = MutableStateFlow<List<MobileCipherMeta>>(emptyList())
     val ciphers: StateFlow<List<MobileCipherMeta>> = _ciphers.asStateFlow()
@@ -295,12 +316,16 @@ class VaultListViewModel(private val repo: VaultRepository) {
         if (q.isEmpty()) return ciphers
         val hidden = hiddenIds()
         val lower = q.lowercase()
-        return ciphers.filter { m ->
-            !m.archived && m.id !in hidden &&
-                (m.name.contains(q, ignoreCase = true) ||
-                    (m.username?.contains(q, ignoreCase = true) ?: false) ||
-                    contentIndex[m.id]?.contains(lower) == true)
-        }
+        return organizeSearchResults(
+            ciphers.filter { m ->
+                !m.archived && m.id !in hidden &&
+                    (m.name.contains(q, ignoreCase = true) ||
+                        (m.username?.contains(q, ignoreCase = true) ?: false) ||
+                        contentIndex[m.id]?.contains(lower) == true)
+            },
+            isNameHit = { it.name.contains(q, ignoreCase = true) },
+            name = { it.name },
+        )
     }
 
     /** Deep-search match for the entry-list screens' inline filter. */
