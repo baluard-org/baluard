@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- No user-facing changes yet.
+- Android: interface text renders one weight step lighter; the bundled Inter face reads bolder than the system font it replaced, and the weight ladder is now shifted to match.
 
 ## 0.12.0 - 2026-11-30
 

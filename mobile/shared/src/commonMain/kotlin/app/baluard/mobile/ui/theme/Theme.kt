@@ -193,13 +193,19 @@ fun BaluardTheme(
 /**
  * Default UI sans-serif (Inter, OFL 1.1) for consistent cross-OS metrics,
  * with cv05 (tailed l) and zero (slashed 0) enabled.
+ *
+ * Inter reads about one weight step heavier than Roboto at the same
+ * nominal weight, so each static cut is served one step down: code that
+ * asks for Medium renders Regular, SemiBold renders Medium, and so on.
+ * Without the shift every weight-tuned call site reads too bold.
  */
 val BaluardSans: FontFamily
     @Composable get() = FontFamily(
         Font(Res.font.inter_regular, FontWeight.Normal),
-        Font(Res.font.inter_medium, FontWeight.Medium),
-        Font(Res.font.inter_semibold, FontWeight.SemiBold),
-        Font(Res.font.inter_bold, FontWeight.Bold),
+        Font(Res.font.inter_regular, FontWeight.Medium),
+        Font(Res.font.inter_medium, FontWeight.SemiBold),
+        Font(Res.font.inter_semibold, FontWeight.Bold),
+        Font(Res.font.inter_bold, FontWeight.ExtraBold),
     )
 
 @Composable
