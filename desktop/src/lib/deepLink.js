@@ -23,22 +23,34 @@ export function consumePendingEntry() {
 // stash-vs-navigate.
 export async function initDeepLink(route, isUnlocked) {
   if (unlisten) return;
-  unlisten = await listen("deep-link://entry", (event) => {
-    const entry = normalizeEntry(event?.payload);
-    if (!entry) return;
-    if (isUnlocked()) route("entry", entry);
-    else pending = { kind: "entry", ...entry };
-  });
-  unlisten = await listen("deep-link://new-entry", (event) => {
-    const link = normalizeNewEntry(event?.payload);
-    if (!link) return;
-    if (isUnlocked()) route("new", link);
-    else pending = { kind: "new", ...link };
-  });
+  const handles = [];
+  try {
+    handles.push(
+      await listen("deep-link://entry", (event) => {
+        const entry = normalizeEntry(event?.payload);
+        if (!entry) return;
+        if (isUnlocked()) route("entry", entry);
+        else pending = { kind: "entry", ...entry };
+      }),
+    );
+    handles.push(
+      await listen("deep-link://new-entry", (event) => {
+        const link = normalizeNewEntry(event?.payload);
+        if (!link) return;
+        if (isUnlocked()) route("new", link);
+        else pending = { kind: "new", ...link };
+      }),
+    );
+  } catch (e) {
+    // A partial registration must not leak the channel that did subscribe.
+    handles.forEach((off) => off());
+    throw e;
+  }
+  unlisten = handles;
 }
 
 export function disposeDeepLink() {
-  unlisten?.();
+  unlisten?.forEach((off) => off());
   unlisten = null;
   pending = null;
 }
@@ -65,7 +77,8 @@ export function normalizeNewEntry(payload) {
   if (!slug.startsWith("baluard-") || !/^[a-z0-9-]+$/.test(slug.slice(8))) return null;
   const uri = typeof payload.uri === "string" ? payload.uri.trim() : "";
   if (uri.length === 0 || uri.length > 2048) return null;
-  if (!(uri.startsWith("https://") || uri.startsWith("http://"))) return null;
+  const lower = uri.toLowerCase();
+  if (!(lower.startsWith("https://") || lower.startsWith("http://"))) return null;
   const rawName = payload.name;
   const name =
     typeof rawName === "string" && rawName.length > 0 && rawName.length <= 200

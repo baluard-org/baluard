@@ -97,6 +97,10 @@ export default function VaultView() {
     const handler = (e) => {
       const { uri, name } = e.detail || {};
       if (!uri) return;
+      // A deep link must not destroy unsaved input: skip while a form pane
+      // is open; the user can close it and re-click the button.
+      const pane = vault.activePane();
+      if (pane === "add" || pane === "edit") return;
       setNewCipher({
         ...EMPTY_CIPHER,
         name: name || "",

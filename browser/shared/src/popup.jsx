@@ -663,16 +663,38 @@ async function fill(entry) {
   }
 }
 
+// Byte-capped slice by code points: never strands a surrogate half (which
+// would make encodeURIComponent throw) and mirrors the Rust parser's
+// byte-unit caps.
+function byteCap(value, max) {
+  const enc = new TextEncoder();
+  let out = "";
+  let len = 0;
+  for (const ch of value) {
+    const size = enc.encode(ch).length;
+    if (len + size > max) break;
+    out += ch;
+    len += size;
+  }
+  return out;
+}
+
 function addEntryInApp() {
   // Opens baluard://new/<slug>?uri=..&name=..; the desktop app prefills the
   // add-entry form with the site URL and tab title so saving needs no typing.
-  const url = tabUrl();
+  // URL and title come from the same query result so they always describe
+  // the same tab.
   const slug = activeVault();
-  if (!url || !slug) return;
+  if (!slug) return;
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const name = (tabs[0]?.title || "").slice(0, 200);
+    if (chrome.runtime.lastError) return;
+    const tab = tabs?.[0];
+    const url = tab?.url || "";
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return;
+    const uri = byteCap(url, 2048);
+    const name = byteCap(tab?.title || "", 200);
     chrome.tabs.create({
-      url: `baluard://new/${slug}?uri=${encodeURIComponent(url)}&name=${encodeURIComponent(name)}`,
+      url: `baluard://new/${slug}?uri=${encodeURIComponent(uri)}&name=${encodeURIComponent(name)}`,
     });
   });
 }

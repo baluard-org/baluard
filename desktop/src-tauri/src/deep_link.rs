@@ -41,8 +41,10 @@ pub fn parse_entry_url(url: &str) -> Option<(String, String)> {
 pub fn parse_new_url(url: &str) -> Option<NewEntryLink> {
     let rest = url.trim().strip_prefix("baluard://")?;
     let rest = rest.strip_prefix("new/")?;
+    // Fragment first, then query: the entry parser also drops anything from
+    // the first '#' onward.
+    let rest = rest.split('#').next()?;
     let (path, query) = rest.split_once('?')?;
-    let path = path.split('#').next()?;
     let mut parts = path.split('/');
     let slug = parts.next()?;
     if parts.next().is_some() || !is_valid_slug(slug) {
@@ -59,11 +61,21 @@ pub fn parse_new_url(url: &str) -> Option<NewEntryLink> {
         }
     }
     let uri = clean_prefill(uri?, 2048)?;
-    if !(uri.starts_with("https://") || uri.starts_with("http://")) {
+    let scheme = uri.to_ascii_lowercase();
+    if !(scheme.starts_with("https://") || scheme.starts_with("http://")) {
+        return None;
+    }
+    // userinfo@host lookalikes (https://good.com@evil.com) are the classic
+    // prefill-phishing trick: the authority, not the path, is checked.
+    let authority = uri[(scheme.find("://").unwrap() + 3)..]
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if authority.contains('@') {
         return None;
     }
     let name = match name {
-        Some(n) => Some(clean_prefill(n, 200)?),
+        Some(n) => Some(lenient_name(n, 200)),
         None => None,
     };
     Some(NewEntryLink {
@@ -82,6 +94,26 @@ fn clean_prefill(value: &str, max: usize) -> Option<String> {
         return None;
     }
     Some(decoded.into_owned())
+}
+
+/// The tab title rides the name param; titles are user content of unknown
+/// length and script, so this never rejects - control characters are
+/// stripped and the rest truncates to max bytes on a char boundary.
+fn lenient_name(value: &str, max: usize) -> String {
+    let cleaned: String = percent_decode_str(value)
+        .decode_utf8()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let mut out = String::new();
+    for c in cleaned.chars() {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Registry slugs are normalized with the baluard- prefix before they are
@@ -183,60 +215,137 @@ mod tests {
         );
         assert!(parse_entry_url(&format!("baluard://entry/baluard-x/{ID}?")).is_some());
     }
-}
 
-#[test]
-fn parses_a_new_entry_link() {
-    let link = parse_new_url(
-        "baluard://new/baluard-personal?uri=https%3A%2F%2Fexample.com%2Flogin&name=Example%20Site",
-    )
-    .unwrap();
-    assert_eq!(link.slug, "baluard-personal");
-    assert_eq!(link.uri, "https://example.com/login");
-    assert_eq!(link.name.as_deref(), Some("Example Site"));
-}
+    #[test]
+    fn parses_a_new_entry_link() {
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fexample.com%2Flogin&name=Example%20Site",
+        )
+        .unwrap();
+        assert_eq!(link.slug, "baluard-personal");
+        assert_eq!(link.uri, "https://example.com/login");
+        assert_eq!(link.name.as_deref(), Some("Example Site"));
+    }
 
-#[test]
-fn new_entry_name_is_optional() {
-    let link =
-        parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fexample.com").unwrap();
-    assert_eq!(link.uri, "https://example.com");
-    assert_eq!(link.name, None);
-}
+    #[test]
+    fn new_entry_name_is_optional() {
+        let link =
+            parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fexample.com").unwrap();
+        assert_eq!(link.uri, "https://example.com");
+        assert_eq!(link.name, None);
+    }
 
-#[test]
-fn new_entry_rejects_incomplete_shapes() {
-    assert!(parse_new_url("baluard://new/baluard-personal").is_none());
-    assert!(parse_new_url("baluard://new/baluard-personal?name=No%20Uri").is_none());
-    assert!(parse_new_url("baluard://new/personal?uri=https%3A%2F%2Fx.test").is_none());
-    assert!(
-        parse_new_url("baluard://new/baluard-personal/extra?uri=https%3A%2F%2Fx.test").is_none()
-    );
-    assert!(
-        parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&bogus=1").is_none()
-    );
-    assert!(parse_new_url("https://new/baluard-personal?uri=https%3A%2F%2Fx.test").is_none());
-}
+    #[test]
+    fn new_entry_rejects_incomplete_shapes() {
+        assert!(parse_new_url("baluard://new/baluard-personal").is_none());
+        assert!(parse_new_url("baluard://new/baluard-personal?name=No%20Uri").is_none());
+        assert!(parse_new_url("baluard://new/personal?uri=https%3A%2F%2Fx.test").is_none());
+        assert!(
+            parse_new_url("baluard://new/baluard-personal/extra?uri=https%3A%2F%2Fx.test")
+                .is_none()
+        );
+        assert!(
+            parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&bogus=1")
+                .is_none()
+        );
+        assert!(parse_new_url("https://new/baluard-personal?uri=https%3A%2F%2Fx.test").is_none());
+    }
 
-#[test]
-fn new_entry_requires_an_http_uri() {
-    assert!(parse_new_url("baluard://new/baluard-personal?uri=ftp%3A%2F%2Fx.test").is_none());
-    assert!(parse_new_url("baluard://new/baluard-personal?uri=javascript%3Aalert(1)").is_none());
-}
+    #[test]
+    fn new_entry_requires_an_http_uri() {
+        assert!(parse_new_url("baluard://new/baluard-personal?uri=ftp%3A%2F%2Fx.test").is_none());
+        assert!(
+            parse_new_url("baluard://new/baluard-personal?uri=javascript%3Aalert(1)").is_none()
+        );
+    }
 
-#[test]
-fn new_entry_caps_and_cleans_prefill_values() {
-    let long = format!("https://example.com/{}", "a".repeat(2048));
-    assert!(
-        parse_new_url(&format!(
-            "baluard://new/baluard-personal?uri={}",
+    #[test]
+    fn new_entry_caps_and_cleans_prefill_values() {
+        let long = format!("https://example.com/{}", "a".repeat(2048));
+        assert!(
+            parse_new_url(&format!(
+                "baluard://new/baluard-personal?uri={}",
+                percent_encoding::utf8_percent_encode(&long, percent_encoding::NON_ALPHANUMERIC)
+            ))
+            .is_none()
+        );
+        // Encoded control characters never reject the link: the name is
+        // sanitized instead (see lenient_name), so the newline is stripped.
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&name=Bad%0AName",
+        )
+        .unwrap();
+        assert_eq!(link.name.as_deref(), Some("BadName"));
+    }
+
+    #[test]
+    fn new_entry_strips_fragments_and_accepts_uppercase_schemes() {
+        // Fragment after the query is dropped, not appended to the uri.
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%2Fa&name=X#frag",
+        )
+        .unwrap();
+        assert_eq!(link.uri, "https://x.test/a");
+        // Fragment before the query leaves no uri: the link is dropped.
+        assert!(
+            parse_new_url("baluard://new/baluard-personal#frag?uri=https%3A%2F%2Fx.test").is_none()
+        );
+        let link =
+            parse_new_url("baluard://new/baluard-personal?uri=HTTPS%3A%2F%2FX.TEST").unwrap();
+        assert_eq!(link.uri, "HTTPS://X.TEST");
+    }
+
+    #[test]
+    fn new_entry_rejects_userinfo_lookalikes() {
+        assert!(
+            parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fgood.com%40evil.test")
+                .is_none()
+        );
+        // An @ in the path is not userinfo and must stay valid.
+        let link = parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%2Fu%40v")
+            .unwrap();
+        assert_eq!(link.uri, "https://x.test/u@v");
+    }
+
+    #[test]
+    fn new_entry_name_survives_multibyte_and_control_characters() {
+        // 100 Cyrillic titles = 200 bytes per char pair... each char is 2 bytes,
+        // so 150 chars = 300 bytes: truncate, never reject.
+        let long = "\u{410}".repeat(150);
+        let link = parse_new_url(&format!(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&name={}",
             percent_encoding::utf8_percent_encode(&long, percent_encoding::NON_ALPHANUMERIC)
         ))
-        .is_none()
-    );
-    // Encoded control characters must not survive into form fields.
-    assert!(
-        parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&name=Bad%0AName")
+        .unwrap();
+        assert!(link.name.as_deref().unwrap().len() <= 200);
+        assert!(link.name.unwrap().chars().all(|c| c == '\u{410}'));
+        // Encoded NUL in the name is stripped, not fatal.
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test&name=Bad%00Title",
+        )
+        .unwrap();
+        assert_eq!(link.name.as_deref(), Some("BadTitle"));
+    }
+
+    #[test]
+    fn new_entry_uri_cap_boundary() {
+        let host = "https://x.test/";
+        let pad = "a".repeat(2048 - host.len());
+        let uri = format!("{host}{pad}");
+        let link = parse_new_url(&format!(
+            "baluard://new/baluard-personal?uri={}",
+            percent_encoding::utf8_percent_encode(&uri, percent_encoding::NON_ALPHANUMERIC)
+        ))
+        .unwrap();
+        assert_eq!(link.uri.len(), 2048);
+        // One byte over: rejected.
+        let uri = format!("{host}{pad}b");
+        assert!(
+            parse_new_url(&format!(
+                "baluard://new/baluard-personal?uri={}",
+                percent_encoding::utf8_percent_encode(&uri, percent_encoding::NON_ALPHANUMERIC)
+            ))
             .is_none()
-    );
+        );
+    }
 }

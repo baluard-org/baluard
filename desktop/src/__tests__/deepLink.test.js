@@ -102,6 +102,21 @@ describe("initDeepLink", () => {
     expect(route).toHaveBeenCalledWith("new", stashed);
     expect(pendingEntry()).toBeNull();
   });
+
+  test("rolls back a partial listener registration", async () => {
+    const route = vi.fn();
+    listenMock.mockImplementationOnce(async () => vi.fn()).mockImplementationOnce(async () => {
+      throw new Error("bus down");
+    });
+    await expect(initDeepLink(route, () => true)).rejects.toThrow("bus down");
+    // The entry channel that did subscribe was rolled back, so a retry
+    // starts from zero registrations instead of double-routing links.
+    expect(disposeDeepLink()).toBeUndefined();
+    await initDeepLink(route, () => true);
+    emitEntry({ slug: "baluard-personal", id: ID });
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(route).toHaveBeenCalledWith("entry", { slug: "baluard-personal", id: ID });
+  });
 });
 
 describe("normalizeNewEntry", () => {
@@ -121,5 +136,11 @@ describe("normalizeNewEntry", () => {
     expect(normalizeNewEntry({ slug: "personal", uri: "https://x.test" })).toBeNull();
     expect(normalizeNewEntry({ slug: "baluard-personal", uri: 42 })).toBeNull();
     expect(normalizeNewEntry(null)).toBeNull();
+  });
+
+  test("accepts uppercase schemes", () => {
+    expect(
+      normalizeNewEntry({ slug: "baluard-personal", uri: "HTTPS://X.TEST", name: null }),
+    ).toEqual({ slug: "baluard-personal", uri: "HTTPS://X.TEST", name: null });
   });
 });
