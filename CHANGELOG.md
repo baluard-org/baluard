@@ -4,7 +4,15 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+No user-facing changes yet.
+
+## 0.11.0 - 2026-11-30
+
+- Android: tapping a login in the autofill picker now opens an action menu: autofill, autofill and save (remembers the site or app for next time), copy the username, password, or one-time code, or open the entry in the full app. The picker no longer offers to fill Baluard's own fields, and its search field shows the same lime focus border as the home screen.
+- Desktop and Android: hidden custom fields are masked by default in the entry editor, with a toggle to reveal each one while you type.
+- All apps: favicon contrast plates now work as intended on dark and light themes alike: dark icons get a light backing plate, light icons a dark one, sized like the icon tile.
 - Desktop: a Settings toggle lets you allow screenshots and screen recordings of the app window. Capture protection stays on by default; turning the toggle on takes effect immediately.
+- Desktop: the add-attachment control now uses the same button style as the other add controls.
 
 ## 0.10.0 - 2026-11-29
 
