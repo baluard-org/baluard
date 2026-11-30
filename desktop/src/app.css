@@ -15,6 +15,13 @@
   filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, 0.95)) drop-shadow(0 1px 3px rgba(0, 0, 0, 0.75));
 }
 
+/* Light mode: the near-black double drop-shadow is tuned for the dark theme
+   and reads as a heavy halo on paper surfaces; a single soft warm shadow keeps
+   the padlock mark defined without the halo. */
+.light-theme .logo-shadow {
+  filter: drop-shadow(0 0.5px 2px rgba(66, 51, 36, 0.35));
+}
+
 .btn-active-green {
   background-color: rgba(6, 78, 59, 0.2);
   color: #4ade80;
@@ -208,31 +215,30 @@
 }
 
 .light-theme {
-  /* Light Mode: Catppuccin Latte with a green accent family
-     (Latte green #40a02b; hover/accent are derived tints of it) */
-  --color-bg: #eff1f5;            /* Base */
-  --color-sidebar: #e6e9ef;       /* Mantle */
-  --color-list: #dce0e8;          /* Crust */
-  --color-detail: #ccd0da;        /* Surface0 */
-  --color-card: #e6e9ef;          /* Mantle */
-  --color-surface: #ccd0da;       /* Surface0 */
-  --color-border: #bcc0cc;        /* Surface1 */
-  --color-border-focus: #256015;  /* Green, focus ring >= 3:1 on all surfaces */
-  --color-text: #4c4f69;          /* Text */
-  --color-text-secondary: #5c5f77;/* Subtext1 */
-  --color-text-muted: #55586a;    /* darkened Subtext0: 4.5:1 on every surface */
-  --color-muted: #55586a;
-  --color-primary: #40a02b;       /* Green: FILL token — keep for buttons/fills */
-  --color-primary-text: #102427;  /* Dark text on green fills */
-  --color-primary-hover: #55b83b; /* Green, lighter tint */
-  --color-accent: #66bf4f;        /* Green, soft companion: FILL token (totp bar) */
-  --color-warning: #7c4d0d;       /* Yellow darkened to 4.5:1 on all surfaces */
-  --color-danger: #b70f2a;        /* Red darkened: text >= 4.5:1 everywhere, white on fill 6.7:1 */
-  --color-success: #40a02b;       /* Green */
+  /* Baluard Light: Melange Redux Light base, warm paper surface ramp, EstebanForge widget accents. */
+  --color-bg: #f2ece7;            /* warmed paper canvas */
+  --color-sidebar: #e9e1db;       /* sideBar / tabs / lineHighlight */
+  --color-list: #ede6e0;          /* stepped list pane between bg and sidebar */
+  --color-detail: #e2dad3;        /* stepped detail pane below sidebar */
+  --color-card: #f6f2ee;          /* warmed card / input surface */
+  --color-surface: #d9d3ce;       /* selectionBackground */
+  --color-border: #a98a78;        /* input.border / editorWidget.border */
+  --color-border-focus: #b45309;  /* widget streak orange, >=3.3:1 on all surfaces */
+  --color-text: #423324;          /* editor.foreground */
+  --color-text-secondary: #54433a;/* editorHoverWidget.foreground */
+  --color-text-muted: #695647;    /* darkened for >=4.6:1 on all surfaces */
+  --color-muted: #695647;
+  --color-primary: #34593e;       /* button.background deepened, 7.1:1 with primary-text */
+  --color-primary-text: #f6f2ee;  /* warmed button foreground */
+  --color-primary-hover: #456e50; /* button.hoverBackground, 5.2:1 with primary-text */
+  --color-accent: #b45309;        /* badge/background: widget burnt orange (totp bar) */
+  --color-warning: #7a5308;       /* ochre darkened for >=4.6:1 on all surfaces */
+  --color-danger: #993a33;        /* widget brick red, >=4.7:1 as text */
+  --color-success: #376346;       /* button green darkened for >=4.6:1 on surface */
   /* Strong variants for text/icons on tinted surfaces (WCAG 1.4.3) */
-  --color-primary-strong: #256015; /* 4.9-6.7:1 on all four surfaces */
-  --color-accent-strong: #256015;
-  --color-danger-strong: #a90e26;  /* 4.9:1 even on detail */
+  --color-primary-strong: #274634;
+  --color-accent-strong: #94400a; /* widget orange, text-safe */
+  --color-danger-strong: #7d2e29; /* widget brick, text-safe */
 }
 
 /* Global focus outlines for keyboard navigation accessibility */
