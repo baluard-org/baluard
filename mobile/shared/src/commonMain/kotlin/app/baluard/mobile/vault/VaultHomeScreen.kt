@@ -217,8 +217,7 @@ fun VaultHomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState()),
+                .padding(padding),
         ) {
             // Vault switch bar (desktop VaultSwitcher parity): shows the
             // vault being viewed; tap to list and switch.
@@ -254,6 +253,22 @@ fun VaultHomeScreen(
                 )
             }
 
+            // Pinned search: the query stays visible above the scrolling
+            // hub/results so it can be cleared without scrolling back up.
+            BaluardSearchField(
+                value = query,
+                onValueChange = { listViewModel.setQuery(it) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(E2eTags.LIST_SEARCH)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
             if (switchOpen) {
                 LaunchedEffect(Unit) {
                     discovered = VaultRegistry.listVaults()
@@ -405,16 +420,6 @@ fun VaultHomeScreen(
                     },
                 )
             }
-
-            // Search overrides the hub with flat results while typing.
-            BaluardSearchField(
-                value = query,
-                onValueChange = { listViewModel.setQuery(it) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(E2eTags.LIST_SEARCH)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-            )
 
             if (query.isNotBlank()) {
                 val results = listViewModel.filtered(ciphers)
@@ -710,6 +715,7 @@ fun VaultHomeScreen(
             }
 
             Spacer(Modifier.height(24.dp))
+            }
         }
     }
 
