@@ -557,6 +557,8 @@
   "settings": {
     "faviconLabel": "Afficher les icônes des sites web",
     "faviconDesc": "Désactivé par défaut. L'activer télécharge les logos depuis chaque site web, avec Google comme repli. Les deux services peuvent déduire quels sites vous enregistrez. Seul le premier site web de chaque élément est envoyé.",
+    "allowScreenshots": "Autoriser les captures d'écran",
+    "allowScreenshotsDesc": "Permet à cette fenêtre d'apparaître dans les captures et les enregistrements d'écran. Désactivé, elle reste exclue des captures. Application immédiate.",
     "compatibleRenderingLabel": "Rendu graphique compatible",
     "compatibleRenderingDesc": "Corrige les fenêtres blanches ou les bugs d'affichage sur certains systèmes Linux. Automatique l'active uniquement si nécessaire. S'applique après redémarrage de Baluard.",
     "compatibleRenderingAuto": "Automatique",

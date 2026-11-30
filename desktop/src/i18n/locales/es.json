@@ -283,6 +283,8 @@
   "settings": {
     "faviconLabel": "Mostrar iconos de sitios web",
     "faviconDesc": "Desactivado por defecto. Al activarlo, los logos se piden a cada sitio web y, si no hay, a Google. Ambos servicios saben qué sitios guardas. Solo se envía el primer sitio web de cada entrada.",
+    "allowScreenshots": "Permitir capturas de pantalla",
+    "allowScreenshotsDesc": "Permite que esta ventana aparezca en capturas y grabaciones de pantalla. Desactivado la mantiene oculta de las capturas. Se aplica al instante.",
     "compatibleRenderingLabel": "Renderizado compatible",
     "compatibleRenderingDesc": "Corrige ventanas en blanco o con fallos en algunos sistemas Linux. En Automático se activa solo cuando hace falta. Se aplica tras reiniciar Baluard.",
     "compatibleRenderingAuto": "Automático",

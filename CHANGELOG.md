@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-No user-facing changes yet.
+- Desktop: a Settings toggle lets you allow screenshots and screen recordings of the app window. Capture protection stays on by default; turning the toggle on takes effect immediately.
 
 ## 0.10.0 - 2026-11-29
 

@@ -90,6 +90,12 @@ async function setCompatibleRendering(value) {
   return invoke("set_compatible_rendering", { value });
 }
 
+// Toggle screenshot visibility. Persists in desktop-prefs.json and applies
+// to the running window immediately (content protection on = capture-excluded).
+async function setAllowScreenshots(enabled) {
+  return invoke("set_allow_screenshots", { enabled });
+}
+
 // Toggle close-to-tray (macOS: close also hides the Dock icon while the
 // app runs in the background). Persists; takes effect on the next close.
 async function setCloseToTray(enabled) {
@@ -102,4 +108,4 @@ async function getPendingAgentSummary() {
   return data && data.count > 0 && data.first ? data : null;
 }
 
-export { daemon, showWindow, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, getPendingAgentSummary };
+export { daemon, showWindow, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, getPendingAgentSummary, setAllowScreenshots };

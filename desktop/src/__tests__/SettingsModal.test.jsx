@@ -19,7 +19,8 @@ vi.mock("../i18n/index.jsx", () => ({
 const daemonMock = vi.fn();
 const desktopBridgeMocks = vi.hoisted(() => ({
   showWindow: vi.fn(() => Promise.resolve()),
-  getDesktopPrefs: vi.fn(() => Promise.resolve({ run_in_background: true, close_to_tray: false, start_hidden: false })),
+  getDesktopPrefs: vi.fn(() => Promise.resolve({ run_in_background: true, close_to_tray: false, start_hidden: false, allow_screenshots: false })),
+  setAllowScreenshots: vi.fn(() => Promise.resolve()),
   setRunInBackground: vi.fn(() => Promise.resolve()),
   setCloseToTray: vi.fn(() => Promise.resolve()),
   setStartHidden: vi.fn(() => Promise.resolve()),
@@ -35,6 +36,7 @@ vi.mock("../lib/daemon.js", () => ({
   setStartHidden: desktopBridgeMocks.setStartHidden,
   getRenderState: desktopBridgeMocks.getRenderState,
   setCompatibleRendering: desktopBridgeMocks.setCompatibleRendering,
+  setAllowScreenshots: desktopBridgeMocks.setAllowScreenshots,
 }));
 
 const autostartMocks = vi.hoisted(() => ({
@@ -827,6 +829,60 @@ describe("SettingsModal close-to-tray persistence", () => {
     await waitFor(() => expect(toggle.textContent).toContain("settings.enabled"));
     await waitFor(() => expect(toggle.textContent).toContain("settings.disabled"));
     expect(desktopBridgeMocks.setCloseToTray).toHaveBeenCalledWith(true);
+  });
+});
+
+// Regression: the allow-screenshots toggle must reach the Tauri command
+// (set_allow_screenshots), not just flip the local signal, and a persist
+// failure must revert the label so the UI never lies about the stored pref.
+describe("SettingsModal allow-screenshots persistence", () => {
+  beforeEach(() => {
+    daemonMock.mockReset();
+    desktopBridgeMocks.getDesktopPrefs.mockClear();
+    desktopBridgeMocks.setAllowScreenshots.mockClear();
+    desktopBridgeMocks.getDesktopPrefs.mockResolvedValue({ run_in_background: true, allow_screenshots: false });
+    globalThis.window.__baluardReprompt = repromptMock;
+    repromptMock.show.mockClear();
+    vaultMock.showSettingsModal.mockReturnValue(true);
+    daemonMock.mockImplementation((action) => {
+      if (action === "agent.policy.get") {
+        return Promise.resolve(JSON.stringify({ enabled: false, auto_approve: false }));
+      }
+      if (action === "settings.get") {
+        return Promise.resolve(JSON.stringify({ vault_timeout: "15m", fetch_favicons: false }));
+      }
+      if (action === "vault.avatar.get") return Promise.resolve("");
+      if (action === "vault.pin_status") return Promise.resolve(JSON.stringify({ enabled: false }));
+      if (action === "vault.biometric_status") return Promise.resolve(JSON.stringify({ enabled: false }));
+      return Promise.resolve("");
+    });
+  });
+
+  it("starts Disabled from prefs and the toggle persists the opt-in", async () => {
+    const { getByTestId } = render(() => <SettingsModal />);
+    const toggle = await waitFor(() => getByTestId("allow-screenshots-toggle"));
+    expect(toggle.textContent).toContain("settings.disabled");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(desktopBridgeMocks.setAllowScreenshots).toHaveBeenCalledWith(true));
+    expect(toggle.textContent).toContain("settings.enabled");
+    expect(daemonMock.mock.calls.some(([a]) => a === "settings.set")).toBe(false);
+  });
+
+  it("starts Enabled when the stored pref allows screenshots", async () => {
+    desktopBridgeMocks.getDesktopPrefs.mockResolvedValue({ run_in_background: true, allow_screenshots: true });
+    const { getByTestId } = render(() => <SettingsModal />);
+    const toggle = await waitFor(() => getByTestId("allow-screenshots-toggle"));
+    await waitFor(() => expect(toggle.textContent).toContain("settings.enabled"));
+  });
+
+  it("rolls the label back when persisting fails", async () => {
+    desktopBridgeMocks.setAllowScreenshots.mockRejectedValueOnce(new Error("write failed"));
+    const { getByTestId } = render(() => <SettingsModal />);
+    const toggle = await waitFor(() => getByTestId("allow-screenshots-toggle"));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(desktopBridgeMocks.setAllowScreenshots).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(toggle.textContent).toContain("settings.disabled"));
+    expect(toastErrorMock).toHaveBeenCalled();
   });
 });
 

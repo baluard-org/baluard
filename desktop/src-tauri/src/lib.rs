@@ -1656,6 +1656,14 @@ struct DesktopPrefs {
     /// window. Default off.
     #[serde(default)]
     start_hidden: bool,
+    /// Let the window appear in screenshots and screen recordings. Default
+    /// off: content protection (tao maps it to NSWindowSharingType.none on
+    /// macOS) hides the window from captures. A hygiene control, not a
+    /// security boundary — ScreenCaptureKit on recent macOS can still list
+    /// protected windows, and any recorder with Screen Recording permission
+    /// sees the screen regardless once the user opts in.
+    #[serde(default)]
+    allow_screenshots: bool,
     /// Linux compatible-rendering preference. `None` = automatic (decided
     /// at each launch from GPU detection + crash recovery). `Some(true)`
     /// forces the WebKitGTK workaround on, `Some(false)` forces it off.
@@ -1675,6 +1683,7 @@ impl Default for DesktopPrefs {
             close_to_tray: false,
             start_hidden: false,
             compatible_rendering: None,
+            allow_screenshots: false,
         }
     }
 }
@@ -1762,6 +1771,16 @@ mod desktop_prefs_tests {
     }
 
     #[test]
+    fn allow_screenshots_defaults_off_and_parses_on() {
+        assert!(!DesktopPrefs::default().allow_screenshots);
+        let empty: DesktopPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!empty.allow_screenshots, "missing key must stay protected");
+        let on: DesktopPrefs = serde_json::from_str("{\"allow_screenshots\": true}").unwrap();
+        assert!(on.allow_screenshots, "explicit opt-in must win");
+        assert!(on.run_in_background, "unrelated defaults must survive");
+    }
+
+    #[test]
     fn run_in_background_true_parses_and_compatible_rendering_defaults_to_auto() {
         let prefs: DesktopPrefs = serde_json::from_str("{\"run_in_background\": true}").unwrap();
         assert!(prefs.run_in_background);
@@ -1797,6 +1816,23 @@ fn save_desktop_prefs(prefs: &DesktopPrefs) {
         }
         Err(e) => log::warn!("[desktop] prefs serialize failed: {e}"),
     }
+}
+
+/// Toggle allow-screenshots: persist and apply to the running window right
+/// away (unlike run-in-background, which waits for the next close).
+#[tauri::command]
+async fn set_allow_screenshots(app: AppHandle, enabled: bool) -> Result<(), String> {
+    // Load-mutate-save: the prefs struct carries more than one field;
+    // reconstructing it here would silently wipe the others.
+    let mut prefs = tauri::async_runtime::spawn_blocking(load_desktop_prefs)
+        .await
+        .unwrap_or_default();
+    prefs.allow_screenshots = enabled;
+    let _ = tauri::async_runtime::spawn_blocking(move || save_desktop_prefs(&prefs)).await;
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.set_content_protected(!enabled).map_err(|e| e.to_string())
 }
 
 /// Read desktop prefs (for the Settings UI to reflect current state).
@@ -2094,7 +2130,10 @@ pub fn run() {
         })
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_content_protected(true);
+                // Capture protection on unless the stored pref allows
+                // screenshots; the set_allow_screenshots command keeps the
+                // running window in sync with later toggles.
+                let _ = w.set_content_protected(!load_desktop_prefs().allow_screenshots);
             }
             // Deep links: macOS (and mobile) deliver scheme opens as events on
             // the running instance; the single-instance hook above covers the
@@ -2522,6 +2561,7 @@ pub fn run() {
             set_run_in_background,
             set_close_to_tray,
             set_start_hidden,
+            set_allow_screenshots,
             get_render_state,
             set_compatible_rendering
         ])

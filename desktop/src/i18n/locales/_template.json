@@ -240,6 +240,8 @@
   "settings": {
     "faviconLabel": "",
     "faviconDesc": "",
+    "allowScreenshots": "Allow screenshots",
+    "allowScreenshotsDesc": "Permit this window to appear in screenshots and screen recordings. Off keeps it hidden from captures. Applies immediately.",
     "compatibleRenderingLabel": "",
     "compatibleRenderingDesc": "",
     "compatibleRenderingAuto": "",

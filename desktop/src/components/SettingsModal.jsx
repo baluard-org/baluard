@@ -4,7 +4,7 @@ import { useVault } from "../context/VaultContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { theme, setTheme } from "../context/themeSignal.js";
 import { useI18n } from "../i18n/index.jsx";
-import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering } from "../lib/daemon.js";
+import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, setAllowScreenshots } from "../lib/daemon.js";
 import { isEnabled as autostartEnabled, enable as autostartEnable, disable as autostartDisable } from "@tauri-apps/plugin-autostart";
 import ConfirmModal from "./ConfirmModal.jsx";
 import { sanitizeError, generatePassphrase } from "../lib/utils.js";
@@ -240,6 +240,7 @@ export default function SettingsModal() {
   // same-name signal once shadowed it and the toggle silently stopped persisting.
   const [closeToTray, setCloseToTraySignal] = createSignal(false);
   const [startHidden, setStartHiddenSignal] = createSignal(false);
+  const [allowScreenshots, setAllowScreenshotsSignal] = createSignal(false);
   const [launchAtLogin, setLaunchAtLoginSignal] = createSignal(false);
 
   // Linux compatible rendering (WebKitGTK workaround). Setting cycles
@@ -521,6 +522,7 @@ export default function SettingsModal() {
         setRunInBackgroundSignal(prefs.run_in_background !== false);
         setCloseToTraySignal(!!prefs.close_to_tray);
         setStartHiddenSignal(!!prefs.start_hidden);
+        setAllowScreenshotsSignal(!!prefs.allow_screenshots);
       } catch {}
 
       // OS autostart registration is the source of truth for launch-at-login
@@ -583,6 +585,17 @@ export default function SettingsModal() {
       await daemon("settings.set", JSON.stringify({ fetch_favicons: next }));
     } catch (e) {
       setFetchFavicons(!next);
+    }
+  }
+
+  async function toggleAllowScreenshots() {
+    const prev = allowScreenshots();
+    setAllowScreenshotsSignal(!prev);
+    try {
+      await setAllowScreenshots(!prev);
+    } catch (e) {
+      setAllowScreenshotsSignal(prev);
+      toastError(sanitizeError(e, t));
     }
   }
 
@@ -1292,6 +1305,21 @@ export default function SettingsModal() {
                       class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${fetchFavicons() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
                     >
                       {fetchFavicons() ? t("settings.enabled") : t("settings.disabled")}
+                    </button>
+                  </div>
+
+                  {/* Screen capture visibility (macOS content protection) */}
+                  <div class="flex items-center justify-between">
+                    <div class="flex flex-col flex-1 pr-4">
+                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.allowScreenshots")}</span>
+                      <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.allowScreenshotsDesc")}</span>
+                    </div>
+                    <button
+                      data-testid="allow-screenshots-toggle"
+                      onClick={toggleAllowScreenshots}
+                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${allowScreenshots() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+                    >
+                      {allowScreenshots() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
                 </div>
