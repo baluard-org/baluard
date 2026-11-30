@@ -4,16 +4,20 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- Redesigned the light theme (Baluard Light): warm paper surfaces with deep green and burnt-orange accents, and a softer logo shadow.
-- Search results now surface entries whose name matches first, with deeper matches following alphabetically (username, URIs, notes, and custom field names; on Android this also includes field values and all entry content). The Android home screen also loads the first 100 results and appends more as you scroll.
+- No user-facing changes yet.
 
-## 0.11.0 - 2026-11-30
+## 0.12.0 - 2026-11-30
 
 - Android: tapping a login in the autofill picker now opens an action menu: autofill, autofill and save (remembers the site or app for next time), copy the username, password, or one-time code, or open the entry in the full app. The picker no longer offers to fill Baluard's own fields, and its search field shows the same lime focus border as the home screen.
 - Desktop and Android: hidden custom fields are masked by default in the entry editor, with a toggle to reveal each one while you type.
 - All apps: favicon contrast plates now work as intended on dark and light themes alike: dark icons get a light backing plate, light icons a dark one, sized like the icon tile.
 - Desktop: a Settings toggle lets you allow screenshots and screen recordings of the app window. Capture protection stays on by default; turning the toggle on takes effect immediately.
 - Desktop: the add-attachment control now uses the same button style as the other add controls.
+- All apps: vaults upgrade to format v3 automatically the first time you unlock, and the upgrade syncs to your other devices. Older app versions cannot open a vault once it has migrated, so update everywhere before unlocking.
+- All apps: secrets now render in Atkinson Hyperlegible Mono, a typeface designed so 0/O and 1/l/I are hard to confuse, with digits and symbols tinted in their own colors for faster reading.
+- All apps: interface text now uses the bundled Inter typeface, so the app looks the same on every operating system.
+- All apps: redesigned the light theme (Baluard Light): warm paper surfaces with deep green and burnt-orange accents, and a softer logo shadow.
+- Search results now surface entries whose name matches first, with deeper matches following alphabetically (username, URIs, notes, and custom field names; on Android this also includes field values and all entry content). The Android home search box stays pinned at the top while you scroll, and the first 100 results load immediately with more following as you scroll.
 
 ## 0.10.0 - 2026-11-29
 
