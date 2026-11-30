@@ -1308,7 +1308,10 @@ export default function SettingsModal() {
                     </button>
                   </div>
 
-                  {/* Screen capture visibility (macOS content protection) */}
+                  {/* Screen capture visibility (tao maps it to NSWindowSharingType.none
+                      on macOS and SetWindowDisplayAffinity on Windows; Linux has no
+                      backend, so the row hides there instead of toggling nothing) */}
+                  <Show when={!isLinux()}>
                   <div class="flex items-center justify-between">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.allowScreenshots")}</span>
@@ -1322,6 +1325,7 @@ export default function SettingsModal() {
                       {allowScreenshots() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
+                  </Show>
                 </div>
 
                 {/* SSH agent (serve vault keys over the local agent socket) */}

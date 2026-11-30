@@ -1658,10 +1658,9 @@ struct DesktopPrefs {
     start_hidden: bool,
     /// Let the window appear in screenshots and screen recordings. Default
     /// off: content protection (tao maps it to NSWindowSharingType.none on
-    /// macOS) hides the window from captures. A hygiene control, not a
-    /// security boundary — ScreenCaptureKit on recent macOS can still list
-    /// protected windows, and any recorder with Screen Recording permission
-    /// sees the screen regardless once the user opts in.
+    /// macOS and SetWindowDisplayAffinity on Windows) hides the window from
+    /// OS capture APIs. Hygiene control, not a security boundary: it does
+    /// not stop software that already runs as the user.
     #[serde(default)]
     allow_screenshots: bool,
     /// Linux compatible-rendering preference. `None` = automatic (decided
@@ -1686,6 +1685,13 @@ impl Default for DesktopPrefs {
             allow_screenshots: false,
         }
     }
+}
+
+/// Capture-exclusion decision: protected unless the user allows screenshots.
+/// Single source for the setup hook and the toggle command so the two can
+/// never disagree.
+fn window_capture_protected(prefs: &DesktopPrefs) -> bool {
+    !prefs.allow_screenshots
 }
 
 fn desktop_prefs_path() -> std::path::PathBuf {
@@ -1741,6 +1747,7 @@ mod desktop_prefs_tests {
             super::CloseResponse::Minimize
         );
     }
+    #[test]
     fn empty_json_object_defaults_to_on() {
         let prefs: DesktopPrefs = serde_json::from_str("{}").unwrap();
         assert!(prefs.run_in_background);
@@ -1768,6 +1775,16 @@ mod desktop_prefs_tests {
         let on: DesktopPrefs = serde_json::from_str("{\"close_to_tray\": true}").unwrap();
         assert!(on.close_to_tray);
         assert!(on.run_in_background, "unrelated defaults must survive");
+    }
+
+    #[test]
+    fn capture_protection_truth_table_tracks_allow_screenshots() {
+        assert!(super::window_capture_protected(&DesktopPrefs::default()));
+        let empty: DesktopPrefs = serde_json::from_str("{}").unwrap();
+        assert!(super::window_capture_protected(&empty));
+        let mut on = DesktopPrefs::default();
+        on.allow_screenshots = true;
+        assert!(!super::window_capture_protected(&on));
     }
 
     #[test]
@@ -1800,26 +1817,19 @@ mod desktop_prefs_tests {
 
 /// Persist desktop prefs. Best-effort: logs on failure but does not abort —
 /// the in-memory apply still takes effect for this session.
-fn save_desktop_prefs(prefs: &DesktopPrefs) {
+fn save_desktop_prefs(prefs: &DesktopPrefs) -> Result<(), String> {
     let path = desktop_prefs_path();
-    if let Err(e) =
-        std::fs::create_dir_all(path.parent().unwrap_or_else(|| std::path::Path::new(".")))
-    {
-        log::warn!("[desktop] prefs dir create failed: {e}");
-        return;
-    }
-    match serde_json::to_string_pretty(prefs) {
-        Ok(json) => {
-            if let Err(e) = std::fs::write(&path, json) {
-                log::warn!("[desktop] prefs write failed: {e}");
-            }
-        }
-        Err(e) => log::warn!("[desktop] prefs serialize failed: {e}"),
-    }
+    std::fs::create_dir_all(path.parent().unwrap_or_else(|| std::path::Path::new(".")))
+        .map_err(|e| format!("prefs dir create failed: {e}"))?;
+    let json =
+        serde_json::to_string_pretty(prefs).map_err(|e| format!("prefs serialize failed: {e}"))?;
+    std::fs::write(&path, json).map_err(|e| format!("prefs write failed: {e}"))
 }
 
 /// Toggle allow-screenshots: persist and apply to the running window right
-/// away (unlike run-in-background, which waits for the next close).
+/// away (unlike run-in-background, which waits for the next close). The save
+/// error surfaces so the UI can roll back instead of claiming a pref that the
+/// next launch would silently drop.
 #[tauri::command]
 async fn set_allow_screenshots(app: AppHandle, enabled: bool) -> Result<(), String> {
     // Load-mutate-save: the prefs struct carries more than one field;
@@ -1828,11 +1838,15 @@ async fn set_allow_screenshots(app: AppHandle, enabled: bool) -> Result<(), Stri
         .await
         .unwrap_or_default();
     prefs.allow_screenshots = enabled;
-    let _ = tauri::async_runtime::spawn_blocking(move || save_desktop_prefs(&prefs)).await;
+    let protected = window_capture_protected(&prefs);
+    tauri::async_runtime::spawn_blocking(move || save_desktop_prefs(&prefs))
+        .await
+        .map_err(|e| format!("prefs save task failed: {e}"))??;
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
-    win.set_content_protected(!enabled).map_err(|e| e.to_string())
+    win.set_content_protected(protected)
+        .map_err(|e| e.to_string())
 }
 
 /// Read desktop prefs (for the Settings UI to reflect current state).
@@ -2133,7 +2147,7 @@ pub fn run() {
                 // Capture protection on unless the stored pref allows
                 // screenshots; the set_allow_screenshots command keeps the
                 // running window in sync with later toggles.
-                let _ = w.set_content_protected(!load_desktop_prefs().allow_screenshots);
+                let _ = w.set_content_protected(window_capture_protected(&load_desktop_prefs()));
             }
             // Deep links: macOS (and mobile) deliver scheme opens as events on
             // the running instance; the single-instance hook above covers the

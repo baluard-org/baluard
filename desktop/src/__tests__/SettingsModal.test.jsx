@@ -875,6 +875,23 @@ describe("SettingsModal allow-screenshots persistence", () => {
     await waitFor(() => expect(toggle.textContent).toContain("settings.enabled"));
   });
 
+  it("toggling off sends false when the pref starts enabled", async () => {
+    desktopBridgeMocks.getDesktopPrefs.mockResolvedValue({ run_in_background: true, allow_screenshots: true });
+    const { getByTestId } = render(() => <SettingsModal />);
+    const toggle = await waitFor(() => getByTestId("allow-screenshots-toggle"));
+    await waitFor(() => expect(toggle.textContent).toContain("settings.enabled"));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(desktopBridgeMocks.setAllowScreenshots).toHaveBeenCalledWith(false));
+    expect(toggle.textContent).toContain("settings.disabled");
+  });
+
+  it("hides the row on Linux where the backend is a no-op", async () => {
+    desktopBridgeMocks.getRenderState.mockResolvedValue({ linux: true });
+    const { queryByTestId } = render(() => <SettingsModal />);
+    await waitFor(() => expect(desktopBridgeMocks.getRenderState).toHaveBeenCalled());
+    await waitFor(() => expect(queryByTestId("allow-screenshots-toggle")).toBeNull());
+  });
+
   it("rolls the label back when persisting fails", async () => {
     desktopBridgeMocks.setAllowScreenshots.mockRejectedValueOnce(new Error("write failed"));
     const { getByTestId } = render(() => <SettingsModal />);
