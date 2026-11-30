@@ -26,7 +26,10 @@ const HEADER_SIZE: usize = 20;
 /// Version policy for persisted envelopes: accepts current v3 plus legacy
 /// v1 and v2 so existing vaults remain readable and can migrate transparently.
 fn accepts_version(v: u8) -> bool {
-    matches!(v, 1 | crate::BALUARD_VERSION_LEGACY_V2 | crate::BALUARD_VERSION)
+    matches!(
+        v,
+        1 | crate::BALUARD_VERSION_LEGACY_V2 | crate::BALUARD_VERSION
+    )
 }
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;

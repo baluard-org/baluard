@@ -7269,8 +7269,7 @@ impl VaultState {
                 return Err("Reprompt-protected entry: open Baluard to edit".to_string());
             }
             let mut kind = c.kind.clone();
-            let baluard_core::types::CipherKind::Login(ref mut data) = kind
-            else {
+            let baluard_core::types::CipherKind::Login(ref mut data) = kind else {
                 return Err("Not a login entry".to_string());
             };
             if data.uris.iter().any(|u| u.uri == uri) {
@@ -12814,9 +12813,8 @@ mod autofill_add_uri_tests {
     }
 
     async fn login_id(state: &VaultState, extra: &str) -> String {
-        let raw = format!(
-            r#"{{"name":"Site","kind":{{"type":"login","data":{{"uris":[{extra}]}}}}}}"#
-        );
+        let raw =
+            format!(r#"{{"name":"Site","kind":{{"type":"login","data":{{"uris":[{extra}]}}}}}}"#);
         // add_cipher returns the bare generated id.
         state.add_cipher(&raw).await.unwrap()
     }
@@ -12832,11 +12830,15 @@ mod autofill_add_uri_tests {
         }
         let state = unlocked_state(&dir).await;
         let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
-        assert!(state.autofill_add_uri(&id, "androidapp://com.site.app").await.unwrap());
-        let c = serde_json::from_str::<serde_json::Value>(
-            &state.get_cipher(&id, true).await.unwrap(),
-        )
-        .unwrap();
+        assert!(
+            state
+                .autofill_add_uri(&id, "androidapp://com.site.app")
+                .await
+                .unwrap()
+        );
+        let c =
+            serde_json::from_str::<serde_json::Value>(&state.get_cipher(&id, true).await.unwrap())
+                .unwrap();
         let uris = c["kind"]["data"]["uris"].as_array().unwrap();
         assert_eq!(uris.len(), 2);
         assert_eq!(uris[1]["uri"], "androidapp://com.site.app");
@@ -12853,15 +12855,21 @@ mod autofill_add_uri_tests {
         }
         let state = unlocked_state(&dir).await;
         let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
-        assert!(state.autofill_add_uri(&id, "androidapp://com.site.app").await.unwrap());
-        assert!(!state
-            .autofill_add_uri(&id, "androidapp://com.site.app")
-            .await
-            .unwrap());
-        let c = serde_json::from_str::<serde_json::Value>(
-            &state.get_cipher(&id, true).await.unwrap(),
-        )
-        .unwrap();
+        assert!(
+            state
+                .autofill_add_uri(&id, "androidapp://com.site.app")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !state
+                .autofill_add_uri(&id, "androidapp://com.site.app")
+                .await
+                .unwrap()
+        );
+        let c =
+            serde_json::from_str::<serde_json::Value>(&state.get_cipher(&id, true).await.unwrap())
+                .unwrap();
         assert_eq!(c["kind"]["data"]["uris"].as_array().unwrap().len(), 2);
     }
 
@@ -12877,7 +12885,12 @@ mod autofill_add_uri_tests {
         let state = unlocked_state(&dir).await;
         let raw = r#"{"name":"Bank","reprompt":true,"kind":{"type":"login","data":{}}}"#;
         let id = state.add_cipher(raw).await.unwrap();
-        assert!(state.autofill_add_uri(&id, "androidapp://com.bank.app").await.is_err());
+        assert!(
+            state
+                .autofill_add_uri(&id, "androidapp://com.bank.app")
+                .await
+                .is_err()
+        );
     }
 
     /// Non-login kinds have no URI list to grow: refuse instead of
@@ -12892,7 +12905,12 @@ mod autofill_add_uri_tests {
         let state = unlocked_state(&dir).await;
         let raw = r#"{"name":"Note","kind":{"type":"secureNote"}}"#;
         let id = state.add_cipher(raw).await.unwrap();
-        assert!(state.autofill_add_uri(&id, "androidapp://com.note.app").await.is_err());
+        assert!(
+            state
+                .autofill_add_uri(&id, "androidapp://com.note.app")
+                .await
+                .is_err()
+        );
     }
 }
 

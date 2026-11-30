@@ -6754,8 +6754,7 @@ impl VaultHandle {
             && let Ok(env_bytes) = base64::engine::general_purpose::STANDARD.decode(enc_b64)
             && let Ok(env) = crate::vault::envelope::deserialize(&env_bytes)
             && env.header.version < crate::BALUARD_VERSION
-            && let Ok(inner) =
-                crate::vault::device_privkey::open_bytes(&unlocked.devkey_seal, &raw)
+            && let Ok(inner) = crate::vault::device_privkey::open_bytes(&unlocked.devkey_seal, &raw)
         {
             let _ = crate::vault::device_privkey::seal_file(
                 &devkey_path,
@@ -6768,9 +6767,7 @@ impl VaultHandle {
         // 2. Local index cache (gitignored): invalidate if written under v1/v2 so it rebuilds as v3.
         let index_path = self.path.join("meta/index.enc");
         if let Ok(bytes) = std::fs::read(&index_path)
-            && bytes
-                .first()
-                .is_some_and(|&v| v < crate::BALUARD_VERSION)
+            && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
         {
             let _ = std::fs::remove_file(&index_path);
             if let Ok(meta_entries) = std::fs::read_dir(self.path.join("meta")) {
@@ -6845,9 +6842,7 @@ impl VaultHandle {
             if let Ok(root) = unlocked.root() {
                 let rk_canary_path = self.path.join("meta/rk-canary.enc");
                 if let Ok(bytes) = std::fs::read(&rk_canary_path)
-                    && bytes
-                        .first()
-                        .is_some_and(|&v| v < crate::BALUARD_VERSION)
+                    && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
                     && let Ok(env) = crate::vault::envelope::deserialize(&bytes)
                     && crate::vault::canary::verify_rk_canary(root, &bytes).is_ok()
                     && let Ok(new_bytes) = crate::vault::canary::create_rk_canary(
@@ -6861,10 +6856,7 @@ impl VaultHandle {
                 }
 
                 if let Ok(key) = hkdf_derive::derive_activity_key(root.as_bytes())
-                    && Self::rewrap_meta_envelope_to_v3(
-                        &self.path.join("meta/activity.enc"),
-                        &key,
-                    )
+                    && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/activity.enc"), &key)
                 {
                     git_migrated += 1;
                 }
@@ -6903,11 +6895,8 @@ impl VaultHandle {
             }
             let events_path = self.path.join("meta/share-events.enc");
             if let Ok(bytes) = std::fs::read(&events_path)
-                && bytes
-                    .first()
-                    .is_some_and(|&v| v < crate::BALUARD_VERSION)
-                && let Ok(events) =
-                    crate::vault::events::load(&self.path, self.vault_id, &meta_ikm)
+                && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
+                && let Ok(events) = crate::vault::events::load(&self.path, self.vault_id, &meta_ikm)
                 && crate::vault::events::save(
                     &self.path,
                     self.vault_id,
@@ -6936,10 +6925,7 @@ impl VaultHandle {
         let Ok(bytes) = std::fs::read(file_path) else {
             return false;
         };
-        if !bytes
-            .first()
-            .is_some_and(|&v| v < crate::BALUARD_VERSION)
-        {
+        if !bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION) {
             return false;
         }
         let Ok(enc_env) = crate::vault::envelope::deserialize(&bytes) else {
@@ -6990,10 +6976,7 @@ impl VaultHandle {
         let Ok(bytes) = std::fs::read(att_path) else {
             return false;
         };
-        if !bytes
-            .first()
-            .is_some_and(|&v| v < crate::BALUARD_VERSION)
-        {
+        if !bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION) {
             return false;
         }
         let Ok(enc_env) = crate::vault::envelope::deserialize(&bytes) else {
@@ -7054,10 +7037,7 @@ impl VaultHandle {
         let Ok(bytes) = std::fs::read(path) else {
             return false;
         };
-        if !bytes
-            .first()
-            .is_some_and(|&v| v < crate::BALUARD_VERSION)
-        {
+        if !bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION) {
             return false;
         }
         let Ok(env) = crate::vault::envelope::deserialize(&bytes) else {
@@ -7069,8 +7049,7 @@ impl VaultHandle {
         let mut new_header = env.header.clone();
         new_header.version = crate::BALUARD_VERSION;
         let nonce = crate::crypto::aead::build_random_nonce();
-        let Ok(new_env) =
-            crate::crypto::aead::encrypt(key, &pt, &env.aad, &nonce, new_header)
+        let Ok(new_env) = crate::crypto::aead::encrypt(key, &pt, &env.aad, &nonce, new_header)
         else {
             return false;
         };
@@ -23031,8 +23010,12 @@ mod tests {
             archived: false,
             tags: Vec::new(),
         };
-        let id1 = handle.add_cipher(&make_input("v1-note", "secret-1")).unwrap();
-        let id2 = handle.add_cipher(&make_input("v2-note", "secret-2")).unwrap();
+        let id1 = handle
+            .add_cipher(&make_input("v1-note", "secret-1"))
+            .unwrap();
+        let id2 = handle
+            .add_cipher(&make_input("v2-note", "secret-2"))
+            .unwrap();
 
         // Downgrade id1 to v1 and id2 to v2 on disk (matching legacy writer AADs).
         for (cid, legacy_ver) in [(id1, 1u8), (id2, 2u8)] {
@@ -23078,7 +23061,10 @@ mod tests {
 
         // Plant a corrupt .enc file to prove migration skips damaged entries without failing.
         let corrupt_id = Uuid::new_v4();
-        let corrupt_path = handle.path.join("ciphers").join(format!("{corrupt_id}.enc"));
+        let corrupt_path = handle
+            .path
+            .join("ciphers")
+            .join(format!("{corrupt_id}.enc"));
         std::fs::write(&corrupt_path, b"\x02corrupt-data").unwrap();
 
         // Re-open, unlock, and migrate.

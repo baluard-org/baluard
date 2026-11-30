@@ -185,7 +185,9 @@ pub fn unwrap_key(
     Ok(Zeroizing::new(plaintext))
 }
 
-fn split_ct_and_tag(ciphertext_with_tag: Vec<u8>) -> Result<(Vec<u8>, [u8; GCM_TAG_LEN]), CryptoError> {
+fn split_ct_and_tag(
+    ciphertext_with_tag: Vec<u8>,
+) -> Result<(Vec<u8>, [u8; GCM_TAG_LEN]), CryptoError> {
     if ciphertext_with_tag.len() < GCM_TAG_LEN {
         return Err(CryptoError::HpkeFailed(format!(
             "ciphertext too short: {} bytes",
@@ -219,7 +221,9 @@ pub fn wrap_key_with_suite(
             }
             let recip_pub =
                 <X25519HkdfSha256 as hpke::kem::Kem>::PublicKey::from_bytes(recipient_pub_bytes)
-                    .map_err(|e| CryptoError::HpkeFailed(format!("recipient pubkey import: {e}")))?;
+                    .map_err(|e| {
+                        CryptoError::HpkeFailed(format!("recipient pubkey import: {e}"))
+                    })?;
             let (encapped, ct_with_tag) =
                 hpke::single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
                     &OpModeS::Base,
@@ -239,11 +243,10 @@ pub fn wrap_key_with_suite(
                     actual: recipient_pub_bytes.len(),
                 });
             }
-            let recip_pub =
-                <XWingRejectNonContrib as hpke::kem::Kem>::PublicKey::from_bytes(
-                    recipient_pub_bytes,
-                )
-                .map_err(|e| CryptoError::HpkeFailed(format!("hybrid pubkey import: {e}")))?;
+            let recip_pub = <XWingRejectNonContrib as hpke::kem::Kem>::PublicKey::from_bytes(
+                recipient_pub_bytes,
+            )
+            .map_err(|e| CryptoError::HpkeFailed(format!("hybrid pubkey import: {e}")))?;
             let (encapped, ct_with_tag) =
                 hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWingRejectNonContrib>(
                     &OpModeS::Base,
@@ -294,7 +297,9 @@ pub fn unwrap_key_with_suite(
                     .map_err(|e| CryptoError::HpkeFailed(format!("encapped import: {e}")))?;
             let recip_priv =
                 <X25519HkdfSha256 as hpke::kem::Kem>::PrivateKey::from_bytes(recipient_priv_bytes)
-                    .map_err(|e| CryptoError::HpkeFailed(format!("recipient privkey import: {e}")))?;
+                    .map_err(|e| {
+                        CryptoError::HpkeFailed(format!("recipient privkey import: {e}"))
+                    })?;
             hpke::single_shot_open::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
                 &OpModeR::Base,
                 &recip_priv,
@@ -321,11 +326,10 @@ pub fn unwrap_key_with_suite(
             let encapped =
                 <XWingRejectNonContrib as hpke::kem::Kem>::EncappedKey::from_bytes(encapped_bytes)
                     .map_err(|e| CryptoError::HpkeFailed(format!("hybrid encapped import: {e}")))?;
-            let recip_priv =
-                <XWingRejectNonContrib as hpke::kem::Kem>::PrivateKey::from_bytes(
-                    recipient_priv_bytes,
-                )
-                .map_err(|e| CryptoError::HpkeFailed(format!("hybrid privkey import: {e}")))?;
+            let recip_priv = <XWingRejectNonContrib as hpke::kem::Kem>::PrivateKey::from_bytes(
+                recipient_priv_bytes,
+            )
+            .map_err(|e| CryptoError::HpkeFailed(format!("hybrid privkey import: {e}")))?;
             hpke::single_shot_open::<AesGcm256, HkdfSha256, XWingRejectNonContrib>(
                 &OpModeR::Base,
                 &recip_priv,
@@ -435,13 +439,8 @@ mod tests {
 
         let secret = b"post-quantum-hybrid-root-key-32b";
         let ctx = "keywrap:vault-pq:device-1:epoch-3";
-        let (encapped, mut ct, tag) = wrap_key_with_suite(
-            HpkeSuite::HybridX25519MlKem768,
-            secret,
-            &pub_bytes,
-            ctx,
-        )
-        .unwrap();
+        let (encapped, mut ct, tag) =
+            wrap_key_with_suite(HpkeSuite::HybridX25519MlKem768, secret, &pub_bytes, ctx).unwrap();
         assert_eq!(encapped.len(), HYBRID_ENCAPPED_LEN);
 
         let unwrapped = unwrap_key_with_suite(
