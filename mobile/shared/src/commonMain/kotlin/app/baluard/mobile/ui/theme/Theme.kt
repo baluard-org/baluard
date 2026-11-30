@@ -2,6 +2,7 @@ package app.baluard.mobile.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -14,6 +15,10 @@ import androidx.compose.ui.text.font.FontWeight
 import baluard_mobile.shared.generated.resources.Res
 import baluard_mobile.shared.generated.resources.atkinson_mono_bold
 import baluard_mobile.shared.generated.resources.atkinson_mono_regular
+import baluard_mobile.shared.generated.resources.inter_bold
+import baluard_mobile.shared.generated.resources.inter_medium
+import baluard_mobile.shared.generated.resources.inter_regular
+import baluard_mobile.shared.generated.resources.inter_semibold
 import baluard_mobile.shared.generated.resources.morris_roman
 import org.jetbrains.compose.resources.Font
 
@@ -179,9 +184,46 @@ fun BaluardTheme(
     CompositionLocalProvider(LocalBaluardColors provides semantic) {
         MaterialTheme(
             colorScheme = if (darkTheme) BaluardDark else BaluardLight,
+            typography = baluardTypography(),
             content = content,
         )
     }
+}
+
+/**
+ * Default UI sans-serif (Inter, OFL 1.1) for consistent cross-OS metrics,
+ * with cv05 (tailed l) and zero (slashed 0) enabled.
+ */
+val BaluardSans: FontFamily
+    @Composable get() = FontFamily(
+        Font(Res.font.inter_regular, FontWeight.Normal),
+        Font(Res.font.inter_medium, FontWeight.Medium),
+        Font(Res.font.inter_semibold, FontWeight.SemiBold),
+        Font(Res.font.inter_bold, FontWeight.Bold),
+    )
+
+@Composable
+private fun baluardTypography(): Typography {
+    val sans = BaluardSans
+    val base = Typography()
+    val features = "cv05, zero"
+    return Typography(
+        displayLarge   = base.displayLarge.copy(fontFamily = sans, fontFeatureSettings = features),
+        displayMedium  = base.displayMedium.copy(fontFamily = sans, fontFeatureSettings = features),
+        displaySmall   = base.displaySmall.copy(fontFamily = sans, fontFeatureSettings = features),
+        headlineLarge  = base.headlineLarge.copy(fontFamily = sans, fontFeatureSettings = features),
+        headlineMedium = base.headlineMedium.copy(fontFamily = sans, fontFeatureSettings = features),
+        headlineSmall  = base.headlineSmall.copy(fontFamily = sans, fontFeatureSettings = features),
+        titleLarge     = base.titleLarge.copy(fontFamily = sans, fontFeatureSettings = features),
+        titleMedium    = base.titleMedium.copy(fontFamily = sans, fontFeatureSettings = features),
+        titleSmall     = base.titleSmall.copy(fontFamily = sans, fontFeatureSettings = features),
+        bodyLarge      = base.bodyLarge.copy(fontFamily = sans, fontFeatureSettings = features),
+        bodyMedium     = base.bodyMedium.copy(fontFamily = sans, fontFeatureSettings = features),
+        bodySmall      = base.bodySmall.copy(fontFamily = sans, fontFeatureSettings = features),
+        labelLarge     = base.labelLarge.copy(fontFamily = sans, fontFeatureSettings = features),
+        labelMedium    = base.labelMedium.copy(fontFamily = sans, fontFeatureSettings = features),
+        labelSmall     = base.labelSmall.copy(fontFamily = sans, fontFeatureSettings = features),
+    )
 }
 
 /**
