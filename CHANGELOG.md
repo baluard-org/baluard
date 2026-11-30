@@ -5,6 +5,7 @@ Notable user-facing changes per release.
 ## [UNRELEASED]
 
 - Redesigned the light theme (Baluard Light): warm paper surfaces with deep green and burnt-orange accents, and a softer logo shadow.
+- Search now surfaces entries whose name contains the term first, with deeper matches (username, URIs, notes, custom fields) following; both groups are alphabetical. The home screen also loads the first 100 results and appends more as you scroll.
 
 ## 0.11.0 - 2026-11-30
 

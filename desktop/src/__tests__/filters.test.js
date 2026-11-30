@@ -165,6 +165,38 @@ describe("searchCiphers", () => {
   it("case insensitive", () => {
     expect(searchCiphers(ciphers, "GITHUB")).toHaveLength(1);
   });
+
+  // Two-tier ordering (Bitwarden parity): name matches before deeper
+  // matches, each tier alphabetical.
+  it("surfaces name matches before username matches", () => {
+    const rows = [
+      makeCipher({ id: "1", name: "Zeta", username: "alice" }),
+      makeCipher({ id: "2", name: "Alfa", username: "bob" }),
+      makeCipher({ id: "3", name: "Mike", username: "alice2" }),
+    ];
+    expect(searchCiphers(rows, "alice").map(c => c.id)).toEqual(["3", "1"]);
+  });
+
+  it("sorts each tier alphabetically with numeric names", () => {
+    const rows = [
+      makeCipher({ id: "1", name: "Item 10", username: "shared" }),
+      makeCipher({ id: "2", name: "item 2", username: "shared" }),
+      makeCipher({ id: "3", name: "zeta", username: "x" }),
+      makeCipher({ id: "4", name: "Alpha", username: "x" }),
+    ];
+    const out = searchCiphers(rows, "shared");
+    expect(out.map(c => c.id)).toEqual(["2", "1"]);
+    expect(searchCiphers(rows, "x").map(c => c.id)).toEqual(["4", "3"]);
+  });
+
+  it("keeps notes and URI matches behind name matches", () => {
+    const rows = [
+      makeCipher({ id: "1", name: "Zulu", notes: "payoneer remittance" }),
+      makeCipher({ id: "2", name: "Payoneer", uris: [] }),
+      makeCipher({ id: "3", name: "Yankee", uris: [{ uri: "https://payoneer.com" }] }),
+    ];
+    expect(searchCiphers(rows, "payoneer").map(c => c.id)).toEqual(["2", "3", "1"]);
+  });
 });
 
 describe("CATEGORY_TYPE_MAP", () => {
