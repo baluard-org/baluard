@@ -1,5 +1,6 @@
 // baluard:// deep links. The Rust layer validates the URL shape and emits
-// "deep-link://entry" with {slug, id}; this module routes it to the vault UI.
+// "deep-link://entry" ({slug, id}) or "deep-link://new-entry"
+// ({slug, uri, name}); this module routes them to the vault UI.
 // While the app is locked the target is stashed and flushed on unlock, so
 // navigation can never reveal an entry before authentication.
 
@@ -18,14 +19,21 @@ export function consumePendingEntry() {
   return entry;
 }
 
-// onEntry receives {slug, id}; isUnlocked gates stash-vs-navigate.
-export async function initDeepLink(onEntry, isUnlocked) {
+// route(kind, payload) receives "entry" or "new"; isUnlocked gates
+// stash-vs-navigate.
+export async function initDeepLink(route, isUnlocked) {
   if (unlisten) return;
   unlisten = await listen("deep-link://entry", (event) => {
     const entry = normalizeEntry(event?.payload);
     if (!entry) return;
-    if (isUnlocked()) onEntry(entry);
-    else pending = entry;
+    if (isUnlocked()) route("entry", entry);
+    else pending = { kind: "entry", ...entry };
+  });
+  unlisten = await listen("deep-link://new-entry", (event) => {
+    const link = normalizeNewEntry(event?.payload);
+    if (!link) return;
+    if (isUnlocked()) route("new", link);
+    else pending = { kind: "new", ...link };
   });
 }
 
@@ -35,9 +43,9 @@ export function disposeDeepLink() {
   pending = null;
 }
 
-export function flushPendingEntry(onEntry) {
-  const entry = consumePendingEntry();
-  if (entry) onEntry(entry);
+export function flushPendingEntry(route) {
+  const target = consumePendingEntry();
+  if (target) route(target.kind, target);
 }
 
 export function normalizeEntry(payload) {
@@ -47,4 +55,21 @@ export function normalizeEntry(payload) {
   if (!slug.startsWith("baluard-") || !/^[a-z0-9-]+$/.test(slug.slice(8))) return null;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) return null;
   return { slug, id };
+}
+
+// The Rust layer already scheme-checks and bounds the uri; re-check here so
+// a frontend-only caller of this module cannot bypass it.
+export function normalizeNewEntry(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const slug = typeof payload.slug === "string" ? payload.slug.trim() : "";
+  if (!slug.startsWith("baluard-") || !/^[a-z0-9-]+$/.test(slug.slice(8))) return null;
+  const uri = typeof payload.uri === "string" ? payload.uri.trim() : "";
+  if (uri.length === 0 || uri.length > 2048) return null;
+  if (!(uri.startsWith("https://") || uri.startsWith("http://"))) return null;
+  const rawName = payload.name;
+  const name =
+    typeof rawName === "string" && rawName.length > 0 && rawName.length <= 200
+      ? rawName
+      : null;
+  return { slug, uri, name };
 }

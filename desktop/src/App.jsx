@@ -70,7 +70,12 @@ export default function App() {
   // flushed the moment auth reaches unlocked, so nothing is revealed first.
   onSettled(() => {
     void initDeepLink(
-      (entry) => window.dispatchEvent(new CustomEvent("baluard:open-entry", { detail: entry })),
+      (kind, payload) =>
+        window.dispatchEvent(
+          new CustomEvent(kind === "entry" ? "baluard:open-entry" : "baluard:new-entry", {
+            detail: payload,
+          }),
+        ),
       () => auth.status() === "unlocked",
     );
   });
@@ -78,8 +83,12 @@ export default function App() {
     () => auth.status(),
     (status) => {
       if (status !== "unlocked") return;
-      flushPendingEntry((entry) =>
-        window.dispatchEvent(new CustomEvent("baluard:open-entry", { detail: entry })),
+      flushPendingEntry((kind, payload) =>
+        window.dispatchEvent(
+          new CustomEvent(kind === "entry" ? "baluard:open-entry" : "baluard:new-entry", {
+            detail: payload,
+          }),
+        ),
       );
     },
   );

@@ -2104,7 +2104,7 @@ pub fn run() {
             }
             for arg in argv {
                 if arg.starts_with("baluard://") {
-                    deep_link::emit_entry(app, &arg);
+                    deep_link::emit_deep_link(app, &arg);
                 }
             }
         }))
@@ -2162,7 +2162,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        deep_link::emit_entry(&handle, url.as_str());
+                        deep_link::emit_deep_link(&handle, url.as_str());
                     }
                 });
             }

@@ -74,6 +74,7 @@ const STRINGS = {
     viewInApp: "View in Baluard app",
     copied: "Copied",
     refresh: "Refresh",
+    addEntry: "Add entry for this site",
     // G24 merged surfaces
     lockedChip: "is locked. Open Baluard.",
     spaceRemoved: "You may no longer have access to this space.",
@@ -170,6 +171,7 @@ const STRINGS = {
     viewInApp: "Ver en la app de Baluard",
     copied: "Copiado",
     refresh: "Actualizar",
+    addEntry: "A\u00f1adir entrada para este sitio",
     lockedChip: "está bloqueada. Abre Baluard.",
     spaceRemoved: "Es posible que ya no tengas acceso a este espacio.",
     askUnlock: "Haz clic para pedirle a Baluard que desbloquee esta bóveda",
@@ -265,6 +267,7 @@ const STRINGS = {
     viewInApp: "Ver no app Baluard",
     copied: "Copiado",
     refresh: "Atualizar",
+    addEntry: "Adicionar entrada para este site",
     // G24 merged surfaces
     lockedChip: "está bloqueado. Abra o Baluard.",
     spaceRemoved: "Pode ser que você não tenha mais acesso a este espaço.",
@@ -658,6 +661,20 @@ async function fill(entry) {
       setError(e.message);
     }
   }
+}
+
+function addEntryInApp() {
+  // Opens baluard://new/<slug>?uri=..&name=..; the desktop app prefills the
+  // add-entry form with the site URL and tab title so saving needs no typing.
+  const url = tabUrl();
+  const slug = activeVault();
+  if (!url || !slug) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const name = (tabs[0]?.title || "").slice(0, 200);
+    chrome.tabs.create({
+      url: `baluard://new/${slug}?uri=${encodeURIComponent(url)}&name=${encodeURIComponent(name)}`,
+    });
+  });
 }
 
 function viewInApp(entry) {
@@ -1168,6 +1185,9 @@ function App() {
           <div class="state-block">
             <div class="state-desc">{t("noMatches")}</div>
           </div>
+          <Show when={activeVault()}>
+            <button class="btn-primary" onClick={() => addEntryInApp()}>{t("addEntry")}</button>
+          </Show>
         </Show>
         <div class="matches-list">
           <For each={matches()}>

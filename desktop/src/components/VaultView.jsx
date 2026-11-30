@@ -89,6 +89,25 @@ export default function VaultView() {
     return () => window.removeEventListener("baluard:open-entry", handler);
   });
 
+  // baluard://new/... lands here once unlocked: prefill the add form on the
+  // currently active vault (the extension's active vault is the daemon-wide
+  // active one, and switching to a locked sibling vault would drop the user
+  // into an unlock modal between the prefill and the form).
+  onSettled(() => {
+    const handler = (e) => {
+      const { uri, name } = e.detail || {};
+      if (!uri) return;
+      setNewCipher({
+        ...EMPTY_CIPHER,
+        name: name || "",
+        uris: [{ uri, match_strategy: null }],
+      });
+      vault.setActivePane("add");
+    };
+    window.addEventListener("baluard:new-entry", handler);
+    return () => window.removeEventListener("baluard:new-entry", handler);
+  });
+
   const [switching, setSwitching] = createSignal(false);
   let lastSwitchSlug = switcher.activeSlug();
   createEffect(

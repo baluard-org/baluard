@@ -10,6 +10,7 @@ import {
   pendingEntry,
   consumePendingEntry,
   normalizeEntry,
+  normalizeNewEntry,
 } from "../lib/deepLink.js";
 
 const ID = "c4f62a39-74e8-433b-9fbb-9338a1c3ccf6";
@@ -38,36 +39,87 @@ describe("normalizeEntry", () => {
 });
 
 describe("initDeepLink", () => {
-  function emit(payload) {
-    const handler = listenMock.mock.calls.at(-1)[1];
-    handler({ payload });
+  // initDeepLink registers two channels: entry first, new-entry second.
+  function emitEntry(payload) {
+    listenMock.mock.calls[0][1]({ payload });
+  }
+
+  function emitNew(payload) {
+    listenMock.mock.calls[1][1]({ payload });
   }
 
   test("navigates immediately while unlocked", async () => {
-    const onEntry = vi.fn();
-    await initDeepLink(onEntry, () => true);
-    emit({ slug: "baluard-personal", id: ID });
-    expect(onEntry).toHaveBeenCalledWith({ slug: "baluard-personal", id: ID });
+    const route = vi.fn();
+    await initDeepLink(route, () => true);
+    emitEntry({ slug: "baluard-personal", id: ID });
+    expect(route).toHaveBeenCalledWith("entry", { slug: "baluard-personal", id: ID });
     expect(consumePendingEntry()).toBeNull();
   });
 
   test("stashes while locked and flushes on unlock", async () => {
-    const onEntry = vi.fn();
+    const route = vi.fn();
     let unlocked = false;
-    await initDeepLink(onEntry, () => unlocked);
-    emit({ slug: "baluard-work", id: ID });
-    expect(onEntry).not.toHaveBeenCalled();
-    expect(pendingEntry()).toEqual({ slug: "baluard-work", id: ID });
+    await initDeepLink(route, () => unlocked);
+    emitEntry({ slug: "baluard-work", id: ID });
+    expect(route).not.toHaveBeenCalled();
+    expect(pendingEntry()).toEqual({ kind: "entry", slug: "baluard-work", id: ID });
     unlocked = true;
-    flushPendingEntry(onEntry);
-    expect(onEntry).toHaveBeenCalledWith({ slug: "baluard-work", id: ID });
+    flushPendingEntry(route);
+    expect(route).toHaveBeenCalledWith("entry", { kind: "entry", slug: "baluard-work", id: ID });
     expect(pendingEntry()).toBeNull();
   });
 
   test("drops malformed payloads", async () => {
-    const onEntry = vi.fn();
-    await initDeepLink(onEntry, () => true);
-    emit({ slug: "nope", id: "x" });
-    expect(onEntry).not.toHaveBeenCalled();
+    const route = vi.fn();
+    await initDeepLink(route, () => true);
+    emitEntry({ slug: "nope", id: "x" });
+    expect(route).not.toHaveBeenCalled();
+  });
+
+  test("routes new-entry links to the add form surface", async () => {
+    const route = vi.fn();
+    await initDeepLink(route, () => true);
+    emitNew({ slug: "baluard-work", uri: "https://x.test/a", name: "X" });
+    expect(route).toHaveBeenCalledWith("new", {
+      slug: "baluard-work",
+      uri: "https://x.test/a",
+      name: "X",
+    });
+  });
+
+  test("stashes a new-entry link while locked", async () => {
+    const route = vi.fn();
+    await initDeepLink(route, () => false);
+    emitNew({ slug: "baluard-work", uri: "https://x.test/a", name: null });
+    const stashed = pendingEntry();
+    expect(stashed).toEqual({
+      kind: "new",
+      slug: "baluard-work",
+      uri: "https://x.test/a",
+      name: null,
+    });
+    flushPendingEntry(route);
+    expect(route).toHaveBeenCalledWith("new", stashed);
+    expect(pendingEntry()).toBeNull();
+  });
+});
+
+describe("normalizeNewEntry", () => {
+  test("accepts a well-shaped payload and drops the empty name", () => {
+    expect(normalizeNewEntry({ slug: "baluard-personal", uri: "https://x.test", name: "" })).toEqual({
+      slug: "baluard-personal",
+      uri: "https://x.test",
+      name: null,
+    });
+  });
+
+  test("rejects non-http uris, oversized values, and bad slugs", () => {
+    expect(normalizeNewEntry({ slug: "baluard-personal", uri: "javascript:alert(1)" })).toBeNull();
+    expect(
+      normalizeNewEntry({ slug: "baluard-personal", uri: "https://x.test/" + "a".repeat(2100) }),
+    ).toBeNull();
+    expect(normalizeNewEntry({ slug: "personal", uri: "https://x.test" })).toBeNull();
+    expect(normalizeNewEntry({ slug: "baluard-personal", uri: 42 })).toBeNull();
+    expect(normalizeNewEntry(null)).toBeNull();
   });
 });
