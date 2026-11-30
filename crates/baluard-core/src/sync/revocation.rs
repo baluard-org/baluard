@@ -20,7 +20,7 @@
 //! edited or removed, and each manifest commit is itself signed and
 //! roster-verified like any other commit.
 
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 /// Path of the manifest inside the vault (git-tracked).
@@ -66,8 +66,7 @@ impl RevocationEntry {
             base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &self.sig)
                 .map_err(|e| format!("sig base64: {e}"))?;
         let sig = Signature::from_slice(&sig_bytes).map_err(|e| format!("sig shape: {e}"))?;
-        verifying_key
-            .verify(&self.signed_payload(), &sig)
+        crate::crypto::signature::verify(verifying_key, &self.signed_payload(), &sig)
             .map_err(|e| format!("signature verify: {e}"))
     }
 }

@@ -94,7 +94,8 @@ pub fn load(
     // S1b-1 review: rebind the expected AAD (vault id, Meta object, the
     // envelope's own epoch) — a log transplanted from another vault
     // fails here before decryption even runs.
-    let expected_aad = crate::crypto::aead::build_aad(
+    let expected_aad = crate::crypto::aead::build_aad_for_version(
+        envelope.header.version,
         vault_id,
         crate::types::ObjectType::Meta,
         Uuid::nil(),

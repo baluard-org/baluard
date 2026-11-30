@@ -211,7 +211,7 @@ pub fn verify_root_check(root_key: &RootKey, kit: &RecoveryKitFile) -> Result<()
         kit.verifier_pub.as_deref().unwrap_or(""),
         kit.created_at
     );
-    if plaintext != expected.as_bytes() {
+    if plaintext.as_slice() != expected.as_bytes() {
         return Err(VaultError::Corrupt(
             "recovery kit fields were modified after minting; re-enable the kit".into(),
         )

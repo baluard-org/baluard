@@ -35,7 +35,10 @@ pub mod wire;
 pub use error::BaluardError;
 
 /// Library version, embedded in vault format headers.
-pub const BALUARD_VERSION: u8 = 2;
+pub const BALUARD_VERSION: u8 = 3;
+
+/// Previous envelope format version still accepted on read for migration compatibility.
+pub const BALUARD_VERSION_LEGACY_V2: u8 = 2;
 
 /// The daemon IPC wire contract version. Independent of
 /// [`BALUARD_VERSION`] (the on-disk envelope format): the IPC protocol

@@ -23,13 +23,10 @@ use crate::types::{CipherEnvelope, EnvelopeHeader};
 // = 20 bytes.
 const HEADER_SIZE: usize = 20;
 
-/// Version policy for every persisted envelope: flag day, current version
-/// only. This single fn is the decision point for the next bump — at that
-/// point decide deliberately whether outstanding secret blobs (reveals,
-/// share packages, synced collection wraps: no rewrap path) may keep
-/// reading under the old version, and widen this check if so.
+/// Version policy for persisted envelopes: accepts current v3 plus legacy
+/// v1 and v2 so existing vaults remain readable and can migrate transparently.
 fn accepts_version(v: u8) -> bool {
-    v == crate::BALUARD_VERSION
+    matches!(v, 1 | crate::BALUARD_VERSION_LEGACY_V2 | crate::BALUARD_VERSION)
 }
 const NONCE_SIZE: usize = 12;
 const TAG_SIZE: usize = 16;
@@ -219,7 +216,7 @@ mod tests {
     fn layout_pin_header_20_bytes_fixed_offsets() {
         // Frozen wire format: a deliberate version bump must update this
         // literal consciously, not ride the constant.
-        assert_eq!(BALUARD_VERSION, 2);
+        assert_eq!(BALUARD_VERSION, 3);
         let envelope = test_envelope();
         let bytes = serialize(&envelope).unwrap();
         // 20 header + 12 nonce + 2 aad_len + 4 aad + 16 tag + 100 ciphertext
@@ -249,5 +246,20 @@ mod tests {
         envelope.header.version = 99;
         let bytes = serialize(&envelope).unwrap();
         assert!(deserialize(&bytes).is_err());
+
+        envelope.header.version = 0;
+        let bytes_v0 = serialize(&envelope).unwrap();
+        assert!(deserialize(&bytes_v0).is_err());
+    }
+
+    #[test]
+    fn legacy_v1_and_v2_envelopes_deserialize() {
+        for v in [1u8, crate::BALUARD_VERSION_LEGACY_V2] {
+            let mut envelope = test_envelope();
+            envelope.header.version = v;
+            let bytes = serialize(&envelope).unwrap();
+            let restored = deserialize(&bytes).unwrap();
+            assert_eq!(restored.header.version, v);
+        }
     }
 }

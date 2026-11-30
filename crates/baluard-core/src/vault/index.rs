@@ -116,7 +116,8 @@ pub fn decrypt_shard_table(
 ) -> Result<IndexTable, BaluardError> {
     let enc_envelope = envelope::deserialize(envelope_bytes)?;
 
-    let expected_aad = aead::build_aad(
+    let expected_aad = aead::build_aad_for_version(
+        enc_envelope.header.version,
         vault_id,
         ObjectType::Meta,
         Uuid::from_u128(expected_shard_index as u128),

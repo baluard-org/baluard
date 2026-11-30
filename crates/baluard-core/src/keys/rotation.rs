@@ -32,12 +32,15 @@ pub struct RekeyTransaction {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WrappedKeyEntry {
     pub device_id: Uuid,
-    /// Ephemeral X25519 public key (32 bytes).
+    /// Ephemeral KEM key / ciphertext (32 bytes for X25519, 1120 bytes for X25519MLKEM768).
     pub ephemeral_public: Vec<u8>,
     /// AES-256-GCM encrypted Root Key.
     pub encrypted_key: Vec<u8>,
     /// AEAD authentication tag.
     pub tag: [u8; 16],
+    /// HPKE cipher suite identifier (None = legacy ClassicX25519).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<hpke_wrap::HpkeSuite>,
 }
 
 /// Quorum commit barrier signature from a device.
@@ -75,6 +78,7 @@ pub fn initiate_epoch_rotation(
             ephemeral_public: eph_pub,
             encrypted_key: ct,
             tag,
+            suite: None,
         });
     }
 

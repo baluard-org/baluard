@@ -66,7 +66,7 @@ pub fn verify_rk_canary(root_key: &RootKey, canary_bytes: &[u8]) -> Result<(), B
     let pt = crate::crypto::aead::decrypt(&canary_key, &envelope);
     let pt =
         pt.map_err(|_| crate::error::VaultError::Corrupt("root key verification failed".into()))?;
-    if pt != RK_CANARY_PT {
+    if pt.as_slice() != RK_CANARY_PT {
         return Err(crate::error::VaultError::Corrupt(
             "root key verification failed (plaintext mismatch)".into(),
         )
@@ -108,7 +108,7 @@ pub fn verify_kek_canary(session_key: &[u8; 32], canary_bytes: &[u8]) -> Result<
     let envelope = crate::vault::envelope::deserialize(canary_bytes)?;
     let pt = crate::crypto::aead::decrypt(session_key, &envelope)
         .map_err(|_| crate::error::VaultError::PasswordMismatch)?;
-    if pt != KEK_CANARY_PT {
+    if pt.as_slice() != KEK_CANARY_PT {
         return Err(crate::error::VaultError::PasswordMismatch.into());
     }
     Ok(())

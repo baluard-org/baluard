@@ -32,7 +32,7 @@
 //! next sync cycle (announcements are advisory telemetry — a missed one
 //! only delays detection).
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::error::SyncError;
 
@@ -116,7 +116,7 @@ impl HeadAnnouncement {
             .and_then(|b| <[u8; 64]>::try_from(b).ok())
             .ok_or_else(|| SyncError::Git("gossip: malformed signature".into()))?;
         let sig = Signature::from_bytes(&sig_bytes);
-        vk.verify(&payload, &sig)
+        crate::crypto::signature::verify(&vk, &payload, &sig)
             .map_err(|_| SyncError::Git("gossip: announcement signature invalid".into()))
     }
 }

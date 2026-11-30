@@ -168,7 +168,7 @@ pub fn open_secret_blob(
         .decode(enc)
         .map_err(|e| crate::error::VaultError::Corrupt(format!("sealed blob base64: {e}")))?;
     let envelope = crate::vault::envelope::deserialize(&serialized)?;
-    let pt = crate::crypto::aead::decrypt(key, &envelope)
+    let mut pt = crate::crypto::aead::decrypt(key, &envelope)
         .map_err(|_| crate::error::VaultError::Corrupt("sealed blob key mismatch".into()))?;
     // The outer "type" field is unauthenticated JSON; the purpose lives
     // in the AEAD AAD, so compare against it (same check open_bytes_hw
@@ -179,7 +179,7 @@ pub fn open_secret_blob(
         )
         .into());
     }
-    Ok(pt)
+    Ok(std::mem::take(&mut *pt))
 }
 
 /// True when the file content is the sealed format for ANY purpose. A false

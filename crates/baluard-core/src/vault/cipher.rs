@@ -87,7 +87,7 @@ pub fn encrypt_cipher(
     })?;
 
     // Pad
-    let padded: Zeroizing<Vec<u8>> = Zeroizing::new(padding::pad(&json, tier)?);
+    let padded = padding::pad(&json, tier)?;
 
     // Build AAD
     let aad = aead::build_aad(
@@ -140,7 +140,8 @@ pub fn decrypt_cipher(
     // R7-1: Verify AAD identity binding before decryption.
     // Recompute expected AAD from caller params and compare to stored AAD.
     // Fail fast: no decryption oracle on mismatch.
-    let expected_aad = aead::build_aad(
+    let expected_aad = aead::build_aad_for_version(
+        enc_envelope.header.version,
         vault_id,
         ObjectType::Cipher,
         cipher_id,
@@ -155,23 +156,14 @@ pub fn decrypt_cipher(
         )));
     }
 
-    // Decrypt
-    let mut padded = aead::decrypt(item_key.as_bytes(), &enc_envelope)?;
-
-    // Unpad
-    let mut json = padding::unpad(&padded)?;
+    // Decrypt (Zeroizing<Vec<u8>> wipes padded and json on every exit path,
+    // including early ? returns from unpad or JSON deserialization).
+    let padded = aead::decrypt(item_key.as_bytes(), &enc_envelope)?;
+    let json = padding::unpad(&padded)?;
 
     // Deserialize cipher data (handles old flat format via migrate())
-    let raw_data_result = serde_json::from_slice::<CipherEnvelopeData>(&json);
-
-    // H2 fix: zeroize plaintext intermediates even on error paths.
-    // padded and json hold full cleartext; zeroize before any early return.
-    use zeroize::Zeroize;
-    json.zeroize();
-    padded.zeroize();
-
-    let raw_data: CipherEnvelopeData =
-        raw_data_result.map_err(|e| VaultError::Corrupt(format!("cipher deserialization: {e}")))?;
+    let raw_data: CipherEnvelopeData = serde_json::from_slice(&json)
+        .map_err(|e| VaultError::Corrupt(format!("cipher deserialization: {e}")))?;
 
     // CipherEnvelopeData wipes on drop, so field moves are a compile error;
     // take each field, leaving empty placeholders for the Drop glue.
@@ -224,7 +216,7 @@ pub fn encrypt_cipher_raw(
         ))
     })?;
 
-    let padded: Zeroizing<Vec<u8>> = Zeroizing::new(padding::pad(plaintext, tier)?);
+    let padded = padding::pad(plaintext, tier)?;
 
     let aad = aead::build_aad(
         vault_id,
@@ -265,7 +257,8 @@ pub fn decrypt_cipher_raw(
 ) -> Result<Zeroizing<Vec<u8>>, BaluardError> {
     let enc_envelope = envelope::deserialize(&file.envelope_bytes)?;
 
-    let expected_aad = aead::build_aad(
+    let expected_aad = aead::build_aad_for_version(
+        enc_envelope.header.version,
         vault_id,
         ObjectType::Cipher,
         cipher_id,
@@ -280,12 +273,8 @@ pub fn decrypt_cipher_raw(
         )));
     }
 
-    // H2 parity with the typed twin: the padded plaintext holds full
-    // cleartext, so it zeroizes on drop even when unpad fails.
-    let padded = Zeroizing::new(aead::decrypt(item_key.as_bytes(), &enc_envelope)?);
-    let json = padding::unpad(&padded)?;
-
-    Ok(Zeroizing::new(json))
+    let padded = aead::decrypt(item_key.as_bytes(), &enc_envelope)?;
+    padding::unpad(&padded).map_err(Into::into)
 }
 
 /// Read the schema version out of a decrypted cipher JSON without a typed

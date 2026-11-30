@@ -48,4 +48,20 @@ mod tests {
         let tampered = b"tree 9e1f7a3 parent a3f9c11 committer x";
         assert!(verify_commit_signature(&verifying.to_bytes(), tampered, &sig.to_bytes()).is_err());
     }
+
+    #[test]
+    fn invalid_signature_and_wrong_key_fail() {
+        let (signing, verifying) = generate_ed25519_keypair();
+        let (_, other_verifying) = generate_ed25519_keypair();
+        let payload = b"tree 1b2e5d2 parent a3f9c11 committer x";
+        let sig = signature::sign(&signing, payload).unwrap();
+
+        let mut flipped = sig.to_bytes();
+        flipped[0] ^= 0xff;
+        assert!(verify_commit_signature(&verifying.to_bytes(), payload, &flipped).is_err());
+        assert!(verify_commit_signature(&verifying.to_bytes(), payload, &[0u8; 32]).is_err());
+        assert!(
+            verify_commit_signature(&other_verifying.to_bytes(), payload, &sig.to_bytes()).is_err()
+        );
+    }
 }

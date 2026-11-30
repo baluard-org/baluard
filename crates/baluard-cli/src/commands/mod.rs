@@ -628,6 +628,44 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     handle.unlock(&password)?;
     password.zeroize();
 
+    #[cfg(feature = "git-sync")]
+    {
+        let seal = handle.devkey_seal();
+        let mut engine = baluard_core::sync::engine::SyncEngine::new(
+            path,
+            &handle.device_id.to_string(),
+            seal.as_deref(),
+        );
+        if let Some(vk) = handle.enroll_verify_key() {
+            engine = engine.with_enroll_verify_key(vk);
+        }
+        let has_remote = engine
+            .open_repo()
+            .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
+            .unwrap_or(false);
+        if has_remote && let Ok(repo) = engine.open_repo() {
+            let _ = engine.pull(&repo, "origin");
+        }
+        match handle.migrate_vault_to_v3() {
+            Ok(migrated) if migrated > 0 && has_remote => {
+                if let Ok(repo) = engine.open_repo()
+                    && let Err(e) = engine
+                        .commit_all(&repo, "")
+                        .and_then(|_| engine.pull(&repo, "origin"))
+                        .and_then(|_| engine.push(&repo, "origin"))
+                {
+                    eprintln!("Warning: post-migration sync deferred: {e}");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("Warning: v3 migration deferred: {e}"),
+        }
+    }
+    #[cfg(not(feature = "git-sync"))]
+    if let Err(e) = handle.migrate_vault_to_v3() {
+        eprintln!("Warning: v3 migration deferred: {e}");
+    }
+
     println!("Vault unlocked (direct).");
     println!("  Vault ID:  {}", handle.vault_id);
     println!("  Device:    {}", handle.device_id);

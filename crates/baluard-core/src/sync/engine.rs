@@ -7662,13 +7662,12 @@ impl SyncEngine {
         let sig_bytes = base64::engine::general_purpose::STANDARD
             .decode(sig_b64)
             .map_err(|_| SyncError::InvalidCommitSignature)?;
-        use ed25519_dalek::Verifier;
         let sig: ed25519_dalek::Signature = ed25519_dalek::Signature::from_bytes(
             &sig_bytes
                 .try_into()
                 .map_err(|_| SyncError::InvalidCommitSignature)?,
         );
-        if vk.verify(signed_data.as_bytes(), &sig).is_err() {
+        if crate::crypto::signature::verify(&vk, signed_data.as_bytes(), &sig).is_err() {
             return Err(SyncError::InvalidCommitSignature.into());
         }
 
@@ -7823,9 +7822,8 @@ impl SyncEngine {
                 let Some(sig_bytes) = sig_bytes else { continue };
                 let canonical = serde_json::to_vec(&entry)
                     .map_err(|e| SyncError::Git(format!("proof canonical: {e}")))?;
-                use ed25519_dalek::Verifier;
                 let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
-                if vk.vk.verify(&canonical, &sig).is_err() {
+                if crate::crypto::signature::verify(&vk.vk, &canonical, &sig).is_err() {
                     continue;
                 }
             }

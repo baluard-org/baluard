@@ -20,7 +20,33 @@ use uuid::Uuid;
 ///
 /// Each field is length-prefixed (u64 LE) to prevent collision attacks
 /// where different (object_type, object_id) pairs produce identical byte strings.
+#[allow(clippy::too_many_arguments)]
 pub fn build_aad(
+    vault_id: Uuid,
+    object_type: ObjectType,
+    object_id: Uuid,
+    tier: Option<Tier>,
+    alg_id: u16,
+    key_epoch: u64,
+    update_seq: u64,
+) -> Vec<u8> {
+    build_aad_for_version(
+        crate::BALUARD_VERSION,
+        vault_id,
+        object_type,
+        object_id,
+        tier,
+        alg_id,
+        key_epoch,
+        update_seq,
+    )
+}
+
+/// Version-parameterized AAD builder so readers accepting legacy envelope
+/// versions (e.g. v2 alongside v3) recompute the exact AAD the writer hashed.
+#[allow(clippy::too_many_arguments)]
+pub fn build_aad_for_version(
+    version: u8,
     vault_id: Uuid,
     object_type: ObjectType,
     object_id: Uuid,
@@ -32,11 +58,10 @@ pub fn build_aad(
     let mut hasher = Sha256::new();
     // Domain separation prefix
     hasher.update(b"baluard-aad-v3");
-    // The writing build's envelope format version: an envelope migrated to
-    // a different format version gets a fresh AAD and cannot authenticate
-    // against a reader deriving with its own version.
+    // Envelope format version: an envelope rewritten under a different format
+    // version gets a fresh AAD and cannot authenticate.
     hasher.update((1u64).to_le_bytes());
-    hasher.update([crate::BALUARD_VERSION]);
+    hasher.update([version]);
     // Length-prefixed fields to prevent collision
     let vault_bytes = vault_id.as_bytes();
     hasher.update((vault_bytes.len() as u64).to_le_bytes());
@@ -65,7 +90,32 @@ pub fn build_aad(
 /// separator: swapping two same-cipher attachment files (or moving a blob
 /// to another cipher/attachment/vault) fails the AAD check before any
 /// decryption is attempted.
+#[allow(clippy::too_many_arguments)]
 pub fn build_attachment_aad(
+    vault_id: Uuid,
+    cipher_id: Uuid,
+    attachment_id: Uuid,
+    tier: Option<Tier>,
+    alg_id: u16,
+    key_epoch: u64,
+    update_seq: u64,
+) -> Vec<u8> {
+    build_attachment_aad_for_version(
+        crate::BALUARD_VERSION,
+        vault_id,
+        cipher_id,
+        attachment_id,
+        tier,
+        alg_id,
+        key_epoch,
+        update_seq,
+    )
+}
+
+/// Version-parameterized attachment AAD builder for backward-compatible reads.
+#[allow(clippy::too_many_arguments)]
+pub fn build_attachment_aad_for_version(
+    version: u8,
     vault_id: Uuid,
     cipher_id: Uuid,
     attachment_id: Uuid,
@@ -77,7 +127,7 @@ pub fn build_attachment_aad(
     let mut hasher = Sha256::new();
     hasher.update(b"baluard-att-aad-v2");
     hasher.update((1u64).to_le_bytes());
-    hasher.update([crate::BALUARD_VERSION]);
+    hasher.update([version]);
     let vault_bytes = vault_id.as_bytes();
     hasher.update((vault_bytes.len() as u64).to_le_bytes());
     hasher.update(vault_bytes);
@@ -110,7 +160,8 @@ pub fn build_attachment_aad(
 /// `build_random_nonce()`.
 ///
 /// nonce = counter (8 bytes LE) || object_shard_id (4 bytes)
-pub fn build_nonce(counter: u64, object_id: Uuid) -> [u8; 12] {
+#[cfg(test)]
+pub(crate) fn build_nonce(counter: u64, object_id: Uuid) -> [u8; 12] {
     let mut nonce = [0u8; 12];
     nonce[..8].copy_from_slice(&counter.to_le_bytes());
     // First 4 bytes of UUID as shard ID for namespace separation
@@ -170,7 +221,10 @@ pub fn encrypt(
 }
 
 /// Decrypt a cipher envelope with AES-256-GCM.
-pub fn decrypt(key: &[u8; 32], envelope: &CipherEnvelope) -> Result<Vec<u8>, CryptoError> {
+pub fn decrypt(
+    key: &[u8; 32],
+    envelope: &CipherEnvelope,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CryptoError> {
     let cipher =
         Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::DecryptFailed(e.to_string()))?;
 
@@ -188,6 +242,7 @@ pub fn decrypt(key: &[u8; 32], envelope: &CipherEnvelope) -> Result<Vec<u8>, Cry
                 aad: &envelope.aad,
             },
         )
+        .map(zeroize::Zeroizing::new)
         .map_err(|_| CryptoError::AuthTagMismatch)
 }
 
@@ -224,7 +279,7 @@ mod tests {
 
         let envelope = encrypt(&key, plaintext, &aad, &nonce, header).unwrap();
         let decrypted = decrypt(&key, &envelope).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(decrypted.as_slice(), plaintext);
     }
 
     #[test]
@@ -246,9 +301,9 @@ mod tests {
         let mut h = Sha256::new();
         h.update(b"baluard-aad-v3");
         h.update((1u64).to_le_bytes());
-        // Literal 2: pins the frozen version into the recipe; a bump must
+        // Literal 3: pins the current version into the recipe; a bump must
         // consciously touch this test.
-        h.update([2u8]);
+        h.update([3u8]);
         h.update((16u64).to_le_bytes());
         h.update(vault_id.as_bytes());
         h.update((6u64).to_le_bytes());
@@ -331,5 +386,55 @@ mod tests {
         let mut envelope = encrypt(&key, b"secret", &aad, &nonce, header).unwrap();
         envelope.aad = wrong_aad; // tamper with AAD
         assert!(decrypt(&key, &envelope).is_err());
+    }
+
+    #[test]
+    fn random_nonces_are_unique() {
+        let mut seen = std::collections::HashSet::with_capacity(1024);
+        for _ in 0..1024 {
+            assert!(
+                seen.insert(build_random_nonce()),
+                "collision in 96-bit random nonce generator"
+            );
+        }
+    }
+
+    #[test]
+    fn aad_version_separation_preserves_v2_compat() {
+        let vault_id = Uuid::new_v4();
+        let object_id = Uuid::new_v4();
+        let aad_v2 = build_aad_for_version(
+            2,
+            vault_id,
+            ObjectType::Cipher,
+            object_id,
+            Some(Tier::Xs),
+            ALG_AES_256_GCM,
+            1,
+            1,
+        );
+        let aad_v3 = build_aad_for_version(
+            3,
+            vault_id,
+            ObjectType::Cipher,
+            object_id,
+            Some(Tier::Xs),
+            ALG_AES_256_GCM,
+            1,
+            1,
+        );
+        assert_ne!(aad_v2, aad_v3);
+        assert_eq!(
+            aad_v3,
+            build_aad(
+                vault_id,
+                ObjectType::Cipher,
+                object_id,
+                Some(Tier::Xs),
+                ALG_AES_256_GCM,
+                1,
+                1
+            )
+        );
     }
 }

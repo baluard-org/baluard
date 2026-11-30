@@ -902,9 +902,10 @@ impl VaultState {
                             // the still-uncommitted record.
                             handle.nudge(device_id.clone()).await;
                         }
+                        let migrated_v3 = state.migrate_vault_to_v3_inner().await;
                         let removed = state.sweep_grants_if_admin_inner().await;
                         let (vault_id, seats) = state.sweep_join_approvals_if_admin_inner().await;
-                        if removed > 0 || !seats.is_empty() {
+                        if migrated_v3 > 0 || removed > 0 || !seats.is_empty() {
                             handle.on_mutation(device_id).await;
                         }
                         // P8c seat upgrades run outside the vault lock.
@@ -934,7 +935,8 @@ impl VaultState {
                         }
                     });
                 } else {
-                    // No remote: no pull can race, so sweep inline.
+                    // No remote (or autosync disabled): no pull can race, so migrate and sweep inline.
+                    let _ = self.migrate_vault_to_v3_inner().await;
                     let removed = self.sweep_grants_if_admin_inner().await;
                     let (vault_id, seats) = self.sweep_join_approvals_if_admin_inner().await;
                     if removed > 0 {
@@ -975,6 +977,23 @@ impl VaultState {
     /// admin-only write: the commit would be refused at pull time on
     /// every peer. Best-effort: failures retry at the next unlock.
     /// Returns the number of removed grants.
+    async fn migrate_vault_to_v3_inner(&self) -> usize {
+        let guard = self.inner.read().await;
+        let Some(handle) = guard.as_ref() else {
+            return 0;
+        };
+        if !handle.is_unlocked() {
+            return 0;
+        }
+        match handle.migrate_vault_to_v3() {
+            Ok(n) => n,
+            Err(e) => {
+                log::warn!("[state] v3 vault migration deferred: {e}");
+                0
+            }
+        }
+    }
+
     async fn sweep_grants_if_admin_inner(&self) -> usize {
         let mut guard = self.inner.write().await;
         let Some(handle) = guard.as_mut() else {

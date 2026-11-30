@@ -17,17 +17,76 @@
 //! shape. The split is cosmetic: tag is always the last 16 bytes of the HPKE
 //! ciphertext per RFC 9180 §6.1 (AES-256-GCM tag length = 16).
 
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::{X25519HkdfSha256, XWingRejectNonContrib};
 use hpke::{Deserializable, OpModeR, OpModeS, Serializable, aead::AesGcm256, kdf::HkdfSha256};
 use x25519_dalek::{PublicKey, StaticSecret};
+use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 
 /// AES-256-GCM tag length in bytes (RFC 9180 §6.1).
 const GCM_TAG_LEN: usize = 16;
 
+/// Hybrid X25519 + ML-KEM-768 (X-Wing) key and ciphertext sizes.
+pub const HYBRID_PUBLIC_KEY_LEN: usize = 1216;
+pub const HYBRID_PRIVATE_KEY_LEN: usize = 32;
+pub const HYBRID_ENCAPPED_LEN: usize = 1120;
+
+/// Versioned HPKE cipher suite identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u16)]
+pub enum HpkeSuite {
+    /// Classical baseline: DHKEM(X25519, HKDF-SHA256) + HKDF-SHA256 + AES-256-GCM.
+    ClassicX25519 = 0x0001,
+    /// Hybrid post-quantum: X25519MLKEM768 (X-Wing, rejecting non-contributory X25519)
+    /// + HKDF-SHA256 + AES-256-GCM.
+    HybridX25519MlKem768 = 0x0002,
+}
+
+impl HpkeSuite {
+    pub const fn id(self) -> u16 {
+        self as u16
+    }
+
+    pub fn from_id(id: u16) -> Result<Self, CryptoError> {
+        match id {
+            0x0001 => Ok(Self::ClassicX25519),
+            0x0002 => Ok(Self::HybridX25519MlKem768),
+            _ => Err(CryptoError::HpkeFailed(format!(
+                "unsupported HPKE suite id: {id:#06x}"
+            ))),
+        }
+    }
+}
+
+/// Version of the `build_hpke_info` format, decoupled from `BALUARD_VERSION`
+/// so future AEAD envelope bumps do not invalidate stored HPKE wraps.
+const HPKE_WRAP_FORMAT_VERSION: u8 = 1;
+
+/// Build structured, length-prefixed RFC 9180 `info` binding wrap format version,
+/// suite ID, and caller context so wraps cannot cross suites, versions, or purposes.
+fn build_hpke_info(suite: HpkeSuite, context: &str) -> Vec<u8> {
+    let domain = b"baluard-hpke-wrap-v3";
+    let ctx_bytes = context.as_bytes();
+    let mut info = Vec::with_capacity(domain.len() + 1 + 2 + 8 + ctx_bytes.len());
+    info.extend_from_slice(domain);
+    info.push(HPKE_WRAP_FORMAT_VERSION);
+    info.extend_from_slice(&suite.id().to_le_bytes());
+    info.extend_from_slice(&(ctx_bytes.len() as u64).to_le_bytes());
+    info.extend_from_slice(ctx_bytes);
+    info
+}
+
 /// Result of HPKE key wrapping: (ephemeral_public_key, encrypted_key, auth_tag).
 pub type WrapResult = Result<(Vec<u8>, Vec<u8>, [u8; 16]), CryptoError>;
+
+/// Generate a new hybrid X25519MLKEM768 (X-Wing) keypair: `(private_seed, public_key_bytes)`.
+pub fn generate_hybrid_keypair() -> (Zeroizing<[u8; HYBRID_PRIVATE_KEY_LEN]>, Vec<u8>) {
+    let (sk, pk) = <XWingRejectNonContrib as hpke::kem::Kem>::gen_keypair();
+    let mut seed = Zeroizing::new([0u8; HYBRID_PRIVATE_KEY_LEN]);
+    sk.write_exact(&mut *seed);
+    (seed, pk.to_bytes().to_vec())
+}
 
 /// Generate a new X25519 keypair for device wrapping.
 pub fn generate_x25519_keypair() -> (StaticSecret, PublicKey) {
@@ -102,13 +161,13 @@ pub fn unwrap_key(
             .map_err(|e| CryptoError::HpkeFailed(format!("encapped import: {e}")))?;
 
     // Import the recipient's x25519_dalek private key into hpke's wrapper type.
+    let priv_bytes = Zeroizing::new(recipient_priv.to_bytes());
     let recip_priv_hpke =
-        <X25519HkdfSha256 as hpke::kem::Kem>::PrivateKey::from_bytes(&recipient_priv.to_bytes())
+        <X25519HkdfSha256 as hpke::kem::Kem>::PrivateKey::from_bytes(&*priv_bytes)
             .map_err(|e| CryptoError::HpkeFailed(format!("recipient privkey import: {e}")))?;
 
     // Re-assemble ciphertext || tag (hpke expects them appended).
-    let mut ct_with_tag =
-        zeroize::Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
+    let mut ct_with_tag = Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
     ct_with_tag.extend_from_slice(ciphertext);
     ct_with_tag.extend_from_slice(tag);
 
@@ -123,7 +182,163 @@ pub fn unwrap_key(
     )
     .map_err(|e| CryptoError::UnwrapFailed(format!("HPKE open: {e}")))?;
 
-    Ok(zeroize::Zeroizing::new(plaintext))
+    Ok(Zeroizing::new(plaintext))
+}
+
+fn split_ct_and_tag(ciphertext_with_tag: Vec<u8>) -> Result<(Vec<u8>, [u8; GCM_TAG_LEN]), CryptoError> {
+    if ciphertext_with_tag.len() < GCM_TAG_LEN {
+        return Err(CryptoError::HpkeFailed(format!(
+            "ciphertext too short: {} bytes",
+            ciphertext_with_tag.len()
+        )));
+    }
+    let ct_len = ciphertext_with_tag.len() - GCM_TAG_LEN;
+    let mut tag = [0u8; GCM_TAG_LEN];
+    tag.copy_from_slice(&ciphertext_with_tag[ct_len..]);
+    Ok((ciphertext_with_tag[..ct_len].to_vec(), tag))
+}
+
+/// Wrap a key under an explicit [`HpkeSuite`] (`ClassicX25519` or `HybridX25519MlKem768`)
+/// with structured `info` and `aad` context binding.
+pub fn wrap_key_with_suite(
+    suite: HpkeSuite,
+    plaintext_key: &[u8],
+    recipient_pub_bytes: &[u8],
+    context: &str,
+) -> WrapResult {
+    let info = build_hpke_info(suite, context);
+    let aad = format!("baluard-keywrap/{context}");
+
+    match suite {
+        HpkeSuite::ClassicX25519 => {
+            if recipient_pub_bytes.len() != 32 {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: 32,
+                    actual: recipient_pub_bytes.len(),
+                });
+            }
+            let recip_pub =
+                <X25519HkdfSha256 as hpke::kem::Kem>::PublicKey::from_bytes(recipient_pub_bytes)
+                    .map_err(|e| CryptoError::HpkeFailed(format!("recipient pubkey import: {e}")))?;
+            let (encapped, ct_with_tag) =
+                hpke::single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+                    &OpModeS::Base,
+                    &recip_pub,
+                    &info,
+                    plaintext_key,
+                    aad.as_bytes(),
+                )
+                .map_err(|e| CryptoError::HpkeFailed(format!("seal: {e}")))?;
+            let (ct, tag) = split_ct_and_tag(ct_with_tag)?;
+            Ok((encapped.to_bytes().to_vec(), ct, tag))
+        }
+        HpkeSuite::HybridX25519MlKem768 => {
+            if recipient_pub_bytes.len() != HYBRID_PUBLIC_KEY_LEN {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: HYBRID_PUBLIC_KEY_LEN,
+                    actual: recipient_pub_bytes.len(),
+                });
+            }
+            let recip_pub =
+                <XWingRejectNonContrib as hpke::kem::Kem>::PublicKey::from_bytes(
+                    recipient_pub_bytes,
+                )
+                .map_err(|e| CryptoError::HpkeFailed(format!("hybrid pubkey import: {e}")))?;
+            let (encapped, ct_with_tag) =
+                hpke::single_shot_seal::<AesGcm256, HkdfSha256, XWingRejectNonContrib>(
+                    &OpModeS::Base,
+                    &recip_pub,
+                    &info,
+                    plaintext_key,
+                    aad.as_bytes(),
+                )
+                .map_err(|e| CryptoError::HpkeFailed(format!("hybrid seal: {e}")))?;
+            let (ct, tag) = split_ct_and_tag(ct_with_tag)?;
+            Ok((encapped.to_bytes().to_vec(), ct, tag))
+        }
+    }
+}
+
+/// Unwrap a key sealed with [`wrap_key_with_suite`], verifying suite, `info`, and `aad`.
+pub fn unwrap_key_with_suite(
+    suite: HpkeSuite,
+    encapped_bytes: &[u8],
+    ciphertext: &[u8],
+    tag: &[u8; 16],
+    recipient_priv_bytes: &[u8],
+    context: &str,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let info = build_hpke_info(suite, context);
+    let aad = format!("baluard-keywrap/{context}");
+
+    let mut ct_with_tag = Zeroizing::new(Vec::with_capacity(ciphertext.len() + GCM_TAG_LEN));
+    ct_with_tag.extend_from_slice(ciphertext);
+    ct_with_tag.extend_from_slice(tag);
+
+    let plaintext = match suite {
+        HpkeSuite::ClassicX25519 => {
+            if encapped_bytes.len() != 32 {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: 32,
+                    actual: encapped_bytes.len(),
+                });
+            }
+            if recipient_priv_bytes.len() != 32 {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: 32,
+                    actual: recipient_priv_bytes.len(),
+                });
+            }
+            let encapped =
+                <X25519HkdfSha256 as hpke::kem::Kem>::EncappedKey::from_bytes(encapped_bytes)
+                    .map_err(|e| CryptoError::HpkeFailed(format!("encapped import: {e}")))?;
+            let recip_priv =
+                <X25519HkdfSha256 as hpke::kem::Kem>::PrivateKey::from_bytes(recipient_priv_bytes)
+                    .map_err(|e| CryptoError::HpkeFailed(format!("recipient privkey import: {e}")))?;
+            hpke::single_shot_open::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+                &OpModeR::Base,
+                &recip_priv,
+                &encapped,
+                &info,
+                &ct_with_tag,
+                aad.as_bytes(),
+            )
+            .map_err(|e| CryptoError::UnwrapFailed(format!("HPKE open: {e}")))?
+        }
+        HpkeSuite::HybridX25519MlKem768 => {
+            if encapped_bytes.len() != HYBRID_ENCAPPED_LEN {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: HYBRID_ENCAPPED_LEN,
+                    actual: encapped_bytes.len(),
+                });
+            }
+            if recipient_priv_bytes.len() != HYBRID_PRIVATE_KEY_LEN {
+                return Err(CryptoError::InvalidKeyLength {
+                    expected: HYBRID_PRIVATE_KEY_LEN,
+                    actual: recipient_priv_bytes.len(),
+                });
+            }
+            let encapped =
+                <XWingRejectNonContrib as hpke::kem::Kem>::EncappedKey::from_bytes(encapped_bytes)
+                    .map_err(|e| CryptoError::HpkeFailed(format!("hybrid encapped import: {e}")))?;
+            let recip_priv =
+                <XWingRejectNonContrib as hpke::kem::Kem>::PrivateKey::from_bytes(
+                    recipient_priv_bytes,
+                )
+                .map_err(|e| CryptoError::HpkeFailed(format!("hybrid privkey import: {e}")))?;
+            hpke::single_shot_open::<AesGcm256, HkdfSha256, XWingRejectNonContrib>(
+                &OpModeR::Base,
+                &recip_priv,
+                &encapped,
+                &info,
+                &ct_with_tag,
+                aad.as_bytes(),
+            )
+            .map_err(|e| CryptoError::UnwrapFailed(format!("hybrid HPKE open: {e}")))?
+        }
+    };
+
+    Ok(Zeroizing::new(plaintext))
 }
 
 #[cfg(test)]
@@ -211,5 +426,122 @@ mod tests {
 
         // Same context: must succeed.
         assert!(unwrap_key(&eph_pub, &ct, &tag, &priv_key, "keywrap:vault-a:device-1").is_ok());
+    }
+
+    #[test]
+    fn hybrid_x25519_mlkem768_roundtrip_and_negative_checks() {
+        let (priv_seed, pub_bytes) = generate_hybrid_keypair();
+        assert_eq!(pub_bytes.len(), HYBRID_PUBLIC_KEY_LEN);
+
+        let secret = b"post-quantum-hybrid-root-key-32b";
+        let ctx = "keywrap:vault-pq:device-1:epoch-3";
+        let (encapped, mut ct, tag) = wrap_key_with_suite(
+            HpkeSuite::HybridX25519MlKem768,
+            secret,
+            &pub_bytes,
+            ctx,
+        )
+        .unwrap();
+        assert_eq!(encapped.len(), HYBRID_ENCAPPED_LEN);
+
+        let unwrapped = unwrap_key_with_suite(
+            HpkeSuite::HybridX25519MlKem768,
+            &encapped,
+            &ct,
+            &tag,
+            &*priv_seed,
+            ctx,
+        )
+        .unwrap();
+        assert_eq!(unwrapped.as_slice(), secret);
+
+        // Context / info+aad mismatch must fail.
+        assert!(
+            unwrap_key_with_suite(
+                HpkeSuite::HybridX25519MlKem768,
+                &encapped,
+                &ct,
+                &tag,
+                &*priv_seed,
+                "keywrap:vault-pq:device-2:epoch-3",
+            )
+            .is_err()
+        );
+
+        // Wrong private key must fail.
+        let (other_priv, _) = generate_hybrid_keypair();
+        assert!(
+            unwrap_key_with_suite(
+                HpkeSuite::HybridX25519MlKem768,
+                &encapped,
+                &ct,
+                &tag,
+                &*other_priv,
+                ctx,
+            )
+            .is_err()
+        );
+
+        // Cross-suite unwrap must fail.
+        assert!(
+            unwrap_key_with_suite(
+                HpkeSuite::ClassicX25519,
+                &encapped,
+                &ct,
+                &tag,
+                &*priv_seed,
+                ctx,
+            )
+            .is_err()
+        );
+
+        // Tampered ciphertext must fail.
+        ct[0] ^= 0x01;
+        assert!(
+            unwrap_key_with_suite(
+                HpkeSuite::HybridX25519MlKem768,
+                &encapped,
+                &ct,
+                &tag,
+                &*priv_seed,
+                ctx,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn classic_suite_roundtrip_and_unknown_suite_rejected() {
+        let (priv_key, pub_key) = generate_x25519_keypair();
+        let priv_bytes = Zeroizing::new(priv_key.to_bytes());
+        let (encapped, ct, tag) = wrap_key_with_suite(
+            HpkeSuite::ClassicX25519,
+            b"classic-suite-secret",
+            pub_key.as_bytes(),
+            "keywrap:v3:classic",
+        )
+        .unwrap();
+        let pt = unwrap_key_with_suite(
+            HpkeSuite::ClassicX25519,
+            &encapped,
+            &ct,
+            &tag,
+            &*priv_bytes,
+            "keywrap:v3:classic",
+        )
+        .unwrap();
+        assert_eq!(pt.as_slice(), b"classic-suite-secret");
+        assert!(HpkeSuite::from_id(0x9999).is_err());
+
+        // Truncated or oversized hybrid public key must fail closed.
+        assert!(
+            wrap_key_with_suite(
+                HpkeSuite::HybridX25519MlKem768,
+                b"secret",
+                &[0u8; 32],
+                "keywrap:bad-pk",
+            )
+            .is_err()
+        );
     }
 }

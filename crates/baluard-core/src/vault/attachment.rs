@@ -113,14 +113,13 @@ pub fn decrypt_attachment(
     item_key: &[u8; 32],
     blob: &[u8],
 ) -> Result<Vec<u8>, VaultError> {
-    use zeroize::Zeroize;
-
     let enc_envelope = crate::vault::envelope::deserialize(blob)
         .map_err(|e| VaultError::Crypto(format!("attachment envelope: {e}")))?;
 
     // R7-1 pattern: recompute the expected AAD from caller identity and
     // compare before decrypting. No decryption oracle on mismatch.
-    let expected_aad = aead::build_attachment_aad(
+    let expected_aad = aead::build_attachment_aad_for_version(
+        enc_envelope.header.version,
         vault_id,
         cipher_id,
         attachment_id,
@@ -135,11 +134,9 @@ pub fn decrypt_attachment(
         ));
     }
 
-    let mut padded = aead::decrypt(item_key, &enc_envelope)
+    let padded = aead::decrypt(item_key, &enc_envelope)
         .map_err(|e| VaultError::Crypto(format!("attachment decrypt: {e}")))?;
-    let plaintext = padding::unpad(&padded);
-    padded.zeroize(); // plaintext-length prefix + zeros
-    plaintext
+    padding::unpad(&padded).map(|mut z| std::mem::take(&mut *z))
 }
 
 /// Detect MIME type from file extension.

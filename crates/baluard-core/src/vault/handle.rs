@@ -6729,6 +6729,376 @@ impl VaultHandle {
         }
     }
 
+    /// Transparently migrate v1 and v2 envelopes to `BALUARD_VERSION` (v3).
+    ///
+    /// Runs safely without data loss: each file is only replaced after a
+    /// verified decrypt + re-encrypt via atomic `write_vault_file`. Entries
+    /// that cannot be decrypted (e.g. ungranted collections or cross-epoch
+    /// artifacts) are skipped untouched. Returns the number of git-tracked
+    /// files rewritten so callers know whether to commit and push.
+    pub fn migrate_vault_to_v3(&self) -> Result<usize, BaluardError> {
+        let unlocked = match &self.state {
+            VaultState::Unlocked(u) => u,
+            VaultState::Locked => return Err(VaultError::Locked.into()),
+        };
+
+        let mut git_migrated: usize = 0;
+
+        // 1. Device-local sealed privkey (not git-tracked).
+        let devkey_path = self.path.join("meta/device-privkey.json");
+        if crate::vault::device_privkey::file_kind(&devkey_path)
+            == crate::vault::device_privkey::PrivkeyFileKind::Sealed
+            && let Ok(raw) = std::fs::read(&devkey_path)
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw)
+            && let Some(enc_b64) = v["envelope"].as_str()
+            && let Ok(env_bytes) = base64::engine::general_purpose::STANDARD.decode(enc_b64)
+            && let Ok(env) = crate::vault::envelope::deserialize(&env_bytes)
+            && env.header.version < crate::BALUARD_VERSION
+            && let Ok(inner) =
+                crate::vault::device_privkey::open_bytes(&unlocked.devkey_seal, &raw)
+        {
+            let _ = crate::vault::device_privkey::seal_file(
+                &devkey_path,
+                &inner,
+                &unlocked.devkey_seal,
+                Some(self.device_id),
+            );
+        }
+
+        // 2. Local index cache (gitignored): invalidate if written under v1/v2 so it rebuilds as v3.
+        let index_path = self.path.join("meta/index.enc");
+        if let Ok(bytes) = std::fs::read(&index_path)
+            && bytes
+                .first()
+                .is_some_and(|&v| v < crate::BALUARD_VERSION)
+        {
+            let _ = std::fs::remove_file(&index_path);
+            if let Ok(meta_entries) = std::fs::read_dir(self.path.join("meta")) {
+                for entry in meta_entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("index.enc.s")
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+
+        // 3. Git-tracked ciphers across ciphers/ and trash/ (flat + 1-level collection dirs).
+        for root_dir in ["ciphers", "trash"] {
+            let base = self.path.join(root_dir);
+            if !base.is_dir() {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    if let Ok(sub_entries) = std::fs::read_dir(&p) {
+                        for sub in sub_entries.flatten() {
+                            if self.migrate_cipher_file_to_v3(unlocked, &sub.path()) {
+                                git_migrated += 1;
+                            }
+                        }
+                    }
+                } else if self.migrate_cipher_file_to_v3(unlocked, &p) {
+                    git_migrated += 1;
+                }
+            }
+        }
+
+        // 4. Git-tracked attachment blobs under entries/<cipher_id>/attachments/<att_id>.enc.
+        let entries_dir = self.path.join("entries");
+        if entries_dir.is_dir()
+            && let Ok(cipher_dirs) = std::fs::read_dir(&entries_dir)
+        {
+            for cdir in cipher_dirs.flatten() {
+                let cpath = cdir.path();
+                let Some(cipher_id) = cpath
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                else {
+                    continue;
+                };
+                let att_dir = cpath.join("attachments");
+                if !att_dir.is_dir() {
+                    continue;
+                }
+                let Ok(att_entries) = std::fs::read_dir(&att_dir) else {
+                    continue;
+                };
+                for att in att_entries.flatten() {
+                    if self.migrate_attachment_file_to_v3(unlocked, cipher_id, &att.path()) {
+                        git_migrated += 1;
+                    }
+                }
+            }
+        }
+
+        // 5. Admin-only git-tracked metadata envelopes (team members cannot commit meta/**).
+        if unlocked.holds_root() {
+            if let Ok(root) = unlocked.root() {
+                let rk_canary_path = self.path.join("meta/rk-canary.enc");
+                if let Ok(bytes) = std::fs::read(&rk_canary_path)
+                    && bytes
+                        .first()
+                        .is_some_and(|&v| v < crate::BALUARD_VERSION)
+                    && let Ok(env) = crate::vault::envelope::deserialize(&bytes)
+                    && crate::vault::canary::verify_rk_canary(root, &bytes).is_ok()
+                    && let Ok(new_bytes) = crate::vault::canary::create_rk_canary(
+                        root,
+                        self.vault_id,
+                        env.header.key_epoch,
+                    )
+                    && super::write_vault_file(&rk_canary_path, &new_bytes).is_ok()
+                {
+                    git_migrated += 1;
+                }
+
+                if let Ok(key) = hkdf_derive::derive_activity_key(root.as_bytes())
+                    && Self::rewrap_meta_envelope_to_v3(
+                        &self.path.join("meta/activity.enc"),
+                        &key,
+                    )
+                {
+                    git_migrated += 1;
+                }
+                if let Ok(key) = hkdf_derive::derive_generator_history_key(root.as_bytes())
+                    && Self::rewrap_meta_envelope_to_v3(
+                        &self.path.join("meta/generator-history.enc"),
+                        &key,
+                    )
+                {
+                    git_migrated += 1;
+                }
+            }
+
+            let meta_ikm = unlocked.meta_ikm();
+            if let Ok(key) = hkdf_derive::derive_settings_key(&meta_ikm)
+                && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/settings.enc"), &key)
+            {
+                git_migrated += 1;
+            }
+            if let Ok(key) = hkdf_derive::derive_profile_key(&meta_ikm)
+                && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/profile.enc"), &key)
+            {
+                git_migrated += 1;
+            }
+            if let Ok(key) = hkdf_derive::derive_folders_key(&meta_ikm) {
+                if Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/folders.enc"), &key) {
+                    git_migrated += 1;
+                }
+                git_migrated += Self::rewrap_meta_dir_to_v3(&self.path.join("meta/folders"), &key);
+            }
+            if let Ok(key) = hkdf_derive::derive_tags_key(&meta_ikm) {
+                if Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/tags.enc"), &key) {
+                    git_migrated += 1;
+                }
+                git_migrated += Self::rewrap_meta_dir_to_v3(&self.path.join("meta/tags"), &key);
+            }
+            let events_path = self.path.join("meta/share-events.enc");
+            if let Ok(bytes) = std::fs::read(&events_path)
+                && bytes
+                    .first()
+                    .is_some_and(|&v| v < crate::BALUARD_VERSION)
+                && let Ok(events) =
+                    crate::vault::events::load(&self.path, self.vault_id, &meta_ikm)
+                && crate::vault::events::save(
+                    &self.path,
+                    self.vault_id,
+                    &meta_ikm,
+                    unlocked.current_epoch,
+                    &events,
+                )
+                .is_ok()
+            {
+                git_migrated += 1;
+            }
+        }
+
+        Ok(git_migrated)
+    }
+
+    fn migrate_cipher_file_to_v3(&self, unlocked: &UnlockedState, file_path: &Path) -> bool {
+        let Some(cipher_id) = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|s| s.strip_suffix(".enc"))
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(file_path) else {
+            return false;
+        };
+        if !bytes
+            .first()
+            .is_some_and(|&v| v < crate::BALUARD_VERSION)
+        {
+            return false;
+        }
+        let Ok(enc_env) = crate::vault::envelope::deserialize(&bytes) else {
+            return false;
+        };
+        let Ok(item_key) =
+            self.resolve_item_key(unlocked, file_path, cipher_id, enc_env.header.key_epoch)
+        else {
+            return false;
+        };
+        let file = crate::vault::cipher::CipherFile {
+            id: cipher_id,
+            envelope_bytes: bytes,
+        };
+        let Ok(raw_json) =
+            crate::vault::cipher::decrypt_cipher_raw(self.vault_id, cipher_id, &file, &item_key)
+        else {
+            return false;
+        };
+        let Ok(new_file) = crate::vault::cipher::encrypt_cipher_raw(
+            self.vault_id,
+            cipher_id,
+            &raw_json,
+            &item_key,
+            enc_env.header.key_epoch,
+            enc_env.header.update_seq,
+            enc_env.header.tier,
+        ) else {
+            return false;
+        };
+        super::write_vault_file(file_path, &new_file.envelope_bytes).is_ok()
+    }
+
+    fn migrate_attachment_file_to_v3(
+        &self,
+        unlocked: &UnlockedState,
+        cipher_id: Uuid,
+        att_path: &Path,
+    ) -> bool {
+        let Some(att_id) = att_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|s| s.strip_suffix(".enc"))
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(att_path) else {
+            return false;
+        };
+        if !bytes
+            .first()
+            .is_some_and(|&v| v < crate::BALUARD_VERSION)
+        {
+            return false;
+        }
+        let Ok(enc_env) = crate::vault::envelope::deserialize(&bytes) else {
+            return false;
+        };
+        let Some(cipher_path) = self.find_cipher_file_path(cipher_id) else {
+            return false;
+        };
+        let Ok(item_key) =
+            self.resolve_item_key(unlocked, &cipher_path, cipher_id, enc_env.header.key_epoch)
+        else {
+            return false;
+        };
+        let Ok(pt) = crate::vault::attachment::decrypt_attachment(
+            self.vault_id,
+            cipher_id,
+            att_id,
+            item_key.as_bytes(),
+            &bytes,
+        ) else {
+            return false;
+        };
+        let Ok(new_bytes) = crate::vault::attachment::encrypt_attachment(
+            self.vault_id,
+            cipher_id,
+            att_id,
+            item_key.as_bytes(),
+            &pt,
+            enc_env.header.key_epoch,
+            enc_env.header.update_seq,
+        ) else {
+            return false;
+        };
+        super::write_vault_file(att_path, &new_bytes).is_ok()
+    }
+
+    fn find_cipher_file_path(&self, cipher_id: Uuid) -> Option<std::path::PathBuf> {
+        let filename = format!("{cipher_id}.enc");
+        for root_dir in ["ciphers", "trash"] {
+            let base = self.path.join(root_dir);
+            let direct = base.join(&filename);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Ok(entries) = std::fs::read_dir(&base) {
+                for entry in entries.flatten() {
+                    let sub = entry.path().join(&filename);
+                    if sub.is_file() {
+                        return Some(sub);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn rewrap_meta_envelope_to_v3(path: &Path, key: &[u8; 32]) -> bool {
+        let Ok(bytes) = std::fs::read(path) else {
+            return false;
+        };
+        if !bytes
+            .first()
+            .is_some_and(|&v| v < crate::BALUARD_VERSION)
+        {
+            return false;
+        }
+        let Ok(env) = crate::vault::envelope::deserialize(&bytes) else {
+            return false;
+        };
+        let Ok(pt) = crate::crypto::aead::decrypt(key, &env) else {
+            return false;
+        };
+        let mut new_header = env.header.clone();
+        new_header.version = crate::BALUARD_VERSION;
+        let nonce = crate::crypto::aead::build_random_nonce();
+        let Ok(new_env) =
+            crate::crypto::aead::encrypt(key, &pt, &env.aad, &nonce, new_header)
+        else {
+            return false;
+        };
+        let Ok(new_bytes) = crate::vault::envelope::serialize(&new_env) else {
+            return false;
+        };
+        super::write_vault_file(path, &new_bytes).is_ok()
+    }
+
+    fn rewrap_meta_dir_to_v3(dir: &Path, key: &[u8; 32]) -> usize {
+        if !dir.is_dir() {
+            return 0;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut count = 0;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|e| e == "enc")
+                && Self::rewrap_meta_envelope_to_v3(&p, key)
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
     /// Lock the vault: zeroize all key material.
     /// File timestamp normalization runs in a background thread to avoid
     /// blocking the lock operation on large vaults.
@@ -7864,7 +8234,7 @@ impl VaultHandle {
                     .and_then(|envelope| {
                         crate::crypto::aead::decrypt(&key, &envelope).map_err(BaluardError::from)
                     }) {
-                    Ok(existing) => existing != json,
+                    Ok(existing) => existing.as_slice() != json.as_slice(),
                     Err(_) => true, // corrupt — rewrite
                 },
                 Err(_) => true, // new folder
@@ -10492,7 +10862,7 @@ impl VaultHandle {
                     .and_then(|envelope| {
                         crate::crypto::aead::decrypt(&key, &envelope).map_err(BaluardError::from)
                     }) {
-                    Ok(existing) => existing != json,
+                    Ok(existing) => existing.as_slice() != json.as_slice(),
                     Err(_) => true,
                 },
                 Err(_) => true,
@@ -22634,5 +23004,105 @@ mod tests {
         handle.restore_cipher(id).unwrap();
         assert!(active_file.exists());
         assert!(!trash_file.exists());
+    }
+
+    #[test]
+    fn migrate_v1_and_v2_envelopes_to_v3_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut handle, _) = crate::vault::creation::VaultCreator::new(dir.path(), "pw", "dev")
+            .kdf_profile(crate::types::KdfProfile::MobileLow)
+            .initialize_git(false)
+            .execute()
+            .unwrap();
+        handle.unlock("pw").unwrap();
+
+        let make_input = |name: &str, notes: &str| crate::types::CipherInput {
+            name: name.to_string(),
+            folder_id: None,
+            collection_id: None,
+            kind: crate::types::CipherKind::SecureNote,
+            favorite: false,
+            reprompt: false,
+            notes: Some(notes.to_string()),
+            custom_fields: Vec::new(),
+            created_at: None,
+            password_history: Vec::new(),
+            attachments: Vec::new(),
+            archived: false,
+            tags: Vec::new(),
+        };
+        let id1 = handle.add_cipher(&make_input("v1-note", "secret-1")).unwrap();
+        let id2 = handle.add_cipher(&make_input("v2-note", "secret-2")).unwrap();
+
+        // Downgrade id1 to v1 and id2 to v2 on disk (matching legacy writer AADs).
+        for (cid, legacy_ver) in [(id1, 1u8), (id2, 2u8)] {
+            let p = handle.path.join("ciphers").join(format!("{cid}.enc"));
+            let bytes = std::fs::read(&p).unwrap();
+            let env = crate::vault::envelope::deserialize(&bytes).unwrap();
+            let item_key = handle
+                .resolve_item_key(handle.unlocked(), &p, cid, env.header.key_epoch)
+                .unwrap();
+            let pt = crate::vault::cipher::decrypt_cipher_raw(
+                handle.vault_id,
+                cid,
+                &crate::vault::cipher::CipherFile {
+                    id: cid,
+                    envelope_bytes: bytes,
+                },
+                &item_key,
+            )
+            .unwrap();
+            let padded = crate::vault::padding::pad(&pt, env.header.tier.unwrap()).unwrap();
+            let aad = crate::crypto::aead::build_aad_for_version(
+                legacy_ver,
+                handle.vault_id,
+                crate::types::ObjectType::Cipher,
+                cid,
+                env.header.tier,
+                crate::ALG_AES_256_GCM,
+                env.header.key_epoch,
+                env.header.update_seq,
+            );
+            let mut legacy_header = env.header.clone();
+            legacy_header.version = legacy_ver;
+            let legacy_env = crate::crypto::aead::encrypt(
+                item_key.as_bytes(),
+                &padded,
+                &aad,
+                &crate::crypto::aead::build_random_nonce(),
+                legacy_header,
+            )
+            .unwrap();
+            std::fs::write(&p, crate::vault::envelope::serialize(&legacy_env).unwrap()).unwrap();
+        }
+
+        // Plant a corrupt .enc file to prove migration skips damaged entries without failing.
+        let corrupt_id = Uuid::new_v4();
+        let corrupt_path = handle.path.join("ciphers").join(format!("{corrupt_id}.enc"));
+        std::fs::write(&corrupt_path, b"\x02corrupt-data").unwrap();
+
+        // Re-open, unlock, and migrate.
+        let mut reopened = VaultHandle::open(dir.path()).unwrap();
+        reopened.unlock("pw").unwrap();
+        let migrated = reopened.migrate_vault_to_v3().unwrap();
+        assert_eq!(migrated, 2);
+
+        for cid in [id1, id2] {
+            let p = reopened.path.join("ciphers").join(format!("{cid}.enc"));
+            let env = crate::vault::envelope::deserialize(&std::fs::read(&p).unwrap()).unwrap();
+            assert_eq!(env.header.version, crate::BALUARD_VERSION);
+        }
+        assert!(matches!(
+            reopened.get_cipher(id1).unwrap(),
+            CipherRead::Decrypted(c) if c.name == "v1-note" && c.notes.as_deref() == Some("secret-1")
+        ));
+        assert!(matches!(
+            reopened.get_cipher(id2).unwrap(),
+            CipherRead::Decrypted(c) if c.name == "v2-note" && c.notes.as_deref() == Some("secret-2")
+        ));
+        assert_eq!(std::fs::read(&corrupt_path).unwrap(), b"\x02corrupt-data");
+
+        // Idempotent: second run migrates 0 files.
+        assert_eq!(reopened.migrate_vault_to_v3().unwrap(), 0);
     }
 }

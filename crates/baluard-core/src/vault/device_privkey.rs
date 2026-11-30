@@ -228,14 +228,16 @@ pub fn open_bytes(
     // Purpose lives in the AEAD AAD; the outer "type" JSON is
     // unauthenticated and proves nothing on its own.
     if envelope.aad != SEAL_TYPE.as_bytes() {
-        pt.zeroize();
         return Err(
             VaultError::Corrupt("sealed devkey was sealed for a different purpose".into()).into(),
         );
     }
-    let inner = String::from_utf8(pt.clone())
-        .map_err(|e| VaultError::Corrupt(format!("devkey plaintext utf8: {e}")))?;
-    pt.zeroize();
+    let inner = String::from_utf8(std::mem::take(&mut *pt)).map_err(|e| {
+        let msg = format!("devkey plaintext utf8: {e}");
+        let mut bad = e.into_bytes();
+        bad.zeroize();
+        VaultError::Corrupt(msg)
+    })?;
     Ok(zeroize::Zeroizing::new(inner))
 }
 
@@ -630,13 +632,15 @@ pub fn open_bytes_hw_with_ck(
     // AAD is a separate, caller-derived input. Compare them so a tampered
     // consent flag (or ephemeral) fails the open outright.
     if envelope.aad.as_slice() != aad.as_slice() {
-        pt.zeroize();
         return Err(VaultError::Corrupt("devkey seal key mismatch".into()).into());
     }
-    let inner = String::from_utf8(pt.clone())
-        .map_err(|e| VaultError::Corrupt(format!("devkey plaintext utf8: {e}")));
-    pt.zeroize();
-    let inner = zeroize::Zeroizing::new(inner?);
+    let inner = String::from_utf8(std::mem::take(&mut *pt)).map_err(|e| {
+        let msg = format!("devkey plaintext utf8: {e}");
+        let mut bad = e.into_bytes();
+        bad.zeroize();
+        VaultError::Corrupt(msg)
+    })?;
+    let inner = zeroize::Zeroizing::new(inner);
     Ok((inner, ck))
 }
 
