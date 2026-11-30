@@ -1,5 +1,13 @@
 import { onSettled } from "solid-js";
 
+// Escape is handled at window level so it works no matter where focus sits
+// (the container-level listener only sees keys typed inside the dialog).
+// Multiple traps can be mounted at once (settings modal with nested
+// backup/health dialogs), so each trap joins a stack and only the top-most
+// one consumes window-level Escape; when focus is inside a dialog its
+// container listener still handles Escape first and stops propagation.
+const escStack = [];
+
 /**
  * Trap keyboard focus inside a modal dialog.
  *
@@ -11,7 +19,7 @@ import { onSettled } from "solid-js";
  *
  * Provides:
  * - Tab/Shift+Tab trapped within the container
- * - Escape closes via props.onEscape (required)
+ * - Escape closes via props.onEscape (required), focus location irrelevant
  * - Auto-focuses the first focusable element on mount
  */
 export default function FocusTrap(props) {
@@ -60,26 +68,46 @@ export default function FocusTrap(props) {
     }
   }
 
+  function handleWindowKeyDown(e) {
+    // Container events stop propagating, so reaching the window means focus
+    // was outside every dialog; only the top-most trap may consume Esc.
+    if (e.key === "Escape" && escStack[escStack.length - 1] === trapId) {
+      props.onEscape?.();
+    }
+  }
+
+  const trapId = Symbol();
+
   onSettled(() => {
     previouslyFocused = document.activeElement;
+    escStack.push(trapId);
+
     // Callers pass either an element ref or a getter (an id lookup
     // that only exists after render).
     const container =
       typeof props.containerRef === "function" ? props.containerRef() : props.containerRef;
-    if (!container) return;
-
-    container.addEventListener("keydown", handleKeyDown);
+    if (container) {
+      container.addEventListener("keydown", handleKeyDown);
+    }
+    window.addEventListener("keydown", handleWindowKeyDown);
 
     // Auto-focus first focusable element
-    const focusable = getFocusable(container);
-    if (focusable.length) {
-      // If there's a primary action (last button in the button group), focus that
-      // Otherwise focus the first focusable element
-      focusable[0].focus();
+    if (container) {
+      const focusable = getFocusable(container);
+      if (focusable.length) {
+        // If there's a primary action (last button in the button group), focus that
+        // Otherwise focus the first focusable element
+        focusable[0].focus();
+      }
     }
 
     return () => {
-      container.removeEventListener("keydown", handleKeyDown);
+      if (container) {
+        container.removeEventListener("keydown", handleKeyDown);
+      }
+      window.removeEventListener("keydown", handleWindowKeyDown);
+      const at = escStack.indexOf(trapId);
+      if (at !== -1) escStack.splice(at, 1);
       // Restore focus to whatever had it before the modal opened
       if (previouslyFocused && typeof previouslyFocused.focus === "function") {
         previouslyFocused.focus();
