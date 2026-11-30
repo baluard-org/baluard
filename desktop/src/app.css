@@ -1,5 +1,33 @@
 @import "tailwindcss";
 
+/* Field mono: Atkinson Hyperlegible Mono (OFL 1.1). Purpose-built
+   confusable-character disambiguation (0/O, 1/l/I) for secrets and
+   identifiers; no ligatures exist in the family, the none rule below is
+   defense in depth so a future stack change cannot merge glyphs. */
+@font-face {
+  font-family: 'Atkinson Hyperlegible Mono';
+  src: url('./assets/atkinson-mono-regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible Mono';
+  src: url('./assets/atkinson-mono-bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-mono: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+.font-mono {
+  font-variant-ligatures: none;
+}
+
 @font-face {
   font-family: 'Morris Roman';
   src: url('./assets/baluard-morris-roman.black.ttf') format('truetype');
@@ -205,6 +233,9 @@
   --color-primary-strong: #b3e55c;
   --color-accent-strong: #cfc6f9;
   --color-danger-strong: #f87171;
+  /* Secret character classes: sky + soft orange from the EstebanForge widget set */
+  --color-digit: #75b3f8;
+  --color-symbol: #ef9b5e;
 
   --motion-duration-fast: 150ms;
   --motion-duration-normal: 200ms;
@@ -238,6 +269,9 @@
   --color-primary-strong: #274634;
   --color-accent-strong: #94400a; /* widget orange, text-safe */
   --color-danger-strong: #7d2e29; /* widget brick, text-safe */
+  /* Secret character classes (digits/symbols colored apart from letters) */
+  --color-digit: #334199;         /* widget pill indigo */
+  --color-symbol: #b45309;        /* widget burnt orange */
 }
 
 /* Global focus outlines for keyboard navigation accessibility */

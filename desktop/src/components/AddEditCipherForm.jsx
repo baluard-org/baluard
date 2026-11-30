@@ -304,7 +304,7 @@ export default function AddEditCipherForm(props) {
           <textarea
             placeholder={f.placeholder || ""}
             rows={f.rows || 4}
-            class={cls + " resize-none"}
+            class={MONO_CLS + " resize-none"}
             value={val()}
             onInput={e => update(f.key, e.target.value)}
             {...SECURE_INPUT}
@@ -319,7 +319,7 @@ export default function AddEditCipherForm(props) {
         <input
           type={f.type === "password" ? "password" : f.type === "email" ? "email" : "text"}
           placeholder={f.placeholder || ""}
-          class={cls}
+          class={MONO_CLS}
           value={val()}
           onInput={e => update(f.key, e.target.value)}
           {...SECURE_INPUT}
@@ -336,7 +336,7 @@ export default function AddEditCipherForm(props) {
       <>
         <div>
           <label class={FIELD_LABEL}>{t("entry.user")}</label>
-          <input data-testid="form-username" placeholder={t("entry.usernamePlaceholder")} class={INPUT_CLS} value={newCipher().username} onInput={e => update("username", e.target.value)} {...SECURE_INPUT} />
+          <input data-testid="form-username" placeholder={t("entry.usernamePlaceholder")} class={MONO_CLS} value={newCipher().username} onInput={e => update("username", e.target.value)} {...SECURE_INPUT} />
         </div>
 
         {/* Password generator */}
@@ -396,7 +396,7 @@ export default function AddEditCipherForm(props) {
                 >
                   <IconGrip class="w-4 h-4" />
                 </button>
-                <input placeholder={t("entry.uriPlaceholder")} class={INPUT_CLS + " flex-1"} value={uriObj.uri || ""} onInput={e => updateUri(index(), "uri", e.target.value)} {...SECURE_INPUT} />
+                <input placeholder={t("entry.uriPlaceholder")} class={MONO_CLS + " flex-1"} value={uriObj.uri || ""} onInput={e => updateUri(index(), "uri", e.target.value)} {...SECURE_INPUT} />
                 <select class="px-2 py-3 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-muted)] outline-none" value={uriObj.match_strategy || ""} onChange={e => updateUri(index(), "match_strategy", e.target.value || null)}>
                   <option value="">{t("entry.matchDefault")}</option>
                   <option value="domain">{t("entry.matchDomain")}</option>
@@ -435,7 +435,7 @@ export default function AddEditCipherForm(props) {
         <CardBrandDisplay number={newCipher().cardNumber || ""} />
         <div>
           <label class={FIELD_LABEL}>{t("fields.cardholder")}</label>
-          <input placeholder={t("fields.cardholderPlaceholder")} class={INPUT_CLS} value={newCipher().cardholder_name || ""} onInput={e => update("cardholder_name", e.target.value)} {...SECURE_INPUT} />
+          <input placeholder={t("fields.cardholderPlaceholder")} class={MONO_CLS} value={newCipher().cardholder_name || ""} onInput={e => update("cardholder_name", e.target.value)} {...SECURE_INPUT} />
         </div>
         <div>
           <label class={FIELD_LABEL}>{t("fields.cardNumber")}</label>
@@ -617,7 +617,7 @@ export default function AddEditCipherForm(props) {
                         <Show when={field.type === "password"} fallback={
                           <input
                             placeholder={field.placeholder || ""}
-                            class={fieldCls(field)}
+                            class={MONO_CLS}
                             value={newCipher()[field.key] || ""}
                             onInput={e => update(field.key, e.target.value)}
                             {...SECURE_INPUT}
@@ -647,7 +647,7 @@ export default function AddEditCipherForm(props) {
                         <textarea
                           placeholder={field.placeholder || ""}
                           rows={field.rows || 4}
-                          class={fieldCls(field) + " resize-none"}
+                          class={MONO_CLS + " resize-none"}
                           value={newCipher()[field.key] || ""}
                           onInput={e => update(field.key, e.target.value)}
                           {...SECURE_INPUT}
@@ -669,7 +669,7 @@ export default function AddEditCipherForm(props) {
             <textarea
               placeholder={t("entry.notesPlaceholder")}
               rows={cipherType() === "secureNote" ? "8" : "4"}
-              class={INPUT_CLS + " resize-none"}
+              class={MONO_CLS + " resize-none"}
               value={newCipher().notes}
               onInput={e => update("notes", e.target.value)}
               {...SECURE_INPUT}
@@ -800,7 +800,7 @@ export default function AddEditCipherForm(props) {
                       </button>
                     }>
                       <div class="flex-1 relative flex items-center">
-                        <input type={ft() === "Hidden" && !hiddenRevealed()[i] ? "password" : "text"} placeholder={t("entry.fieldValuePlaceholder")} class={`w-full px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]${ft() === "Hidden" ? " pr-8" : ""}`} value={field.value} onInput={e => { Object.assign(fieldsRef[i()], { value: e.target.value }); }} {...SECURE_INPUT} />
+                        <input type={ft() === "Hidden" && !hiddenRevealed()[i] ? "password" : "text"} placeholder={t("entry.fieldValuePlaceholder")} class={`w-full px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] font-mono outline-none focus:border-[var(--color-primary)]${ft() === "Hidden" ? " pr-8" : ""}`} value={field.value} onInput={e => { Object.assign(fieldsRef[i()], { value: e.target.value }); }} {...SECURE_INPUT} />
                         <Show when={ft() === "Hidden"}>
                           <button type="button" onClick={() => setHiddenRevealed({ ...hiddenRevealed(), [i]: !hiddenRevealed()[i] })} class="absolute right-1.5 p-1 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-all cursor-pointer" title={hiddenRevealed()[i] ? t("common.hide") : t("common.show")}>
                             <Show when={hiddenRevealed()[i]} fallback={<IconEye class="w-4 h-4" />}><IconEyeOff class="w-4 h-4" /></Show>

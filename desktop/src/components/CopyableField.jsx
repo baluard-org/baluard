@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { IconEye, IconEyeOff, IconCopy, IconCheck } from "./Icon.jsx";
 import { CARD_ROW } from "../lib/helpers.js";
+import ColorizedText from "./ColorizedText.jsx";
 import { useCopyFeedback } from "../lib/useCopyFeedback.js";
 import { useI18n } from "../i18n/index.jsx";
 
@@ -17,10 +18,12 @@ export default function CopyableField(props) {
       <div class="min-w-0 flex-1">
         <label class="text-[10px] text-[var(--color-muted)] block uppercase tracking-wider font-extrabold">{props.label}</label>
         <Show when={props.isPassword} fallback={
-          <div class="text-sm text-[var(--color-text)] font-semibold truncate mt-0.5 select-all">{props.value || "\u2014"}</div>
+          <div class="text-sm text-[var(--color-text)] font-semibold truncate mt-0.5 select-all font-mono">{props.value || "\u2014"}</div>
         }>
           <div class="text-sm font-mono text-[var(--color-text)] tracking-widest mt-0.5 select-all truncate">
-            {props.showPassword ? props.value : "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"}
+            <Show when={props.showPassword} fallback={"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"}>
+              <ColorizedText text={props.value} />
+            </Show>
           </div>
         </Show>
       </div>

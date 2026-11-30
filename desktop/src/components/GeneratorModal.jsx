@@ -1,4 +1,5 @@
 import { createSignal, createEffect, Show, For } from "solid-js";
+import ColorizedText from "./ColorizedText.jsx";
 import { Transition } from "../lib/transition";
 import { useI18n } from "../i18n/index.jsx";
 import { generateSecurePassword, generatePassphrase } from "../lib/utils.js";
@@ -206,7 +207,7 @@ export default function GeneratorModal(props) {
             <div class="p-6 flex flex-col shrink-0">
               {/* Result display */}
               <div data-testid="generator-result" class="p-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-sm text-[var(--color-text)] text-center mb-4 select-all break-all min-h-[3rem] flex items-center justify-center">
-                {result()}
+                <ColorizedText text={result()} />
               </div>
 
               {/* Password settings */}

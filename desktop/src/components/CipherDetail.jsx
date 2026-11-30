@@ -792,7 +792,7 @@ export default function CipherDetail(props) {
             >
               <MarkdownContent
                 text={cipher()?.notes || ""}
-                class="notes-md p-4 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] text-sm text-[var(--color-text)] leading-relaxed select-text"
+                class="notes-md p-4 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] text-sm text-[var(--color-text)] leading-relaxed select-text font-mono"
               />
             </Show>
           </div>
@@ -1100,12 +1100,12 @@ export default function CipherDetail(props) {
                       <Show
                         when={notesIsMarkdown()}
                         fallback={
-                          <div class="notes-panel-enter whitespace-pre-wrap text-sm text-[var(--color-text)] leading-relaxed font-semibold select-text">
+                          <div class="notes-panel-enter whitespace-pre-wrap text-sm text-[var(--color-text)] leading-relaxed font-semibold select-text font-mono">
                             {cipher()?.notes}
                           </div>
                         }
                       >
-                        <MarkdownContent text={cipher()?.notes || ""} class="notes-md notes-panel-enter text-sm text-[var(--color-text)] leading-relaxed select-text" />
+                        <MarkdownContent text={cipher()?.notes || ""} class="notes-md notes-panel-enter text-sm text-[var(--color-text)] leading-relaxed select-text font-mono" />
                       </Show>
                     }
                   >
