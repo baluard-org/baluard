@@ -828,9 +828,9 @@ export default function AddEditCipherForm(props) {
               data-testid="add-attachment-btn"
               onClick={pickAttachment}
               disabled={saving()}
-              class="text-xs text-[var(--color-primary-strong)] hover:text-[var(--color-primary-strong)] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--color-sidebar)] hover:bg-[var(--color-border)] border border-[var(--color-border)] text-[var(--color-text)] transition-all cursor-pointer flex items-center gap-1 disabled:opacity-40"
             >
-              <IconPlus class="w-3.5 h-3.5" /> {t("entry.addAttachment")}
+              <IconPlus class="w-3 h-3 text-[var(--color-primary-strong)]" /> {t("entry.addAttachment")}
             </button>
           </div>
           <Show when={attachmentError()}>
