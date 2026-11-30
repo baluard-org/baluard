@@ -87,6 +87,10 @@ export default function AddEditCipherForm(props) {
   const [genNums, setGenNums] = createSignal(true);
   const [genSyms, setGenSyms] = createSignal(true);
   const [showPassword, setShowPassword] = createSignal(false);
+  // Hidden custom fields render masked with a per-field eye toggle:
+  // the value sits on screen for the whole edit session, so shoulder
+  // surfers must not read it by default.
+  const [hiddenRevealed, setHiddenRevealed] = createSignal({});
 
   // Mutable uris ref: no signal writes on keystroke.
   const initialUris = newCipher().uris || [];
@@ -700,7 +704,7 @@ export default function AddEditCipherForm(props) {
                 return (
                 <div class="flex gap-2 mb-2 items-center">
                   <input placeholder={t("entry.fieldNamePlaceholder")} class="w-1/3 px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]" value={field.name} onInput={e => { Object.assign(fieldsRef[i()], { name: e.target.value }); }} {...SECURE_INPUT} />
-                  <select class="px-2 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none cursor-pointer" value={ft()} onChange={e => { const v = e.target.value; fieldsRef[i()] = { ...fieldsRef[i()], field_type: v === "Linked" ? { Linked: "LoginUsername" } : v, value: v === "Boolean" ? (fieldsRef[i()].value || "false") : fieldsRef[i()].value }; setFields([...fieldsRef]); }}>
+                  <select class="px-2 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none cursor-pointer" value={ft()} onChange={e => { const v = e.target.value; fieldsRef[i()] = { ...fieldsRef[i()], field_type: v === "Linked" ? { Linked: "LoginUsername" } : v, value: v === "Boolean" ? (fieldsRef[i()].value || "false") : fieldsRef[i()].value }; setHiddenRevealed({ ...hiddenRevealed(), [i]: false }); setFields([...fieldsRef]); }}>
                     <option value="Text">{t("entry.fieldTypeText")}</option>
                     <option value="Hidden">{t("entry.fieldTypeHidden")}</option>
                     <option value="Boolean">{t("entry.fieldTypeBoolean")}</option>
@@ -795,7 +799,14 @@ export default function AddEditCipherForm(props) {
                         </div>
                       </button>
                     }>
-                      <input placeholder={t("entry.fieldValuePlaceholder")} class="flex-1 px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]" value={field.value} onInput={e => { Object.assign(fieldsRef[i()], { value: e.target.value }); }} {...SECURE_INPUT} />
+                      <div class="flex-1 relative flex items-center">
+                        <input type={ft() === "Hidden" && !hiddenRevealed()[i] ? "password" : "text"} placeholder={t("entry.fieldValuePlaceholder")} class={`w-full px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]${ft() === "Hidden" ? " pr-8" : ""}`} value={field.value} onInput={e => { Object.assign(fieldsRef[i()], { value: e.target.value }); }} {...SECURE_INPUT} />
+                        <Show when={ft() === "Hidden"}>
+                          <button type="button" onClick={() => setHiddenRevealed({ ...hiddenRevealed(), [i]: !hiddenRevealed()[i] })} class="absolute right-1.5 p-1 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-all cursor-pointer" title={hiddenRevealed()[i] ? t("common.hide") : t("common.show")}>
+                            <Show when={hiddenRevealed()[i]} fallback={<IconEye class="w-4 h-4" />}><IconEyeOff class="w-4 h-4" /></Show>
+                          </button>
+                        </Show>
+                      </div>
                     </Show>
                   </Show>
                   <button type="button" onClick={() => { fieldsRef = fieldsRef.filter((_, j) => j !== i()); setFields([...fieldsRef]); }} class="px-3 py-2 text-[var(--color-muted)] hover:text-[var(--color-danger-strong)] hover:bg-red-500/20 rounded-lg border border-transparent hover:border-red-500/40 transition-all cursor-pointer shrink-0 flex items-center justify-center motion-fade" title={t("entry.removeField")}>

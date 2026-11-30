@@ -277,3 +277,112 @@ describe("AddEditCipherForm schema-field focus retention", () => {
     }
   });
 });
+
+describe("AddEditCipherForm hidden custom field masking", () => {
+  beforeEach(() => {
+    daemonMock.mockReset();
+    daemonMock.mockImplementation((action) => {
+      if (action === "settings.get") return Promise.resolve("{}");
+      return Promise.resolve("{}");
+    });
+  });
+
+  function setupLogin() {
+    const [cipher, setCipher] = createSignal({ cipherType: "login", name: "" });
+    const props = {
+      newCipher: cipher,
+      setNewCipher: (v) => setCipher(v),
+      isEdit: false,
+      folders: [],
+      tags: [],
+      onSave: vi.fn(),
+      onCancel: vi.fn(),
+    };
+    return render(() => <AddEditCipherForm {...props} />);
+  }
+
+  function addField(container) {
+    const addBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent.includes("entry.addField")
+    );
+    expect(addBtn, "add field button not found").toBeTruthy();
+    fireEvent.click(addBtn);
+  }
+
+  function valueType(container) {
+    const input = container.querySelector('input[placeholder="entry.fieldValuePlaceholder"]');
+    expect(input, "field value input not found").toBeTruthy();
+    return input.type;
+  }
+
+  it("text field stays visible, hidden field starts masked", () => {
+    const { container, unmount } = setupLogin();
+    try {
+      addField(container);
+      flush();
+      expect(valueType(container)).toBe("text");
+      const select = Array.from(container.querySelectorAll("select")).find(
+        (el) => el.querySelector('option[value="Hidden"]')
+      );
+      expect(select, "field type select not found").toBeTruthy();
+      fireEvent.change(select, { target: { value: "Hidden" } });
+      flush();
+      expect(valueType(container)).toBe("password");
+    } finally {
+      unmount();
+      cleanup();
+    }
+  });
+
+  it("eye toggle reveals the hidden value and re-masks it", () => {
+    const { container, unmount } = setupLogin();
+    try {
+      addField(container);
+      flush();
+      const select2 = Array.from(container.querySelectorAll("select")).find(
+        (el) => el.querySelector('option[value="Hidden"]')
+      );
+      fireEvent.change(select2, { target: { value: "Hidden" } });
+      flush();
+      // The login password field carries the same titles; scope to the
+      // custom-field row (the value input's wrapper owns its toggle).
+      const eye = () => {
+        const input = container.querySelector('input[placeholder="entry.fieldValuePlaceholder"]');
+        return input?.parentElement.querySelector("button");
+      };
+      expect(eye(), "eye toggle not found").toBeTruthy();
+      expect(valueType(container)).toBe("password");
+      fireEvent.click(eye());
+      flush();
+      expect(valueType(container)).toBe("text");
+      expect(eye().title).toBe("common.hide");
+      fireEvent.click(eye());
+      flush();
+      expect(valueType(container)).toBe("password");
+    } finally {
+      unmount();
+      cleanup();
+    }
+  });
+
+  it("switching the type back to text clears the mask", () => {
+    const { container, unmount } = setupLogin();
+    try {
+      addField(container);
+      flush();
+      const select = Array.from(container.querySelectorAll("select")).find(
+        (el) => el.querySelector('option[value="Hidden"]')
+      );
+      expect(select, "field type select not found").toBeTruthy();
+      fireEvent.change(select, { target: { value: "Hidden" } });
+      flush();
+      expect(valueType(container)).toBe("password");
+      fireEvent.change(select, { target: { value: "Text" } });
+      flush();
+      expect(valueType(container)).toBe("text");
+    } finally {
+      unmount();
+      cleanup();
+    }
+  });
+});
