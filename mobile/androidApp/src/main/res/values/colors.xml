@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Light mode splash window background (before Compose draws).
-     Brand light: Clean White / Slate (#F4F6F6). -->
+     Brand light: Baluard Light warm paper (#EDE6E0, Theme.kt PaperBg). -->
 <resources>
-    <color name="splash_bg">#F4F6F6</color>
+    <color name="splash_bg">#EDE6E0</color>
     <!-- Autofill dataset popup rows (RemoteViews): resolved against the
          TARGET APP's uiMode, which can differ from the system setting, and
          the popup surface color is the system's, not ours - so the row
          draws its OWN background and text from the same variant,
          guaranteeing contrast (device-pass finding). -->
-    <color name="autofill_row_bg">#E6E9EF</color>
-    <color name="autofill_text_primary">#4C4F69</color>
-    <color name="autofill_text_secondary">#55586A</color>
+    <color name="autofill_row_bg">#E9E1DB</color>
+    <color name="autofill_text_primary">#423324</color>
+    <color name="autofill_text_secondary">#54433A</color>
     <!-- AutofillActivity picker screen (opaque, in OUR process): the
          brand dark background and the muted username color, so the
          all-logins list never renders see-through over the browser
