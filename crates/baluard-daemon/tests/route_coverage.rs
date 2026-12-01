@@ -655,6 +655,69 @@ fn register_in_registry(slug: &str, path: &std::path::Path) {
 }
 
 #[tokio::test]
+async fn vault_search_falls_through_stale_map_token_to_session_token() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let host: baluard_daemon::host::SharedVaultHost = std::sync::Arc::new(VaultHost::new());
+
+    let (_dir_a, path_a) = make_vault("stalemap-a");
+    let state_a = Arc::new(VaultState::new(path_a.clone()));
+    state_a.open().await.expect("open a");
+    state_a.unlock(MASTER).await.expect("unlock a");
+    register_in_registry("stalemap-a", &path_a);
+    host.insert("stalemap-a".into(), state_a.clone()).await;
+    host.switch("stalemap-a").await.expect("switch to a");
+
+    // Lock bumps the session generation, so the pre-lock token goes stale
+    // while the re-unlock mints a fresh one - exactly the shape a client
+    // cache hits after a daemon restart or a manual lock.
+    let stale = state_a.get_session_token().await.expect("token");
+    state_a.lock().await.expect("lock a");
+    state_a.unlock(MASTER).await.expect("re-unlock a");
+    let fresh = state_a.get_session_token().await.expect("fresh token");
+    assert_ne!(
+        stale, fresh,
+        "generation bump must invalidate the old token"
+    );
+
+    let search = |map_token: &str, session: &str| {
+        let req = GatewayRequest {
+            action: "vault.search".into(),
+            payload: serde_json::json!({
+                "query": "Alpha",
+                "vault_slug": "stalemap-a",
+                "tokens": { "stalemap-a": map_token }
+            })
+            .to_string(),
+            session_token: session.to_string(),
+            slug: String::new(),
+            ipc_version: 1,
+        };
+        route_host_request(req, &host)
+    };
+
+    // A stale per-slug cache entry must not shadow the fresh session
+    // token the request already carries.
+    let resp = search(&stale, &fresh).await;
+    assert!(
+        resp.success,
+        "stale map token should fall through to the session token: {}",
+        resp.error_message
+    );
+
+    // A map token that verifies still wins; behavior unchanged.
+    let resp = search(&fresh, &fresh).await;
+    assert!(
+        resp.success,
+        "valid map token rejected: {}",
+        resp.error_message
+    );
+
+    // Both bad: refused exactly as before.
+    let resp = search("garbage", "garbage").await;
+    assert!(!resp.success, "garbage tokens must stay rejected");
+}
+
+#[tokio::test]
 async fn vaults_list_full_all_merges_and_gates_on_active_token() {
     let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
     let host = VaultHost::new();

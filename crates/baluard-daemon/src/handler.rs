@@ -2421,11 +2421,15 @@ async fn verify_vault_token_from_req(
     tokens_map: Option<&serde_json::Map<String, serde_json::Value>>,
     fallback_token: &str,
 ) -> Result<(), String> {
-    if let Some(tok) = tokens_map
+    let map_token = tokens_map
         .and_then(|m| m.get(slug))
-        .and_then(|v| v.as_str())
+        .and_then(|v| v.as_str());
+    // A stale per-slug entry in the client's token cache must not shadow
+    // the request's own session token: fall through to it before rejecting.
+    if let Some(tok) = map_token
+        && state.verify_session_token(tok).await.is_ok()
     {
-        return state.verify_session_token(tok).await;
+        return Ok(());
     }
     state.verify_session_token(fallback_token).await
 }

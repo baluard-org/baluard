@@ -187,7 +187,11 @@ pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
         return Some(token);
     }
     override_slug?;
-    // Slugless alias fallback: keyring first, then file.
+    slugless_session_token(socket_path)
+}
+
+/// The slugless alias: keyring first, then file.
+fn slugless_session_token(socket_path: Option<&str>) -> Option<String> {
     if let Some(entry) = token_keyring_entry(socket_path, None)
         && let Ok(token) = entry.get_password()
         && !token.is_empty()
@@ -197,6 +201,33 @@ pub fn get_session_token(socket_path: Option<&str>) -> Option<String> {
     std::fs::read_to_string(token_file_path_for(socket_path, None))
         .ok()
         .filter(|t| !t.is_empty())
+}
+
+/// Whether a per-slug cache entry exists in either store.
+fn per_slug_token_present(socket_path: Option<&str>) -> bool {
+    let Some(slug) = vault_slug_override() else {
+        return false;
+    };
+    if let Some(entry) = token_keyring_entry(socket_path, Some(slug))
+        && let Ok(token) = entry.get_password()
+        && !token.is_empty()
+    {
+        return true;
+    }
+    std::fs::read_to_string(token_file_path_for(socket_path, Some(slug)))
+        .map(|t| !t.is_empty())
+        .unwrap_or(false)
+}
+
+/// Drop a rejected per-slug cache entry so it cannot shadow the alias on
+/// later commands.
+fn clear_per_slug_token(socket_path: Option<&str>) {
+    if let Some(slug) = vault_slug_override()
+        && let Some(entry) = token_keyring_entry(socket_path, Some(slug))
+    {
+        let _ = entry.delete_credential();
+    }
+    let _ = std::fs::remove_file(token_file_path_for(socket_path, vault_slug_override()));
 }
 
 /// Collect available per-slug session tokens for multi-vault daemon routes.
@@ -266,7 +297,21 @@ fn request_to_with_slug(
     slug: &str,
 ) -> Result<GatewayResponse> {
     let token = get_session_token(socket_path).unwrap_or_default();
-    request_with_session(action, payload, socket_path, slug, token, true, false)
+    let resp = request_with_session(action, payload, socket_path, slug, token, true, false)?;
+    if resp.success || slug.is_empty() || !resp.error_message.contains("Invalid session token") {
+        return Ok(resp);
+    }
+    // A stale per-slug cache entry (written by a dead daemon session) must
+    // not shadow the fresh slugless alias a plain `unlock` wrote: drop the
+    // rejected entry and retry once with the alias token. The daemon still
+    // verifies the alias against the actual target vault.
+    if per_slug_token_present(socket_path) {
+        clear_per_slug_token(socket_path);
+        if let Some(alias) = slugless_session_token(socket_path) {
+            return request_with_session(action, payload, socket_path, slug, alias, true, false);
+        }
+    }
+    Ok(resp)
 }
 
 /// Like request_to, but a token in the response also refreshes the
