@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- CLI: commands run with `--vault` no longer fail with "Invalid session token" when an old per-vault token lingers in the keyring; the stale entry is dropped and the fresh session token is used
+- CLI: `baluard sync` with no subcommand now runs a full two-way sync (commit pending changes, pull, push) on the active vault, like the sync button in the apps; the subcommands are unchanged and `baluard sync --help` still lists them
 - Android: the home search only stays pinned while you are searching; when results show, the list fades beneath it under a soft edge instead of cutting off, and with the box empty it scrolls away like the rest of the content
 - Browser extension: the popup gains an entry search over every unlocked vault, capped at 20 metadata-only results; fills and copies picked from search ride the same user-picked path the popup already uses, and the origin check still guards site autofill
 - Desktop: Escape closes the settings and password-generator dialogs even when focus is outside them; nested dialogs close innermost first

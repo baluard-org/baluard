@@ -194,10 +194,12 @@ enum Commands {
     /// Lock vault in the daemon (zeroizes keys).
     Lock,
 
-    /// Sync vault with remote.
+    /// Sync vault with remote. Run bare for a full two-way sync (commit
+    /// pending changes, pull, push) on the active vault - the same cycle
+    /// the apps' sync button drives.
     Sync {
         #[command(subcommand)]
-        action: SyncAction,
+        action: Option<SyncAction>,
     },
 
     /// Add a new cipher.
@@ -2148,35 +2150,36 @@ fn main() {
 
         // Sync: daemon-first with direct fallback
         Commands::Sync { action } => match action {
-            SyncAction::Init => {
+            None => commands::handle_sync_auto(mode, &vault_path, cli.socket.as_deref()),
+            Some(SyncAction::Init) => {
                 commands::handle_sync_init(mode, &vault_path, cli.socket.as_deref())
             }
-            SyncAction::Remote { url, folder } => commands::handle_sync_remote(
+            Some(SyncAction::Remote { url, folder }) => commands::handle_sync_remote(
                 mode,
                 &vault_path,
                 cli.socket.as_deref(),
                 url.as_deref(),
                 folder.as_deref(),
             ),
-            SyncAction::Push => {
+            Some(SyncAction::Push) => {
                 commands::handle_sync_push(mode, &vault_path, cli.socket.as_deref())
             }
-            SyncAction::Commit => commands::handle_sync_commit(&vault_path),
-            SyncAction::Pull => {
+            Some(SyncAction::Commit) => commands::handle_sync_commit(&vault_path),
+            Some(SyncAction::Pull) => {
                 commands::handle_sync_pull(mode, &vault_path, cli.socket.as_deref())
             }
-            SyncAction::Revoke { commit, reason } => commands::handle_sync_revoke(
+            Some(SyncAction::Revoke { commit, reason }) => commands::handle_sync_revoke(
                 mode,
                 &vault_path,
                 cli.socket.as_deref(),
                 &commit,
                 &reason,
             ),
-            SyncAction::Status => {
+            Some(SyncAction::Status) => {
                 commands::handle_sync_status(mode, &vault_path, cli.socket.as_deref())
             }
             #[cfg(feature = "p2p")]
-            SyncAction::P2p { action } => match action {
+            Some(SyncAction::P2p { action }) => match action {
                 P2pAction::Enable => {
                     commands::handle_sync_p2p(mode, cli.socket.as_deref(), "enable", "")
                 }
@@ -2190,13 +2193,13 @@ fn main() {
                     commands::handle_sync_p2p(mode, cli.socket.as_deref(), "sync", &peer)
                 }
             },
-            SyncAction::Probe {
+            Some(SyncAction::Probe {
                 url,
                 token,
                 username,
                 ssh_passphrase,
                 key_file,
-            } => commands::handle_git_probe(
+            }) => commands::handle_git_probe(
                 mode,
                 cli.socket.as_deref(),
                 &url,
@@ -2205,17 +2208,17 @@ fn main() {
                 ssh_passphrase,
                 key_file,
             ),
-            SyncAction::Trust { attempt_id } => {
+            Some(SyncAction::Trust { attempt_id }) => {
                 commands::handle_git_trust(mode, cli.socket.as_deref(), &attempt_id)
             }
-            SyncAction::Log { limit } => {
+            Some(SyncAction::Log { limit }) => {
                 commands::handle_sync_log(mode, &vault_path, cli.socket.as_deref(), limit)
             }
-            SyncAction::Clone {
+            Some(SyncAction::Clone {
                 provider,
                 repo,
                 slug,
-            } => commands::handle_sync_clone(
+            }) => commands::handle_sync_clone(
                 mode,
                 &vault_path,
                 cli.socket.as_deref(),
@@ -2223,12 +2226,12 @@ fn main() {
                 &repo,
                 slug.as_deref(),
             ),
-            SyncAction::CloneUrl {
+            Some(SyncAction::CloneUrl {
                 url,
                 folder,
                 slug,
                 provider,
-            } => commands::handle_sync_clone_url(
+            }) => commands::handle_sync_clone_url(
                 mode,
                 cli.socket.as_deref(),
                 url.as_deref(),

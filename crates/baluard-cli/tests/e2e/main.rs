@@ -1658,6 +1658,65 @@ fn e2e_encrypted_backup_cross_vault_restore() {
 /// nothing), the default form is active-vault only, --vault scopes to one
 /// explicit vault, and an explicit search of a locked vault fails loudly.
 #[test]
+fn e2e_stale_per_slug_token_falls_back_to_alias() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let _a = init_vault_json(&tmp, "baluard-e2e-st");
+    let guard = spawn_daemon(tmp);
+
+    baluard_daemon(&guard).arg("unlock").assert().success();
+
+    // A per-slug cache entry from an earlier --vault run now holds a token
+    // from a dead daemon session, while a fresh plain `unlock` refreshed
+    // only the slugless alias. The --vault command must treat the rejected
+    // entry as a cache miss: retry with the alias token and drop the entry.
+    let per_slug = guard.socket.parent().unwrap().join(format!(
+        "{}.baluard-e2e-st.tok",
+        guard.socket.file_stem().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&per_slug, b"stale-token-from-dead-session").expect("write per-slug token");
+
+    // The scratch vault has no remote, so the pull still fails - but on
+    // the missing remote, not on the token: the rejected per-slug entry
+    // must be dropped and the fresh alias token used instead.
+    baluard_daemon(&guard)
+        .args(["sync", "pull", "--vault", "baluard-e2e-st"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("Invalid session token").not());
+
+    assert!(
+        !per_slug.exists(),
+        "rejected per-slug token must be cleared after the fallback"
+    );
+}
+
+#[test]
+fn e2e_bare_sync_runs_full_cycle_and_help_lists_subcommands() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let _a = init_vault_json(&tmp, "baluard-e2e-bs");
+    let guard = spawn_daemon(tmp);
+
+    baluard_daemon(&guard).arg("unlock").assert().success();
+
+    // Bare sync drives the same coordinator cycle as the apps' sync
+    // button; with no remote configured it reports the no-sync outcome
+    // instead of demanding a subcommand.
+    baluard_daemon(&guard)
+        .arg("sync")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("No sync configured"));
+
+    // --help still shows the subcommand list.
+    baluard_daemon(&guard)
+        .args(["sync", "--help"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("pull"))
+        .stdout(predicates::str::contains("push"));
+}
+
+#[test]
 fn e2e_search_all_and_explicit_vault() {
     let tmp = tempfile::tempdir().expect("tmp");
     // Vault A exists before the daemon and is the initial active vault.

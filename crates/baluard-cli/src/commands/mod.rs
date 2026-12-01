@@ -3937,6 +3937,50 @@ pub fn handle_sync_push(
     }
 }
 
+/// `baluard sync` with no subcommand: the full two-way reconcile the apps'
+/// sync button drives - commit pending local changes, pull, push - through
+/// the daemon's sync coordinator (which pauses on merge conflicts instead
+/// of guessing).
+pub fn handle_sync_auto(
+    mode: ConnectMode,
+    vault_path: &str,
+    socket: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        ConnectMode::Daemon => {
+            let resp = client::request_to("sync.now", "", socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            println!("{}", sync_report_line(&resp.payload));
+            Ok(())
+        }
+        ConnectMode::Direct => {
+            // Same ordering as the coordinator: seal local work first,
+            // then integrate remote, then publish.
+            sync_commit_direct(vault_path)?;
+            sync_pull_direct(vault_path)?;
+            sync_push_direct(vault_path)
+        }
+    }
+}
+
+/// Human line for a coordinator cycle outcome tag.
+fn sync_report_line(tag: &str) -> &'static str {
+    match tag {
+        "pulled" => "Synced: pulled remote changes.",
+        "up_to_date" => "Already up to date.",
+        "kept_local" => "Synced: divergence resolved by keeping local changes.",
+        "idle" => "No sync configured. Set one with `baluard sync remote <url>`.",
+        "paused" => "Sync paused: a merge conflict needs a decision (see `baluard sync status`).",
+        "busy" => "A sync cycle is already running; try again in a moment.",
+        "skipped" => "Sync skipped: uncommitted local changes refused the pull.",
+        "offline" => "Sync failed: remote unreachable (offline).",
+        "access_denied" => "Sync failed: the remote rejected our credentials.",
+        _ => "Sync failed (see daemon log).",
+    }
+}
+
 #[cfg(feature = "p2p")]
 pub fn handle_sync_p2p(
     mode: ConnectMode,
