@@ -910,7 +910,8 @@ fun CipherRowCard(
                 ) {
                     Text(
                         text = meta.name,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                        // SemiBold renders the medium Inter cut, keeping long titles readable before truncation
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
