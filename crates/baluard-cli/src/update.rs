@@ -116,7 +116,7 @@ fn write_state(path: &Path, state: &UpdateState) -> Result<()> {
     Ok(())
 }
 
-fn fetch_latest(client: &reqwest::blocking::Client, api_base: &str) -> Result<Version> {
+fn fetch_latest(client: &reqwest::blocking::Client, api_base: &str) -> Result<(Version, String)> {
     let url = format!("{api_base}/repos/{REPO}/releases/latest");
     let resp = client
         .get(&url)
@@ -129,8 +129,12 @@ fn fetch_latest(client: &reqwest::blocking::Client, api_base: &str) -> Result<Ve
     let tag = json
         .get("tag_name")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("update check response has no tag_name"))?;
-    parse_tag(tag)
+        .ok_or_else(|| anyhow!("update check response has no tag_name"))?
+        .to_string();
+    // Asset URLs must carry the tag exactly as GitHub reported it; release
+    // tags here are plain semver, so a rebuilt prefix would 404 the download.
+    let version = parse_tag(&tag)?;
+    Ok((version, tag))
 }
 
 fn download(client: &reqwest::blocking::Client, base: &str, name: &str) -> Result<Vec<u8>> {
@@ -391,7 +395,7 @@ fn refresh_if_due() {
     });
     next.last_check = now_secs();
     if let Ok(client) = check_client()
-        && let Ok(latest) = fetch_latest(&client, API_BASE)
+        && let Ok((latest, _tag)) = fetch_latest(&client, API_BASE)
     {
         next.latest = Some(latest.to_string());
     }
@@ -464,6 +468,16 @@ pub fn self_update() -> Result<()> {
     self_update_from(&client, API_BASE, DOWNLOAD_BASE, asset, &target_dir, &pk)
 }
 
+/// Asset URL base for a release: the tag as GitHub reported it, never a
+/// rebuilt form; these releases tag plain semver, so a rebuilt prefix would
+/// 404 every download.
+fn release_download_base(download_base: &str, tag: &str) -> String {
+    format!(
+        "{}/{REPO}/releases/download/{tag}",
+        download_base.trim_end_matches('/')
+    )
+}
+
 fn self_update_from(
     client: &reqwest::blocking::Client,
     api_base: &str,
@@ -473,7 +487,7 @@ fn self_update_from(
     pk: &PublicKey,
 ) -> Result<()> {
     let current = current_version();
-    let latest = fetch_latest(client, api_base)?;
+    let (latest, release_tag) = fetch_latest(client, api_base)?;
     if latest <= current {
         if current > latest {
             println!(
@@ -486,10 +500,7 @@ fn self_update_from(
     }
 
     println!("Updating baluard {current} -> {latest} ...");
-    let release_base = format!(
-        "{}/{REPO}/releases/download/v{latest}",
-        download_base.trim_end_matches('/')
-    );
+    let release_base = release_download_base(download_base, &release_tag);
     let archive = download(client, &release_base, asset)?;
     let sums = download(client, &release_base, "SHA256SUMS")?;
     let sig = download(client, &release_base, "SHA256SUMS.sig")?;
@@ -604,6 +615,18 @@ mod tests {
         );
         assert!(notice_text(&v("0.1.3"), &cur, false).is_none());
         assert!(notice_text(&v("0.1.2"), &cur, false).is_none());
+    }
+
+    #[test]
+    fn download_base_uses_the_reported_tag_verbatim() {
+        assert_eq!(
+            release_download_base("https://github.com/", "0.13.0"),
+            "https://github.com/baluard-org/baluard/releases/download/0.13.0"
+        );
+        assert_eq!(
+            release_download_base("https://github.com", "v1.2.3"),
+            "https://github.com/baluard-org/baluard/releases/download/v1.2.3"
+        );
     }
 
     #[test]
