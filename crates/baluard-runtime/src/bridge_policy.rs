@@ -2096,7 +2096,7 @@ mod mobile_dispatcher_tests {
             names[..12].iter().all(|n| n.starts_with("xavier")),
             "name-hit tier first: {names:?}"
         );
-        let mut tail = names[12..].to_vec();
+        let tail = names[12..].to_vec();
         let mut sorted = tail.clone();
         sorted.sort();
         assert_eq!(tail, sorted, "low tier alphabetical across vaults");
