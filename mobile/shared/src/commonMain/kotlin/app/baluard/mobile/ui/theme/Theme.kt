@@ -213,6 +213,8 @@ val BaluardSans: FontFamily
 @Composable
 internal expect fun interVariableFont(weight: FontWeight): Font
 
+internal expect fun platformTextStyleNoFontPadding(): PlatformTextStyle?
+
 @Composable
 private fun baluardTypography(): Typography {
     val sans = BaluardSans
@@ -225,7 +227,7 @@ private fun baluardTypography(): Typography {
         alignment = LineHeightStyle.Alignment.Center,
         trim = LineHeightStyle.Trim.None,
     )
-    val platform = PlatformTextStyle(includeFontPadding = false)
+    val platform = platformTextStyleNoFontPadding()
 
     fun styleOf(t: TextStyle) = t.copy(
         fontFamily = sans,

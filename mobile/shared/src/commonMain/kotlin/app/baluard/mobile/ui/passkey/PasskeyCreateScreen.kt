@@ -1,6 +1,7 @@
 package app.baluard.mobile.ui.passkey
 
 import app.baluard.mobile.ui.theme.BaluardMono
+import kotlinx.serialization.json.jsonObject
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -96,19 +97,19 @@ fun PasskeyCreateScreen(
                     request.clientDataHash,
                     gestureVerified,
                 )
-                val obj = org.json.JSONObject(register)
-                val ceremonyId = obj.getString("ceremony_id")
+                val obj = kotlinx.serialization.json.Json.parseToJsonElement(register).jsonObject
+                val ceremonyId = (obj["ceremony_id"] as kotlinx.serialization.json.JsonPrimitive).content
                 val linkTo = PasskeyLister.existingLoginFor(vault, request.rpId, userName)
                 if (linkTo != null) {
                     vault.passkeyStoreRegistered(ceremonyId, linkTo, null)
                 } else {
-                    val newLogin = org.json.JSONObject().apply {
-                        put("name", rpLabel)
-                        put("username", userName)
+                    val newLogin = kotlinx.serialization.json.buildJsonObject {
+                        put("name", kotlinx.serialization.json.JsonPrimitive(rpLabel))
+                        put("username", kotlinx.serialization.json.JsonPrimitive(userName))
                     }.toString()
                     vault.passkeyStoreRegistered(ceremonyId, null, newLogin)
                 }
-                onResult(obj.getJSONObject("attestation_response").toString())
+                onResult(obj["attestation_response"]!!.jsonObject.toString())
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 if (!gestureVerified && e.message?.contains(UV_REQUIRED_MARKER) == true) {

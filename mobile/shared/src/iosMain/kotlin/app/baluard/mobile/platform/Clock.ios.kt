@@ -1,6 +1,8 @@
 package app.baluard.mobile.platform
 
-/** iOS/Kotlin-Native epoch millis via kotlin.system. */
+import platform.Foundation.NSDate
+import platform.Foundation.timeIntervalSince1970
+
 actual object Clock {
-    actual fun currentTimeMillis(): Long = kotlin.system.getTimeMillis()
+    actual fun currentTimeMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 }

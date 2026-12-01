@@ -1,5 +1,9 @@
 package app.baluard.mobile.ui
 
+import androidx.compose.ui.Modifier
+
+expect fun Modifier.e2eTestTagsAsResourceId(): Modifier
+
 /**
  * Stable Maestro selectors (Phase 2). Read through
  * Compose's testTagsAsResourceId (enabled on the activity root), so the

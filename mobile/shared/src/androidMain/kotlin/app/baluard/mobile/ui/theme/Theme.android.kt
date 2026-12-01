@@ -1,6 +1,7 @@
 package app.baluard.mobile.ui.theme
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
@@ -17,3 +18,6 @@ internal actual fun interVariableFont(weight: FontWeight): Font =
         style = FontStyle.Normal,
         variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
     )
+
+internal actual fun platformTextStyleNoFontPadding(): PlatformTextStyle? =
+    PlatformTextStyle(includeFontPadding = false)

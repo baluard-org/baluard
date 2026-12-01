@@ -1,5 +1,6 @@
 package app.baluard.mobile.settings
 
+import app.baluard.mobile.platform.ioDispatcher
 import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.baluard.mobile.MobileCipherMeta
@@ -125,7 +125,7 @@ fun OutboxesScreen(
                                     busy = true
                                     try {
                                         val count = repo.outboxResync(vault)
-                                        withContext(Dispatchers.IO) {
+                                        withContext(ioDispatcher) {
                                             outboxes.forEach { folderBridge.pushMirror(it.path) }
                                         }
                                         Toast.success(t("outbox.resyncedToast", count))
@@ -259,7 +259,7 @@ fun OutboxesScreen(
                                             repo.outboxPublish(vault, targetPath, cid, recipient.identitySigningPubkey)
                                         }
                                     }
-                                    withContext(Dispatchers.IO) {
+                                    withContext(ioDispatcher) {
                                         touchedPaths.distinct().forEach { folderBridge.pushMirror(it) }
                                     }
                                     selectedCiphers = emptySet()
@@ -315,7 +315,7 @@ fun OutboxesScreen(
                                                 } else {
                                                     scope.launch {
                                                         try {
-                                                            withContext(Dispatchers.IO) {
+                                                            withContext(ioDispatcher) {
                                                                 folderBridge.pullMirror(l.path)
                                                             }
                                                             entries = repo.outboxEntries(vault, l.outboxId)
@@ -406,7 +406,7 @@ fun OutboxesScreen(
                                 busy = true
                                 try {
                                     val path = linkPath.trim()
-                                    withContext(Dispatchers.IO) { folderBridge.pullMirror(path) }
+                                    withContext(ioDispatcher) { folderBridge.pullMirror(path) }
                                     repo.outboxLink(vault, path)
                                     linkPath = ""
                                     Toast.success(t("outbox.linkedToast"))
@@ -556,7 +556,7 @@ fun OutboxesScreen(
                             busy = true
                             try {
                                 repo.outboxRevoke(vault, target.path)
-                                withContext(Dispatchers.IO) { folderBridge.pushMirror(target.path) }
+                                withContext(ioDispatcher) { folderBridge.pushMirror(target.path) }
                                 revokeTarget = null
                                 Toast.success(t("outbox.revokedToast"))
                                 refreshAll()

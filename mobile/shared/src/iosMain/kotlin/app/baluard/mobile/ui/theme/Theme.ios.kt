@@ -1,5 +1,6 @@
 package app.baluard.mobile.ui.theme
 
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
@@ -13,3 +14,5 @@ import org.jetbrains.compose.resources.Font
 @Composable
 internal actual fun interVariableFont(weight: FontWeight): Font =
     Font(Res.font.inter_variable, weight = weight)
+
+internal actual fun platformTextStyleNoFontPadding(): PlatformTextStyle? = null

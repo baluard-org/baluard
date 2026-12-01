@@ -126,10 +126,11 @@ class VaultListViewModel(private val repo: VaultRepository) {
     val indexVersion: StateFlow<Int> = _indexVersion.asStateFlow()
 
     /** Wipe every decrypted list and the search haystack (lock/switch). */
-    private val clearGen = java.util.concurrent.atomic.AtomicLong(0)
+    @kotlin.concurrent.Volatile
+    private var clearGen = 0L
 
     suspend fun clear() {
-        clearGen.incrementAndGet()
+        clearGen += 1L
         indexMutex.withLock {
             _ciphers.value = emptyList()
             _folders.value = emptyList()
@@ -164,10 +165,10 @@ class VaultListViewModel(private val repo: VaultRepository) {
     suspend fun refresh(vault: MobileVault) {
         // A throw here used to kill the LaunchedEffect silently, leaving an
         // empty list with no signal (the empty-on-open bug report). Surface it.
-        val gen = clearGen.get()
+        val gen = clearGen
         runCatching {
             val ciphers = repo.listCiphers(vault)
-            if (gen != clearGen.get()) return // locked away mid-refresh
+            if (gen != clearGen) return // locked away mid-refresh
             platformLogE("VaultList", "refresh: ${ciphers.size} ciphers")
             _ciphers.value = ciphers
             _folders.value = runCatching { repo.listFolders(vault) }.getOrDefault(emptyList())

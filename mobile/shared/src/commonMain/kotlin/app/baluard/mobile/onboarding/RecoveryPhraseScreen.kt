@@ -53,14 +53,12 @@ import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.E2eTags
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
+import app.baluard.mobile.ui.e2eTestTagsAsResourceId
 import androidx.compose.ui.platform.testTag
 
 /**
  * Recovery-phrase display styled with numbered word cards and security alerts.
  */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun RecoveryPhraseScreen(
     words: List<String>,
@@ -259,7 +257,7 @@ fun RecoveryPhraseScreen(
             // Dialog windows do not inherit the activity root's
             // testTagsAsResourceId; Maestro needs it set here to see the
             // dialog's tags.
-            modifier = Modifier.semantics { testTagsAsResourceId = true },
+            modifier = Modifier.e2eTestTagsAsResourceId(),
             onDismissRequest = { showFinalCheck = false },
             title = {
                 Text(

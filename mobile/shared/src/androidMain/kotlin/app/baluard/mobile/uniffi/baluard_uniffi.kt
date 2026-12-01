@@ -3,7 +3,7 @@
 
 @file:Suppress("NAME_SHADOWING")
 
-package app.baluard.mobile
+package app.baluard.mobile.uniffi
 
 // Common helper code.
 //

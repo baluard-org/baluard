@@ -1,3 +1,3 @@
 [defaults.bindings.kotlin]
-package_name = "app.baluard.mobile"
+package_name = "app.baluard.mobile.uniffi"
 cdylib_name = "baluard_uniffi"

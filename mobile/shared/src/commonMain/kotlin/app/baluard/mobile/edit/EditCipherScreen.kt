@@ -278,7 +278,8 @@ fun EditCipherScreen(
                                         label = t("detail.f.expMonth"),
                                         selected = form.values[spec.wireKey].orEmpty(),
                                         options = listOf("" to "MM") + (1..12).map {
-                                            "%02d".format(it) to "%02d".format(it)
+                                            val mm = it.toString().padStart(2, '0')
+                                            mm to mm
                                         },
                                         enabled = !saving,
                                         onSelect = { viewModel.setField(spec.wireKey, it) },

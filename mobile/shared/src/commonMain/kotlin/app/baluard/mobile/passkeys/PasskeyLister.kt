@@ -31,9 +31,7 @@ object PasskeyLister {
         val obj = json.parseToJsonElement(requestJson).jsonObject
         (obj["rp"] as? kotlinx.serialization.json.JsonObject)?.get("id")?.jsonPrimitive?.content
             ?: obj["rpId"]?.jsonPrimitive?.content
-            ?: obj["origin"]?.jsonPrimitive?.content?.let { o ->
-                runCatching { java.net.URI(o).host }.getOrNull()
-            }
+            ?: obj["origin"]?.jsonPrimitive?.content?.let(::extractUriHost)
     }.getOrNull()
 
     fun allowIdsOf(requestJson: String): List<String> = runCatching {
@@ -73,7 +71,7 @@ object PasskeyLister {
             // WebAuthn containment, not a bare suffix: evil-example.com is
             // not covered by example.com.
             val hostMatch = uris.any { u ->
-                val host = runCatching { java.net.URI(u).host?.lowercase() }.getOrNull()
+                val host = extractUriHost(u)?.lowercase()
                 host != null && OriginRules.rpIdCoversOriginHost(rpId.lowercase(), host)
             }
             if (!hostMatch) continue
@@ -83,6 +81,19 @@ object PasskeyLister {
         }
         candidates.singleOrNull()
     }.getOrNull()
+
+    private fun extractUriHost(raw: String): String? {
+        val afterScheme = raw.substringAfter("://", "")
+        if (afterScheme.isEmpty()) return null
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isEmpty()) return null
+        return if (hostPort.startsWith('[')) {
+            hostPort.substringAfter('[').substringBefore(']').takeIf { it.isNotEmpty() }
+        } else {
+            hostPort.substringBefore(':').takeIf { it.isNotEmpty() }
+        }
+    }
 
     suspend fun list(
         vault: MobileVault,

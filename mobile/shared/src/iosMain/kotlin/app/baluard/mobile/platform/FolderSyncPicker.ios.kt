@@ -6,6 +6,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSData
 import platform.Foundation.NSFileCoordinator
 import platform.Foundation.NSFileManager
+import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.dataWithContentsOfURL
@@ -58,9 +59,10 @@ private fun restoreBookmark(): NSURL? {
     )
 }
 
+@OptIn(ExperimentalForeignApi::class)
 private fun iosMirrorRoot(): String {
     val fm = NSFileManager.defaultManager
-    val base = fm.temporaryDirectory.path ?: "/tmp"
+    val base = NSTemporaryDirectory().trimEnd('/')
     val dir = "$base/baluard_folder_sync_mirror"
     fm.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = null, error = null)
     return dir
@@ -94,7 +96,7 @@ private fun copyUrlTreeToLocal(srcUrl: NSURL, dstDir: String) {
         val rel = relAny as? String ?: continue
         val srcFile = "$srcPath/$rel"
         val dstFile = "$dstDir/$rel"
-        val parent = (dstFile as platform.Foundation.NSString).stringByDeletingLastPathComponent
+        val parent = dstFile.substringBeforeLast('/')
         fm.createDirectoryAtPath(parent, withIntermediateDirectories = true, attributes = null, error = null)
         val data = NSData.dataWithContentsOfURL(NSURL.fileURLWithPath(srcFile)) ?: continue
         data.writeToURL(NSURL.fileURLWithPath(dstFile), atomically = true)
@@ -110,7 +112,7 @@ private fun copyLocalToUrlTree(srcDir: String, dstUrl: NSURL) {
         val rel = relAny as? String ?: continue
         val srcFile = "$srcDir/$rel"
         val dstFile = "$dstPath/$rel"
-        val parent = (dstFile as platform.Foundation.NSString).stringByDeletingLastPathComponent
+        val parent = dstFile.substringBeforeLast('/')
         fm.createDirectoryAtPath(parent, withIntermediateDirectories = true, attributes = null, error = null)
         val data = NSData.dataWithContentsOfURL(NSURL.fileURLWithPath(srcFile)) ?: continue
         data.writeToURL(NSURL.fileURLWithPath(dstFile), atomically = true)

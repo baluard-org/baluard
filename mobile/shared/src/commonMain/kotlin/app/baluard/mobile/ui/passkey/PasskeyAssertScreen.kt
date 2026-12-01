@@ -1,6 +1,7 @@
 package app.baluard.mobile.ui.passkey
 
 import app.baluard.mobile.ui.theme.BaluardMono
+import kotlinx.serialization.json.jsonObject
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -111,9 +112,12 @@ fun PasskeyAssertScreen(
                     request.clientDataHash,
                     gestureVerifiedFor == credentialId,
                 )
-                val obj = org.json.JSONObject(assert)
-                runCatching { vault.passkeyConsumeAssertion(obj.getString("ceremony_id")) }
-                onResult(obj.getJSONObject("assertion_response").toString())
+                val obj = kotlinx.serialization.json.Json.parseToJsonElement(assert).jsonObject
+                val ceremonyId = obj["ceremony_id"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                if (ceremonyId != null) {
+                    runCatching { vault.passkeyConsumeAssertion(ceremonyId) }
+                }
+                onResult(obj["assertion_response"]!!.jsonObject.toString())
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 if (gestureVerifiedFor != credentialId &&

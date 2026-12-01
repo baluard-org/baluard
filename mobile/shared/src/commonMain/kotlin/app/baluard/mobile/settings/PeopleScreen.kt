@@ -1,5 +1,7 @@
 package app.baluard.mobile.settings
 
+import app.baluard.mobile.platform.ioDispatcher
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -319,7 +321,7 @@ fun PeopleScreen(
                                 stageMsg = null
                                 scope.launch {
                                     try {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        kotlinx.coroutines.withContext(ioDispatcher) {
                                             repo.joinRequestsStage(vault, stageIntro.trim())
                                         }
                                         stageIntro = ""

@@ -1,6 +1,5 @@
 package app.baluard.mobile
 
-import androidx.compose.ui.uikit.OnTopPlacementStrategy
 import androidx.compose.ui.window.ComposeUIViewController
 
 /**
@@ -14,11 +13,7 @@ import androidx.compose.ui.window.ComposeUIViewController
  * EXTENSION (Phase 7) must use native UIKit instead — extensions have strict
  * memory limits and Compose is too heavy there (plan §3.7).
  */
-fun MainViewController() = ComposeUIViewController(
-    configure = {
-        onTopPlacementStrategy = OnTopPlacementStrategy.None
-    },
-) {
+fun MainViewController() = ComposeUIViewController {
     // Keep the vault root out of iCloud/iTunes backups before any vault
     // touch (the ciphertext must stay device-local).
     app.baluard.mobile.platform.AppPaths.excludeVaultRootFromBackup()

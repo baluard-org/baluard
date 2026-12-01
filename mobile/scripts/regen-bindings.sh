@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "$MOBILE_DIR/.." && pwd)"
 
 CRATE="$REPO_ROOT/crates/baluard-uniffi"
 UNIFFI_TOML="$CRATE/src/uniffi.toml"
-OUT_DIR="$MOBILE_DIR/shared/src/commonMain/kotlin"
+OUT_DIR="$MOBILE_DIR/shared/src/androidMain/kotlin"
 
 [[ -f "$UNIFFI_TOML" ]] || { echo "ERROR: $UNIFFI_TOML missing" >&2; exit 1; }
 
@@ -121,12 +121,21 @@ echo "==> Building bindgen runner in $RUNNER_DIR..."
 echo "==> Generating Kotlin bindings -> $OUT_DIR"
 "$RUNNER_DIR/target/release/uniffi-bindgen-runner" "$DYLIB" "$OUT_DIR" "$UNIFFI_TOML"
 
-GEN="$OUT_DIR/xyz/actitud/baluard/baluard.kt"
+UNIFFI_KT="$OUT_DIR/app/baluard/mobile/uniffi/baluard_uniffi.kt"
+GEN="$OUT_DIR/app/baluard/mobile/uniffi/baluard.kt"
 if [[ -f "$GEN" ]]; then
-  # bindgen emits baluard.kt; the committed file is baluard_uniffi.kt (matches
-  # the package, not the crate). Rename to keep imports stable.
-  mv "$GEN" "$OUT_DIR/xyz/actitud/baluard/baluard_uniffi.kt"
+  mv "$GEN" "$UNIFFI_KT"
 fi
 
+echo "==> Generating KMP FFI bridge files..."
+python3 "$SCRIPT_DIR/gen-kmp-ffi-bridge.py" \
+  "$UNIFFI_KT" \
+  "$MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt" \
+  "$MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt" \
+  "$MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
+
 echo "==> Done. Review and commit:"
-echo "    $OUT_DIR/xyz/actitud/baluard/baluard_uniffi.kt"
+echo "    $UNIFFI_KT"
+echo "    $MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt"
+echo "    $MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt"
+echo "    $MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
