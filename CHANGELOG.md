@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Typography: thinner, tighter text across the apps - Android ships Inter as a single variable font with exact weights and Bitwarden-style spacing, and desktop body copy renders slightly lighter with tighter letter spacing (also a smaller APK)
+
 - No user-facing changes yet.
 
 ## 0.13.1 - 2026-12-01
