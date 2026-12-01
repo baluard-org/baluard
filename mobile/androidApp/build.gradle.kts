@@ -67,8 +67,8 @@ android {
         applicationId = "app.baluard.mobile"
         minSdk = 32
         targetSdk = 36
-        versionCode = 12000
-        versionName = "0.12.0"
+        versionCode = 13000
+        versionName = "0.13.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Package only ABIs we ship a cdylib for. Alpha default: arm64-v8a
         // (every test phone since ~2016). Also strips the JNA aar's other-ABI
