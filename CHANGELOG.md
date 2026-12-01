@@ -4,9 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- The password generator dialog is 50 percent wider by default, so passphrases fit on one line instead of wrapping mid-word
-
 - No user-facing changes yet.
+
+## 0.13.3 - 2026-12-01
+
+- The password generator dialog is 50 percent wider by default, so passphrases fit on one line instead of wrapping mid-word
 
 ## 0.13.2 - 2026-12-01
 
