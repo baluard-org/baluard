@@ -2568,45 +2568,19 @@ async fn search_state_meta(
 ) -> Result<Vec<serde_json::Value>, String> {
     let metas = state.list_cipher_meta().await?;
     let q = query.to_lowercase();
-    Ok(organize_meta_matches(metas, &q)
-        .filter_map(|m| serde_json::to_value(&m).ok())
-        .map(|mut meta| {
-            if let Some(o) = meta.as_object_mut() {
-                o.retain(|k, _| {
-                    ["id", "name", "cipher_type", "favorite", "username"].contains(&k.as_str())
-                });
-            }
-            meta
-        })
-        .collect())
-}
-
-/// Two-tier ordering (Bitwarden parity, mirrors desktop/mobile): name
-/// matches surface before username-only matches, each tier alphabetical.
-fn organize_meta_matches(
-    metas: Vec<baluard_core::types::CipherMeta>,
-    q: &str,
-) -> impl Iterator<Item = baluard_core::types::CipherMeta> {
-    let mut high = Vec::new();
-    let mut low = Vec::new();
-    for m in metas {
-        let name_hit = m.name.to_lowercase().contains(q);
-        let username_hit = m
-            .username
-            .as_deref()
-            .map(|u| u.to_lowercase().contains(q))
-            .unwrap_or(false);
-        if name_hit || username_hit {
-            if name_hit {
-                high.push(m);
-            } else {
-                low.push(m);
-            }
-        }
-    }
-    high.sort_by_cached_key(|m| m.name.to_lowercase());
-    low.sort_by_cached_key(|m| m.name.to_lowercase());
-    high.into_iter().chain(low)
+    Ok(
+        baluard_runtime::bridge_policy::organize_meta_matches(metas, &q)
+            .filter_map(|m| serde_json::to_value(&m).ok())
+            .map(|mut meta| {
+                if let Some(o) = meta.as_object_mut() {
+                    o.retain(|k, _| {
+                        ["id", "name", "cipher_type", "favorite", "username"].contains(&k.as_str())
+                    });
+                }
+                meta
+            })
+            .collect(),
+    )
 }
 
 /// Finalize a pairing after approval: complete_pair (write pairing file +
@@ -8138,8 +8112,8 @@ fn clone_refusal_prefixes_match_the_frontend_matcher() {
 mod tests {
     use super::{
         HOST_ACTIONS, HOST_ONLY_ACTIONS, SENTINEL_FORWARDED_ACTIONS, TOKEN_EXEMPT_ACTIONS,
-        action_requires_session_token, organize_meta_matches, parse_repo_owner_name,
-        repo_web_url_from_remote, route_request,
+        action_requires_session_token, parse_repo_owner_name, repo_web_url_from_remote,
+        route_request,
     };
     use crate::proto::GatewayRequest;
     use crate::state::VaultState;
@@ -8177,7 +8151,7 @@ mod tests {
             meta("Alice Web", Some("alice")),
             meta("Mike", Some("alice2")),
         ];
-        let out: Vec<String> = organize_meta_matches(rows, "alice")
+        let out: Vec<String> = baluard_runtime::bridge_policy::organize_meta_matches(rows, "alice")
             .map(|m| m.name)
             .collect();
         // "Alice Web" matches by name AND username and still leads the high

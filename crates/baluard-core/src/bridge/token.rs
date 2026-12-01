@@ -46,6 +46,7 @@ pub const STALE_TOKEN_ERROR: &str = "stale bridge token";
 /// tokens may NOT modify `fido2_credentials` or `uris` (Decision 7 / 13).
 pub const BRIDGE_ALLOWED_ACTIONS: &[&str] = &[
     "bridge.match",          // URL -> matching CipherMeta (metadata only, no passwords)
+    "bridge.search",         // popup search: metadata rows (no passwords), server-capped at 20
     "vault.get",             // single selected credential, on fill/copy only
     "vault.add",             // capture new login
     "vault.update",          // capture password change (field-gated for bridge tokens)

@@ -67,6 +67,8 @@ const STRINGS = {
     pairExpired: "The connection request expired. Please try again.",
     // Ready
     noMatches: "No logins for this site",
+    searchPlaceholder: "Search all entries",
+    searchNoResults: "No entries match",
     fill: "Fill",
     copyUsername: "Copy username",
     copyPassword: "Copy password",
@@ -164,6 +166,8 @@ const STRINGS = {
     pairExpired: "La solicitud de conexión expiró. Vuelve a intentarlo.",
     // Ready
     noMatches: "No hay inicios de sesión para este sitio",
+    searchPlaceholder: "Buscar en todas las entradas",
+    searchNoResults: "Ninguna entrada coincide",
     fill: "Rellenar",
     copyUsername: "Copiar usuario",
     copyPassword: "Copiar contraseña",
@@ -260,6 +264,8 @@ const STRINGS = {
     pairExpired: "A solicitação de conexão expirou. Tente novamente.",
     // Ready
     noMatches: "Nenhum login para este site",
+    searchPlaceholder: "Pesquisar todas as entradas",
+    searchNoResults: "Nenhuma entrada corresponde",
     fill: "Preencher",
     copyUsername: "Copiar usuário",
     copyPassword: "Copiar senha",
@@ -381,6 +387,47 @@ async function refreshPasskeyDiagnostics() {
 const [nowSec, setNowSec] = createSignal(Date.now() / 1000);
 // G24 section 4.11: vault attribution renders only when two or more
 // eligible vaults contribute, so a single-vault user never sees merge UI.
+// Popup-wide search over every unlocked vault's metadata. Results are
+// server-capped at 20; the popup debounces keystrokes and drops stale
+// responses by sequence number.
+const [searchQuery, setSearchQuery] = createSignal("");
+const [searchResults, setSearchResults] = createSignal(null);
+const searchActive = () => searchQuery().trim().length > 0;
+let searchSeq = 0;
+let searchTimer = null;
+
+function onSearchInput(e) {
+  const q = e.target.value;
+  setSearchQuery(q);
+  clearTimeout(searchTimer);
+  const seq = ++searchSeq;
+  const trimmed = q.trim();
+  if (!trimmed) {
+    setSearchResults(null);
+    return;
+  }
+  searchTimer = setTimeout(async () => {
+    try {
+      const payload = await Promise.race([
+        send("bridge.search", { query: trimmed }),
+        timeout(8000, "timeout"),
+      ]);
+      if (seq !== searchSeq) return;
+      const data = JSON.parse(payload || "{}");
+      const rows = Array.isArray(data.matches) ? data.matches : [];
+      setSearchResults(rows.map((m) => ({ ...m, from_search: true })));
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      // A lock state change moves the whole popup, like refresh() does.
+      if (err.code === "locked" || err.code === "no-daemon" || err.code === "version-skew") {
+        setStatePersisted(err.code === "locked" ? "locked" : err.code);
+        return;
+      }
+      setSearchResults([]);
+    }
+  }, 300);
+}
+
 function multiVault() {
   return new Set(matches().map((m) => m.vault_slug).filter(Boolean)).size > 1;
 }
@@ -599,9 +646,11 @@ async function fill(entry) {
   try {
     // Slug-scoped reads always carry the tab URL: the daemon enforces the
     // URI match server-side even for a foreign (merge-eligible) vault.
+    // Search rows are user-picked, so they omit the URL and ride the
+    // daemon's no-URL (popup-picked) path like URI-less entries.
     const payload = await send("vault.get", {
       id: entry.id,
-      url: tabUrl(),
+      url: entry.from_search ? "" : tabUrl(),
       vault_slug: entry.vault_slug || "",
     });
     const cred = JSON.parse(payload || "{}");
@@ -710,7 +759,7 @@ async function copyField(entry, field) {
   try {
     const payload = await send("vault.get", {
       id: entry.id,
-      url: tabUrl(),
+      url: entry.from_search ? "" : tabUrl(),
       vault_slug: entry.vault_slug || "",
     });
     const cred = JSON.parse(payload || "{}");
@@ -742,7 +791,7 @@ async function copyTotp(entry) {
   try {
     const code = await send("cipher.totp_code", {
       id: entry.id,
-      url: tabUrl(),
+      url: entry.from_search ? "" : tabUrl(),
       vault_slug: entry.vault_slug || "",
     });
     const parsed = JSON.parse(code || "{}");
@@ -1183,6 +1232,14 @@ function App() {
       </Show>
 
       <Show when={state() === "ready"}>
+        <input
+          class="search-input"
+          type="search"
+          autocomplete="off"
+          placeholder={t("searchPlaceholder")}
+          value={searchQuery()}
+          onInput={onSearchInput}
+        />
         <Show when={vaultChips().some((c) => !c.unlocked)}>
           <div class="vault-chips">
             <For each={vaultChips().filter((c) => !c.unlocked)}>
@@ -1203,7 +1260,7 @@ function App() {
             </For>
           </div>
         </Show>
-        <Show when={matches().length === 0}>
+        <Show when={!searchActive() && matches().length === 0}>
           <div class="state-block">
             <div class="state-desc">{t("noMatches")}</div>
           </div>
@@ -1211,8 +1268,13 @@ function App() {
             <button class="btn-primary" onClick={() => addEntryInApp()}>{t("addEntry")}</button>
           </Show>
         </Show>
+        <Show when={searchActive() && (searchResults() || []).length === 0}>
+          <div class="state-block">
+            <div class="state-desc">{t("searchNoResults")}</div>
+          </div>
+        </Show>
         <div class="matches-list">
-          <For each={matches()}>
+          <For each={searchActive() ? searchResults() || [] : matches()}>
             {(m) => (
               <div class="match-card">
                 <div class="match-info">
@@ -1281,7 +1343,9 @@ function App() {
             )}
           </For>
         </div>
-        <button class="btn-secondary" onClick={() => refresh(false)}>{t("refresh")}</button>
+        <Show when={!searchActive()}>
+          <button class="btn-secondary" onClick={() => refresh(false)}>{t("refresh")}</button>
+        </Show>
       </Show>
 
       <Show when={state() === "error"}>

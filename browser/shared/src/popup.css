@@ -385,7 +385,29 @@
             gap: 2px;
           }
 
-          /* G24 merged surfaces: per-match vault label + locked/removal chips. */
+          /* Popup-wide entry search: single rounded input above the vault chips. */
+.search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border: 1px solid #1d3a3d;
+  border-radius: 8px;
+  background: #0d1e21;
+  color: #dfe9ea;
+  font-size: 13px;
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: #b3e55c;
+}
+
+.search-input::placeholder {
+  color: #5f7376;
+}
+
+/* G24 merged surfaces: per-match vault label + locked/removal chips. */
 .match-vault {
   font-size: 10px;
   color: #a2b7ba;

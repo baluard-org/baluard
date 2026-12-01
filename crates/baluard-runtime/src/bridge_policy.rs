@@ -217,8 +217,10 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
             return err_response("rate-limited: pairing revoked");
         }
     }
-    if matches!(req.action.as_str(), "bridge.match" | "passkey.list")
-        && !host.bridge().write().await.charge_match(&pairing_id)
+    if matches!(
+        req.action.as_str(),
+        "bridge.match" | "bridge.search" | "passkey.list"
+    ) && !host.bridge().write().await.charge_match(&pairing_id)
     {
         return err_response("rate-limited: too many match requests");
     }
@@ -312,7 +314,7 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //    merged read (bridge.match) passes when ANY merge-eligible
     //    vault is unlocked (G24 §4.3): a sleeping personal vault must
     //    not blank autofill while a family Space is open.
-    if req.action.as_str() == "bridge.match" {
+    if matches!(req.action.as_str(), "bridge.match" | "bridge.search") {
         let any_unlocked = merge_fanout_rows(host)
             .await
             .iter()
@@ -406,6 +408,7 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     };
     match req.action.as_str() {
         "bridge.match" => handle_bridge_match(req, host, &vault_name).await,
+        "bridge.search" => handle_bridge_search(req, host, &vault_name).await,
         "bridge.config" => handle_bridge_config(&state).await,
         "passkey.list" => handle_bridge_passkey_list(req, host, &active_slug).await,
         // B10 + H1 (Decision 7 minimalism): a bridge read returns only the
@@ -1032,6 +1035,94 @@ impl MobileDispatcher {
 /// server-side by URI match, and returns ONLY metadata (id/name/username/
 /// type). Passwords never cross this boundary — the extension calls
 /// `vault.get` for the one the user picks.
+/// Server-side cap on popup search rows: the UI renders at most this many,
+/// and the cap lives here so a modified extension cannot lift it.
+pub const BRIDGE_SEARCH_MAX_ROWS: usize = 20;
+
+/// Popup search: metadata-only rows (id/name/username/favorite, no
+/// passwords, no notes) over the unlocked merge-eligible vaults. The rows
+/// carry vault attribution like bridge.match so the UI can show where a
+/// fill or copy lands.
+pub async fn handle_bridge_search(
+    req: GatewayRequest,
+    host: &SharedVaultHost,
+    vault_name: &str,
+) -> GatewayResponse {
+    let query: String = match serde_json::from_str::<serde_json::Value>(&req.payload) {
+        Ok(v) => v["query"].as_str().unwrap_or("").trim().to_string(),
+        Err(_) => return err_response("Invalid JSON"),
+    };
+    if query.is_empty() || query.chars().count() > 100 {
+        return err_response("Invalid payload");
+    }
+    let rows = merge_fanout_rows(host).await;
+    let mut matches: Vec<serde_json::Value> = Vec::new();
+    for row in rows {
+        if matches.len() >= BRIDGE_SEARCH_MAX_ROWS {
+            break;
+        }
+        let Some(state) = row.state else {
+            continue;
+        };
+        let slug = row.meta["slug"].as_str().unwrap_or_default().to_string();
+        let name = row.meta["display_name"]
+            .as_str()
+            .unwrap_or(&slug)
+            .to_string();
+        let Ok(metas) = state.list_cipher_meta().await else {
+            continue;
+        };
+        for m in organize_meta_matches(metas, &query.to_lowercase()) {
+            let Ok(mut meta) = serde_json::to_value(&m) else {
+                continue;
+            };
+            if let Some(o) = meta.as_object_mut() {
+                o.retain(|k, _| {
+                    ["id", "name", "cipher_type", "favorite", "username"].contains(&k.as_str())
+                });
+                o.insert("vault_slug".into(), serde_json::json!(slug));
+                o.insert("vault_name".into(), serde_json::json!(name));
+            }
+            matches.push(meta);
+            if matches.len() >= BRIDGE_SEARCH_MAX_ROWS {
+                break;
+            }
+        }
+    }
+    ok_resp(
+        serde_json::json!({ "matches": matches, "active_vault": vault_name }).to_string(),
+        None,
+    )
+}
+
+/// Two-tier ordering (Bitwarden parity, mirrors desktop/mobile): name
+/// matches surface before username-only matches, each tier alphabetical.
+pub fn organize_meta_matches(
+    metas: Vec<baluard_core::types::CipherMeta>,
+    q: &str,
+) -> impl Iterator<Item = baluard_core::types::CipherMeta> {
+    let mut high = Vec::new();
+    let mut low = Vec::new();
+    for m in metas {
+        let name_hit = m.name.to_lowercase().contains(q);
+        let username_hit = m
+            .username
+            .as_deref()
+            .map(|u| u.to_lowercase().contains(q))
+            .unwrap_or(false);
+        if name_hit || username_hit {
+            if name_hit {
+                high.push(m);
+            } else {
+                low.push(m);
+            }
+        }
+    }
+    high.sort_by_cached_key(|m| m.name.to_lowercase());
+    low.sort_by_cached_key(|m| m.name.to_lowercase());
+    high.into_iter().chain(low)
+}
+
 pub async fn handle_bridge_match(
     req: GatewayRequest,
     host: &SharedVaultHost,
@@ -1776,6 +1867,130 @@ mod mobile_dispatcher_tests {
 
     // Gate order + dispatcher reach: every refused shape must end with the
     // stub untouched; an allowed action reaches it exactly once.
+    /// Register the paired vault as merge-eligible so the search fan-out
+    /// resolves its state; without this the G24 gate refuses with "locked".
+    fn register_paired_vault_in_registry(vault_path: &std::path::Path) {
+        use baluard_core::vault::registry::{BaluardMarker, VaultEntry, VaultRegistry};
+        let vault_id = BaluardMarker::read_from_vault(vault_path)
+            .ok()
+            .flatten()
+            .map(|m: BaluardMarker| m.vault_id)
+            .unwrap_or(uuid::Uuid::new_v4());
+        let mut reg = VaultRegistry::load_locked().unwrap_or_default();
+        reg.vaults.insert(
+            "t".to_string(),
+            VaultEntry {
+                slug: "t".to_string(),
+                display_name: "Vault t".to_string(),
+                path: vault_path.to_path_buf(),
+                provider: None,
+                remote_url: None,
+                last_synced: None,
+                last_opened: None,
+                vault_id,
+                merge_opt_in: None,
+                merge_ceiling_seen: false,
+            },
+        );
+        reg.save_locked().expect("registry save");
+    }
+
+    #[tokio::test]
+    async fn bridge_search_caps_rows_and_projects_metadata_only() {
+        use baluard_core::types::{CipherInput, CipherKind, LoginData, LoginUri};
+        let sb = crate::test_support::lock_env();
+        let (host, id) = paired_vault(&sb).await;
+        let state = host.get("t").await.unwrap();
+        register_paired_vault_in_registry(&state.vault_path);
+        for i in 0..30 {
+            let input = CipherInput {
+                name: format!("Site {i}"),
+                folder_id: None,
+                collection_id: None,
+                kind: CipherKind::Login(LoginData {
+                    username: Some("user@example.com".to_string()),
+                    password: Some("pw".to_string()),
+                    uris: vec![LoginUri::new("https://example.com".to_string())],
+                    totp_uri: None,
+                    autofill_on_page_load: false,
+                    password_revision_date: None,
+                    fido2_credentials: None,
+                    favicon: None,
+                }),
+                favorite: false,
+                reprompt: false,
+                notes: None,
+                custom_fields: vec![],
+                created_at: None,
+                password_history: vec![],
+                attachments: vec![],
+                archived: false,
+                tags: vec![],
+            };
+            state
+                .add_cipher(&serde_json::to_string(&input).unwrap())
+                .await
+                .unwrap();
+        }
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "bridge.search".into(),
+                payload: r#"{"query":"site"}"#.into(),
+                ..Default::default()
+            },
+            &host,
+            id,
+            &StubDispatcher::new(),
+        )
+        .await;
+        assert!(resp.success, "{}", resp.error_message);
+        let v: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+        let matches = v["matches"].as_array().unwrap();
+        assert_eq!(
+            matches.len(),
+            super::BRIDGE_SEARCH_MAX_ROWS,
+            "the 20-row cap must hold server-side"
+        );
+        for m in matches {
+            assert!(m["vault_slug"].as_str().is_some(), "rows carry attribution");
+            assert!(m.get("password").is_none(), "metadata only: no password");
+            assert!(m.get("uris").is_none(), "metadata only: no uris");
+            assert!(m.get("notes").is_none(), "metadata only: no notes");
+        }
+        let names: Vec<String> = matches
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_lowercase())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "all name-hits render alphabetically");
+    }
+
+    #[tokio::test]
+    async fn bridge_search_refuses_empty_and_oversized_queries() {
+        let sb = crate::test_support::lock_env();
+        let (host, id) = paired_vault(&sb).await;
+        let payloads = [
+            r#"{"query":""}"#.to_string(),
+            r#"{}"#.to_string(),
+            format!(r#"{{"query":"{}"}}"#, "a".repeat(150)),
+        ];
+        for payload in payloads {
+            let resp = route_bridge_request(
+                GatewayRequest {
+                    action: "bridge.search".into(),
+                    payload: payload.clone(),
+                    ..Default::default()
+                },
+                &host,
+                id.clone(),
+                &StubDispatcher::new(),
+            )
+            .await;
+            assert!(!resp.success, "payload {payload} must be refused");
+        }
+    }
+
     #[tokio::test]
     async fn non_allowlisted_action_never_reaches_dispatcher() {
         let sb = crate::test_support::lock_env();
@@ -1883,7 +2098,7 @@ mod mobile_dispatcher_tests {
         for action in baluard_core::bridge::BRIDGE_ALLOWED_ACTIONS {
             if matches!(
                 *action,
-                "bridge.match" | "bridge.config" | "bridge.request_unlock" | "passkey.list"
+                "bridge.match" | "bridge.search" | "bridge.config" | "bridge.request_unlock" | "passkey.list"
                     // BL0036: the re-auth proof exists only at the browser
                     // bridge trust boundary; mobile's UV grant is the
                     // system credential manager, never a password stamp.
