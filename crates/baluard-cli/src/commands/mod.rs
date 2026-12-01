@@ -219,7 +219,7 @@ pub fn handle_init(
     if let Some(ref s) = slug
         && reg.exists(s)
     {
-        return Err("vault '{s}' already exists in registry".into());
+        return Err(format!("vault '{s}' already exists in registry").into());
     }
 
     // Determine vault path: if slug is set and user gave ".", use vaults_dir
