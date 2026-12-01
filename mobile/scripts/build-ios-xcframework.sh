@@ -8,7 +8,7 @@
 #   ./mobile/scripts/build-ios-xcframework.sh --no-p2p       # --no-default-features (autofill extension)
 #
 # Requires a macOS host with Xcode and rustup targets:
-#   rustup target add aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+#   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -38,8 +38,8 @@ fi
 
 TARGETS=(
   "aarch64-apple-ios"
-  "aarch64-apple-ios-simulator"
-  "x86_64-apple-ios-simulator"
+  "aarch64-apple-ios-sim"
+  "x86_64-apple-ios"
 )
 
 INSTALLED_TARGETS="$(rustup target list --installed)"
@@ -80,8 +80,8 @@ build_target() {
 }
 
 build_target "aarch64-apple-ios" "iphoneos" "arm64"
-build_target "aarch64-apple-ios-simulator" "iphonesimulator" "arm64"
-build_target "x86_64-apple-ios-simulator" "iphonesimulator" "x86_64"
+build_target "aarch64-apple-ios-sim" "iphonesimulator" "arm64"
+build_target "x86_64-apple-ios" "iphonesimulator" "x86_64"
 
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
@@ -92,8 +92,8 @@ SWIFT_GEN_DIR="$STAGE_DIR/swift-gen"
 mkdir -p "$SIM_FAT_DIR" "$HEADERS_DIR" "$SWIFT_GEN_DIR"
 
 IOS_ARM64_LIB="$REPO_ROOT/target/aarch64-apple-ios/release/libbaluard_uniffi.a"
-SIM_ARM64_LIB="$REPO_ROOT/target/aarch64-apple-ios-simulator/release/libbaluard_uniffi.a"
-SIM_X64_LIB="$REPO_ROOT/target/x86_64-apple-ios-simulator/release/libbaluard_uniffi.a"
+SIM_ARM64_LIB="$REPO_ROOT/target/aarch64-apple-ios-sim/release/libbaluard_uniffi.a"
+SIM_X64_LIB="$REPO_ROOT/target/x86_64-apple-ios/release/libbaluard_uniffi.a"
 SIM_FAT_LIB="$SIM_FAT_DIR/libbaluard_uniffi.a"
 
 echo "==> Creating universal simulator archive via lipo..."

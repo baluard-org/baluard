@@ -485,7 +485,7 @@ The bindings are committed and current; regenerate only after a
 Add the three Rust Apple targets once:
 
 ```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 ```
 
 Build the Rust `staticlib` slices, generate Swift UniFFI bindings (`BaluardCore.swift`, `BaluardCoreFFI.h`, `BaluardCoreFFI.modulemap`), and package `BaluardCore.xcframework`:

@@ -115,7 +115,7 @@ The KMP module (`mobile/shared/build.gradle.kts`) already declares `iosX64`, `io
 2. Build iOS targets as `staticlib` (`cargo rustc --crate-type staticlib` or target-specific configuration, since `cdylib` is unused on iOS) with `IPHONEOS_DEPLOYMENT_TARGET=17.0` and SDK/bitcode env for C crates (`libgit2`, `libssh2`, `openssl`).
 3. Decide `p2p` (`iroh`) feature gating on iOS (`default-features = false` in the extension at minimum to avoid memory, extra threads, and `NSLocalNetworkUsageDescription`). Disable the Rust `keyring` crate on mobile (`BALUARD_DISABLE_KEYRING`-style) so Swift/Kotlin own Keychain items and tokens never land in an app-private keychain inaccessible to the extension.
 4. Add `[defaults.bindings.swift]` to `crates/baluard-uniffi/src/uniffi.toml`, regenerate the committed Kotlin bindings to match `uniffi = "0.33"` (removing stale `0.28` references), generate Swift bindings via `uniffi-bindgen`, and package `BaluardCore.xcframework` with headers and modulemap.
-5. Verify cross-compilation on a macOS host for `aarch64-apple-ios`, `aarch64-apple-ios-simulator`, and `x86_64-apple-ios-simulator`, add `just` / CI recipes on the macOS runner, and update `docs/dev/dev-setup-mobile.md` (aligning the extension linking note with the Phase 0 decision).
+5. Verify cross-compilation on a macOS host for `aarch64-apple-ios`, `aarch64-apple-ios-sim`, and `x86_64-apple-ios`, add `just` / CI recipes on the macOS runner, and update `docs/dev/dev-setup-mobile.md` (aligning the extension linking note with the Phase 0 decision).
 
 ### Phase 2: Keychain, App Group container, and `iosMain` actuals
 
