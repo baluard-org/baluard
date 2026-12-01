@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use baluard_core::bridge::pairing::{PairingEntry, PairingFile, PairingId, PairingSecret};
 use baluard_core::bridge::token::{
-    BridgeTokenEntry, MATCH_RATE_LIMIT_PER_MINUTE, READ_RATE_LIMIT_PER_MINUTE,
-    READ_RATE_WINDOW_SECONDS, is_allowed,
+    BRIDGE_SEARCH_HIT_MEMORY, BridgeTokenEntry, MATCH_RATE_LIMIT_PER_MINUTE,
+    READ_RATE_LIMIT_PER_MINUTE, READ_RATE_WINDOW_SECONDS, is_allowed,
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
@@ -451,6 +451,26 @@ impl BridgeRegistry {
     /// allowlist (single source of truth).
     pub fn action_allowed(action: &str) -> bool {
         is_allowed(action)
+    }
+
+    /// Replace a pairing's remembered search hits (cipher id -> vault slug).
+    /// One search window supersedes the previous set entirely.
+    pub fn record_search_hits(&mut self, pairing_id: &PairingId, hits: Vec<(String, String)>) {
+        let Some(entry) = self.tokens.get_mut(pairing_id) else {
+            return;
+        };
+        entry.search_hits.clear();
+        for (id, slug) in hits.into_iter().take(BRIDGE_SEARCH_HIT_MEMORY) {
+            entry.search_hits.insert(id, slug);
+        }
+    }
+
+    /// The vault slug a search surfaced this cipher id under, if any.
+    pub fn search_hit_slug(&self, pairing_id: &PairingId, cipher_id: &str) -> Option<&str> {
+        self.tokens
+            .get(pairing_id)
+            .and_then(|e| e.search_hits.get(cipher_id))
+            .map(|s| s.as_str())
     }
 }
 

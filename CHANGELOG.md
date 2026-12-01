@@ -8,7 +8,7 @@ Notable user-facing changes per release.
 - Desktop: Escape closes the settings and password-generator dialogs even when focus is outside them; nested dialogs close innermost first
 - Desktop and browser extension: when the extension finds no logins for the current site, a new "Add entry for this site" button opens the Baluard app with the add-entry form prefilled with the site URL and page title
 - Android: on the vault home, the category list's View all moved from the bottom of the list to the section header, matching the favorites section; the in-list row is gone
-- Android: interface text renders one weight step lighter; the bundled Inter face reads bolder than the system font it replaced, and the weight ladder is now shifted to match.
+- Android: interface text renders one weight step lighter; the bundled Inter face reads bolder than the system font it replaced, and the weight ladder is now shifted to match (Regular and Medium now render identically).
 
 ## 0.12.0 - 2026-11-30
 

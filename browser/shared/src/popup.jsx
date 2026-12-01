@@ -429,7 +429,8 @@ function onSearchInput(e) {
 }
 
 function multiVault() {
-  return new Set(matches().map((m) => m.vault_slug).filter(Boolean)).size > 1;
+  const rows = searchActive() ? searchResults() || [] : matches();
+  return new Set(rows.map((m) => m.vault_slug).filter(Boolean)).size > 1;
 }
 
 // Locked-space chips ask the desktop to unlock (bridge.request_unlock,
@@ -534,6 +535,10 @@ async function refresh(silent = false) {
   // Only show the loading spinner when we have nothing cached to show. When
   // `silent`, we keep the current (cached) resting state on screen while the
   // re-probe runs, so reopening the popup never flashes "Loading…".
+  clearTimeout(searchTimer);
+  searchSeq++;
+  setSearchQuery("");
+  setSearchResults(null);
   if (!silent) setState("loading");
   setError(null);
   try {
@@ -715,12 +720,14 @@ async function fill(entry) {
 // Byte-capped slice by code points: never strands a surrogate half (which
 // would make encodeURIComponent throw) and mirrors the Rust parser's
 // byte-unit caps.
+const textEncoder = new TextEncoder();
 function byteCap(value, max) {
-  const enc = new TextEncoder();
+  // toWellFormed() replaces lone surrogates with U+FFFD so encodeURIComponent
+  // downstream can never throw on a hostile page title.
   let out = "";
   let len = 0;
-  for (const ch of value) {
-    const size = enc.encode(ch).length;
+  for (const ch of value.toWellFormed()) {
+    const size = textEncoder.encode(ch).length;
     if (len + size > max) break;
     out += ch;
     len += size;
@@ -1268,7 +1275,7 @@ function App() {
             <button class="btn-primary" onClick={() => addEntryInApp()}>{t("addEntry")}</button>
           </Show>
         </Show>
-        <Show when={searchActive() && (searchResults() || []).length === 0}>
+        <Show when={searchActive() && searchResults() !== null && searchResults().length === 0}>
           <div class="state-block">
             <div class="state-desc">{t("searchNoResults")}</div>
           </div>

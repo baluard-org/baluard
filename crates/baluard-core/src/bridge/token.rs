@@ -126,7 +126,16 @@ pub struct BridgeTokenEntry {
     /// Per-pairing burst throttle for `bridge.match` (non-revoking).
     pub matches_in_window: u32,
     pub match_window_started_at: u64,
+    /// Cipher ids this pairing's latest popup search surfaced, mapped to
+    /// their vault slug. Popup-picked reads without a page URL (foreign
+    /// vault rows) are allowed only for an id in this set, so a blind
+    /// UUID guess from a compromised extension still fails.
+    pub search_hits: std::collections::HashMap<String, String>,
 }
+
+/// Upper bound on remembered search hits per pairing. One search window
+/// replaces the whole set, so this caps worst-case memory, not abuse.
+pub const BRIDGE_SEARCH_HIT_MEMORY: usize = 200;
 
 impl BridgeTokenEntry {
     pub fn now() -> u64 {
@@ -146,6 +155,7 @@ impl BridgeTokenEntry {
             window_started_at: now,
             matches_in_window: 0,
             match_window_started_at: now,
+            search_hits: std::collections::HashMap::new(),
         }
     }
 
@@ -261,6 +271,7 @@ mod tests {
             window_started_at: now,
             matches_in_window: 0,
             match_window_started_at: now,
+            search_hits: std::collections::HashMap::new(),
         };
         assert!(e.is_expired(), "entry older than TTL must be expired");
     }

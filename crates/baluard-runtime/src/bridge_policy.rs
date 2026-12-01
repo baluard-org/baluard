@@ -296,7 +296,21 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
             .map(|u| !u.is_empty())
             .unwrap_or(false);
         if matches!(scope, SlugScope::Read) && !has_url {
-            return err_response("slug-scoped bridge reads require a page URL");
+            // A popup search row is user-picked without a page URL: honor
+            // the read only for an id the daemon itself surfaced to this
+            // pairing, so a blind UUID guess from a compromised extension
+            // still fails.
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let picked = !id.is_empty()
+                && host
+                    .bridge()
+                    .read()
+                    .await
+                    .search_hit_slug(&pairing_id, id)
+                    .is_some_and(|s| s == slug);
+            if !picked {
+                return err_response("slug-scoped bridge reads require a page URL");
+            }
         }
         let eligible = baluard_core::vault::registry::VaultRegistry::load_locked()
             .ok()
@@ -408,7 +422,7 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     };
     match req.action.as_str() {
         "bridge.match" => handle_bridge_match(req, host, &vault_name).await,
-        "bridge.search" => handle_bridge_search(req, host, &vault_name).await,
+        "bridge.search" => handle_bridge_search(req, host, &vault_name, &pairing_id).await,
         "bridge.config" => handle_bridge_config(&state).await,
         "passkey.list" => handle_bridge_passkey_list(req, host, &active_slug).await,
         // B10 + H1 (Decision 7 minimalism): a bridge read returns only the
@@ -1029,12 +1043,6 @@ impl MobileDispatcher {
 // ---------------------------------------------------------------------------
 // bridge.* route bodies.
 
-/// bridge.match: URL -> matching CipherMeta (metadata only, no passwords).
-///
-/// v1: reuses the vault's `autofill_query` batch endpoint, filters
-/// server-side by URI match, and returns ONLY metadata (id/name/username/
-/// type). Passwords never cross this boundary — the extension calls
-/// `vault.get` for the one the user picks.
 /// Server-side cap on popup search rows: the UI renders at most this many,
 /// and the cap lives here so a modified extension cannot lift it.
 pub const BRIDGE_SEARCH_MAX_ROWS: usize = 20;
@@ -1047,6 +1055,7 @@ pub async fn handle_bridge_search(
     req: GatewayRequest,
     host: &SharedVaultHost,
     vault_name: &str,
+    pairing_id: &PairingId,
 ) -> GatewayResponse {
     let query: String = match serde_json::from_str::<serde_json::Value>(&req.payload) {
         Ok(v) => v["query"].as_str().unwrap_or("").trim().to_string(),
@@ -1056,11 +1065,13 @@ pub async fn handle_bridge_search(
         return err_response("Invalid payload");
     }
     let rows = merge_fanout_rows(host).await;
-    let mut matches: Vec<serde_json::Value> = Vec::new();
+    // Flatten every vault's matches first: the two-tier ordering and the
+    // 20-row cap are GLOBAL, so vault B's name hit can outrank vault A's
+    // username-only hit instead of fan-out order deciding.
+    let mut attribution: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let mut all_metas: Vec<baluard_core::types::CipherMeta> = Vec::new();
     for row in rows {
-        if matches.len() >= BRIDGE_SEARCH_MAX_ROWS {
-            break;
-        }
         let Some(state) = row.state else {
             continue;
         };
@@ -1073,22 +1084,45 @@ pub async fn handle_bridge_search(
             continue;
         };
         for m in organize_meta_matches(metas, &query.to_lowercase()) {
-            let Ok(mut meta) = serde_json::to_value(&m) else {
-                continue;
-            };
-            if let Some(o) = meta.as_object_mut() {
-                o.retain(|k, _| {
-                    ["id", "name", "cipher_type", "favorite", "username"].contains(&k.as_str())
-                });
-                o.insert("vault_slug".into(), serde_json::json!(slug));
-                o.insert("vault_name".into(), serde_json::json!(name));
-            }
-            matches.push(meta);
-            if matches.len() >= BRIDGE_SEARCH_MAX_ROWS {
-                break;
-            }
+            attribution.insert(m.id.to_string(), (slug.clone(), name.clone()));
+            all_metas.push(m);
         }
     }
+    let mut matches: Vec<serde_json::Value> = Vec::new();
+    let mut hits: Vec<(String, String)> = Vec::new();
+    for m in organize_meta_matches(all_metas, &query.to_lowercase()) {
+        if matches.len() >= BRIDGE_SEARCH_MAX_ROWS {
+            break;
+        }
+        let Ok(mut meta) = serde_json::to_value(&m) else {
+            continue;
+        };
+        if let Some(o) = meta.as_object_mut() {
+            o.retain(|k, _| {
+                ["id", "name", "cipher_type", "favorite", "username"].contains(&k.as_str())
+            });
+            let (slug, name) = attribution
+                .get(&m.id.to_string())
+                .cloned()
+                .unwrap_or_default();
+            o.insert("vault_slug".into(), serde_json::json!(slug));
+            o.insert("vault_name".into(), serde_json::json!(name));
+        }
+        hits.push((
+            m.id.to_string(),
+            attribution
+                .get(&m.id.to_string())
+                .map(|(s, _)| s.clone())
+                .unwrap_or_default(),
+        ));
+        matches.push(meta);
+    }
+    // Popup-picked foreign reads (no page URL) are only honored for ids the
+    // daemon itself surfaced in this search window.
+    host.bridge()
+        .write()
+        .await
+        .record_search_hits(pairing_id, hits);
     ok_resp(
         serde_json::json!({ "matches": matches, "active_vault": vault_name }).to_string(),
         None,
@@ -1123,6 +1157,12 @@ pub fn organize_meta_matches(
     high.into_iter().chain(low)
 }
 
+/// bridge.match: URL -> matching CipherMeta (metadata only, no passwords).
+///
+/// v1: reuses the vault's `autofill_query` batch endpoint, filters
+/// server-side by URI match, and returns ONLY metadata (id/name/username/
+/// type). Passwords never cross this boundary — the extension calls
+/// `vault.get` for the one the user picks.
 pub async fn handle_bridge_match(
     req: GatewayRequest,
     host: &SharedVaultHost,
@@ -1893,6 +1933,218 @@ mod mobile_dispatcher_tests {
             },
         );
         reg.save_locked().expect("registry save");
+    }
+
+    /// A second unlocked vault registered under `slug`, sharing the temp
+    /// data dir of the first pairing.
+    async fn second_vault(
+        sb: &crate::test_support::EnvGuard,
+        host: &Arc<VaultHost>,
+        slug: &str,
+    ) -> Arc<crate::VaultState> {
+        let _ = sb;
+        let dir = tempfile::tempdir().unwrap();
+        let vpath = dir.path().join("v");
+        let password = format!("second-vault-pass-{}", std::process::id());
+        let handle = baluard_core::vault::creation::VaultCreator::new(&vpath, &password, "device")
+            .execute()
+            .unwrap()
+            .0;
+        register_vault_in_registry(slug, &handle.path);
+        let state = Arc::new(crate::VaultState::new(handle.path.clone()));
+        state.unlock(&password).await.unwrap();
+        host.insert(slug.to_string(), state.clone()).await;
+        state
+    }
+
+    fn register_vault_in_registry(slug: &str, vault_path: &std::path::Path) {
+        use baluard_core::vault::registry::{BaluardMarker, VaultEntry, VaultRegistry};
+        let vault_id = BaluardMarker::read_from_vault(vault_path)
+            .ok()
+            .flatten()
+            .map(|m: BaluardMarker| m.vault_id)
+            .unwrap_or(uuid::Uuid::new_v4());
+        let mut reg = VaultRegistry::load_locked().unwrap_or_default();
+        reg.vaults.insert(
+            slug.to_string(),
+            VaultEntry {
+                slug: slug.to_string(),
+                display_name: format!("Vault {slug}"),
+                path: vault_path.to_path_buf(),
+                provider: None,
+                remote_url: None,
+                last_synced: None,
+                last_opened: None,
+                vault_id,
+                merge_opt_in: None,
+                merge_ceiling_seen: false,
+            },
+        );
+        reg.save_locked().expect("registry save");
+    }
+
+    async fn seed_login(state: &crate::VaultState, name: &str, username: &str) {
+        use baluard_core::types::{CipherInput, CipherKind, LoginData, LoginUri};
+        let input = CipherInput {
+            name: name.to_string(),
+            kind: CipherKind::Login(LoginData {
+                username: Some(username.to_string()),
+                password: Some("pw".to_string()),
+                uris: vec![LoginUri::new("https://example.com".to_string())],
+                totp_uri: None,
+                autofill_on_page_load: false,
+                password_revision_date: None,
+                fido2_credentials: None,
+                favicon: None,
+            }),
+            folder_id: None,
+            collection_id: None,
+            favorite: false,
+            reprompt: false,
+            notes: None,
+            custom_fields: vec![],
+            created_at: None,
+            password_history: vec![],
+            attachments: vec![],
+            archived: false,
+            tags: vec![],
+        };
+        state
+            .add_cipher(&serde_json::to_string(&input).unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// vault.get routes post-process a successful dispatch through the B10
+    /// fill-fields gate, which needs a login cipher payload.
+    struct LoginStubDispatcher(std::sync::atomic::AtomicUsize);
+    impl BridgeDispatcher for LoginStubDispatcher {
+        async fn dispatch(
+            &self,
+            _req: GatewayRequest,
+            _state: &SharedVaultState,
+        ) -> GatewayResponse {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ok_resp(
+                serde_json::json!({ "kind": { "type": "login" } }).to_string(),
+                None,
+            )
+        }
+    }
+
+    /// B1: a search-picked row from a NON-active vault must fill with an
+    /// empty page URL (user-picked path); an id the search never surfaced
+    /// must still be refused. R2: ordering and the cap are global across
+    /// vaults, not per fan-out order.
+    #[tokio::test]
+    async fn bridge_search_picked_foreign_rows_fill_and_cap_is_global() {
+        let sb = crate::test_support::lock_env();
+        let (host, id) = paired_vault(&sb).await;
+        let active = host.get("t").await.unwrap();
+        register_paired_vault_in_registry(&active.vault_path);
+        let other = second_vault(&sb, &host, "other").await;
+        // Active vault: 15 username-only hits (name misses the query).
+        for i in 0..15 {
+            seed_login(
+                &active,
+                &format!("Entry {i}"),
+                &format!("xterm-{i}@example.com"),
+            )
+            .await;
+        }
+        // Foreign vault: 12 name hits + 8 username-only hits.
+        for i in 0..12 {
+            seed_login(
+                &other,
+                &format!("Xavier {i}"),
+                &format!("user{i}@example.com"),
+            )
+            .await;
+        }
+        for i in 0..8 {
+            seed_login(
+                &other,
+                &format!("Entry B{i}"),
+                &format!("xterm-b{i}@example.com"),
+            )
+            .await;
+        }
+        let stub = StubDispatcher::new();
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "bridge.search".into(),
+                payload: r#"{"query":"x"}"#.into(),
+                ..Default::default()
+            },
+            &host,
+            id.clone(),
+            &stub,
+        )
+        .await;
+        assert!(resp.success, "{}", resp.error_message);
+        let v: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+        let matches = v["matches"].as_array().unwrap();
+        // 35 candidates: the 20-row cap is global, so 12 Xavier name hits
+        // (foreign vault, high tier) come first, then 8 username-only hits
+        // in alphabetical order with vault A's and B's mixed by name.
+        assert_eq!(matches.len(), super::BRIDGE_SEARCH_MAX_ROWS);
+        let names: Vec<String> = matches
+            .iter()
+            .map(|m| m["name"].as_str().unwrap().to_lowercase())
+            .collect();
+        assert!(
+            names[..12].iter().all(|n| n.starts_with("xavier")),
+            "name-hit tier first: {names:?}"
+        );
+        let mut tail = names[12..].to_vec();
+        let mut sorted = tail.clone();
+        sorted.sort();
+        assert_eq!(tail, sorted, "low tier alphabetical across vaults");
+        // Slugs on rows: search hit memory binds id -> the row's vault.
+        let picked = &matches[0];
+        let picked_id = picked["id"].as_str().unwrap();
+        let picked_slug = picked["vault_slug"].as_str().unwrap();
+
+        // A search-surfaced id from the FOREIGN vault fills with no URL.
+        let fills = LoginStubDispatcher(0.into());
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "vault.get".into(),
+                payload:
+                    serde_json::json!({ "id": picked_id, "url": "", "vault_slug": picked_slug })
+                        .to_string(),
+                ..Default::default()
+            },
+            &host,
+            id.clone(),
+            &fills,
+        )
+        .await;
+        assert!(
+            resp.success,
+            "picked foreign read refused: {}",
+            resp.error_message
+        );
+        assert_eq!(fills.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // A blind UUID the search never surfaced is still refused.
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "vault.get".into(),
+                payload: serde_json::json!({
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "url": "",
+                    "vault_slug": picked_slug
+                })
+                .to_string(),
+                ..Default::default()
+            },
+            &host,
+            id,
+            &LoginStubDispatcher(0.into()),
+        )
+        .await;
+        assert!(!resp.success, "unpicked foreign read must fail");
     }
 
     #[tokio::test]
