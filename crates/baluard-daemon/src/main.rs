@@ -185,7 +185,25 @@ fn main() -> anyhow::Result<()> {
                     .short('s')
                     .help("Unix socket path (default: platform-specific)"),
             )
+            .arg(
+                clap::Arg::new("build-info")
+                    .long("build-info")
+                    .action(clap::ArgAction::SetTrue)
+                    .hide(true)
+                    .help("Print build metadata as JSON and exit"),
+            )
             .get_matches();
+
+    if matches.get_flag("build-info") {
+        println!(
+            "{}",
+            serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "e2e_hooks": cfg!(feature = "e2e-hooks"),
+            })
+        );
+        return Ok(());
+    }
 
     // Self-register the browser-bridge manifests: macOS and the Linux
     // AppImage have no installer step to drop them (AppImage manifests

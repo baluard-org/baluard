@@ -60,7 +60,34 @@ fn daemon_bin() -> PathBuf {
         "baluard-daemon binary not found at {} - run `just test-e2e`",
         p.display()
     );
+    assert_daemon_has_e2e_hooks(&p);
     p
+}
+
+/// The daemon binary must carry the e2e-hooks feature: without it,
+/// validate_git_url refuses file:// remotes and every file://-dependent
+/// test fails with an unrelated-looking sync error. The trap is real:
+/// `cargo test -p baluard-daemon` (any daemon suite) silently rebuilds
+/// target/debug/baluard-daemon with default features, so a suite run
+/// between the e2e build step and the e2e test run strands a hooks-less
+/// binary here - exactly what produced the 2026-12-01 join-and-sync and
+/// proof-forgery "failures".
+fn assert_daemon_has_e2e_hooks(bin: &Path) {
+    static CHECKED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if CHECKED.set(()).is_err() {
+        return;
+    }
+    let out = Command::new(bin)
+        .arg("--build-info")
+        .output()
+        .expect("run baluard-daemon --build-info");
+    let info: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("parse --build-info JSON");
+    assert!(
+        info["e2e_hooks"] == serde_json::Value::Bool(true),
+        "baluard-daemon at {} was built without the e2e-hooks feature, so \n    file:// remotes will be refused and several e2e tests will fail \n    spuriously. Rebuild with `just test-e2e` (it passes \n    --features baluard-daemon/e2e-hooks) or run: cargo build -p baluard-cli \n    -p baluard-daemon --features baluard-cli/e2e-hooks,baluard-daemon/e2e-hooks",
+        bin.display()
+    );
 }
 
 /// Create a vault in direct mode via `init --json` (E9) and return the parsed
