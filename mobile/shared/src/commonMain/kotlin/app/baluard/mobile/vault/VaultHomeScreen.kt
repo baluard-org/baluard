@@ -112,6 +112,18 @@ import androidx.compose.ui.platform.testTag
 private const val SEARCH_PAGE_SIZE = 100
 private const val SEARCH_LOAD_DEPTH = 0.85f
 
+@Composable
+private fun HomeSearchField(query: String, onQuery: (String) -> Unit) {
+    BaluardSearchField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(E2eTags.LIST_SEARCH)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultHomeScreen(
@@ -290,50 +302,50 @@ fun VaultHomeScreen(
                 )
             }
 
-            // Pinned search: the query stays visible above the scrolling
-            // hub/results so it can be cleared without scrolling back up.
-            // zIndex lifts the box over the scroll sibling so the edge
-            // drawn below its bounds paints on top of scrolled rows.
-            val searchBg = MaterialTheme.colorScheme.background
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .zIndex(1f)
-                    .drawBehind {
-                        if (searchEdgeAlpha > 0f) {
-                            val borderY = size.height - 16.dp.toPx()
-                            val fade = 18.dp.toPx()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to searchBg.copy(alpha = searchEdgeAlpha),
-                                    1f to searchBg.copy(alpha = 0f),
-                                    startY = borderY,
-                                    endY = borderY + fade,
-                                ),
-                                topLeft = Offset(0f, borderY),
-                                size = Size(size.width, fade),
-                            )
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.18f * searchEdgeAlpha),
-                                    1f to Color.Black.copy(alpha = 0f),
-                                    startY = borderY,
-                                    endY = borderY + fade / 2,
-                                ),
-                                topLeft = Offset(0f, borderY),
-                                size = Size(size.width, fade / 2),
-                            )
-                        }
-                    },
-            ) {
-                BaluardSearchField(
-                    value = query,
-                    onValueChange = { listViewModel.setQuery(it) },
+            // Pinned search only while a query is active: results then
+            // scroll beneath the field (see the soft edge below). With an
+            // empty query the field lives inside the scroll column and
+            // scrolls away like the rest of the hub. zIndex lifts the box
+            // over the scroll sibling so the edge drawn below its bounds
+            // paints on top of scrolled rows.
+            if (query.isNotEmpty()) {
+                val searchBg = MaterialTheme.colorScheme.background
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag(E2eTags.LIST_SEARCH)
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                )
+                        .zIndex(1f)
+                        .drawBehind {
+                            if (searchEdgeAlpha > 0f) {
+                                val borderY = size.height - 16.dp.toPx()
+                                val fade = 18.dp.toPx()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to searchBg.copy(alpha = searchEdgeAlpha),
+                                        1f to searchBg.copy(alpha = 0f),
+                                        startY = borderY,
+                                        endY = borderY + fade,
+                                    ),
+                                    topLeft = Offset(0f, borderY),
+                                    size = Size(size.width, fade),
+                                )
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.18f * searchEdgeAlpha),
+                                        1f to Color.Black.copy(alpha = 0f),
+                                        startY = borderY,
+                                        endY = borderY + fade / 2,
+                                    ),
+                                    topLeft = Offset(0f, borderY),
+                                    size = Size(size.width, fade / 2),
+                                )
+                            }
+                        },
+                ) {
+                    HomeSearchField(
+                        query = query,
+                        onQuery = { listViewModel.setQuery(it) },
+                    )
+                }
             }
 
             Column(
@@ -341,6 +353,12 @@ fun VaultHomeScreen(
                     .fillMaxSize()
                     .verticalScroll(hubScroll),
             ) {
+            if (query.isEmpty()) {
+                HomeSearchField(
+                    query = query,
+                    onQuery = { listViewModel.setQuery(it) },
+                )
+            }
             if (switchOpen) {
                 LaunchedEffect(Unit) {
                     discovered = VaultRegistry.listVaults()
