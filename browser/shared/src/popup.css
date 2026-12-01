@@ -357,6 +357,32 @@
           }
         }
 
+        /* Popup-wide entry search. Same input idiom as .pk-uv-input:
+        token colors only, so the light theme follows for free. */
+        .search-input {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 10px 12px;
+          font-size: 13px;
+          border: 1px solid var(--color-border);
+          border-radius: 8px;
+          background: var(--color-list);
+          color: var(--color-text);
+          outline: none;
+
+          &:focus {
+            border-color: var(--color-border-focus);
+          }
+
+          &::placeholder {
+            color: var(--color-muted);
+          }
+
+          &::-webkit-search-cancel-button {
+            cursor: pointer;
+          }
+        }
+
         /* Matching entries list */
         .matches-list {
           display: flex;
@@ -384,28 +410,6 @@
             flex-direction: column;
             gap: 2px;
           }
-
-          /* Popup-wide entry search: single rounded input above the vault chips. */
-.search-input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 12px;
-  margin-bottom: 8px;
-  border: 1px solid #1d3a3d;
-  border-radius: 8px;
-  background: #0d1e21;
-  color: #dfe9ea;
-  font-size: 13px;
-}
-
-.search-input:focus {
-  outline: none;
-  border-color: #b3e55c;
-}
-
-.search-input::placeholder {
-  color: #5f7376;
-}
 
 /* G24 merged surfaces: per-match vault label + locked/removal chips. */
 .match-vault {

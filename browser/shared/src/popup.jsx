@@ -1273,8 +1273,11 @@ function App() {
             <div class="state-desc">{t("searchNoResults")}</div>
           </div>
         </Show>
-        <div class="matches-list">
-          <For each={searchActive() ? searchResults() || [] : matches()}>
+        {/* An empty list must not render: a zero-height flex child still
+            consumes its gap slot and doubles the space to the Refresh button. */}
+        <Show when={(searchActive() ? searchResults() || [] : matches()).length > 0}>
+          <div class="matches-list">
+            <For each={searchActive() ? searchResults() || [] : matches()}>
             {(m) => (
               <div class="match-card">
                 <div class="match-info">
@@ -1341,8 +1344,9 @@ function App() {
                 </Show>
               </div>
             )}
-          </For>
-        </div>
+            </For>
+          </div>
+        </Show>
         <Show when={!searchActive()}>
           <button class="btn-secondary" onClick={() => refresh(false)}>{t("refresh")}</button>
         </Show>
