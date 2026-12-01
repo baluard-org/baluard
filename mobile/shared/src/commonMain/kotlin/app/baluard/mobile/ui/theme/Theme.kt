@@ -10,15 +10,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.sp
 import baluard_mobile.shared.generated.resources.Res
 import baluard_mobile.shared.generated.resources.atkinson_mono_bold
 import baluard_mobile.shared.generated.resources.atkinson_mono_regular
-import baluard_mobile.shared.generated.resources.inter_bold
-import baluard_mobile.shared.generated.resources.inter_medium
-import baluard_mobile.shared.generated.resources.inter_regular
-import baluard_mobile.shared.generated.resources.inter_semibold
 import baluard_mobile.shared.generated.resources.morris_roman
 import org.jetbrains.compose.resources.Font
 
@@ -191,44 +192,65 @@ fun BaluardTheme(
 }
 
 /**
- * Default UI sans-serif (Inter, OFL 1.1) for consistent cross-OS metrics,
- * with cv05 (tailed l) and zero (slashed 0) enabled.
+ * Default UI sans-serif (Inter variable, OFL 1.1) for consistent cross-OS
+ * metrics, with cv05 (tailed l) and zero (slashed 0) enabled.
  *
- * Inter reads about one weight step heavier than Roboto at the same
- * nominal weight, so each static cut is served one step down: code that
- * asks for Medium renders Regular, SemiBold renders Medium, and so on.
- * Without the shift every weight-tuned call site reads too bold.
+ * One variable file covers every weight; each FontWeight pins the matching
+ * point on the wght axis so requests render the real weight instead of a
+ * synthesized one (Bitwarden's Android app uses the same recipe).
  */
 val BaluardSans: FontFamily
     @Composable get() = FontFamily(
-        Font(Res.font.inter_regular, FontWeight.Normal),
-        Font(Res.font.inter_regular, FontWeight.Medium),
-        Font(Res.font.inter_medium, FontWeight.SemiBold),
-        Font(Res.font.inter_semibold, FontWeight.Bold),
-        Font(Res.font.inter_bold, FontWeight.ExtraBold),
+        interVariableFont(FontWeight.Normal),
+        interVariableFont(FontWeight.Medium),
+        interVariableFont(FontWeight.SemiBold),
+        interVariableFont(FontWeight.Bold),
+        interVariableFont(FontWeight.ExtraBold),
     )
+
+// The resource-Font overload with variationSettings ships only on the
+// Android variant of compose-resources 1.9.3, so the factory is per-platform.
+@Composable
+internal expect fun interVariableFont(weight: FontWeight): Font
 
 @Composable
 private fun baluardTypography(): Typography {
     val sans = BaluardSans
     val base = Typography()
     val features = "cv05, zero"
+    // Bitwarden-style text metrics: no letter tracking, vertically centered
+    // line boxes, no legacy font padding.
+    val tracking = 0.sp
+    val boxStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None,
+    )
+    val platform = PlatformTextStyle(includeFontPadding = false)
+
+    fun styleOf(t: TextStyle) = t.copy(
+        fontFamily = sans,
+        fontFeatureSettings = features,
+        letterSpacing = tracking,
+        lineHeightStyle = boxStyle,
+        platformStyle = platform,
+    )
+
     return Typography(
-        displayLarge   = base.displayLarge.copy(fontFamily = sans, fontFeatureSettings = features),
-        displayMedium  = base.displayMedium.copy(fontFamily = sans, fontFeatureSettings = features),
-        displaySmall   = base.displaySmall.copy(fontFamily = sans, fontFeatureSettings = features),
-        headlineLarge  = base.headlineLarge.copy(fontFamily = sans, fontFeatureSettings = features),
-        headlineMedium = base.headlineMedium.copy(fontFamily = sans, fontFeatureSettings = features),
-        headlineSmall  = base.headlineSmall.copy(fontFamily = sans, fontFeatureSettings = features),
-        titleLarge     = base.titleLarge.copy(fontFamily = sans, fontFeatureSettings = features),
-        titleMedium    = base.titleMedium.copy(fontFamily = sans, fontFeatureSettings = features),
-        titleSmall     = base.titleSmall.copy(fontFamily = sans, fontFeatureSettings = features),
-        bodyLarge      = base.bodyLarge.copy(fontFamily = sans, fontFeatureSettings = features),
-        bodyMedium     = base.bodyMedium.copy(fontFamily = sans, fontFeatureSettings = features),
-        bodySmall      = base.bodySmall.copy(fontFamily = sans, fontFeatureSettings = features),
-        labelLarge     = base.labelLarge.copy(fontFamily = sans, fontFeatureSettings = features),
-        labelMedium    = base.labelMedium.copy(fontFamily = sans, fontFeatureSettings = features),
-        labelSmall     = base.labelSmall.copy(fontFamily = sans, fontFeatureSettings = features),
+        displayLarge = styleOf(base.displayLarge),
+        displayMedium = styleOf(base.displayMedium),
+        displaySmall = styleOf(base.displaySmall),
+        headlineLarge = styleOf(base.headlineLarge),
+        headlineMedium = styleOf(base.headlineMedium),
+        headlineSmall = styleOf(base.headlineSmall),
+        titleLarge = styleOf(base.titleLarge),
+        titleMedium = styleOf(base.titleMedium),
+        titleSmall = styleOf(base.titleSmall),
+        bodyLarge = styleOf(base.bodyLarge),
+        bodyMedium = styleOf(base.bodyMedium),
+        bodySmall = styleOf(base.bodySmall),
+        labelLarge = styleOf(base.labelLarge),
+        labelMedium = styleOf(base.labelMedium),
+        labelSmall = styleOf(base.labelSmall),
     )
 }
 
