@@ -319,7 +319,8 @@
     "serveViaAgentDesc": "Permet à l'agent SSH local d'utiliser cette clé pour les signatures de terminal et de git. L'interrupteur principal dans Réglages doit aussi être activé.",
     "hasAttachments": "A des pièces jointes",
     "hasPasskey": "A une clé d'accès",
-    "hasTotp": "A des codes à usage unique"
+    "hasTotp": "A des codes à usage unique",
+    "linkFormBusy": "Fermez d'abord le formulaire ouvert, puis réessayez."
   },
   "autosync": {
     "upToDate": "Toutes les modifications sont synchronisées",

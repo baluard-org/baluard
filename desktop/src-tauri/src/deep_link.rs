@@ -68,7 +68,7 @@ pub fn parse_new_url(url: &str) -> Option<NewEntryLink> {
     // userinfo@host lookalikes (https://good.com@evil.com) are the classic
     // prefill-phishing trick: the authority, not the path, is checked.
     let authority = uri[(scheme.find("://").unwrap() + 3)..]
-        .split('/')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or("");
     if authority.contains('@') {
@@ -305,6 +305,18 @@ mod tests {
         let link = parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%2Fu%40v")
             .unwrap();
         assert_eq!(link.uri, "https://x.test/u@v");
+        // An @ in the query or fragment is likewise not userinfo; only the
+        // authority (before the first /, ? or #) decides.
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fexample.test%3Femail%3Da%40b.test",
+        )
+        .unwrap();
+        assert_eq!(link.uri, "https://example.test?email=a@b.test");
+        let link = parse_new_url(
+            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%23a%40b",
+        )
+        .unwrap();
+        assert_eq!(link.uri, "https://x.test#a@b");
     }
 
     #[test]

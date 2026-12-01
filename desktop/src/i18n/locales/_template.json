@@ -235,7 +235,8 @@
     "matchExact": "",
     "matchRegex": "",
     "matchNever": "",
-    "sshShowPrivate": ""
+    "sshShowPrivate": "",
+    "linkFormBusy": "Close the open form first, then try again."
   },
   "settings": {
     "faviconLabel": "",

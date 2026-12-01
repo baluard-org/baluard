@@ -319,7 +319,8 @@
     "serveViaAgentDesc": "Permite que o agente SSH local use esta chave para assinaturas de terminal e git. O interruptor principal em Ajustes também precisa estar ativado.",
     "hasAttachments": "Tem anexos",
     "hasPasskey": "Tem chave de acesso",
-    "hasTotp": "Tem códigos de uso único"
+    "hasTotp": "Tem códigos de uso único",
+    "linkFormBusy": "Feche o formulário aberto primeiro e tente novamente."
   },
   "settings": {
     "faviconLabel": "Exibir ícones de sites",

@@ -105,15 +105,58 @@ describe("initDeepLink", () => {
 
   test("rolls back a partial listener registration", async () => {
     const route = vi.fn();
-    listenMock.mockImplementationOnce(async () => vi.fn()).mockImplementationOnce(async () => {
+    const unlisten1 = vi.fn();
+    listenMock.mockImplementationOnce(async () => unlisten1).mockImplementationOnce(async () => {
       throw new Error("bus down");
     });
     await expect(initDeepLink(route, () => true)).rejects.toThrow("bus down");
     // The entry channel that did subscribe was rolled back, so a retry
     // starts from zero registrations instead of double-routing links.
-    expect(disposeDeepLink()).toBeUndefined();
+    expect(unlisten1).toHaveBeenCalledTimes(1);
     await initDeepLink(route, () => true);
     emitEntry({ slug: "baluard-personal", id: ID });
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(route).toHaveBeenCalledWith("entry", { slug: "baluard-personal", id: ID });
+  });
+
+  test("overlapping inits share one registration and never double-route", async () => {
+    const route = vi.fn();
+    const unlistens = [];
+    listenMock.mockImplementation(async () => {
+      // Hold the registration open so the second init call arrives
+      // mid-flight and must hit the shared in-flight promise.
+      await new Promise((r) => setTimeout(r, 10));
+      const off = vi.fn();
+      unlistens.push(off);
+      return off;
+    });
+    await Promise.all([initDeepLink(route, () => true), initDeepLink(route, () => true)]);
+    // Two channels, ONE registration: the overlapping call must not
+    // register its own pair (4 listen calls would double-route links).
+    expect(listenMock).toHaveBeenCalledTimes(2);
+    emitEntry({ slug: "baluard-personal", id: ID });
+    expect(route).toHaveBeenCalledTimes(1);
+  });
+
+  test("dispose mid-registration rolls the new channels back", async () => {
+    const route = vi.fn();
+    const unlistens = [];
+    listenMock.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      const off = vi.fn();
+      unlistens.push(off);
+      return off;
+    });
+    const done = initDeepLink(route, () => true);
+    disposeDeepLink();
+    await done;
+    // The registration completed after dispose, so it must have rolled
+    // itself back instead of leaking live listeners past dispose.
+    expect(unlistens.every((off) => off.mock.calls.length === 1)).toBe(true);
+    await initDeepLink(route, () => true);
+    // calls[0]/[1] are the rolled-back generation's channels; calls[2] is
+    // the live re-init's entry channel. Only the live one may route.
+    listenMock.mock.calls[2][1]({ payload: { slug: "baluard-personal", id: ID } });
     expect(route).toHaveBeenCalledTimes(1);
     expect(route).toHaveBeenCalledWith("entry", { slug: "baluard-personal", id: ID });
   });

@@ -35,6 +35,9 @@ export default function FocusTrap(props) {
   }
 
   function handleKeyDown(e) {
+    // A sibling-mounted inner trap (not a DOM descendant) still owns the
+    // stack top; this container must not consume its Escape first.
+    if (e.key === "Escape" && escStack[escStack.length - 1] !== trapId) return;
     if (e.key === "Escape") {
       e.stopPropagation();
       props.onEscape?.();
@@ -71,6 +74,9 @@ export default function FocusTrap(props) {
   function handleWindowKeyDown(e) {
     // Container events stop propagating, so reaching the window means focus
     // was outside every dialog; only the top-most trap may consume Esc.
+    // An Escape another handler already consumed, or one closing an IME
+    // composition, must not close the dialog underneath it.
+    if (e.defaultPrevented || e.isComposing) return;
     if (e.key === "Escape" && escStack[escStack.length - 1] === trapId) {
       props.onEscape?.();
     }

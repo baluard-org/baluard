@@ -95,4 +95,59 @@ describe("FocusTrap", () => {
     expect(innerEsc).toHaveBeenCalledTimes(1);
     expect(outerEsc).not.toHaveBeenCalled();
   });
+
+  test("an already-prevented or IME-composing Escape is ignored", async () => {
+    const onEscape = vi.fn();
+    let outer;
+    render(() => (
+      <div ref={outer} data-testid="outer-box">
+        <FocusTrap containerRef={outer} onEscape={onEscape} />
+      </div>
+    ));
+    // fireEvent cannot preset read-only Event state, so build the events
+    // by hand: whatever sits under the modal already consumed the Escape.
+    const prevented = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+    Object.defineProperty(prevented, "defaultPrevented", { value: true });
+    window.dispatchEvent(prevented);
+    const composing = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    window.dispatchEvent(composing);
+    expect(onEscape).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onEscape).toHaveBeenCalledTimes(1);
+  });
+
+  test("a sibling-mounted inner trap closes first even from outer focus", async () => {
+    const outerEsc = vi.fn();
+    const innerEsc = vi.fn();
+    let outer;
+    let inner;
+    render(() => (
+      <>
+        <div ref={outer} data-testid="outer-box">
+          <FocusTrap containerRef={outer} onEscape={outerEsc} />
+        </div>
+        <div ref={inner} data-testid="inner-box">
+          <FocusTrap containerRef={inner} onEscape={innerEsc} />
+        </div>
+      </>
+    ));
+    // Focus inside the OUTER container while the INNER trap is mounted as a
+    // DOM sibling: the inner trap owns the stack top, so the outer container
+    // must not consume the Escape that belongs to the inner one.
+    const outerField = document.querySelector("[data-testid=outer-box]");
+    outerField.focus();
+    fireEvent.keyDown(outerField, { key: "Escape" });
+    expect(innerEsc).toHaveBeenCalledTimes(1);
+    expect(outerEsc).not.toHaveBeenCalled();
+    // Closing the inner dialog pops the stack; the next Escape takes outer.
+    cleanup();
+    render(() => (
+      <div ref={outer} data-testid="outer-box">
+        <FocusTrap containerRef={outer} onEscape={outerEsc} />
+      </div>
+    ));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(outerEsc).toHaveBeenCalledTimes(1);
+  });
 });

@@ -278,7 +278,8 @@
     "serveViaAgentDesc": "Permite que el agente SSH local use esta clave para autenticar en la terminal y firmar en Git. El interruptor principal en Ajustes también debe estar activado.",
     "hasAttachments": "Tiene adjuntos",
     "hasPasskey": "Tiene llave de acceso",
-    "hasTotp": "Tiene códigos de un solo uso"
+    "hasTotp": "Tiene códigos de un solo uso",
+    "linkFormBusy": "Cierra primero el formulario abierto y vuelve a intentarlo."
   },
   "settings": {
     "faviconLabel": "Mostrar iconos de sitios web",

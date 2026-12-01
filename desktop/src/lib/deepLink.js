@@ -21,8 +21,25 @@ export function consumePendingEntry() {
 
 // route(kind, payload) receives "entry" or "new"; isUnlocked gates
 // stash-vs-navigate.
+let initing = null;
+let activeGen = 0;
+
 export async function initDeepLink(route, isUnlocked) {
   if (unlisten) return;
+  // Overlapping calls (an effect re-running while the first listen pair is
+  // still registering) must share one registration, or the loser overwrites
+  // the winner's unlisten and every link routes twice.
+  if (initing) return initing;
+  const gen = ++activeGen;
+  initing = registerDeepLink(route, isUnlocked, gen);
+  try {
+    await initing;
+  } finally {
+    initing = null;
+  }
+}
+
+async function registerDeepLink(route, isUnlocked, gen) {
   const handles = [];
   try {
     handles.push(
@@ -43,13 +60,25 @@ export async function initDeepLink(route, isUnlocked) {
     );
   } catch (e) {
     // A partial registration must not leak the channel that did subscribe.
-    handles.forEach((off) => off());
+    handles.forEach((off) => {
+      try { off(); } catch { /* a throwing off() must not mask the rest */ }
+    });
     throw e;
+  }
+  // A dispose that ran while the channels were registering invalidates
+  // this generation: roll back instead of leaking listeners past dispose.
+  if (gen !== activeGen) {
+    handles.forEach((off) => {
+      try { off(); } catch { /* same masking guard */ }
+    });
+    return;
   }
   unlisten = handles;
 }
 
+
 export function disposeDeepLink() {
+  activeGen++;
   unlisten?.forEach((off) => off());
   unlisten = null;
   pending = null;
