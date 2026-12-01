@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 #
-# regen-bindings.sh — regenerate the committed UniFFI Kotlin bindings.
+# regen-bindings.sh — regenerate the committed UniFFI Kotlin (and optional Swift) bindings.
 #
-# Run ONLY when the baluard-uniffi Rust API changes. The bindings are committed
-# (mobile/shared/src/commonMain/kotlin/xyz/actitud/baluard/baluard_uniffi.kt) and
-# in sync by default; regenerating unnecessarily churns the file.
+# Run ONLY when the baluard-uniffi Rust API changes. The Kotlin bindings are committed
+# and in sync by default; regenerating unnecessarily churns the file.
+#
+# Usage:
+#   ./regen-bindings.sh            # Kotlin + KMP FFI bridge (default)
+#   ./regen-bindings.sh --kotlin   # Kotlin + KMP FFI bridge
+#   ./regen-bindings.sh --swift [OUT_DIR]   # Swift bindings (.swift, .h, .modulemap)
+#   ./regen-bindings.sh --all [SWIFT_OUT]   # Both Kotlin and Swift
 #
 # UniFFI 0.33 ships no standalone bindgen binary, so this builds a one-off runner
-# in a temp dir (kept out of the repo) that calls library_mode::generate_bindings.
+# in a temp dir (kept out of the repo) that calls uniffi_bindgen::bindings::generate.
 # See docs/dev/dev-setup-mobile.md Step 5.
 set -euo pipefail
+
+MODE="kotlin"
+SWIFT_OUT_DIR=""
+if [[ "${1:-}" == "--kotlin" ]]; then
+  MODE="kotlin"
+elif [[ "${1:-}" == "--swift" ]]; then
+  MODE="swift"
+  SWIFT_OUT_DIR="${2:-}"
+elif [[ "${1:-}" == "--all" ]]; then
+  MODE="all"
+  SWIFT_OUT_DIR="${2:-}"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 MOBILE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -18,6 +35,7 @@ REPO_ROOT="$(cd "$MOBILE_DIR/.." && pwd)"
 CRATE="$REPO_ROOT/crates/baluard-uniffi"
 UNIFFI_TOML="$CRATE/src/uniffi.toml"
 OUT_DIR="$MOBILE_DIR/shared/src/androidMain/kotlin"
+SWIFT_OUT_DIR="${SWIFT_OUT_DIR:-$MOBILE_DIR/iosApp/BaluardCore/Generated}"
 
 [[ -f "$UNIFFI_TOML" ]] || { echo "ERROR: $UNIFFI_TOML missing" >&2; exit 1; }
 
@@ -84,23 +102,30 @@ camino = "1"
 EOF
 
 cat > "$RUNNER_DIR/src/main.rs" <<'EOF'
-// Usage: uniffi-bindgen-runner <cdylib> <out_dir> <uniffi.toml>
+// Usage: uniffi-bindgen-runner <kotlin|swift> <cdylib> <out_dir> <uniffi.toml>
 use anyhow::{anyhow, Result};
 use camino::Utf8Path;
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let library = PathBuf::from(args.next().ok_or_else(|| anyhow!("usage: <cdylib> <out_dir> <uniffi.toml>"))?);
+    let lang_arg = args.next().ok_or_else(|| anyhow!("usage: <kotlin|swift> <cdylib> <out_dir> <uniffi.toml>"))?;
+    let library = PathBuf::from(args.next().ok_or_else(|| anyhow!("missing <cdylib>"))?);
     let out_dir  = PathBuf::from(args.next().ok_or_else(|| anyhow!("missing <out_dir>"))?);
     let config   = PathBuf::from(args.next().ok_or_else(|| anyhow!("missing <uniffi.toml>"))?);
+
+    let lang = match lang_arg.as_str() {
+        "kotlin" => uniffi_bindgen::bindings::TargetLanguage::Kotlin,
+        "swift" => uniffi_bindgen::bindings::TargetLanguage::Swift,
+        other => return Err(anyhow!("unsupported language '{other}' (expected kotlin or swift)")),
+    };
 
     let library = Utf8Path::from_path(&library).ok_or_else(|| anyhow!("non-utf8 cdylib path"))?.to_path_buf();
     let out_dir = Utf8Path::from_path(&out_dir).ok_or_else(|| anyhow!("non-utf8 out_dir path"))?.to_path_buf();
     let config  = Utf8Path::from_path(&config).ok_or_else(|| anyhow!("non-utf8 uniffi.toml path"))?.to_path_buf();
 
     uniffi_bindgen::bindings::generate(uniffi_bindgen::bindings::GenerateOptions {
-        languages: vec![uniffi_bindgen::bindings::TargetLanguage::Kotlin],
+        languages: vec![lang],
         source: library,
         features: vec![],
         all_features: false,
@@ -118,24 +143,34 @@ EOF
 echo "==> Building bindgen runner in $RUNNER_DIR..."
 ( cd "$RUNNER_DIR" && cargo build --release )
 
-echo "==> Generating Kotlin bindings -> $OUT_DIR"
-"$RUNNER_DIR/target/release/uniffi-bindgen-runner" "$DYLIB" "$OUT_DIR" "$UNIFFI_TOML"
+if [[ "$MODE" == "kotlin" || "$MODE" == "all" ]]; then
+  echo "==> Generating Kotlin bindings -> $OUT_DIR"
+  ( cd "$REPO_ROOT" && "$RUNNER_DIR/target/release/uniffi-bindgen-runner" kotlin "$DYLIB" "$OUT_DIR" "$UNIFFI_TOML" )
 
-UNIFFI_KT="$OUT_DIR/app/baluard/mobile/uniffi/baluard_uniffi.kt"
-GEN="$OUT_DIR/app/baluard/mobile/uniffi/baluard.kt"
-if [[ -f "$GEN" ]]; then
-  mv "$GEN" "$UNIFFI_KT"
+  UNIFFI_KT="$OUT_DIR/app/baluard/mobile/uniffi/baluard_uniffi.kt"
+  GEN="$OUT_DIR/app/baluard/mobile/uniffi/baluard.kt"
+  if [[ -f "$GEN" ]]; then
+    mv "$GEN" "$UNIFFI_KT"
+  fi
+
+  echo "==> Generating KMP FFI bridge files..."
+  python3 "$SCRIPT_DIR/gen-kmp-ffi-bridge.py" \
+    "$UNIFFI_KT" \
+    "$MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt" \
+    "$MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt" \
+    "$MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
+
+  echo "==> Kotlin bindings updated:"
+  echo "    $UNIFFI_KT"
+  echo "    $MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt"
+  echo "    $MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt"
+  echo "    $MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
 fi
 
-echo "==> Generating KMP FFI bridge files..."
-python3 "$SCRIPT_DIR/gen-kmp-ffi-bridge.py" \
-  "$UNIFFI_KT" \
-  "$MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt" \
-  "$MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt" \
-  "$MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
-
-echo "==> Done. Review and commit:"
-echo "    $UNIFFI_KT"
-echo "    $MOBILE_DIR/shared/src/commonMain/kotlin/app/baluard/mobile/BaluardFfi.kt"
-echo "    $MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/BaluardFfi.android.kt"
-echo "    $MOBILE_DIR/shared/src/iosMain/kotlin/app/baluard/mobile/BaluardFfi.ios.kt"
+if [[ "$MODE" == "swift" || "$MODE" == "all" ]]; then
+  mkdir -p "$SWIFT_OUT_DIR"
+  echo "==> Generating Swift bindings -> $SWIFT_OUT_DIR"
+  ( cd "$REPO_ROOT" && "$RUNNER_DIR/target/release/uniffi-bindgen-runner" swift "$DYLIB" "$SWIFT_OUT_DIR" "$UNIFFI_TOML" )
+  echo "==> Swift bindings generated:"
+  ls -la "$SWIFT_OUT_DIR"
+fi

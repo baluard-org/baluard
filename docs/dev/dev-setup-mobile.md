@@ -421,18 +421,18 @@ host cdylib + UniFFI binding regenerated and committed):
    `.so` register twice and fail `mergeDebugJniLibFolders`; reverted, the `.so` stays
    at `src/main/jniLibs`, AGP's default, with no extra config.)
 2. **`Unresolved reference 'jna' / 'Structure' / 'Pointer' / 'Library'`** in the
-   generated `baluard_uniffi.kt`. UniFFI 0.28's Kotlin generator emits JNA-backed
+   generated `baluard_uniffi.kt`. UniFFI 0.33's Kotlin generator emits JNA-backed
    bindings (`com.sun.jna.*`) by design; the JNA dependency was missing.
    **Fixed:** added `implementation("net.java.dev.jna:jna:5.14.0@aar")` to
    `shared/build.gradle.kts` `androidMain.dependencies` (JNA is Android/JVM-only
-   by nature, so it belongs there, not in `commonMain`; the iOS Kotlin/Native
-   targets are deferred per plan §1.1 and are not compiled by `assembleDebug`).
+   by nature, so it belongs there; `commonMain` uses the generated `BaluardFfi`
+   `expect`/`actual` bridge instead so Apple targets compile cleanly).
 3. **`EditCipherViewModel.kt`, `putJsonNull` unresolved + `Any` vs `JsonElement`.**
    `putJsonNull` is **not** a `kotlinx-serialization-json` API (an earlier note
    misjudged this as a non-issue; the build proved otherwise). **Fixed:** replaced
    `putJsonNull("x")` with `put("x", JsonNull)`, and made the `notes` value a
    `JsonPrimitive` to satisfy the `put(String, JsonElement)` overload.
-4. **`BaluardError` `val message` hides `Throwable.message`.** UniFFI 0.28
+4. **`BaluardError` `val message` hides `Throwable.message`.** UniFFI 0.33
    generates the error class extending `Exception`; a variant field literally
    named `message` collides with `Throwable.message`. **Fixed:** renamed the
    field `message` -> `detail` across `BaluardError` (4 variants, format strings,
@@ -480,10 +480,22 @@ The bindings are committed and current; regenerate only after a
 
 ---
 
-## iOS (not yet attempted on this host)
+## iOS (macOS host with Xcode)
 
-The spike de-risked the Kotlin/Native → Obj-C → credential-extension link path on
-Linux. On macOS, after installing Xcode 16+:
+Add the three Rust Apple targets once:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios-simulator
+```
+
+Build the Rust `staticlib` slices, generate Swift UniFFI bindings (`BaluardCore.swift`, `BaluardCoreFFI.h`, `BaluardCoreFFI.modulemap`), and package `BaluardCore.xcframework`:
+
+```sh
+just ios-xcframework             # full features for the main app -> mobile/iosApp/Frameworks/BaluardCore.xcframework
+just ios-xcframework-extension   # --no-default-features (no p2p/iroh) for BaluardAutoFill
+```
+
+Build the KMP framework for the iOS simulator:
 
 ```sh
 cd mobile
@@ -491,10 +503,9 @@ cd mobile
 # -> BaluardShared.framework under shared/build/bin/...
 ```
 
-Open (or create) `mobile/iosApp/Baluard.xcodeproj` in Xcode, link the framework, and
-run on the iOS simulator. The `BaluardAutoFill` credential-extension target links the
-same framework. The `.xcodeproj` is intentionally not scaffolded (hand-writing it is
-painful); create it in Xcode and add the framework link manually.
+Link ownership in `mobile/iosApp/`:
+- **Main app**: Swift links `BaluardCore.xcframework` + `BaluardShared.framework` and registers its `IosBaluardFfiBridge` implementation via `IosBaluardBridgeRegistry` at startup so `libbaluard_uniffi.a` is linked once.
+- **`BaluardAutoFill` extension**: separate OS process using native UIKit (not `BaluardShared.framework` or Compose); links `BaluardCoreExtension.xcframework` directly via Swift UniFFI bindings to stay under the extension memory cap.
 
 ---
 
@@ -515,12 +526,10 @@ export RUSTC="$(rustup which rustc)"   # only if Homebrew rust is still installe
 rustup run stable cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
   -o mobile/androidApp/src/main/jniLibs build -p baluard-uniffi --release
 
-# --- generate Kotlin bindings (needs host .dylib) ---
+# --- generate Kotlin / Swift bindings (needs host .dylib) ---
 rustup run stable cargo build -p baluard-uniffi --release
-/tmp/uniffi-bindgen-runner/target/release/uniffi-bindgen-runner \
-  target/release/libbaluard_uniffi.dylib \
-  mobile/shared/src/commonMain/kotlin \
-  crates/baluard-uniffi/src/uniffi.toml
+just android-bindings
+just ios-bindings
 
 # --- APK ---
 cd mobile && gradle wrapper --gradle-version 8.10   # first time only

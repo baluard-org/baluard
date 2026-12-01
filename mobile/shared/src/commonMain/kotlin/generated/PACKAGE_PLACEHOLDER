@@ -12,8 +12,8 @@
 //   - `fun mobileVersion(): UInt`
 //   - `data class MobileRecoveryPhrase(phrase: String)`
 //
-// NOTE on the 0.28 bindgen runner: there is no standalone `uniffi-bindgen`
-// binary for UniFFI 0.28. Build a runner that calls
+// NOTE on the 0.33 bindgen runner: there is no standalone `uniffi-bindgen`
+// binary for UniFFI 0.33. Build a runner that calls
 // `uniffi_bindgen::library_mode::generate_bindings` (7-arg signature — see
 // the Phase 1 spike log). Once generated, COMMIT the .kt so CI doesn't need
 // to run the Rust build to compile Kotlin.

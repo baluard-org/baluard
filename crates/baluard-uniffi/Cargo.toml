@@ -22,8 +22,8 @@ iroh = { workspace = true, optional = true }
 base64 = { workspace = true }
 uuid = { workspace = true }
 
-[target.'cfg(target_os = "android")'.dependencies]
-# Vendored OpenSSL: lets git2/libgit2 cross-compile for Android ABIs
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+# Vendored OpenSSL: lets git2/libgit2 cross-compile for Android ABIs and iOS
 # (no system OpenSSL on-device; desktop builds keep using the host lib).
 openssl-sys = { version = "0.9", features = ["vendored"] }
 

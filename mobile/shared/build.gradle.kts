@@ -64,7 +64,7 @@ kotlin {
             // the system's default-credential-provider picker.
             implementation("androidx.credentials:credentials:1.6.0")
             implementation("androidx.fragment:fragment-ktx:1.6.2")
-            // UniFFI 0.28 generates JNA-backed Kotlin bindings (com.sun.jna.*).
+            // UniFFI 0.33 generates JNA-backed Kotlin bindings (com.sun.jna.*).
             // The aar is the Android artifact; the binding is Android-only by
             // nature, so JNA lives here, not in commonMain.
             implementation("net.java.dev.jna:jna:5.14.0@aar")

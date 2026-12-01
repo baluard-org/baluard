@@ -56,14 +56,16 @@ pub const IPC_PROTOCOL_MIN: u32 = 1;
 pub const IPC_PROTOCOL_MAX: u32 = 1;
 
 /// True when OS-keyring access must be skipped: in-process unit tests
-/// (`cfg(test)`) and any process carrying `BALUARD_DISABLE_KEYRING=1`
-/// (integration tests that spawn the real daemon binary). On macOS an
-/// unsigned test binary touching the user keychain triggers interactive
-/// authorization prompts, which stalls tests until a human approves and
-/// pollutes the user's keychain with test items. Keyring-backed paths fail
-/// closed to their file/keystore fallbacks instead.
+/// (`cfg(test)`), mobile targets where Swift/Kotlin own Keychain/Keystore
+/// sharing, and any process carrying `BALUARD_DISABLE_KEYRING=1` (integration
+/// tests that spawn the real daemon binary). On macOS an unsigned test binary
+/// touching the user keychain triggers interactive authorization prompts,
+/// which stalls tests until a human approves and pollutes the user's keychain
+/// with test items. Keyring-backed paths fail closed to their file/keystore
+/// fallbacks instead.
 pub fn keyring_disabled() -> bool {
-    cfg!(test) || std::env::var_os("BALUARD_DISABLE_KEYRING").is_some()
+    cfg!(any(test, target_os = "android", target_os = "ios"))
+        || std::env::var_os("BALUARD_DISABLE_KEYRING").is_some()
 }
 
 /// Current AEAD algorithm identifier: AES-256-GCM.

@@ -125,7 +125,6 @@ fn token_file_path(key: &str) -> PathBuf {
 const fn keyring_is_persistent() -> bool {
     cfg!(any(
         target_os = "macos",
-        target_os = "ios",
         target_os = "windows",
         target_os = "linux",
         target_os = "freebsd",

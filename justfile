@@ -1125,6 +1125,20 @@ android-apk-fast:
 android-bindings:
 	cd mobile && ./scripts/regen-bindings.sh
 
+# ── Mobile (iOS, macOS host) ────────────────────────────────────────────────
+
+# Generate Swift UniFFI bindings (.swift, .h, .modulemap) into mobile/iosApp/BaluardCore/Generated.
+ios-bindings:
+	cd mobile && ./scripts/regen-bindings.sh --swift
+
+# Build BaluardCore.xcframework (aarch64-apple-ios + universal simulator) on macOS.
+ios-xcframework:
+	cd mobile && ./scripts/build-ios-xcframework.sh
+
+# Build BaluardCoreExtension.xcframework (--no-default-features, no p2p/iroh) for BaluardAutoFill.
+ios-xcframework-extension:
+	cd mobile && ./scripts/build-ios-xcframework.sh --no-p2p
+
 # ── Version ─────────────────────────────────────────────────────────────────
 
 # Show version
