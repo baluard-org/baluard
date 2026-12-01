@@ -48,6 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -80,6 +83,12 @@ import app.baluard.mobile.platform.VaultRegistry
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
@@ -227,6 +236,21 @@ fun VaultHomeScreen(
         // shrink and grow, and a stale deep offset parks the hub mid-list.
         // Lives outside the search gate so clearing resets too.
         LaunchedEffect(query.trim()) { hubScroll.scrollTo(0) }
+        // Soft edge under the pinned search: scrolled content hard-crops at
+        // the field's border, so a background veil plus a hairline shadow
+        // ease the cut in once the list leaves the top. The scroll value is
+        // read inside snapshotFlow, never in composition.
+        var hubScrolled by remember { mutableStateOf(false) }
+        LaunchedEffect(hubScroll) {
+            snapshotFlow { hubScroll.value > 4 }
+                .distinctUntilChanged()
+                .collect { hubScrolled = it }
+        }
+        val searchEdgeAlpha by animateFloatAsState(
+            targetValue = if (hubScrolled) 1f else 0f,
+            animationSpec = tween(durationMillis = 350, easing = LinearOutSlowInEasing),
+            label = "searchEdgeShadow",
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -268,14 +292,49 @@ fun VaultHomeScreen(
 
             // Pinned search: the query stays visible above the scrolling
             // hub/results so it can be cleared without scrolling back up.
-            BaluardSearchField(
-                value = query,
-                onValueChange = { listViewModel.setQuery(it) },
+            // zIndex lifts the box over the scroll sibling so the edge
+            // drawn below its bounds paints on top of scrolled rows.
+            val searchBg = MaterialTheme.colorScheme.background
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag(E2eTags.LIST_SEARCH)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-            )
+                    .zIndex(1f)
+                    .drawBehind {
+                        if (searchEdgeAlpha > 0f) {
+                            val borderY = size.height - 16.dp.toPx()
+                            val fade = 18.dp.toPx()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to searchBg.copy(alpha = searchEdgeAlpha),
+                                    1f to searchBg.copy(alpha = 0f),
+                                    startY = borderY,
+                                    endY = borderY + fade,
+                                ),
+                                topLeft = Offset(0f, borderY),
+                                size = Size(size.width, fade),
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0f to Color.Black.copy(alpha = 0.18f * searchEdgeAlpha),
+                                    1f to Color.Black.copy(alpha = 0f),
+                                    startY = borderY,
+                                    endY = borderY + fade / 2,
+                                ),
+                                topLeft = Offset(0f, borderY),
+                                size = Size(size.width, fade / 2),
+                            )
+                        }
+                    },
+            ) {
+                BaluardSearchField(
+                    value = query,
+                    onValueChange = { listViewModel.setQuery(it) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(E2eTags.LIST_SEARCH)
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                )
+            }
 
             Column(
                 modifier = Modifier

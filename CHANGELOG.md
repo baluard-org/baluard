@@ -4,6 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Android: while the vault list scrolls, the pinned home search gains a soft edge that fades the content beneath it instead of cutting it off
 - Browser extension: the popup gains an entry search over every unlocked vault, capped at 20 metadata-only results; fills and copies picked from search ride the same user-picked path the popup already uses, and the origin check still guards site autofill
 - Desktop: Escape closes the settings and password-generator dialogs even when focus is outside them; nested dialogs close innermost first
 - Desktop and browser extension: when the extension finds no logins for the current site, a new "Add entry for this site" button opens the Baluard app with the add-entry form prefilled with the site URL and page title
