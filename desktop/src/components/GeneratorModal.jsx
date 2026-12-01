@@ -170,7 +170,7 @@ export default function GeneratorModal(props) {
           class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
         >
           <FocusTrap containerRef={dialogRef} onEscape={() => props.setShowGenerator(false)} />
-          <div class="bg-[var(--color-card)] border border-[var(--color-border)] rounded-2xl max-w-sm w-full shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+          <div class="bg-[var(--color-card)] border border-[var(--color-border)] rounded-2xl max-w-xl w-full shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
             {/* Header */}
             <div class="p-6 pb-4 border-b border-[var(--color-border)] flex items-center justify-between shrink-0">
               <h3 id="generator-title" class="text-lg font-bold text-[var(--color-text)]">{t("generator.title")}</h3>
@@ -206,7 +206,7 @@ export default function GeneratorModal(props) {
             {/* Generator body */}
             <div class="p-6 flex flex-col shrink-0">
               {/* Result display */}
-              <div data-testid="generator-result" class="p-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-sm text-[var(--color-text)] text-center mb-4 select-all break-all min-h-[3rem] flex items-center justify-center">
+              <div data-testid="generator-result" class="p-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-sm text-[var(--color-text)] text-center mb-4 select-all min-h-[3rem] {mode() === MODE_PASSWORD ? 'break-all' : 'break-words'} flex items-center justify-center">
                 <ColorizedText text={result()} />
               </div>
 
