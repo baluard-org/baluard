@@ -99,6 +99,54 @@ Background sync remains best-effort under OS scheduling and is opt-in. The 30-mi
 
 Open items from the original scope: iOS builds need a macOS host with Xcode (the Kotlin/Native extension-linking path is the least-traveled and not yet de-risked), the `keyring` cross-compile check, a Rust-side full-text search with a 200 ms target on 1,000 entries, a Material 3 brand pass, battery targets (under 1 percent per day with background sync off, under 3 percent on), crash-free and performance targets, an F-Droid-compatible build pipeline, and a security review of the `baluard-uniffi` boundary. Planned later work: platform credential-provider support on iOS, a paired-companion unlock reusing the browser bridge token kind, a standalone TOTP companion, tablet layouts, and wearable surfaces. Apple review of password managers is strict, especially around autofill.
 
+## iOS Completion Plan
+
+The KMP module (`mobile/shared/build.gradle.kts`) already declares `iosX64`, `iosArm64`, and `iosSimulatorArm64` targets and `iosMain` has `MainViewController.kt` plus 34 `expect`/`actual` platform and theme files. Most `iosMain` platform actuals (`Biometric.ios.kt`, `CredentialProvider.ios.kt`, `AutofillRole.ios.kt`, `SecurityKeys.ios.kt`, `BackgroundSyncScheduler.ios.kt`, `NetworkMonitor.ios.kt`, `ImportFilePicker.ios.kt`, `FolderSyncPicker.ios.kt`, `ScreenshotShield.ios.kt`) are stubs, no `mobile/iosApp/` Xcode host exists, and `shared/src/commonMain/kotlin/app/baluard/mobile/baluard_uniffi.kt` imports JNA (`com.sun.jna.*`), which blocks Apple compilation until the FFI layer is split.
+
+### Phase 0: KMP FFI boundary and link ownership
+
+1. Decouple `commonMain` from JNA by moving the JNA-generated `baluard_uniffi.kt` to `androidMain` behind a shared `commonMain` interface/expect boundary (covering `VaultRepository.kt` and all callers), or adopt a KMP-native UniFFI generator (`cinterop` for `iosMain`, JNA for `androidMain`).
+2. Choose one link owner for the main app so `shared.framework` and the Swift host never double-link `libbaluard_uniffi.a` (duplicate Rust symbols and two Tokio runtimes): either `shared.framework` links `libbaluard_uniffi.a` via `cinterop` and Swift consumes it through Kotlin, or Swift links `BaluardCore.xcframework` and injects the FFI implementation into `shared`. The `BaluardAutoFill` extension is a separate OS process and links `BaluardCore.xcframework` directly via Swift UniFFI bindings.
+3. Verify Android builds and unit tests pass after the boundary split before starting iOS native work.
+
+### Phase 1: Rust iOS target and XCFramework pipeline
+
+1. Update `crates/baluard-core/Cargo.toml` to vendor `libgit2-sys` on `target_os = "ios"` (matching the macOS block, and verify `git2` TLS/SSH backend behavior with `libssh2` on `*-apple-ios`), and extend vendored `openssl-sys` in `crates/baluard-uniffi/Cargo.toml` to `target_os = "ios"`.
+2. Build iOS targets as `staticlib` (`cargo rustc --crate-type staticlib` or target-specific configuration, since `cdylib` is unused on iOS) with `IPHONEOS_DEPLOYMENT_TARGET=17.0` and SDK/bitcode env for C crates (`libgit2`, `libssh2`, `openssl`).
+3. Decide `p2p` (`iroh`) feature gating on iOS (`default-features = false` in the extension at minimum to avoid memory, extra threads, and `NSLocalNetworkUsageDescription`). Disable the Rust `keyring` crate on mobile (`BALUARD_DISABLE_KEYRING`-style) so Swift/Kotlin own Keychain items and tokens never land in an app-private keychain inaccessible to the extension.
+4. Add `[defaults.bindings.swift]` to `crates/baluard-uniffi/src/uniffi.toml`, regenerate the committed Kotlin bindings to match `uniffi = "0.33"` (removing stale `0.28` references), generate Swift bindings via `uniffi-bindgen`, and package `BaluardCore.xcframework` with headers and modulemap.
+5. Verify cross-compilation on a macOS host for `aarch64-apple-ios`, `aarch64-apple-ios-simulator`, and `x86_64-apple-ios-simulator`, add `just` / CI recipes on the macOS runner, and update `docs/dev/dev-setup-mobile.md` (aligning the extension linking note with the Phase 0 decision).
+
+### Phase 2: Keychain, App Group container, and `iosMain` actuals
+
+1. Separate the two Apple sharing entitlements: App Group (`group.app.baluard.mobile`) for the shared vault directory and `UserDefaults`, and Keychain Access Group (`$(TeamID).app.baluard.shared` via `keychain-access-groups` and `kSecAttrAccessGroup`) for shared Keychain items.
+2. Set `NSFileProtectionCompleteUntilFirstUserAuthentication` on the App Group vault clone (preserving the existing backup exclusion in `AppPaths.ios.kt`), and enforce a single-writer / short-lock policy for `fd-lock` (`crates/baluard-core/src/vault/registry.rs`) and `libgit2` writes so iOS never kills a suspended app holding a shared-container file lock (`0xdead10cc`).
+3. Implement `Biometric.ios.kt` (preferring Keychain wrap/unwrap in Swift or Rust to avoid un-zeroizable KEK bytes on the Kotlin/Native heap) using `LAContext` and Keychain `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` with explicit `BiometryCurrentSet` vs `BiometryAny` policy for the KEK, and `AfterFirstUnlock` for provider tokens needed by background sync.
+4. Implement remaining `iosMain` actuals: `AppPaths.ios.kt` and `VaultRegistry.ios.kt` (App Group container), `NetworkMonitor.ios.kt` (`NWPathMonitor`), `BackgroundSyncScheduler.ios.kt` (`BGAppRefreshTask` / `BGProcessingTask` with `BGTaskSchedulerPermittedIdentifiers` and an expiration handler that cancels `libgit2` fetches), `ImportFilePicker.ios.kt` and `FolderSyncPicker.ios.kt` (`UIDocumentPickerViewController`), `OpenUrl.ios.kt`, `BackPress.ios.kt`, and `org.nspasteboard.ConcealedType` in `Clipboard.ios.kt` (which already sets `localOnly` and `expirationDate`).
+5. Verify `shared:compileKotlinIosSimulatorArm64` and `shared:linkDebugFrameworkIosSimulatorArm64` pass on macOS.
+
+### Phase 3: `iosApp/` Xcode host shell and `ASCredentialIdentityStore`
+
+1. Create `mobile/iosApp/` targeting iOS 17.0+, hosting `MainViewController()` in a SwiftUI `UIViewControllerRepresentable` wrapper.
+2. Wire `SceneDelegate` / `UIApplicationDelegate` lifecycle events to `on_foreground`, `on_background` (using `beginBackgroundTask` where needed for lock release), and `shouldAutoLock()`.
+3. Configure App Group, Keychain Sharing, Associated Domains (`webcredentials:`), Background Modes, and AutoFill Credential Provider (`com.apple.developer.authentication-services.autofill-credential-provider`) entitlements, plus `PrivacyInfo.xcprivacy` required-reason API declarations.
+4. Populate `ASCredentialIdentityStore` (`ASPasswordCredentialIdentity` and `ASPasskeyCredentialIdentity`) from the main app, refreshing on sync, edit, and delete, checking `getState` for enablement, and defining lock-time identity retention behavior.
+5. Wire local-only diagnostic logging (MetricKit to app-private storage, no network upload).
+
+### Phase 4: `BaluardAutoFill` credential-provider extension
+
+1. Add a `BaluardAutoFill` app extension target in `mobile/iosApp/` with its own App ID, provisioning profile, `NSExtensionPointIdentifier=com.apple.authentication-services-credential-provider-ui`, and `ASCredentialProviderExtensionCapabilities` (`ProvidesPasswords`, `ProvidesPasskeys`, `SupportsConfigurationUI`), implemented in native UIKit (no Compose).
+2. Link `BaluardCore.xcframework` directly into the extension, cap Tokio worker threads in the extension runtime, and use Swift UniFFI bindings.
+3. Implement `unlock_with_kek` via the shared Keychain Access Group KEK and `LAContext` biometric check so Argon2id never runs in the extension; when biometrics fail, are unconfigured, or the device has not had first unlock, refuse KDF in the extension and hand off to the main app.
+4. Implement the iOS 17+ `ASCredentialRequest`-based methods `prepareCredentialList(for:requestParameters:)`, `provideCredentialWithoutUserInteraction(for:)`, and `prepareInterfaceToProvideCredential(for:)` using local URL matching with no network sync on the hot path, plus an in-extension "Add new cipher" flow.
+5. Verify on a physical iOS device (not only Simulator, which skips hardware Keychain biometry) that extension cold start is under 1 second and peak resident memory stays under the ~50 MB jetsam cap on a 1,000-entry vault.
+
+### Phase 5: iOS passkeys, polish, and App Store release
+
+1. Extend `ASCredentialProviderViewController` for passkey registration and assertion (`ASPasskeyCredentialRequest` / `ASPasskeyAssertionCredential`); because iOS validates the RP and associated domain and supplies `clientDataHash` rather than `clientDataJSON` or origin, pass `rpId` and `clientDataHash` exclusively from the OS `ASPasskey*Request` object to `passkey_provider_register` / `passkey_provider_assert` (`crates/baluard-uniffi/src/lib.rs`) and add tests asserting the origin/RP parameters cannot be caller-supplied.
+2. Complete VoiceOver labels, Dynamic Type scaling, external keyboard navigation, and light/dark contrast checks; verify cold start under 2 seconds on iPhone 12 equivalent and 60 fps scrolling at 1,000 entries.
+3. Run TestFlight beta, prepare App Store Connect metadata and review notes for password-manager autofill, and document the iOS build, signing, and upload runbook in `docs/dev/release-protocol.md`.
+
 ## References
 
 - `docs/adr/0088-git-providers-multi-vault.md`
