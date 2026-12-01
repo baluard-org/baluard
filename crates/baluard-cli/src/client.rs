@@ -203,22 +203,6 @@ fn slugless_session_token(socket_path: Option<&str>) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-/// Whether a per-slug cache entry exists in either store.
-fn per_slug_token_present(socket_path: Option<&str>) -> bool {
-    let Some(slug) = vault_slug_override() else {
-        return false;
-    };
-    if let Some(entry) = token_keyring_entry(socket_path, Some(slug))
-        && let Ok(token) = entry.get_password()
-        && !token.is_empty()
-    {
-        return true;
-    }
-    std::fs::read_to_string(token_file_path_for(socket_path, Some(slug)))
-        .map(|t| !t.is_empty())
-        .unwrap_or(false)
-}
-
 /// Drop a rejected per-slug cache entry so it cannot shadow the alias on
 /// later commands.
 fn clear_per_slug_token(socket_path: Option<&str>) {
@@ -298,18 +282,29 @@ fn request_to_with_slug(
 ) -> Result<GatewayResponse> {
     let token = get_session_token(socket_path).unwrap_or_default();
     let resp = request_with_session(action, payload, socket_path, slug, token, true, false)?;
-    if resp.success || slug.is_empty() || !resp.error_message.contains("Invalid session token") {
+    if resp.success
+        || slug.is_empty()
+        || !resp
+            .error_message
+            .contains(baluard_core::SESSION_TOKEN_INVALID)
+    {
         return Ok(resp);
     }
     // A stale per-slug cache entry (written by a dead daemon session) must
-    // not shadow the fresh slugless alias a plain `unlock` wrote: drop the
-    // rejected entry and retry once with the alias token. The daemon still
-    // verifies the alias against the actual target vault.
-    if per_slug_token_present(socket_path) {
-        clear_per_slug_token(socket_path);
-        if let Some(alias) = slugless_session_token(socket_path) {
-            return request_with_session(action, payload, socket_path, slug, alias, true, false);
+    // not shadow the fresh slugless alias a plain `unlock` wrote: retry
+    // once with the alias token. The daemon still verifies the alias
+    // against the actual target vault. The rejected entry is only dropped
+    // when the retry answers without a fresh echoed token - an echoed one
+    // was just re-persisted into the cache, and a failed retry leaves the
+    // old entry in place rather than destroying possibly-valid state.
+    if let Some(alias) = slugless_session_token(socket_path) {
+        let retry = request_with_session(action, payload, socket_path, slug, alias, true, false);
+        if let Ok(r) = &retry
+            && r.session_token.is_empty()
+        {
+            clear_per_slug_token(socket_path);
         }
+        return retry;
     }
     Ok(resp)
 }

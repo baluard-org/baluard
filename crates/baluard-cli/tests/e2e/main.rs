@@ -1653,10 +1653,6 @@ fn e2e_encrypted_backup_cross_vault_restore() {
         .stdout(predicates::str::contains("backup-pw-123"));
 }
 
-/// G24 step 6 (plan §6): CLI search is the executable spec of the fan-out
-/// contract. --all merges unlocked vaults (a locked one contributes
-/// nothing), the default form is active-vault only, --vault scopes to one
-/// explicit vault, and an explicit search of a locked vault fails loudly.
 #[test]
 fn e2e_stale_per_slug_token_falls_back_to_alias() {
     let tmp = tempfile::tempdir().expect("tmp");
@@ -1688,6 +1684,14 @@ fn e2e_stale_per_slug_token_falls_back_to_alias() {
         !per_slug.exists(),
         "rejected per-slug token must be cleared after the fallback"
     );
+
+    // Positive proof the retry sends the right token: replay the stale
+    // entry and run an authenticated command that can fully succeed.
+    std::fs::write(&per_slug, b"stale-token-from-dead-session").expect("rewrite per-slug token");
+    baluard_daemon(&guard)
+        .args(["list", "--vault", "baluard-e2e-st"])
+        .assert()
+        .success();
 }
 
 #[test]
@@ -1716,6 +1720,10 @@ fn e2e_bare_sync_runs_full_cycle_and_help_lists_subcommands() {
         .stdout(predicates::str::contains("push"));
 }
 
+/// G24 step 6 (plan §6): CLI search is the executable spec of the fan-out
+/// contract. --all merges unlocked vaults (a locked one contributes
+/// nothing), the default form is active-vault only, --vault scopes to one
+/// explicit vault, and an explicit search of a locked vault fails loudly.
 #[test]
 fn e2e_search_all_and_explicit_vault() {
     let tmp = tempfile::tempdir().expect("tmp");

@@ -10911,7 +10911,10 @@ impl VaultState {
                 }
                 Ok(())
             }
-            Some(_) => Err("Invalid session token. Re-unlock the vault.".into()),
+            Some(_) => Err(format!(
+                "{}. Re-unlock the vault.",
+                baluard_core::SESSION_TOKEN_INVALID
+            )),
             None => Err("Vault is locked. Unlock first.".into()),
         }
     }

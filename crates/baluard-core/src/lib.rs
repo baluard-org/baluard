@@ -37,6 +37,11 @@ pub use error::BaluardError;
 /// Library version, embedded in vault format headers.
 pub const BALUARD_VERSION: u8 = 3;
 
+/// The daemon's rejection for a token that fails verification. Shared so
+/// the CLI's stale-cache retry matches the wire wording by symbol, not by
+/// a second string literal.
+pub const SESSION_TOKEN_INVALID: &str = "Invalid session token";
+
 /// Previous envelope format version still accepted on read for migration compatibility.
 pub const BALUARD_VERSION_LEGACY_V2: u8 = 2;
 

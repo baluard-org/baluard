@@ -3952,33 +3952,85 @@ pub fn handle_sync_auto(
             if !resp.success {
                 return Err(resp.error_message.into());
             }
-            println!("{}", sync_report_line(&resp.payload));
-            Ok(())
+            // Failure-class outcomes must not exit 0: scripts and shell
+            // chains read the exit code, not the message.
+            match sync_outcome_line(&resp.payload) {
+                Ok(line) => {
+                    println!("{line}");
+                    Ok(())
+                }
+                Err(line) => Err(line.into()),
+            }
         }
-        ConnectMode::Direct => {
-            // Same ordering as the coordinator: seal local work first,
-            // then integrate remote, then publish.
-            sync_commit_direct(vault_path)?;
-            sync_pull_direct(vault_path)?;
-            sync_push_direct(vault_path)
-        }
+        ConnectMode::Direct => sync_auto_direct(vault_path),
     }
 }
 
-/// Human line for a coordinator cycle outcome tag.
-fn sync_report_line(tag: &str) -> &'static str {
+/// Human line for a coordinator cycle outcome tag. Ok prints to stdout;
+/// Err is a failed sync and surfaces with a non-zero exit.
+fn sync_outcome_line(tag: &str) -> Result<&'static str, &'static str> {
     match tag {
-        "pulled" => "Synced: pulled remote changes.",
-        "up_to_date" => "Already up to date.",
-        "kept_local" => "Synced: divergence resolved by keeping local changes.",
-        "idle" => "No sync configured. Set one with `baluard sync remote <url>`.",
-        "paused" => "Sync paused: a merge conflict needs a decision (see `baluard sync status`).",
-        "busy" => "A sync cycle is already running; try again in a moment.",
-        "skipped" => "Sync skipped: uncommitted local changes refused the pull.",
-        "offline" => "Sync failed: remote unreachable (offline).",
-        "access_denied" => "Sync failed: the remote rejected our credentials.",
-        _ => "Sync failed (see daemon log).",
+        "pulled" => Ok("Synced: pulled remote changes."),
+        "up_to_date" => Ok("Already up to date."),
+        "kept_local" => Ok("Synced: divergence resolved by keeping local changes."),
+        "idle" => Ok("No sync configured. Set one with `baluard sync remote <url>`."),
+        "paused" => {
+            Err("Sync paused: a merge conflict needs a decision (see `baluard sync status`).")
+        }
+        "busy" => Err("A sync cycle is already running; try again in a moment."),
+        "skipped" => Err("Sync skipped: uncommitted local changes refused the pull."),
+        "offline" => Err("Sync failed: remote unreachable (offline)."),
+        "access_denied" => Err("Sync failed: the remote rejected our credentials."),
+        _ => Err("Sync failed (see daemon log)."),
     }
+}
+
+/// Direct-mode bare sync: one unlock feeds commit, pull, and push, instead
+/// of three prompt/KDF cycles.
+#[cfg(feature = "git-sync")]
+fn sync_auto_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(vault_path);
+    let handle = unlock_vault_direct(vault_path)?;
+    let seal = handle.devkey_seal();
+    let mut engine = baluard_core::sync::engine::SyncEngine::new(
+        path,
+        &first_device_id(vault_path),
+        seal.as_deref(),
+    );
+    if let Some(vk) = handle.enroll_verify_key() {
+        engine = engine.with_enroll_verify_key(vk);
+    }
+    engine.recover_state()?;
+    let repo = engine.open_repo()?;
+    let status = engine.status(&repo)?;
+    if status.is_dirty() {
+        engine.commit_all(&repo, "")?;
+        println!("Committed pending changes.");
+    }
+    match engine.pull(&repo, "origin")? {
+        baluard_core::sync::engine::PullResult::AlreadyUpToDate => println!("Already up to date."),
+        baluard_core::sync::engine::PullResult::FastForward => {
+            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
+            println!("Fast-forwarded to latest.")
+        }
+        baluard_core::sync::engine::PullResult::Merged => {
+            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
+            println!("Merged remote changes.")
+        }
+        baluard_core::sync::engine::PullResult::Conflict { files, .. } => {
+            let file_list = files.join(", ");
+            return Err(format!("merge conflict in {file_list}. Resolution required.").into());
+        }
+    }
+    engine.push(&repo, "origin")?;
+    println!("Pushed to origin.");
+    Ok(())
+}
+
+/// Direct-mode bare sync without git-sync support.
+#[cfg(not(feature = "git-sync"))]
+fn sync_auto_direct(_vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    Err("git sync support is not compiled in".into())
 }
 
 #[cfg(feature = "p2p")]
