@@ -6,6 +6,11 @@ Notable user-facing changes per release.
 
 - No user-facing changes yet.
 
+## 0.13.1 - 2026-12-01
+
+- Android: entry-card titles render one weight step lighter so long names stay readable while scrolling
+- CLI: `baluard self-update` works again; it built the release download URL with a `v` prefix our release tags never carry, so every update attempt failed with "failed to download"
+
 ## 0.13.0 - 2026-12-01
 
 - CLI: commands run with `--vault` no longer fail with "Invalid session token" when an old per-vault token lingers in the keyring; the stale entry is dropped and the fresh session token is used
