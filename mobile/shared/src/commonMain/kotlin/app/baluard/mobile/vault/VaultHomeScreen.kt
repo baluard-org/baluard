@@ -616,7 +616,7 @@ fun VaultHomeScreen(
                             color = BaluardTheme.colors.textPrimary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenCategories }
+                                .clickable { onOpenCategories() }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                         )
                     },
