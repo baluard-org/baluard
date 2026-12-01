@@ -4,6 +4,10 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- No user-facing changes yet.
+
+## 0.13.0 - 2026-12-01
+
 - CLI: commands run with `--vault` no longer fail with "Invalid session token" when an old per-vault token lingers in the keyring; the stale entry is dropped and the fresh session token is used
 - CLI: `baluard sync` with no subcommand now runs a full two-way sync (commit pending changes, pull, push) on the active vault, like the sync button in the apps; the subcommands are unchanged and `baluard sync --help` still lists them
 - Android: the home search only stays pinned while you are searching; when results show, the list fades beneath it under a soft edge instead of cutting off, and with the box empty it scrolls away like the rest of the content
