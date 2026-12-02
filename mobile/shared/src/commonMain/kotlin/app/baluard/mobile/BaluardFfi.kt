@@ -18,7 +18,7 @@ interface MobileDeviceFlowInterface {
 }
 
 interface MobileHardwareTransport {
-    fun protocol(): MobileTransportProtocol
+    fun transportProtocol(): MobileTransportProtocol
     fun supportsExtendedApdu(): kotlin.Boolean
     fun transceive(request: kotlin.ByteArray): kotlin.ByteArray
     fun write(report: kotlin.ByteArray)

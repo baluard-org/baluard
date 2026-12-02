@@ -890,11 +890,11 @@ internal interface UniffiCallbackInterfaceMobileHardwareTransportMethod5 : com.s
   )
 }
 
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "protocol", "supportsExtendedApdu", "transceive", "write", "read", "shutdown")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "transportProtocol", "supportsExtendedApdu", "transceive", "write", "read", "shutdown")
 internal open class UniffiVTableCallbackInterfaceMobileHardwareTransport(
   @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
   @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-  @JvmField internal var `protocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
+  @JvmField internal var `transportProtocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
   @JvmField internal var `supportsExtendedApdu`: UniffiCallbackInterfaceMobileHardwareTransportMethod1? = null,
   @JvmField internal var `transceive`: UniffiCallbackInterfaceMobileHardwareTransportMethod2? = null,
   @JvmField internal var `write`: UniffiCallbackInterfaceMobileHardwareTransportMethod3? = null,
@@ -904,7 +904,7 @@ internal open class UniffiVTableCallbackInterfaceMobileHardwareTransport(
   class UniffiByValue(
     `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     `uniffiClone`: UniffiCallbackInterfaceClone? = null,
-    `protocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
+    `transportProtocol`: UniffiCallbackInterfaceMobileHardwareTransportMethod0? = null,
     `supportsExtendedApdu`: UniffiCallbackInterfaceMobileHardwareTransportMethod1? = null,
     `transceive`: UniffiCallbackInterfaceMobileHardwareTransportMethod2? = null,
     `write`: UniffiCallbackInterfaceMobileHardwareTransportMethod3? = null,
@@ -913,7 +913,7 @@ internal open class UniffiVTableCallbackInterfaceMobileHardwareTransport(
   ) : UniffiVTableCallbackInterfaceMobileHardwareTransport(
       `uniffiFree`,
       `uniffiClone`,
-      `protocol`,
+      `transportProtocol`,
       `supportsExtendedApdu`,
       `transceive`,
       `write`,
@@ -925,7 +925,7 @@ internal open class UniffiVTableCallbackInterfaceMobileHardwareTransport(
   internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceMobileHardwareTransport) {
     `uniffiFree` = other.`uniffiFree`
     `uniffiClone` = other.`uniffiClone`
-    `protocol` = other.`protocol`
+    `transportProtocol` = other.`transportProtocol`
     `supportsExtendedApdu` = other.`supportsExtendedApdu`
     `transceive` = other.`transceive`
     `write` = other.`write`
@@ -1349,7 +1349,7 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek(): Int
 
-  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol(): Int
+  external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transport_protocol(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu(): Int
 
@@ -2116,7 +2116,7 @@ internal object UniffiLib {
     `vtable`: UniffiVTableCallbackInterfaceMobileHardwareTransport,
   ): Unit
 
-  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(
+  external fun uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transport_protocol(
     `ptr`: Long,
     uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
@@ -3062,7 +3062,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_unlock_with_security_key_and_kek() and 0xFFFF) != 20884) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_protocol() and 0xFFFF) != 34598) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_transport_protocol() and 0xFFFF) != 29811) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilehardwaretransport_supports_extended_apdu() and 0xFFFF) != 892) {
@@ -4148,7 +4148,7 @@ public object FfiConverterTypeMobileDeviceFlow : FfiConverter<MobileDeviceFlow, 
  * The object is operation-scoped and `shutdown` always runs exactly once.
  */
 public interface MobileHardwareTransport {
-  fun `protocol`(): MobileTransportProtocol
+  fun `transportProtocol`(): MobileTransportProtocol
 
   fun `supportsExtendedApdu`(): kotlin.Boolean
 
@@ -4283,11 +4283,11 @@ open class MobileHardwareTransportImpl :
     }
   }
 
-  override fun `protocol`(): MobileTransportProtocol =
+  override fun `transportProtocol`(): MobileTransportProtocol =
     FfiConverterTypeMobileTransportProtocol.lift(
       callWithHandle {
         uniffiRustCall { _status ->
-          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_protocol(
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobilehardwaretransport_transport_protocol(
             it,
             _status,
           )
@@ -4371,14 +4371,14 @@ open class MobileHardwareTransportImpl :
 
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceMobileHardwareTransport {
-  internal object `protocol` : UniffiCallbackInterfaceMobileHardwareTransportMethod0 {
+  internal object `transportProtocol` : UniffiCallbackInterfaceMobileHardwareTransportMethod0 {
     override fun callback(
       `uniffiHandle`: Long,
       `uniffiOutReturn`: RustBuffer,
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = { uniffiObj.`protocol`() }
+      val makeCall = { uniffiObj.`transportProtocol`() }
       val writeReturn = { value: MobileTransportProtocol ->
         uniffiOutReturn.setValue(FfiConverterTypeMobileTransportProtocol.lower(value))
       }
@@ -4493,7 +4493,7 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
     UniffiVTableCallbackInterfaceMobileHardwareTransport.UniffiByValue(
       uniffiFree,
       uniffiClone,
-      `protocol`,
+      `transportProtocol`,
       `supportsExtendedApdu`,
       `transceive`,
       `write`,

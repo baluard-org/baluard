@@ -161,8 +161,8 @@ private final class SwiftHardwareTransport: MobileHardwareTransport {
         self.inner = inner
     }
 
-    func protocol_() -> MobileTransportProtocol {
-        switch inner.protocol() {
+    func transportProtocol() -> MobileTransportProtocol {
+        switch inner.transportProtocol() {
         case .nfc: return .nfc
         case .usb: return .usb
         default: return .usb

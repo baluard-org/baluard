@@ -75,7 +75,7 @@ private fun UniffiSyncPullOutcome.toCommon(): SyncPullOutcome = SyncPullOutcome(
 
 private fun MobileHardwareTransport.toUniffi(): UniffiMobileHardwareTransport =
     object : UniffiMobileHardwareTransport {
-        override fun protocol(): UniffiMobileTransportProtocol = this@toUniffi.protocol().toUniffi()
+        override fun transportProtocol(): UniffiMobileTransportProtocol = this@toUniffi.transportProtocol().toUniffi()
         override fun supportsExtendedApdu(): Boolean = this@toUniffi.supportsExtendedApdu()
         override fun transceive(request: ByteArray): ByteArray = this@toUniffi.transceive(request)
         override fun write(report: ByteArray) = this@toUniffi.write(report)

@@ -22,7 +22,7 @@ pub enum MobileTransportProtocol {
 /// The object is operation-scoped and `shutdown` always runs exactly once.
 #[uniffi::export(with_foreign)]
 pub trait MobileHardwareTransport: Send + Sync {
-    fn protocol(&self) -> MobileTransportProtocol;
+    fn transport_protocol(&self) -> MobileTransportProtocol;
     fn supports_extended_apdu(&self) -> Result<bool, BaluardError>;
     /// NFC: one raw APDU in, raw response body plus SW1/SW2 out.
     fn transceive(&self, request: Vec<u8>) -> Result<Vec<u8>, BaluardError>;
@@ -213,10 +213,11 @@ impl MobileToken {
         operation: impl FnOnce(CtapClient<'_>) -> Result<R, TokenError>,
     ) -> Result<R, TokenError> {
         let link = Self::link()?;
-        // protocol() is a foreign callback; a throw on the foreign side
+        // transport_protocol() is a foreign callback; a throw on the foreign side
         // unwinds into Rust here. Contain it at the bridge.
-        let protocol =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| link.transport.protocol()));
+        let protocol = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            link.transport.transport_protocol()
+        }));
         let protocol = match protocol {
             Ok(protocol) => protocol,
             Err(_) => {
@@ -359,7 +360,7 @@ mod tests {
     struct FailingTransport;
 
     impl MobileHardwareTransport for FailingTransport {
-        fn protocol(&self) -> MobileTransportProtocol {
+        fn transport_protocol(&self) -> MobileTransportProtocol {
             MobileTransportProtocol::Nfc
         }
         fn supports_extended_apdu(&self) -> Result<bool, BaluardError> {
@@ -382,7 +383,7 @@ mod tests {
     struct PanickingProtocolTransport;
 
     impl MobileHardwareTransport for PanickingProtocolTransport {
-        fn protocol(&self) -> MobileTransportProtocol {
+        fn transport_protocol(&self) -> MobileTransportProtocol {
             panic!("foreign callback threw before the operation ran");
         }
         fn supports_extended_apdu(&self) -> Result<bool, BaluardError> {
@@ -461,7 +462,7 @@ mod tests {
     struct PanickingShutdown(AtomicBool);
 
     impl MobileHardwareTransport for PanickingShutdown {
-        fn protocol(&self) -> MobileTransportProtocol {
+        fn transport_protocol(&self) -> MobileTransportProtocol {
             MobileTransportProtocol::Nfc
         }
         fn supports_extended_apdu(&self) -> Result<bool, BaluardError> {

@@ -73,7 +73,7 @@ private class AndroidSecurityKeyTransport(
         throw BaluardException.Vault("Security key operation failed: ${e.message ?: e.javaClass.simpleName}")
     }
 
-    override fun protocol(): MobileTransportProtocol = callback { transport().protocol() }
+    override fun transportProtocol(): MobileTransportProtocol = callback { transport().transportProtocol() }
     override fun supportsExtendedApdu(): Boolean = callback { transport().supportsExtendedApdu() }
     override fun transceive(request: ByteArray): ByteArray = callback { transport().transceive(request) }
     override fun write(report: ByteArray) = callback { transport().write(report) }
@@ -161,7 +161,7 @@ private class NfcSecurityKeyTransport(
         startReader()
     }
 
-    override fun protocol(): MobileTransportProtocol = MobileTransportProtocol.NFC
+    override fun transportProtocol(): MobileTransportProtocol = MobileTransportProtocol.NFC
     override fun supportsExtendedApdu(): Boolean {
         awaitTag()
         return extendedApdu
@@ -285,7 +285,7 @@ private class UsbSecurityKeyTransport(
         }
     }
 
-    override fun protocol(): MobileTransportProtocol = MobileTransportProtocol.USB
+    override fun transportProtocol(): MobileTransportProtocol = MobileTransportProtocol.USB
     override fun supportsExtendedApdu(): Boolean = false
 
     private fun unregisterPermissionReceiver() {
