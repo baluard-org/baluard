@@ -1139,6 +1139,10 @@ ios-xcframework:
 ios-sim device="":
 	cd mobile && ./scripts/run-ios-sim.sh "{{ device }}"
 
+# Seed personal + work demo vaults and push them into the iOS Simulator container.
+ios-sim-seed device="": build-release
+	./mobile/scripts/seed-ios-sim.sh "{{ device }}"
+
 # ── Version ─────────────────────────────────────────────────────────────────
 
 # Show version
