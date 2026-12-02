@@ -78,14 +78,14 @@ open -a Simulator --args -CurrentDeviceUDID "$UDID" 2>/dev/null \
   || true
 xcrun simctl bootstatus "$UDID" -b
 
+# Ad-hoc signing keeps the app-group container registered across reinstalls;
+# CODE_SIGNING_ALLOWED=NO builds lose it and the AutoFill extension loses the
+# vaults (2026-12-02).
 xcodebuild \
   -project "$PROJECT_PATH" \
   -scheme Baluard \
   -destination "id=${UDID}" \
   -derivedDataPath "$DERIVED_DATA" \
-  # Ad-hoc signing keeps the app-group container registered across reinstalls;
-  # CODE_SIGNING_ALLOWED=NO builds lose it and the AutoFill extension loses the
-  # vaults (2026-12-02).
   CODE_SIGN_IDENTITY="-" \
   build
 
