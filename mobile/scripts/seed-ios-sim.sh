@@ -58,6 +58,9 @@ print(devices[0]["udid"])
 PY
 )"
 
+xcrun simctl boot "$UDID" 2>/dev/null || true
+xcrun simctl bootstatus "$UDID" -b
+
 DATA_DIR="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" data 2>/dev/null || true)"
 if [[ -z "$DATA_DIR" ]]; then
   echo "ERROR: $BUNDLE_ID is not installed on simulator $UDID. Run 'just ios-sim' first." >&2
