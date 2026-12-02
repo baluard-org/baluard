@@ -1,0 +1,244 @@
+import CryptoKit
+import Foundation
+import LocalAuthentication
+import Security
+
+enum ExtensionAuthError: LocalizedError {
+    case noVaultConfigured
+    case biometricsUnavailable
+    case biometricEnrollmentMissing
+    case biometricCanceled
+    case deviceNotUnlockedSinceBoot
+    case unlockFailed(String)
+    case invalidResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .noVaultConfigured:
+            return "No Baluard vault is configured. Open Baluard to create or open a vault."
+        case .biometricsUnavailable:
+            return "Biometric authentication is unavailable. Open Baluard to unlock."
+        case .biometricEnrollmentMissing:
+            return "Biometric unlock is not enabled for this vault. Open Baluard and enable biometrics in Settings."
+        case .biometricCanceled:
+            return "Biometric authentication was canceled."
+        case .deviceNotUnlockedSinceBoot:
+            return "Unlock your device once before using Baluard AutoFill."
+        case let .unlockFailed(detail):
+            return "Could not unlock vault: \(detail)"
+        case .invalidResponse:
+            return "Unexpected vault response."
+        }
+    }
+}
+
+struct AutoFillMatch: Sendable {
+    let id: String
+    let name: String
+    let username: String
+}
+
+struct DecryptedLogin: Sendable {
+    let username: String
+    let password: String
+}
+
+final class ExtensionVaultService {
+    private static let appGroupId = "group.app.baluard.mobile"
+    private static let kekService = "app.baluard.mobile.kek"
+    private static let activeVaultKey = "activeVaultPath"
+
+    private static let runtimeConfigured: Void = {
+        // Keep Tokio worker pool minimal inside the ~50 MB extension jetsam cap.
+        setenv("TOKIO_WORKER_THREADS", "1", 1)
+    }()
+
+    init() {
+        _ = Self.runtimeConfigured
+        if let root = Self.filesRoot() {
+            initDataDir(dataDir: root.path)
+        }
+    }
+
+    func resolveActiveVaultPath() -> String? {
+        let defaults = UserDefaults(suiteName: Self.appGroupId) ?? .standard
+        if let saved = defaults.string(forKey: Self.activeVaultKey), Self.isVault(at: saved) {
+            return saved
+        }
+        guard let root = Self.filesRoot() else { return nil }
+        let defaultPath = root.appendingPathComponent("vault").path
+        if Self.isVault(at: defaultPath) {
+            return defaultPath
+        }
+        let vaultsDir = root.appendingPathComponent("vaults")
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: vaultsDir.path) {
+            for name in entries.sorted() {
+                let candidate = vaultsDir.appendingPathComponent(name).path
+                if Self.isVault(at: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    func hasBiometricKek(vaultPath: String) -> Bool {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+            return false
+        }
+        context.interactionNotAllowed = true
+        var query = baseKekQuery(account: Self.sha256Hex(vaultPath))
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationContext as String] = context
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess
+    }
+
+    func openAndUnlockWithBiometrics(
+        vaultPath: String,
+        reason: String = "Unlock Baluard to fill credentials"
+    ) async throws -> MobileVault {
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
+            throw ExtensionAuthError.biometricsUnavailable
+        }
+        context.localizedReason = reason
+
+        var query = baseKekQuery(account: Self.sha256Hex(vaultPath))
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationContext as String] = context
+
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        switch status {
+        case errSecSuccess:
+            break
+        case errSecItemNotFound:
+            throw ExtensionAuthError.biometricEnrollmentMissing
+        case errSecUserCanceled, errSecAuthFailed:
+            throw ExtensionAuthError.biometricCanceled
+        case errSecInteractionNotAllowed:
+            throw ExtensionAuthError.deviceNotUnlockedSinceBoot
+        default:
+            throw ExtensionAuthError.unlockFailed("Keychain error \(status)")
+        }
+
+        guard var kek = item as? Data, !kek.isEmpty else {
+            throw ExtensionAuthError.biometricEnrollmentMissing
+        }
+        defer { kek.resetBytes(in: 0..<kek.count) }
+
+        // Extension never runs Argon2id KDF; only unlock_with_kek is permitted.
+        let vault = try await openVault(path: vaultPath)
+        do {
+            try await vault.unlockWithKek(kek: kek)
+            return vault
+        } catch {
+            try? await vault.lock()
+            throw ExtensionAuthError.unlockFailed(error.localizedDescription)
+        }
+    }
+
+    func queryLogins(vault: MobileVault, target: String) async throws -> [AutoFillMatch] {
+        let raw = try await vault.autofillQuery(target: target)
+        guard
+            let data = raw.data(using: .utf8),
+            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let matches = obj["matches"] as? [[String: Any]]
+        else {
+            throw ExtensionAuthError.invalidResponse
+        }
+        return matches.compactMap { entry in
+            guard let id = entry["id"] as? String else { return nil }
+            let name = (entry["name"] as? String) ?? ""
+            let username = (entry["username"] as? String) ?? ""
+            return AutoFillMatch(id: id, name: name, username: username)
+        }
+    }
+
+    func loadPassword(vault: MobileVault, cipherId: String) async throws -> DecryptedLogin {
+        let raw = try await vault.getCipher(id: cipherId, decrypt: true)
+        guard
+            let data = raw.data(using: .utf8),
+            let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let kind = obj["kind"] as? [String: Any],
+            let kindData = kind["data"] as? [String: Any]
+        else {
+            throw ExtensionAuthError.invalidResponse
+        }
+        let username = (kindData["username"] as? String) ?? ""
+        let password = (kindData["password"] as? String) ?? ""
+        return DecryptedLogin(username: username, password: password)
+    }
+
+    func createLogin(
+        vault: MobileVault,
+        name: String,
+        username: String,
+        password: String,
+        uri: String
+    ) async throws -> String {
+        var uris: [[String: Any]] = []
+        let trimmedUri = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedUri.isEmpty {
+            uris.append(["uri": trimmedUri])
+        }
+        let payload: [String: Any] = [
+            "name": name,
+            "favorite": false,
+            "reprompt": false,
+            "notes": NSNull(),
+            "folder_id": NSNull(),
+            "collection_id": NSNull(),
+            "tags": [] as [String],
+            "custom_fields": [] as [[String: Any]],
+            "kind": [
+                "type": "login",
+                "data": [
+                    "username": username,
+                    "password": password,
+                    "uris": uris,
+                ],
+            ],
+        ]
+        let jsonData = try JSONSerialization.data(withJSONObject: payload)
+        guard let jsonString = String(data: jsonData, encoding: .utf8) else {
+            throw ExtensionAuthError.invalidResponse
+        }
+        return try await vault.addCipher(payload: jsonString)
+    }
+
+    private func baseKekQuery(account: String) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.kekService,
+            kSecAttrAccount as String: account,
+        ]
+        if let group = (Bundle.main.object(forInfoDictionaryKey: "BaluardKeychainAccessGroup") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !group.isEmpty
+        {
+            query[kSecAttrAccessGroup as String] = group
+        }
+        return query
+    }
+
+    private static func filesRoot() -> URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: appGroupId)?
+            .appendingPathComponent("baluard", isDirectory: true)
+    }
+
+    private static func isVault(at path: String) -> Bool {
+        FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".baluard"))
+    }
+
+    private static func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}

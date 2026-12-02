@@ -15,10 +15,42 @@
 		B10000060000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* Assets.xcassets */; };
 		B10000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* PrivacyInfo.xcprivacy */; };
 		B10000080000000000000001 /* BaluardCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* BaluardCore.xcframework */; };
+		B10000090000000000000001 /* BaluardAutoFill.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A20000010000000000000001 /* BaluardAutoFill.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B20000010000000000000001 /* CredentialProviderViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000010000000000000001 /* CredentialProviderViewController.swift */; };
+		B20000020000000000000001 /* ExtensionVaultService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000020000000000000001 /* ExtensionVaultService.swift */; };
+		B20000030000000000000001 /* AddCredentialViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000030000000000000001 /* AddCredentialViewController.swift */; };
+		B20000040000000000000001 /* BaluardCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* BaluardCore.swift */; };
+		B20000050000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F20000050000000000000001 /* PrivacyInfo.xcprivacy */; };
+		B20000060000000000000001 /* BaluardCoreExtension.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000070000000000000001 /* BaluardCoreExtension.xcframework */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		X20000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = P10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T20000010000000000000001;
+			remoteInfo = BaluardAutoFill;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D10000040000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B10000090000000000000001 /* BaluardAutoFill.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A10000010000000000000001 /* Baluard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Baluard.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000010000000000000001 /* BaluardAutoFill.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BaluardAutoFill.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000010000000000000001 /* BaluardApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaluardApp.swift; sourceTree = "<group>"; };
 		F10000020000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		F10000030000000000000001 /* DiagnosticsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsLogger.swift; sourceTree = "<group>"; };
@@ -29,6 +61,13 @@
 		F10000080000000000000001 /* BaluardCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BaluardCore.xcframework; path = Frameworks/BaluardCore.xcframework; sourceTree = "<group>"; };
 		F10000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F100000A0000000000000001 /* Baluard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Baluard.entitlements; sourceTree = "<group>"; };
+		F20000010000000000000001 /* CredentialProviderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialProviderViewController.swift; sourceTree = "<group>"; };
+		F20000020000000000000001 /* ExtensionVaultService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionVaultService.swift; sourceTree = "<group>"; };
+		F20000030000000000000001 /* AddCredentialViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddCredentialViewController.swift; sourceTree = "<group>"; };
+		F20000040000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F20000050000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F20000060000000000000001 /* BaluardAutoFill.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BaluardAutoFill.entitlements; sourceTree = "<group>"; };
+		F20000070000000000000001 /* BaluardCoreExtension.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BaluardCoreExtension.xcframework; path = Frameworks/BaluardCoreExtension.xcframework; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -40,6 +79,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D20000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000060000000000000001 /* BaluardCoreExtension.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -47,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				G10000020000000000000001 /* Baluard */,
+				G20000010000000000000001 /* BaluardAutoFill */,
 				G10000040000000000000001 /* BaluardCore */,
 				G10000050000000000000001 /* Frameworks */,
 				G10000030000000000000001 /* Products */,
@@ -68,10 +116,24 @@
 			path = Baluard;
 			sourceTree = "<group>";
 		};
+		G20000010000000000000001 /* BaluardAutoFill */ = {
+			isa = PBXGroup;
+			children = (
+				F20000010000000000000001 /* CredentialProviderViewController.swift */,
+				F20000020000000000000001 /* ExtensionVaultService.swift */,
+				F20000030000000000000001 /* AddCredentialViewController.swift */,
+				F20000040000000000000001 /* Info.plist */,
+				F20000060000000000000001 /* BaluardAutoFill.entitlements */,
+				F20000050000000000000001 /* PrivacyInfo.xcprivacy */,
+			);
+			path = BaluardAutoFill;
+			sourceTree = "<group>";
+		};
 		G10000030000000000000001 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A10000010000000000000001 /* Baluard.app */,
+				A20000010000000000000001 /* BaluardAutoFill.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -88,6 +150,7 @@
 			isa = PBXGroup;
 			children = (
 				F10000080000000000000001 /* BaluardCore.xcframework */,
+				F20000070000000000000001 /* BaluardCoreExtension.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -103,15 +166,34 @@
 				D10000020000000000000001 /* Sources */,
 				D10000010000000000000001 /* Frameworks */,
 				D10000030000000000000001 /* Resources */,
+				D10000040000000000000001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				TD2000010000000000000001 /* PBXTargetDependency */,
 			);
 			name = Baluard;
 			productName = Baluard;
 			productReference = A10000010000000000000001 /* Baluard.app */;
 			productType = "com.apple.product-type.application";
+		};
+		T20000010000000000000001 /* BaluardAutoFill */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C20000010000000000000001 /* Build configuration list for PBXNativeTarget "BaluardAutoFill" */;
+			buildPhases = (
+				D20000020000000000000001 /* Sources */,
+				D20000010000000000000001 /* Frameworks */,
+				D20000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BaluardAutoFill;
+			productName = BaluardAutoFill;
+			productReference = A20000010000000000000001 /* BaluardAutoFill.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -124,6 +206,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					T10000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					T20000010000000000000001 = {
 						CreatedOnToolsVersion = 16.0;
 					};
 				};
@@ -142,6 +227,7 @@
 			projectRoot = "";
 			targets = (
 				T10000010000000000000001 /* Baluard */,
+				T20000010000000000000001 /* BaluardAutoFill */,
 			);
 		};
 /* End PBXProject section */
@@ -153,6 +239,14 @@
 			files = (
 				B10000060000000000000001 /* Assets.xcassets in Resources */,
 				B10000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D20000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000050000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -193,7 +287,26 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D20000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B20000010000000000000001 /* CredentialProviderViewController.swift in Sources */,
+				B20000020000000000000001 /* ExtensionVaultService.swift in Sources */,
+				B20000030000000000000001 /* AddCredentialViewController.swift in Sources */,
+				B20000040000000000000001 /* BaluardCore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		TD2000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T20000010000000000000001 /* BaluardAutoFill */;
+			targetProxy = X20000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		E10000010000000000000001 /* Debug */ = {
@@ -333,6 +446,90 @@
 			};
 			name = Release;
 		};
+		E20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = BaluardAutoFill/BaluardAutoFill.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BaluardAutoFill/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					AuthenticationServices,
+					"-framework",
+					LocalAuthentication,
+					"-framework",
+					Security,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					SystemConfiguration,
+					"-lz",
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.baluard.mobile.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E20000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = BaluardAutoFill/BaluardAutoFill.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BaluardAutoFill/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					AuthenticationServices,
+					"-framework",
+					LocalAuthentication,
+					"-framework",
+					Security,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					SystemConfiguration,
+					"-lz",
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.baluard.mobile.autofill;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -350,6 +547,15 @@
 			buildConfigurations = (
 				E10000030000000000000001 /* Debug */,
 				E10000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C20000010000000000000001 /* Build configuration list for PBXNativeTarget "BaluardAutoFill" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E20000010000000000000001 /* Debug */,
+				E20000020000000000000001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
