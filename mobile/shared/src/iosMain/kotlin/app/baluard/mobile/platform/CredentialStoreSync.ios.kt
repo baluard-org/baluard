@@ -7,9 +7,9 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
-import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -46,7 +46,25 @@ import platform.objc.objc_getClass
 actual object CredentialStoreSync {
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Volatile
+    private var pendingClear = false
+
+    /**
+     * Flushes a lock-time clear that was skipped because the app was
+     * backgrounded when the lock fired. Android's actual is a no-op because
+     * its autofill queries on demand.
+     */
+    actual suspend fun onAppForeground() {
+        if (!pendingClear) return
+        pendingClear = false
+        if (isAppForeground()) removeAllIdentities()
+    }
+
     actual suspend fun refresh(vault: MobileVaultInterface) {
+        if (!isAppForeground()) {
+            platformLogE("CredentialStoreSync", "skip replace: app backgrounded, deferring to next foreground sync")
+            return
+        }
         val metas = runCatching { vault.listCiphers() }.getOrNull() ?: return
         val identities = mutableListOf<Any>()
 
@@ -102,21 +120,23 @@ actual object CredentialStoreSync {
             }
 
             if (isIos18OrLater()) {
-                val totpUri = (root["totp_uri"] as? JsonPrimitive)?.content
-                val otpUri = uris.firstOrNull()
-                if (!totpUri.isNullOrBlank() && !otpUri.isNullOrBlank()) {
-                    identities += ASOneTimeCodeCredentialIdentity(
-                        serviceIdentifier = ASCredentialServiceIdentifier(
-                            identifier = otpUri,
-                            type = if (otpUri.contains("://")) {
-                                ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeURL
-                            } else {
-                                ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeDomain
-                            },
-                        ),
-                        label = meta.name,
-                        recordIdentifier = meta.id,
-                    )
+                val totpUri = (root["totp"] as? JsonPrimitive)?.content
+                if (!totpUri.isNullOrBlank() && uris.isNotEmpty()) {
+                    val label = if (user.isBlank()) meta.name else "${meta.name} ($user)"
+                    for (otpUri in uris) {
+                        identities += ASOneTimeCodeCredentialIdentity(
+                            serviceIdentifier = ASCredentialServiceIdentifier(
+                                identifier = otpUri,
+                                type = if (otpUri.contains("://")) {
+                                    ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeURL
+                                } else {
+                                    ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeDomain
+                                },
+                            ),
+                            label = label,
+                            recordIdentifier = meta.id,
+                        )
+                    }
                 }
             }
         }
@@ -126,12 +146,13 @@ actual object CredentialStoreSync {
 
     actual suspend fun onVaultLocked(biometricEnrolled: Boolean) {
         if (biometricEnrolled) return
-        if (!isAppForeground()) return
-        suspendCancellableCoroutine<Unit> { cont ->
-            ASCredentialIdentityStore.sharedStore.removeAllCredentialIdentitiesWithCompletion { _, _ ->
-                cont.resume(Unit)
-            }
+        if (!isAppForeground()) {
+            // The daemon rejects identity-store writes from the background;
+            // retry the clear at the next foreground so no hints linger.
+            pendingClear = true
+            return
         }
+        removeAllIdentities()
     }
 
     actual fun isStoreEnabled(onResult: (Boolean) -> Unit) {
@@ -140,11 +161,15 @@ actual object CredentialStoreSync {
         }
     }
 
-    private suspend fun replaceIdentities(identities: List<Any>) {
-        if (!isAppForeground()) {
-            platformLogE("CredentialStoreSync", "skip replace: app backgrounded, deferring to next foreground sync")
-            return
+    private suspend fun removeAllIdentities() {
+        suspendCancellableCoroutine<Unit> { cont ->
+            ASCredentialIdentityStore.sharedStore.removeAllCredentialIdentitiesWithCompletion { _, _ ->
+                cont.resume(Unit)
+            }
         }
+    }
+
+    private suspend fun replaceIdentities(identities: List<Any>) {
         suspendCancellableCoroutine<Unit> { cont ->
             ASCredentialIdentityStore.sharedStore.replaceCredentialIdentitiesWithIdentities(identities) { _, error ->
                 if (error != null) platformLogE("CredentialStoreSync", "replace identities failed: ${error.localizedDescription}")

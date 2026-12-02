@@ -135,7 +135,7 @@ The KMP module (`mobile/shared/build.gradle.kts`) already declares `iosX64`, `io
 
 ### Phase 4: `BaluardAutoFill` credential-provider extension
 
-1. Add a `BaluardAutoFill` app extension target in `mobile/iosApp/` with its own App ID, provisioning profile, `NSExtensionPointIdentifier=com.apple.authentication-services-credential-provider-ui`, and `ASCredentialProviderExtensionCapabilities` (`ProvidesPasswords`, `ProvidesPasskeys`, `SupportsConfigurationUI`), implemented in native UIKit (no Compose).
+1. Add a `BaluardAutoFill` app extension target in `mobile/iosApp/` with its own App ID, provisioning profile, `NSExtensionPointIdentifier=com.apple.authentication-services-credential-provider-ui`, and `ASCredentialProviderExtensionCapabilities` (`ProvidesPasswords`, `ProvidesPasskeys`, `ProvidesOneTimeCodes`, `SupportsConfigurationUI`), implemented in native UIKit (no Compose).
 2. Link `BaluardCore.xcframework` directly into the extension, cap Tokio worker threads in the extension runtime, and use Swift UniFFI bindings.
 3. Implement `unlock_with_kek` via the shared Keychain Access Group KEK and `LAContext` biometric check so Argon2id never runs in the extension; when biometrics fail, are unconfigured, or the device has not had first unlock, refuse KDF in the extension and hand off to the main app.
 4. Implement the iOS 17+ `ASCredentialRequest`-based methods `prepareCredentialList(for:requestParameters:)`, `provideCredentialWithoutUserInteraction(for:)`, and `prepareInterfaceToProvideCredential(for:)` using local URL matching with no network sync on the hot path, plus an in-extension "Add new cipher" flow.

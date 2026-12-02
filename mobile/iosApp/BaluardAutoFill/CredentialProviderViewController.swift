@@ -36,6 +36,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - ASCredentialProviderViewController (iOS 17+)
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        otpMode = false
         passkeyRequestParams = nil
         passkeyMatches = []
         let (target, domain) = Self.extractTarget(from: serviceIdentifiers)
@@ -51,6 +52,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         for serviceIdentifiers: [ASCredentialServiceIdentifier],
         requestParameters: ASPasskeyCredentialRequestParameters
     ) {
+        otpMode = false
         passkeyRequestParams = requestParameters
         passkeyMatches = []
         let rpId = requestParameters.relyingPartyIdentifier
@@ -74,6 +76,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        otpMode = false
         switch credentialRequest {
         case let passwordRequest as ASPasswordCredentialRequest:
             guard let identity = passwordRequest.credentialIdentity as? ASPasswordCredentialIdentity,
@@ -99,7 +102,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     cancelWithError(.credentialIdentityNotFound)
                     return
                 }
-                provideOneTimeCode(cipherId: cipherId)
+                provideOneTimeCode(cipherId: cipherId, fromList: false)
             } else {
                 cancelWithError(.failed)
             }
@@ -121,6 +124,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
+        otpMode = false
         guard let passkeyRequest = registrationRequest as? ASPasskeyCredentialRequest,
               let identity = passkeyRequest.credentialIdentity as? ASPasskeyCredentialIdentity
         else {
@@ -328,7 +332,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
-    private func provideOneTimeCode(cipherId: String) {
+    private func provideOneTimeCode(cipherId: String, fromList: Bool) {
         spinner.startAnimating()
         statusLabel.isHidden = true
         openAppButton.isHidden = true
@@ -338,7 +342,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             guard let self else { return }
             do {
                 let vault = try await self.ensureUnlockedVault()
-                let code = try await vault.totpCode(id: cipherId)
+                let raw = try await vault.totpCode(id: cipherId)
+                let code = try Self.oneTimeCode(fromPayload: raw)
                 await self.lockVault()
                 guard #available(iOS 18.0, *) else {
                     self.cancelWithError(.failed)
@@ -352,9 +357,29 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } catch {
                 await self.lockVault()
                 self.spinner.stopAnimating()
-                self.cancelForAuthOrFailure(error)
+                if fromList {
+                    tableView.isHidden = false
+                    showStatus("No one-time code available for this entry.")
+                } else {
+                    self.cancelForAuthOrFailure(error)
+                }
             }
         }
+    }
+
+    private static func oneTimeCode(fromPayload payload: String) throws -> String {
+        guard let data = payload.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let code = obj["code"] as? String,
+              !code.isEmpty
+        else {
+            throw NSError(
+                domain: "app.baluard.autofill",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "TOTP response missing code"]
+            )
+        }
+        return code
     }
 
     private func providePasskeyAssertion(
@@ -593,6 +618,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     @objc private func addTapped() {
+        guard !otpMode else { return }
         let initialName = targetDomain.isEmpty ? "New Login" : targetDomain
         let addVC = AddCredentialViewController(
             initialName: initialName,
@@ -761,7 +787,7 @@ extension CredentialProviderViewController: UITableViewDataSource, UITableViewDe
         }
         let match = matches[indexPath.row]
         if otpMode {
-            provideOneTimeCode(cipherId: match.id)
+            provideOneTimeCode(cipherId: match.id, fromList: true)
         } else {
             providePassword(cipherId: match.id)
         }

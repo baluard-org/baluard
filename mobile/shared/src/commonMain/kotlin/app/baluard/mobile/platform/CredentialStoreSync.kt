@@ -10,5 +10,8 @@ import app.baluard.mobile.MobileVaultInterface
 expect object CredentialStoreSync {
     suspend fun refresh(vault: MobileVaultInterface)
     suspend fun onVaultLocked(biometricEnrolled: Boolean)
+
+    /** Flushes an iOS lock-time identity clear deferred by a backgrounded lock. */
+    suspend fun onAppForeground()
     fun isStoreEnabled(onResult: (Boolean) -> Unit)
 }

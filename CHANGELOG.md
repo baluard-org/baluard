@@ -4,9 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- iOS AutoFill offers Baluard logins, passkeys, and one-time codes (iOS 18+) in the system QuickType bar and credential lists. Identity sync now also runs only in the foreground, matching the system's background-write rejection.
 - The Baluard lock logo gets a subtle drop shadow in light mode so it reads against the light background
-
-- No user-facing changes yet.
 
 ## 0.13.3 - 2026-12-01
 
