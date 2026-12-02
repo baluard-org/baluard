@@ -9,7 +9,7 @@ import platform.Foundation.NSUserDefaults
  * blur-on-resign-active and a UIScreen.isCaptured check.
  */
 actual class ScreenshotPrefs actual constructor() {
-    private val d = NSUserDefaults.standardUserDefaults
+    private val d = sharedUserDefaults()
 
     actual fun allowScreenshots(): Boolean =
         (d.objectForKey(KEY) as? Long)?.toInt() == 1

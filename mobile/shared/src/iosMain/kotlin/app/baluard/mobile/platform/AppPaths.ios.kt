@@ -8,28 +8,37 @@ import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
 
 /**
- * iOS `actual` for [AppPaths]. The vault lives under Application Support
- * (NOT Documents: that directory syncs to iCloud/iTunes backups and shows
- * in the Files app), with the vault root excluded from backups so the
- * ciphertext stays device-local.
+ * iOS `actual` for [AppPaths]. Uses the App Group container (`group.app.baluard.mobile`)
+ * so the main app and `BaluardAutoFill` extension share the same vault directory,
+ * falling back to Application Support when unprovisioned. Excludes the vault root
+ * from iCloud/iTunes backups and marks it `CompleteUntilFirstUserAuthentication`.
  */
 @OptIn(ExperimentalForeignApi::class)
 actual object AppPaths {
 
-    private fun appSupport(): String {
-        val url = NSFileManager.defaultManager
-            .URLsForDirectory(NSApplicationSupportDirectory, NSUserDomainMask)
+    private fun appGroupOrSupport(): String {
+        val fm = NSFileManager.defaultManager
+        val groupUrl = fm.containerURLForSecurityApplicationGroupIdentifier(APP_GROUP_ID)
+        if (groupUrl?.path != null) {
+            val root = "${groupUrl.path}/baluard"
+            fm.createDirectoryAtPath(
+                root, withIntermediateDirectories = true, attributes = null, error = null,
+            )
+            applyUntilFirstUnlockProtection(root)
+            return root
+        }
+        val url = fm.URLsForDirectory(NSApplicationSupportDirectory, NSUserDomainMask)
             .firstOrNull() as? NSURL
         // Fail closed: a missing Application Support must not resolve the
         // vault against the process cwd.
         return url?.path ?: throw IllegalStateException("no Application Support directory")
     }
 
-    internal fun filesRoot(): String = appSupport()
-    internal fun vaultsRoot(): String = "${appSupport()}/vaults"
-    internal fun detachedRoot(): String = "${appSupport()}/detached"
+    internal fun filesRoot(): String = appGroupOrSupport()
+    internal fun vaultsRoot(): String = "${appGroupOrSupport()}/vaults"
+    internal fun detachedRoot(): String = "${appGroupOrSupport()}/detached"
 
-    actual fun defaultVaultPath(): String = "${appSupport()}/vault"
+    actual fun defaultVaultPath(): String = "${appGroupOrSupport()}/vault"
 
     actual fun vaultExists(path: String): Boolean =
         NSFileManager.defaultManager.fileExistsAtPath("$path/.baluard")
@@ -77,7 +86,9 @@ actual object AppPaths {
 
     /** Called once at startup: keep the vault root out of iCloud/iTunes backups. */
     fun excludeVaultRootFromBackup() {
-        val url = NSURL.fileURLWithPath(filesRoot())
+        val root = filesRoot()
+        applyUntilFirstUnlockProtection(root)
+        val url = NSURL.fileURLWithPath(root)
         url.setResourceValue(
             true,
             forKey = NSURLIsExcludedFromBackupKey,

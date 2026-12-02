@@ -8,7 +8,7 @@ import platform.Foundation.NSUserDefaults
  * the old in-memory stub ignored the user's pick entirely.
  */
 actual class ClipboardPrefs actual constructor() {
-    private val d = NSUserDefaults.standardUserDefaults
+    private val d = sharedUserDefaults()
 
     actual fun loadSeconds(): Int {
         val v = d.objectForKey(KEY) as? Long ?: return DEFAULT

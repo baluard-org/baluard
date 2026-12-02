@@ -14,7 +14,7 @@ import platform.Foundation.stringWithContentsOfFile
 @OptIn(ExperimentalForeignApi::class)
 actual object VaultRegistry {
     private val fm = NSFileManager.defaultManager
-    private val d = NSUserDefaults.standardUserDefaults
+    private val d = sharedUserDefaults()
 
     private fun vaultsRoot(): String = AppPaths.vaultsRoot()
     private fun defaultVault(): String = AppPaths.defaultVaultPath()

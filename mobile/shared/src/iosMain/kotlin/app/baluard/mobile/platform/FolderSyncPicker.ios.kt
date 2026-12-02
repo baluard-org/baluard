@@ -8,27 +8,68 @@ import platform.Foundation.NSFileCoordinator
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
-import platform.Foundation.NSUserDefaults
 import platform.Foundation.dataWithContentsOfURL
 import platform.Foundation.writeToURL
+import platform.UIKit.UIDocumentPickerDelegateProtocol
+import platform.UIKit.UIDocumentPickerViewController
+import platform.UniformTypeIdentifiers.UTTypeFolder
+import platform.darwin.NSObject
 
 private const val BOOKMARK_KEY = "baluard_folder_sync_bookmark"
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
 actual fun rememberFolderSyncBridge(): FolderSyncBridge = remember {
+    var activeDelegate: NSObject? = null
     object : FolderSyncBridge {
         override fun pickAndMirrorFolder(onMirrorReady: (String?) -> Unit) {
-            val url = restoreBookmark()
-            if (url == null) {
-                onMirrorReady(null)
+            val vc = topViewController()
+            if (vc == null) {
+                val existing = restoreBookmark()
+                if (existing == null) {
+                    onMirrorReady(null)
+                    return
+                }
+                val mirror = iosMirrorRoot()
+                coordinateFolder(existing, writing = false) { scoped ->
+                    copyUrlTreeToLocal(scoped, mirror)
+                }
+                onMirrorReady(mirror)
                 return
             }
-            val mirror = iosMirrorRoot()
-            coordinateFolder(url, writing = false) { scoped ->
-                copyUrlTreeToLocal(scoped, mirror)
+
+            val picker = UIDocumentPickerViewController(
+                forOpeningContentTypes = listOf(UTTypeFolder),
+                asCopy = false,
+            )
+            val delegate = object : NSObject(), UIDocumentPickerDelegateProtocol {
+                override fun documentPicker(
+                    controller: UIDocumentPickerViewController,
+                    didPickDocumentsAtURLs: List<*>,
+                ) {
+                    activeDelegate = null
+                    val url = didPickDocumentsAtURLs.firstOrNull() as? NSURL
+                    if (url == null) {
+                        onMirrorReady(null)
+                        return
+                    }
+                    saveBookmark(url)
+                    val mirror = iosMirrorRoot()
+                    coordinateFolder(url, writing = false) { scoped ->
+                        copyUrlTreeToLocal(scoped, mirror)
+                    }
+                    onMirrorReady(mirror)
+                }
+
+                override fun documentPickerWasCancelled(controller: UIDocumentPickerViewController) {
+                    activeDelegate = null
+                    onMirrorReady(null)
+                }
             }
-            onMirrorReady(mirror)
+            activeDelegate = delegate
+            picker.delegate = delegate
+            picker.allowsMultipleSelection = false
+            vc.presentViewController(picker, animated = true, completion = null)
         }
 
         override fun pushMirrorToRemote(mirrorPath: String) {
@@ -48,8 +89,24 @@ actual fun rememberFolderSyncBridge(): FolderSyncBridge = remember {
 }
 
 @OptIn(ExperimentalForeignApi::class)
+private fun saveBookmark(url: NSURL) {
+    val accessed = url.startAccessingSecurityScopedResource()
+    try {
+        val data = url.bookmarkDataWithOptions(
+            options = 0uL,
+            includingResourceValuesForKeys = null,
+            relativeToURL = null,
+            error = null,
+        ) ?: return
+        sharedUserDefaults().setObject(data, forKey = BOOKMARK_KEY)
+    } finally {
+        if (accessed) url.stopAccessingSecurityScopedResource()
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class)
 private fun restoreBookmark(): NSURL? {
-    val data = NSUserDefaults.standardUserDefaults.dataForKey(BOOKMARK_KEY) ?: return null
+    val data = sharedUserDefaults().dataForKey(BOOKMARK_KEY) ?: return null
     return NSURL.URLByResolvingBookmarkData(
         data,
         options = 0uL,
