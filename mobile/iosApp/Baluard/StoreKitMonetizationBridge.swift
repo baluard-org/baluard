@@ -51,6 +51,7 @@ final class StoreKitMonetizationBridge: NSObject, IosMonetizationBridge {
     func purchaseSubscription() async throws -> IosPurchaseResult {
         do {
             let products = try await Product.products(for: [productId])
+            NSLog("StoreKitMonetizationBridge: products.count=%d for id=%@", products.count, productId)
             guard let product = products.first else {
                 return IosPurchaseResult.companion.unavailable()
             }
@@ -77,8 +78,10 @@ final class StoreKitMonetizationBridge: NSObject, IosMonetizationBridge {
         } catch StoreKitError.networkError,
                 StoreKitError.notAvailableInStorefront,
                 StoreKitError.notEntitled {
+            NSLog("StoreKitMonetizationBridge: unavailable StoreKitError")
             return IosPurchaseResult.companion.unavailable()
         } catch {
+            NSLog("StoreKitMonetizationBridge: error=%@", error.localizedDescription)
             return IosPurchaseResult.companion.error(message: error.localizedDescription)
         }
     }
