@@ -73,8 +73,11 @@ if [[ -n "$GROUP_DIR" ]]; then
   TARGET_ROOT="${GROUP_DIR}/baluard"
   PREFS_PLIST="${GROUP_DIR}/Library/Preferences/${APP_GROUP_ID}.plist"
 else
-  TARGET_ROOT="${DATA_DIR}/Library/Application Support"
-  PREFS_PLIST="${DATA_DIR}/Library/Preferences/${APP_GROUP_ID}.plist"
+  # The AutoFill extension reads vaults only from the App Group container; seeding
+  # the app-private fallback would look fine in the app and stay invisible to it.
+  echo "ERROR: no App Group container for $APP_GROUP_ID on simulator $UDID." >&2
+  echo "Unsigned installs get none - rebuild with ad-hoc signing first (just ios-sim)." >&2
+  exit 1
 fi
 
 TMP_DATA="$(mktemp -d)"

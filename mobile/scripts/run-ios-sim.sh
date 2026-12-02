@@ -96,4 +96,11 @@ if [[ ! -d "$APP_PATH" ]]; then
 fi
 
 xcrun simctl install "$UDID" "$APP_PATH"
+
+# Ad-hoc installs keep the App Group; a missing group means the AutoFill extension
+# cannot see vaults and ios-sim-seed will refuse - surface it here, not only at seed time.
+if ! xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" group.app.baluard.mobile >/dev/null 2>&1; then
+  echo "WARNING: no App Group container on simulator $UDID after install." >&2
+fi
+
 xcrun simctl launch "$UDID" "$BUNDLE_ID"
