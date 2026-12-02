@@ -7,6 +7,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -19,6 +20,7 @@ import platform.AuthenticationServices.ASCredentialServiceIdentifier
 import platform.AuthenticationServices.ASCredentialServiceIdentifierType
 import platform.AuthenticationServices.ASPasskeyCredentialIdentity
 import platform.AuthenticationServices.ASPasswordCredentialIdentity
+import platform.AuthenticationServices.ASOneTimeCodeCredentialIdentity
 import platform.Foundation.NSData
 import platform.Foundation.NSThread
 import platform.Foundation.create
@@ -26,6 +28,7 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationState
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_sync
+import platform.objc.objc_getClass
 
 /**
  * iOS `actual` for [CredentialStoreSync] backed by `ASCredentialIdentityStore`.
@@ -97,6 +100,25 @@ actual object CredentialStoreSync {
                     recordIdentifier = "${meta.id}:$credIdB64",
                 )
             }
+
+            if (isIos18OrLater()) {
+                val totpUri = (root["totp_uri"] as? JsonPrimitive)?.content
+                val otpUri = uris.firstOrNull()
+                if (!totpUri.isNullOrBlank() && !otpUri.isNullOrBlank()) {
+                    identities += ASOneTimeCodeCredentialIdentity(
+                        serviceIdentifier = ASCredentialServiceIdentifier(
+                            identifier = otpUri,
+                            type = if (otpUri.contains("://")) {
+                                ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeURL
+                            } else {
+                                ASCredentialServiceIdentifierType.ASCredentialServiceIdentifierTypeDomain
+                            },
+                        ),
+                        label = meta.name,
+                        recordIdentifier = meta.id,
+                    )
+                }
+            }
         }
 
         replaceIdentities(identities)
@@ -146,6 +168,11 @@ actual object CredentialStoreSync {
         }
         return foreground
     }
+
+    // ASOneTimeCodeCredentialIdentity is iOS 18+; probing the ObjC class is the
+    // reliable availability gate (constructing a missing class crashes).
+    private fun isIos18OrLater(): Boolean =
+        objc_getClass("ASOneTimeCodeCredentialIdentity") != null
 
     private fun ByteArray.toNSData(): NSData {
         if (isEmpty()) return NSData()

@@ -10,6 +10,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var passkeyRequestParams: ASPasskeyCredentialRequestParameters?
     private var targetUrl: String = ""
     private var targetDomain: String = ""
+    private var otpMode = false
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let statusLabel = UILabel()
@@ -91,7 +92,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             providePasskeyAssertion(request: passkeyRequest, identity: identity)
 
         default:
-            cancelWithError(.failed)
+            if #available(iOS 18.0, *), let otpRequest = credentialRequest as? ASOneTimeCodeCredentialRequest {
+                guard let identity = otpRequest.credentialIdentity as? ASOneTimeCodeCredentialIdentity,
+                      let cipherId = identity.recordIdentifier
+                else {
+                    cancelWithError(.credentialIdentityNotFound)
+                    return
+                }
+                provideOneTimeCode(cipherId: cipherId)
+            } else {
+                cancelWithError(.failed)
+            }
+        }
+    }
+
+    @available(iOS 18.0, *)
+    override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        otpMode = true
+        passkeyRequestParams = nil
+        passkeyMatches = []
+        let (target, domain) = Self.extractTarget(from: serviceIdentifiers)
+        targetUrl = target
+        targetDomain = domain
+
+        Task { @MainActor [weak self] in
+            await self?.unlockAndLoadMatches(target: target)
         }
     }
 
@@ -292,6 +317,35 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 let credential = ASPasswordCredential(user: login.username, password: login.password)
                 await self.lockVault()
                 self.extensionContext.completeRequest(
+                    withSelectedCredential: credential,
+                    completionHandler: nil
+                )
+            } catch {
+                await self.lockVault()
+                self.spinner.stopAnimating()
+                self.cancelForAuthOrFailure(error)
+            }
+        }
+    }
+
+    private func provideOneTimeCode(cipherId: String) {
+        spinner.startAnimating()
+        statusLabel.isHidden = true
+        openAppButton.isHidden = true
+        tableView.isHidden = true
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let vault = try await self.ensureUnlockedVault()
+                let code = try await vault.totpCode(id: cipherId)
+                await self.lockVault()
+                guard #available(iOS 18.0, *) else {
+                    self.cancelWithError(.failed)
+                    return
+                }
+                let credential = ASOneTimeCodeCredential(code: code)
+                self.extensionContext.completeOneTimeCodeRequest(
                     withSelectedCredential: credential,
                     completionHandler: nil
                 )
@@ -706,6 +760,10 @@ extension CredentialProviderViewController: UITableViewDataSource, UITableViewDe
             return
         }
         let match = matches[indexPath.row]
-        providePassword(cipherId: match.id)
+        if otpMode {
+            provideOneTimeCode(cipherId: match.id)
+        } else {
+            providePassword(cipherId: match.id)
+        }
     }
 }

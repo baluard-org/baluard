@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- The Baluard lock logo gets a subtle drop shadow in light mode so it reads against the light background
+
 - No user-facing changes yet.
 
 ## 0.13.3 - 2026-12-01

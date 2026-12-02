@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -103,6 +104,7 @@ import androidx.compose.ui.graphics.lerp
 import app.baluard.mobile.ui.theme.BaluardTheme
 import app.baluard.mobile.ui.theme.BaluardMono
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -182,6 +184,7 @@ fun BaluardLogoBadge(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val logoShadow = !isSystemInDarkTheme()
         Canvas(
             modifier = Modifier.size(size),
         ) {
@@ -203,15 +206,6 @@ fun BaluardLogoBadge(
                 lineTo(218f * scale, 205f * scale)
                 close()
             }
-            drawPath(
-                path = shacklePath,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFDED8FC), Color(0xFFCFC6F9)),
-                    start = Offset.Zero,
-                    end = Offset(w, h),
-                ),
-            )
-
             // 2. Lock Body with Fortress Crenellations: vibrant lime gradient
             val bodyPath = Path().apply {
                 moveTo(136f * scale, 205f * scale)
@@ -233,6 +227,26 @@ fun BaluardLogoBadge(
                 cubicTo(124f * scale, 209f * scale, 128f * scale, 205f * scale, 136f * scale, 205f * scale)
                 close()
             }
+            // Silhouette shadow: soft stacked offset copies read on the light parchment, unneeded on dark
+            if (logoShadow) {
+                val shadow = Color(0xFF423324)
+                listOf(0.012f to 0.09f, 0.024f to 0.06f, 0.036f to 0.04f).forEach { (dy, alpha) ->
+                    translate(0f, w * dy) {
+                        drawPath(shacklePath, shadow.copy(alpha = alpha))
+                        drawPath(bodyPath, shadow.copy(alpha = alpha))
+                    }
+                }
+            }
+
+            drawPath(
+                path = shacklePath,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFDED8FC), Color(0xFFCFC6F9)),
+                    start = Offset.Zero,
+                    end = Offset(w, h),
+                ),
+            )
+
             drawPath(
                 path = bodyPath,
                 brush = Brush.linearGradient(
