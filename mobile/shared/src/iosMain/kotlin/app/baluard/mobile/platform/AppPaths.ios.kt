@@ -28,8 +28,7 @@ actual object AppPaths {
             return root
         }
         platform.Foundation.NSLog(
-            "Baluard AppPaths: App Group %@ unavailable; falling back to Application Support",
-            APP_GROUP_ID,
+            "Baluard AppPaths: App Group $APP_GROUP_ID unavailable; falling back to Application Support",
         )
         val url = fm.URLsForDirectory(NSApplicationSupportDirectory, NSUserDomainMask)
             .firstOrNull() as? NSURL
