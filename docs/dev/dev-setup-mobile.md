@@ -545,3 +545,9 @@ cd mobile && ./gradlew :shared:test               # KMP common tests
 cd mobile && ./gradlew :androidApp:testDebugUnitTest
 cd mobile && ./gradlew :androidApp:connectedAndroidTest   # instrumented, needs device
 ```
+
+## iOS Simulator StoreKit 2 testing
+
+- Launch the `Baluard` scheme from Xcode (`Cmd + R`) with `Baluard.storekit` selected under **Product > Scheme > Edit Scheme... > Run > Options > StoreKit Configuration**. Launching by tapping the app icon or via `just ios-sim` does not inject the `.storekit` file.
+- Always create or edit `mobile/iosApp/Baluard/Baluard.storekit` through Xcode's StoreKit Configuration editor. Hand-written JSON can parse in Xcode's editor while silently returning `0` products from `Product.products(for:)` at runtime.
+- Without a paid Apple Developer team, Simulator builds can use ad-hoc signing: in **Build Settings** (with **All** selected), set **Code Signing Identity > Debug** to `-` (via **Other...**) for both `Baluard` and `BaluardAutoFill`. Do not use `CODE_SIGNING_ALLOWED = NO` when testing StoreKit, as the local StoreKit daemon needs an ad-hoc signature to match the bundle ID.
