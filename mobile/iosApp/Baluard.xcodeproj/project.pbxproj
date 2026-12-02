@@ -359,7 +359,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				OTHER_LDFLAGS = ("-weak_framework", AuthenticationServices);
 				CODE_SIGN_ENTITLEMENTS = Baluard/Baluard.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development: esteban@attitude.cl (NGH8MYM5F5)";
 				CODE_SIGN_STYLE = Automatic;
@@ -380,6 +379,8 @@
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-weak_framework",
+					AuthenticationServices,
 					"-framework",
 					BaluardShared,
 					"-framework",
@@ -414,7 +415,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				OTHER_LDFLAGS = ("-weak_framework", AuthenticationServices);
 				CODE_SIGN_ENTITLEMENTS = Baluard/Baluard.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development: esteban@attitude.cl (NGH8MYM5F5)";
 				CODE_SIGN_STYLE = Automatic;
@@ -434,6 +434,8 @@
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-weak_framework",
+					AuthenticationServices,
 					"-framework",
 					BaluardShared,
 					"-framework",
@@ -467,7 +469,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				OTHER_LDFLAGS = ("-weak_framework", AuthenticationServices);
 				CODE_SIGN_ENTITLEMENTS = BaluardAutoFill/BaluardAutoFill.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development: esteban@attitude.cl (NGH8MYM5F5)";
 				CODE_SIGN_STYLE = Automatic;
@@ -488,6 +489,8 @@
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-weak_framework",
+					AuthenticationServices,
 					"-framework",
 					AuthenticationServices,
 					"-framework",
@@ -514,7 +517,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
-				OTHER_LDFLAGS = ("-weak_framework", AuthenticationServices);
 				CODE_SIGN_ENTITLEMENTS = BaluardAutoFill/BaluardAutoFill.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development: esteban@attitude.cl (NGH8MYM5F5)";
 				CODE_SIGN_STYLE = Automatic;
@@ -534,6 +536,8 @@
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
+					"-weak_framework",
+					AuthenticationServices,
 					"-framework",
 					AuthenticationServices,
 					"-framework",
