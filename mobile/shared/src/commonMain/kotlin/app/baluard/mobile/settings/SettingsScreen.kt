@@ -2799,10 +2799,10 @@ fun SettingsScreen(
             transitionSpec = {
                 val forward = initialState == null && targetState != null
                 if (forward) {
-                    (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { (it * 0.12f).toInt() } +
+                    (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
                         fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
                         .togetherWith(
-                            slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() } +
+                            slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
                                 fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
                         )
                 } else if (predictiveBack != null) {

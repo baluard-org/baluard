@@ -769,10 +769,10 @@ fun App(
                             )
                     } else {
                         (fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
-                         slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { (it * 0.08f).toInt() })
+                         slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.08f).toInt() })
                             .togetherWith(
                                 fadeOut(animationSpec = tween(180, easing = FastOutLinearInEasing)) +
-                                slideOutHorizontally(animationSpec = tween(180, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() }
+                                slideOutHorizontally(animationSpec = tween(180, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() }
                             )
                     }
                 },
@@ -1056,10 +1056,10 @@ fun App(
                                 transitionSpec = {
                                     val forward = navDepth(targetState) >= navDepth(initialState)
                                     if (forward) {
-                                        (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { (it * 0.12f).toInt() } +
+                                        (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
                                          fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
                                             .togetherWith(
-                                                slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() } +
+                                                slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
                                                 fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
                                             )
                                     } else if (predictiveBack != null) {
@@ -1134,10 +1134,10 @@ fun App(
                         AnimatedContent(
                             targetState = flowVm.stage,
                             transitionSpec = {
-                                (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { (it * 0.10f).toInt() } +
+                                (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.10f).toInt() } +
                                  fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
                                     .togetherWith(
-                                        slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() } +
+                                        slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
                                         fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
                                     )
                             },

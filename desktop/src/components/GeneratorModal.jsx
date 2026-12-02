@@ -206,7 +206,7 @@ export default function GeneratorModal(props) {
             {/* Generator body */}
             <div class="p-6 flex flex-col shrink-0">
               {/* Result display */}
-              <div data-testid="generator-result" class="p-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-sm text-[var(--color-text)] text-center mb-4 select-all min-h-[3rem] {mode() === MODE_PASSWORD ? 'break-all' : 'break-words'} flex items-center justify-center">
+              <div data-testid="generator-result" class={`p-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] font-mono text-sm text-[var(--color-text)] text-center mb-4 select-all min-h-[3rem] ${mode() === MODE_PASSWORD ? "break-all" : "break-words"} flex items-center justify-center`}>
                 <ColorizedText text={result()} />
               </div>
 
