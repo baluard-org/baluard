@@ -524,6 +524,32 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "        bridge ?: error(\"IosBaluardBridgeRegistry.register() was not called before FFI use\")",
         "}",
         "",
+        "private fun mapIosThrowable(t: Throwable): Throwable {",
+        "    val msg = t.message ?: return t",
+        "    if (!msg.startsWith(\"BALUARD_ERR:\")) return t",
+        "    val rest = msg.removePrefix(\"BALUARD_ERR:\")",
+        "    val sep = rest.indexOf(':')",
+        "    if (sep < 0) return t",
+        "    val kind = rest.substring(0, sep)",
+        "    val detail = rest.substring(sep + 1)",
+        "    return when (kind) {",
+    ])
+    for v in exc_variants:
+        if v.has_detail:
+            i_lines.append(f"        \"{v.name}\" -> BaluardException.{v.name}(detail)")
+        else:
+            i_lines.append(f"        \"{v.name}\" -> BaluardException.{v.name}()")
+    i_lines.extend([
+        "        else -> t",
+        "    }",
+        "}",
+        "",
+        "private inline fun <T> mapIosErrors(block: () -> T): T = try {",
+        "    block()",
+        "} catch (t: Throwable) {",
+        "    throw mapIosThrowable(t)",
+        "}",
+        "",
     ])
 
     for cls_name, iface_name in [
@@ -538,7 +564,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
             susp = "suspend " if m.is_suspend else ""
             call_args = ", ".join(kt_ident(p.name) for p in m.params)
             i_lines.append(
-                f"    actual override {susp}fun {m.name}({format_sig_params(m.params)}){format_ret(m.return_type)} = inner.{m.name}({call_args})"
+                f"    actual override {susp}fun {m.name}({format_sig_params(m.params)}){format_ret(m.return_type)} = mapIosErrors {{ inner.{m.name}({call_args}) }}"
             )
         i_lines.append("    actual fun close() = onClose()")
         i_lines.append("}")
@@ -548,7 +574,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         susp = "suspend " if fn.is_suspend else ""
         call_args = ", ".join(kt_ident(p.name) for p in fn.params)
         i_lines.append(
-            f"actual {susp}fun {fn.name}({format_sig_params(fn.params)}){format_ret(fn.return_type)} = IosBaluardBridgeRegistry.requireBridge().{fn.name}({call_args})"
+            f"actual {susp}fun {fn.name}({format_sig_params(fn.params)}){format_ret(fn.return_type)} = mapIosErrors {{ IosBaluardBridgeRegistry.requireBridge().{fn.name}({call_args}) }}"
         )
 
     ios_out.parent.mkdir(parents=True, exist_ok=True)

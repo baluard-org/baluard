@@ -1,0 +1,361 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B10000010000000000000001 /* BaluardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* BaluardApp.swift */; };
+		B10000020000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000020000000000000001 /* ContentView.swift */; };
+		B10000030000000000000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000030000000000000001 /* DiagnosticsLogger.swift */; };
+		B10000040000000000000001 /* IosFfiBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000040000000000000001 /* IosFfiBridge.swift */; };
+		B10000050000000000000001 /* BaluardCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* BaluardCore.swift */; };
+		B10000060000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* Assets.xcassets */; };
+		B10000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* PrivacyInfo.xcprivacy */; };
+		B10000080000000000000001 /* BaluardCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* BaluardCore.xcframework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A10000010000000000000001 /* Baluard.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Baluard.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F10000010000000000000001 /* BaluardApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BaluardApp.swift; sourceTree = "<group>"; };
+		F10000020000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		F10000030000000000000001 /* DiagnosticsLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsLogger.swift; sourceTree = "<group>"; };
+		F10000040000000000000001 /* IosFfiBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IosFfiBridge.swift; sourceTree = "<group>"; };
+		F10000050000000000000001 /* BaluardCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BaluardCore.swift; path = BaluardCore/Generated/BaluardCore.swift; sourceTree = "<group>"; };
+		F10000060000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F10000070000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F10000080000000000000001 /* BaluardCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BaluardCore.xcframework; path = Frameworks/BaluardCore.xcframework; sourceTree = "<group>"; };
+		F10000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F100000A0000000000000001 /* Baluard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Baluard.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000080000000000000001 /* BaluardCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000020000000000000001 /* Baluard */,
+				G10000040000000000000001 /* BaluardCore */,
+				G10000050000000000000001 /* Frameworks */,
+				G10000030000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000020000000000000001 /* Baluard */ = {
+			isa = PBXGroup;
+			children = (
+				F10000010000000000000001 /* BaluardApp.swift */,
+				F10000020000000000000001 /* ContentView.swift */,
+				F10000030000000000000001 /* DiagnosticsLogger.swift */,
+				F10000040000000000000001 /* IosFfiBridge.swift */,
+				F10000060000000000000001 /* Assets.xcassets */,
+				F10000090000000000000001 /* Info.plist */,
+				F100000A0000000000000001 /* Baluard.entitlements */,
+				F10000070000000000000001 /* PrivacyInfo.xcprivacy */,
+			);
+			path = Baluard;
+			sourceTree = "<group>";
+		};
+		G10000030000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A10000010000000000000001 /* Baluard.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		G10000040000000000000001 /* BaluardCore */ = {
+			isa = PBXGroup;
+			children = (
+				F10000050000000000000001 /* BaluardCore.swift */,
+			);
+			name = BaluardCore;
+			sourceTree = "<group>";
+		};
+		G10000050000000000000001 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F10000080000000000000001 /* BaluardCore.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* Baluard */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000020000000000000001 /* Build configuration list for PBXNativeTarget "Baluard" */;
+			buildPhases = (
+				S10000010000000000000001 /* Compile Kotlin Framework */,
+				D10000020000000000000001 /* Sources */,
+				D10000010000000000000001 /* Frameworks */,
+				D10000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Baluard;
+			productName = Baluard;
+			productReference = A10000010000000000000001 /* Baluard.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		P10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					T10000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = C10000010000000000000001 /* Build configuration list for PBXProject "Baluard" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G10000010000000000000001;
+			productRefGroup = G10000030000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* Baluard */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		D10000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000060000000000000001 /* Assets.xcassets in Resources */,
+				B10000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		S10000010000000000000001 /* Compile Kotlin Framework */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Compile Kotlin Framework";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "cd \"$SRCROOT/..\"\n./gradlew :shared:embedAndSignAppleFrameworkForXcode\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		D10000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000010000000000000001 /* BaluardApp.swift in Sources */,
+				B10000020000000000000001 /* ContentView.swift in Sources */,
+				B10000030000000000000001 /* DiagnosticsLogger.swift in Sources */,
+				B10000040000000000000001 /* IosFfiBridge.swift in Sources */,
+				B10000050000000000000001 /* BaluardCore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		E10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		E10000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		E10000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Baluard/Baluard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+					"$(PROJECT_DIR)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Baluard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					BaluardShared,
+					"-framework",
+					AuthenticationServices,
+					"-framework",
+					LocalAuthentication,
+					"-framework",
+					MetricKit,
+					"-framework",
+					BackgroundTasks,
+					"-framework",
+					Network,
+					"-framework",
+					Security,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					SystemConfiguration,
+					"-lz",
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.baluard.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E10000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Baluard/Baluard.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+					"$(PROJECT_DIR)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Baluard/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					BaluardShared,
+					"-framework",
+					AuthenticationServices,
+					"-framework",
+					LocalAuthentication,
+					"-framework",
+					MetricKit,
+					"-framework",
+					BackgroundTasks,
+					"-framework",
+					Network,
+					"-framework",
+					Security,
+					"-framework",
+					CFNetwork,
+					"-framework",
+					SystemConfiguration,
+					"-lz",
+					"-liconv",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.baluard.mobile;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C10000010000000000000001 /* Build configuration list for PBXProject "Baluard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000010000000000000001 /* Debug */,
+				E10000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C10000020000000000000001 /* Build configuration list for PBXNativeTarget "Baluard" */ = {
+			isa = XCBuildConfiguration;
+			buildConfigurations = (
+				E10000030000000000000001 /* Debug */,
+				E10000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = P10000010000000000000001 /* Project object */;
+}

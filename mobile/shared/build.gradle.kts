@@ -27,6 +27,7 @@ kotlin {
         target.binaries.framework {
             baseName = "BaluardShared"
             isStatic = true
+            binaryOption("bundleId", "app.baluard.mobile.shared")
         }
     }
 

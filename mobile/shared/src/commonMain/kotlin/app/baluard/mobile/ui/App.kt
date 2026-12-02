@@ -597,7 +597,13 @@ fun App(
 
         /** B6: runtime idle-timeout reached — zeroize keys, drop to unlock. */
         suspend fun doAutoLock() {
+            val bioEnrolled = runCatching {
+                val path = app.baluard.mobile.platform.VaultRegistry.loadActiveVault()
+                    ?: app.baluard.mobile.platform.AppPaths.defaultVaultPath()
+                app.baluard.mobile.platform.Biometric().isEnrolled(path)
+            }.getOrDefault(false)
             runCatching { auth.lock() }
+            runCatching { app.baluard.mobile.platform.CredentialStoreSync.onVaultLocked(bioEnrolled) }
             conflictVm.clear()
             nav = Nav.List
             unlocked = false
@@ -624,6 +630,7 @@ fun App(
                     if (v.shouldAutoLock()) return@launch doAutoLock()
                     runCatching { sync.onForeground(v) }
                     conflictVm.refresh(v)
+                    runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(v) }
                 }
             }
         }
@@ -641,6 +648,7 @@ fun App(
                 auth.vault()?.let { v ->
                     runCatching { sync.onUnlock(v) }
                     conflictVm.refresh(v)
+                    runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(v) }
                 }
             }
         }
@@ -690,6 +698,7 @@ fun App(
                         pushArmEpoch++
                     }
                     conflictVm.refresh(v)
+                    runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(v) }
                 }
             }
         }
