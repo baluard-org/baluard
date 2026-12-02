@@ -315,7 +315,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 )
                 await self.lockVault()
                 self.extensionContext.completeAssertionRequest(
-                    usingSelectedCredential: credential,
+                    using: credential,
                     completionHandler: nil
                 )
             } catch {
@@ -405,7 +405,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 )
                 await self.lockVault()
                 self.extensionContext.completeRegistrationRequest(
-                    usingSelectedCredential: credential,
+                    using: credential,
                     completionHandler: nil
                 )
             } catch {
