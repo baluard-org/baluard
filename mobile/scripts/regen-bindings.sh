@@ -72,11 +72,6 @@ clean_stale_sys_crates() {
 clean_stale_sys_crates
 
 echo "==> Building host cdylib..."
-# A Linux-style OPENSSL_DIR=/usr in the shell breaks openssl-sys on macOS
-# because /usr/include does not exist; let openssl-sys auto-detect Homebrew.
-if [[ "$(uname -s)" == "Darwin" && -n "${OPENSSL_DIR:-}" && ! -d "${OPENSSL_DIR}/include" ]]; then
-  unset OPENSSL_DIR OPENSSL_LIB_DIR OPENSSL_INCLUDE_DIR
-fi
 ( cd "$REPO_ROOT" && cargo build -p baluard-uniffi --release )
 # Pick the extension matching the host OS. A Linux target dir can carry a
 # stale foreign .dylib (copied from a macOS host); picking by glob order would
