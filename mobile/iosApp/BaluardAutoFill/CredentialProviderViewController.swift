@@ -31,10 +31,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: - ASCredentialProviderViewController (iOS 17+)
 
-    override func prepareCredentialList(
-        for serviceIdentifiers: [ASCredentialServiceIdentifier],
-        requestParameters: ASCredentialRequestParameters
-    ) {
+    override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         let (target, domain) = Self.extractTarget(from: serviceIdentifiers)
         targetUrl = target
         targetDomain = domain
@@ -42,6 +39,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         Task { @MainActor [weak self] in
             await self?.unlockAndLoadMatches(target: target)
         }
+    }
+
+    override func prepareCredentialList(
+        for serviceIdentifiers: [ASCredentialServiceIdentifier],
+        requestParameters: ASPasskeyCredentialRequestParameters
+    ) {
+        prepareCredentialList(for: serviceIdentifiers)
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
