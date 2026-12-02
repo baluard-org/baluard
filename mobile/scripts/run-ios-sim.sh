@@ -72,7 +72,9 @@ fi
 
 echo "Using simulator: $UDID"
 xcrun simctl boot "$UDID" 2>/dev/null || true
-open -a Simulator --args -CurrentDeviceUDID "$UDID"
+open -a Simulator --args -CurrentDeviceUDID "$UDID" 2>/dev/null \
+  || open -a DeviceHub 2>/dev/null \
+  || true
 xcrun simctl bootstatus "$UDID" -b
 
 xcodebuild \
