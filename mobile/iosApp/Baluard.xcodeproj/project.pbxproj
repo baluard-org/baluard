@@ -346,7 +346,7 @@
 			defaultConfigurationName = Release;
 		};
 		C10000020000000000000001 /* Build configuration list for PBXNativeTarget "Baluard" */ = {
-			isa = XCBuildConfiguration;
+			isa = XCConfigurationList;
 			buildConfigurations = (
 				E10000030000000000000001 /* Debug */,
 				E10000040000000000000001 /* Release */,
