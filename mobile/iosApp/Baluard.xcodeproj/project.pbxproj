@@ -21,7 +21,7 @@
 		B20000030000000000000001 /* AddCredentialViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000030000000000000001 /* AddCredentialViewController.swift */; };
 		B20000040000000000000001 /* BaluardCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* BaluardCore.swift */; };
 		B20000050000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F20000050000000000000001 /* PrivacyInfo.xcprivacy */; };
-		B20000060000000000000001 /* BaluardCoreExtension.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F20000070000000000000001 /* BaluardCoreExtension.xcframework */; };
+		B20000060000000000000001 /* BaluardCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000080000000000000001 /* BaluardCore.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -67,7 +67,6 @@
 		F20000040000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F20000050000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F20000060000000000000001 /* BaluardAutoFill.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BaluardAutoFill.entitlements; sourceTree = "<group>"; };
-		F20000070000000000000001 /* BaluardCoreExtension.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BaluardCoreExtension.xcframework; path = Frameworks/BaluardCoreExtension.xcframework; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -83,7 +82,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B20000060000000000000001 /* BaluardCoreExtension.xcframework in Frameworks */,
+				B20000060000000000000001 /* BaluardCore.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -150,7 +149,6 @@
 			isa = PBXGroup;
 			children = (
 				F10000080000000000000001 /* BaluardCore.xcframework */,
-				F20000070000000000000001 /* BaluardCoreExtension.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
