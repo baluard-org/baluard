@@ -11,6 +11,7 @@
 		B10000020000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000020000000000000001 /* ContentView.swift */; };
 		B10000030000000000000001 /* DiagnosticsLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000030000000000000001 /* DiagnosticsLogger.swift */; };
 		B10000040000000000000001 /* IosFfiBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000040000000000000001 /* IosFfiBridge.swift */; };
+		B100000A0000000000000001 /* StoreKitMonetizationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F100000B0000000000000001 /* StoreKitMonetizationBridge.swift */; };
 		B10000050000000000000001 /* BaluardCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000050000000000000001 /* BaluardCore.swift */; };
 		B10000060000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F10000060000000000000001 /* Assets.xcassets */; };
 		B10000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000070000000000000001 /* PrivacyInfo.xcprivacy */; };
@@ -61,6 +62,8 @@
 		F10000080000000000000001 /* BaluardCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = BaluardCore.xcframework; path = Frameworks/BaluardCore.xcframework; sourceTree = "<group>"; };
 		F10000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F100000A0000000000000001 /* Baluard.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Baluard.entitlements; sourceTree = "<group>"; };
+		F100000B0000000000000001 /* StoreKitMonetizationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreKitMonetizationBridge.swift; sourceTree = "<group>"; };
+		F100000C0000000000000001 /* Baluard.storekit */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Baluard.storekit; sourceTree = "<group>"; };
 		F20000010000000000000001 /* CredentialProviderViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialProviderViewController.swift; sourceTree = "<group>"; };
 		F20000020000000000000001 /* ExtensionVaultService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionVaultService.swift; sourceTree = "<group>"; };
 		F20000030000000000000001 /* AddCredentialViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddCredentialViewController.swift; sourceTree = "<group>"; };
@@ -107,6 +110,8 @@
 				F10000020000000000000001 /* ContentView.swift */,
 				F10000030000000000000001 /* DiagnosticsLogger.swift */,
 				F10000040000000000000001 /* IosFfiBridge.swift */,
+				F100000B0000000000000001 /* StoreKitMonetizationBridge.swift */,
+				F100000C0000000000000001 /* Baluard.storekit */,
 				F10000060000000000000001 /* Assets.xcassets */,
 				F10000090000000000000001 /* Info.plist */,
 				F100000A0000000000000001 /* Baluard.entitlements */,
@@ -281,6 +286,7 @@
 				B10000020000000000000001 /* ContentView.swift in Sources */,
 				B10000030000000000000001 /* DiagnosticsLogger.swift in Sources */,
 				B10000040000000000000001 /* IosFfiBridge.swift in Sources */,
+				B100000A0000000000000001 /* StoreKitMonetizationBridge.swift in Sources */,
 				B10000050000000000000001 /* BaluardCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         IosBaluardBridgeRegistry.shared.register(bridge: IosFfiBridge())
+        IosMonetizationRegistry.shared.register(bridge: StoreKitMonetizationBridge.shared)
         BackgroundSyncScheduler.companion.registerBackgroundTasks()
         DiagnosticsLogger.shared.start()
         return true
