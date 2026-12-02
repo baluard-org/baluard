@@ -1,5 +1,14 @@
 package app.baluard.mobile.settings
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -216,13 +225,36 @@ fun SettingsScreen(
     BackPressHandler(enabled = selectedCategory != null) {
         onSelectCategory(null)
     }
+    AnimatedContent(
+        targetState = selectedCategory,
+        transitionSpec = {
+            val forward = initialState == null && targetState != null
+            if (forward) {
+                (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { (it * 0.12f).toInt() } +
+                    fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { -(it * 0.08f).toInt() } +
+                            fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
+                    )
+            } else {
+                (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
+                    fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
+                    .togetherWith(
+                        slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
+                            fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
+                    )
+            }
+        },
+        label = "SettingsCategoryTransition",
+        modifier = Modifier.fillMaxSize(),
+    ) { category ->
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             BaluardTopBar(
-                title = selectedCategory?.let { t(it.titleKey) } ?: t("settings.title"),
+                title = category?.let { t(it.titleKey) } ?: t("settings.title"),
                 onBack = {
-                    if (selectedCategory == null) onBack() else onSelectCategory(null)
+                    if (category == null) onBack() else onSelectCategory(null)
                 },
             )
         },
@@ -235,7 +267,7 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (selectedCategory == null) {
+            if (category == null) {
                 if (Entitlements.shouldShowSupporterStatus(entitlement)) {
                     BaluardCard(animateSize = false) {
                         Row(
@@ -267,7 +299,7 @@ fun SettingsScreen(
                     onSelect = onSelectCategory,
                 )
             } else {
-                when (selectedCategory) {
+                when (category) {
                     SettingsCategory.Sync -> {
             // Sync Status Overview Card
             BaluardCard(modifier = Modifier.fillMaxWidth()) {
@@ -2732,12 +2764,12 @@ fun SettingsScreen(
             }
 
                     }
-                    null -> Unit
                 }
             }
 
             Spacer(Modifier.height(24.dp))
         }
+    }
     }
 }
 
