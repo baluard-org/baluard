@@ -10,6 +10,7 @@ local.properties
 # iOS build artifacts
 DerivedData/
 *.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
 Pods/
 iosApp/Frameworks/
 iosApp/BaluardCore/Generated/
