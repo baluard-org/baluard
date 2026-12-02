@@ -95,23 +95,27 @@ fun UnlockScreen(
             onSuccess = { kek ->
                 state = AuthState.Unlocking
                 scope.launch {
-                    when (val result = authViewModel.openAndUnlockWithKek(vaultPath, kek)) {
-                        is UnlockResult.Success -> {
-                            state = AuthState.Unlocked
-                            finishUnlock()
+                    try {
+                        when (val result = authViewModel.openAndUnlockWithKek(vaultPath, kek)) {
+                            is UnlockResult.Success -> {
+                                state = AuthState.Unlocked
+                                finishUnlock()
+                            }
+                            is UnlockResult.DeviceMismatch -> {
+                                state = AuthState.Error(t("login.deviceMismatch"))
+                            }
+                            is UnlockResult.Failure -> {
+                                state = AuthState.Error(t("login.biometricStale"))
+                            }
+                            is UnlockResult.WrongPassword -> {
+                                state = AuthState.Error(t("login.biometricStale"))
+                            }
+                            is UnlockResult.SecurityKey -> {
+                                state = AuthState.Error(result.message)
+                            }
                         }
-                        is UnlockResult.DeviceMismatch -> {
-                            state = AuthState.Error(t("login.deviceMismatch"))
-                        }
-                        is UnlockResult.Failure -> {
-                            state = AuthState.Error(t("login.biometricStale"))
-                        }
-                        is UnlockResult.WrongPassword -> {
-                            state = AuthState.Error(t("login.biometricStale"))
-                        }
-                        is UnlockResult.SecurityKey -> {
-                            state = AuthState.Error(result.message)
-                        }
+                    } finally {
+                        kek.fill(0)
                     }
                 }
             },

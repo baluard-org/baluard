@@ -177,11 +177,9 @@ actual class Biometric actual constructor() {
             val (status, bytes) = readKekItem(account, ctx)
             if (status == errSecSuccess && bytes != null) {
                 onMain {
-                    try {
-                        onSuccess(bytes)
-                    } finally {
-                        bytes.fill(0)
-                    }
+                    val copy = bytes.copyOf()
+                    bytes.fill(0)
+                    onSuccess(copy)
                 }
             } else {
                 val code = if (status == errSecUserCanceled) CODE_USER_CANCELED else status

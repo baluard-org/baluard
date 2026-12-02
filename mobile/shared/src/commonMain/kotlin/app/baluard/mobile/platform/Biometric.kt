@@ -44,7 +44,8 @@ expect class Biometric() {
 
     /**
      * Prompt + decrypt: on confirmed identity, [onSuccess] receives the KEK
-     * (feed it to `MobileVault.unlockWithKek`). [onError] on failure,
+     * (feed it to `MobileVault.unlockWithKek`). The buffer is the caller's:
+     * zeroize it once the async unlock consumed it. [onError] on failure,
      * cancellation, or invalidated enrollment (new fingerprint enrolled).
      * [code] mirrors the platform code (androidx BiometricPrompt codes on
      * Android) so callers can tell user cancellation (5/10) from a real
