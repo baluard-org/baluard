@@ -70,10 +70,8 @@ fi
 GROUP_DIR="$(xcrun simctl get_app_container "$UDID" "$BUNDLE_ID" "$APP_GROUP_ID" 2>/dev/null || true)"
 if [[ -n "$GROUP_DIR" ]]; then
   TARGET_ROOT="${GROUP_DIR}/baluard"
-  PREFS_PLIST="${GROUP_DIR}/Library/Preferences/${APP_GROUP_ID}.plist"
 else
   TARGET_ROOT="${DATA_DIR}/Library/Application Support"
-  PREFS_PLIST="${DATA_DIR}/Library/Preferences/${APP_GROUP_ID}.plist"
 fi
 
 TMP_DATA="$(mktemp -d)"
@@ -91,11 +89,9 @@ for slug in baluard-personal baluard-work; do
   cp -R "${TMP_DATA}/vaults/${slug}" "${TARGET_ROOT}/vaults/${slug}"
 done
 
-mkdir -p "$(dirname "$PREFS_PLIST")"
-if [[ ! -f "$PREFS_PLIST" ]]; then
-  plutil -create binary1 "$PREFS_PLIST"
-fi
-plutil -replace activeVaultPath -string "${TARGET_ROOT}/vaults/baluard-personal" "$PREFS_PLIST"
+# The suite domain is served from cfprefsd memory; a bare plutil write to the
+# plist file stays invisible to the app until the domain exists (2026-12-02).
+xcrun simctl spawn "$UDID" defaults write "$APP_GROUP_ID" activeVaultPath "${TARGET_ROOT}/vaults/baluard-personal"
 
 xcrun simctl launch "$UDID" "$BUNDLE_ID"
 echo "Seeded baluard-personal and baluard-work (master password: baluard99)."
