@@ -1135,10 +1135,6 @@ ios-bindings:
 ios-xcframework:
 	cd mobile && ./scripts/build-ios-xcframework.sh
 
-# Build BaluardCoreExtension.xcframework (--no-default-features, no p2p/iroh) for BaluardAutoFill.
-ios-xcframework-extension:
-	cd mobile && ./scripts/build-ios-xcframework.sh --no-p2p
-
 # ── Version ─────────────────────────────────────────────────────────────────
 
 # Show version

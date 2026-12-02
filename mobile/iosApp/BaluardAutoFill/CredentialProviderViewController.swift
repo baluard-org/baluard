@@ -69,13 +69,26 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             }
             providePassword(cipherId: cipherId)
 
-        case is ASPasskeyCredentialRequest:
-            // Passkey assertion/registration is wired in Phase 5.
-            cancelWithError(.failed)
+        case let passkeyRequest as ASPasskeyCredentialRequest:
+            guard let identity = passkeyRequest.credentialIdentity as? ASPasskeyCredentialIdentity else {
+                cancelWithError(.credentialIdentityNotFound)
+                return
+            }
+            providePasskeyAssertion(request: passkeyRequest, identity: identity)
 
         default:
             cancelWithError(.failed)
         }
+    }
+
+    override func prepareInterface(forPasskeyRegistration registrationRequest: ASCredentialRequest) {
+        guard let passkeyRequest = registrationRequest as? ASPasskeyCredentialRequest,
+              let identity = passkeyRequest.credentialIdentity as? ASPasskeyCredentialIdentity
+        else {
+            cancelWithError(.failed)
+            return
+        }
+        providePasskeyRegistration(request: passkeyRequest, identity: identity)
     }
 
     override func prepareInterfaceForExtensionConfiguration() {
@@ -98,23 +111,44 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(
+                input: UIKeyCommand.inputEscape,
+                modifierFlags: [],
+                action: #selector(cancelTapped)
+            ),
+            UIKeyCommand(
+                title: "New Login",
+                action: #selector(addTapped),
+                input: "n",
+                modifierFlags: .command
+            ),
+        ]
+    }
+
     // MARK: - UI Setup
 
     private func setupNavigation() {
         listController.title = "Baluard"
         listController.view.backgroundColor = .systemGroupedBackground
 
-        listController.navigationItem.leftBarButtonItem = UIBarButtonItem(
+        let cancelItem = UIBarButtonItem(
             barButtonSystemItem: .cancel,
             target: self,
             action: #selector(cancelTapped)
         )
-        listController.navigationItem.rightBarButtonItem = UIBarButtonItem(
+        cancelItem.accessibilityLabel = "Cancel AutoFill"
+        listController.navigationItem.leftBarButtonItem = cancelItem
+
+        let addItem = UIBarButtonItem(
             barButtonSystemItem: .add,
             target: self,
             action: #selector(addTapped)
         )
-        listController.navigationItem.rightBarButtonItem?.isEnabled = false
+        addItem.accessibilityLabel = "Add New Login"
+        addItem.isEnabled = false
+        listController.navigationItem.rightBarButtonItem = addItem
 
         tableView.dataSource = self
         tableView.delegate = self
@@ -122,6 +156,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         tableView.translatesAutoresizingMaskIntoConstraints = false
 
         statusLabel.font = .preferredFont(forTextStyle: .body)
+        statusLabel.adjustsFontForContentSizeCategory = true
         statusLabel.textColor = .secondaryLabel
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
@@ -129,6 +164,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         statusLabel.isHidden = true
 
         spinner.hidesWhenStopped = true
+        spinner.accessibilityLabel = "Unlocking vault"
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
         listController.view.addSubview(tableView)
@@ -221,6 +257,164 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
     }
 
+    private func providePasskeyAssertion(
+        request: ASPasskeyCredentialRequest,
+        identity: ASPasskeyCredentialIdentity
+    ) {
+        spinner.startAnimating()
+        statusLabel.isHidden = true
+        tableView.isHidden = true
+        listController.navigationItem.rightBarButtonItem?.isEnabled = false
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let vault = try await self.ensureUnlockedVault()
+                // rpId and clientDataHash come exclusively from the OS request/identity.
+                let rpId = identity.relyingPartyIdentifier
+                let origin = "https://\(rpId)"
+                let credentialIdB64 = Self.base64UrlEncode(identity.credentialID)
+                let clientDataHashB64 = Self.base64UrlEncode(request.clientDataHash)
+                let requestObj: [String: Any] = [
+                    "challenge": Self.randomChallengeBase64Url(),
+                    "rpId": rpId,
+                    "userVerification": Self.userVerificationString(request.userVerificationPreference),
+                    "allowCredentials": [
+                        ["type": "public-key", "id": credentialIdB64]
+                    ],
+                ]
+                let requestJson = try Self.encodeJson(requestObj)
+                let responseJson = try await vault.passkeyProviderAssert(
+                    requestJson: requestJson,
+                    origin: origin,
+                    credentialId: credentialIdB64,
+                    clientDataJson: nil,
+                    clientDataHash: clientDataHashB64,
+                    userVerified: true
+                )
+                let parsed = try Self.decodeJson(responseJson)
+                guard let ceremonyId = parsed["ceremony_id"] as? String,
+                      let assertion = parsed["assertion_response"] as? [String: Any],
+                      let response = assertion["response"] as? [String: Any],
+                      let authDataB64 = response["authenticatorData"] as? String,
+                      let signatureB64 = response["signature"] as? String,
+                      let authData = Self.base64UrlDecode(authDataB64),
+                      let signature = Self.base64UrlDecode(signatureB64)
+                else {
+                    throw ExtensionAuthError.invalidPasskeyResponse
+                }
+                _ = try? await vault.passkeyConsumeAssertion(ceremonyId: ceremonyId)
+
+                let credential = ASPasskeyAssertionCredential(
+                    userHandle: identity.userHandle,
+                    relyingParty: rpId,
+                    signature: signature,
+                    clientDataHash: request.clientDataHash,
+                    authenticatorData: authData,
+                    credentialID: identity.credentialID
+                )
+                await self.lockVault()
+                self.extensionContext.completeAssertionRequest(
+                    usingSelectedCredential: credential,
+                    completionHandler: nil
+                )
+            } catch {
+                self.spinner.stopAnimating()
+                self.showStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    private func providePasskeyRegistration(
+        request: ASPasskeyCredentialRequest,
+        identity: ASPasskeyCredentialIdentity
+    ) {
+        spinner.startAnimating()
+        statusLabel.isHidden = true
+        tableView.isHidden = true
+        listController.navigationItem.rightBarButtonItem?.isEnabled = false
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let vault = try await self.ensureUnlockedVault()
+                // rpId and clientDataHash come exclusively from the OS request/identity.
+                let rpId = identity.relyingPartyIdentifier
+                let origin = "https://\(rpId)"
+                let clientDataHashB64 = Self.base64UrlEncode(request.clientDataHash)
+                let algorithms = request.supportedAlgorithms.map { alg -> [String: Any] in
+                    ["type": "public-key", "alg": alg.rawValue]
+                }
+                let pubKeyCredParams = algorithms.isEmpty
+                    ? [["type": "public-key", "alg": -7]]
+                    : algorithms
+                var requestObj: [String: Any] = [
+                    "rp": ["id": rpId, "name": rpId],
+                    "user": [
+                        "id": Self.base64UrlEncode(identity.userHandle),
+                        "name": identity.userName,
+                        "displayName": identity.userName,
+                    ],
+                    "challenge": Self.randomChallengeBase64Url(),
+                    "pubKeyCredParams": pubKeyCredParams,
+                    "authenticatorSelection": [
+                        "residentKey": "required",
+                        "userVerification": Self.userVerificationString(request.userVerificationPreference),
+                    ],
+                ]
+                if let excluded = request.excludedCredentials, !excluded.isEmpty {
+                    requestObj["excludeCredentials"] = excluded.map { desc in
+                        ["type": "public-key", "id": Self.base64UrlEncode(desc.credentialID)]
+                    }
+                }
+                let requestJson = try Self.encodeJson(requestObj)
+                let responseJson = try await vault.passkeyProviderRegister(
+                    requestJson: requestJson,
+                    origin: origin,
+                    clientDataJson: nil,
+                    clientDataHash: clientDataHashB64,
+                    userVerified: true
+                )
+                let parsed = try Self.decodeJson(responseJson)
+                guard let ceremonyId = parsed["ceremony_id"] as? String,
+                      let attestation = parsed["attestation_response"] as? [String: Any],
+                      let rawIdB64 = attestation["rawId"] as? String,
+                      let response = attestation["response"] as? [String: Any],
+                      let attestationObjectB64 = response["attestationObject"] as? String,
+                      let credentialIdData = Self.base64UrlDecode(rawIdB64),
+                      let attestationObject = Self.base64UrlDecode(attestationObjectB64)
+                else {
+                    throw ExtensionAuthError.invalidPasskeyResponse
+                }
+
+                let newLoginJson = try Self.encodeJson([
+                    "name": rpId,
+                    "username": identity.userName,
+                ])
+                _ = try await vault.passkeyStoreRegistered(
+                    ceremonyId: ceremonyId,
+                    cipherId: nil,
+                    newLogin: newLoginJson
+                )
+
+                let credential = ASPasskeyRegistrationCredential(
+                    relyingParty: rpId,
+                    clientDataHash: request.clientDataHash,
+                    credentialID: credentialIdData,
+                    attestationObject: attestationObject
+                )
+                await self.lockVault()
+                self.extensionContext.completeRegistrationRequest(
+                    usingSelectedCredential: credential,
+                    completionHandler: nil
+                )
+            } catch {
+                self.spinner.stopAnimating()
+                self.showStatus(error.localizedDescription)
+            }
+        }
+    }
+
     private func lockVault() async {
         guard let vault = unlockedVault else { return }
         unlockedVault = nil
@@ -281,6 +475,57 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         navController?.pushViewController(addVC, animated: true)
     }
 
+    private static func userVerificationString(
+        _ pref: ASAuthorizationPublicKeyCredentialUserVerificationPreference
+    ) -> String {
+        switch pref {
+        case .required: return "required"
+        case .discouraged: return "discouraged"
+        default: return "preferred"
+        }
+    }
+
+    private static func randomChallengeBase64Url() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return base64UrlEncode(Data(bytes))
+    }
+
+    private static func base64UrlEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func base64UrlDecode(_ string: String) -> Data? {
+        var b64 = string
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 {
+            b64.append(String(repeating: "=", count: 4 - rem))
+        }
+        return Data(base64Encoded: b64)
+    }
+
+    private static func encodeJson(_ obj: [String: Any]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        guard let str = String(data: data, encoding: .utf8) else {
+            throw ExtensionAuthError.invalidPasskeyResponse
+        }
+        return str
+    }
+
+    private static func decodeJson(_ str: String) throws -> [String: Any] {
+        guard let data = str.data(using: .utf8),
+              let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            throw ExtensionAuthError.invalidPasskeyResponse
+        }
+        return obj
+    }
+
     private static func extractTarget(
         from identifiers: [ASCredentialServiceIdentifier]
     ) -> (url: String, domain: String) {
@@ -310,10 +555,14 @@ extension CredentialProviderViewController: UITableViewDataSource, UITableViewDe
         let cell = tableView.dequeueReusableCell(withIdentifier: "CredentialCell", for: indexPath)
         let match = matches[indexPath.row]
         var config = cell.defaultContentConfiguration()
-        config.text = match.name.isEmpty ? match.username : match.name
+        let title = match.name.isEmpty ? match.username : match.name
+        config.text = title
         config.secondaryText = match.username.isEmpty ? nil : match.username
         cell.contentConfiguration = config
         cell.accessoryType = .disclosureIndicator
+        cell.accessibilityLabel = match.username.isEmpty ? title : "\(title), \(match.username)"
+        cell.accessibilityHint = "Double-tap to fill credentials"
+        cell.accessibilityTraits = .button
         return cell
     }
 

@@ -11,6 +11,7 @@ enum ExtensionAuthError: LocalizedError {
     case deviceNotUnlockedSinceBoot
     case unlockFailed(String)
     case invalidResponse
+    case invalidPasskeyResponse
 
     var errorDescription: String? {
         switch self {
@@ -28,6 +29,8 @@ enum ExtensionAuthError: LocalizedError {
             return "Could not unlock vault: \(detail)"
         case .invalidResponse:
             return "Unexpected vault response."
+        case .invalidPasskeyResponse:
+            return "Unexpected passkey response from vault."
         }
     }
 }

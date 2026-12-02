@@ -31,21 +31,42 @@ final class AddCredentialViewController: UIViewController {
         fatalError("init(coder:) is not supported")
     }
 
+    override var keyCommands: [UIKeyCommand]? {
+        [
+            UIKeyCommand(
+                input: UIKeyCommand.inputEscape,
+                modifierFlags: [],
+                action: #selector(cancelTapped)
+            ),
+            UIKeyCommand(
+                title: "Save Login",
+                action: #selector(saveTapped),
+                input: "\r",
+                modifierFlags: .command
+            ),
+        ]
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "New Login"
         view.backgroundColor = .systemGroupedBackground
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
+        let cancelItem = UIBarButtonItem(
             barButtonSystemItem: .cancel,
             target: self,
             action: #selector(cancelTapped)
         )
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+        cancelItem.accessibilityLabel = "Cancel new login"
+        navigationItem.leftBarButtonItem = cancelItem
+
+        let saveItem = UIBarButtonItem(
             barButtonSystemItem: .save,
             target: self,
             action: #selector(saveTapped)
         )
+        saveItem.accessibilityLabel = "Save new login"
+        navigationItem.rightBarButtonItem = saveItem
 
         configureField(nameField, placeholder: "Name (e.g. GitHub)", text: initialName)
         configureField(usernameField, placeholder: "Username or email", text: "")
@@ -65,15 +86,20 @@ final class AddCredentialViewController: UIViewController {
 
         let generateButton = UIButton(type: .system)
         generateButton.setTitle("Generate Strong Password", for: .normal)
+        generateButton.titleLabel?.font = .preferredFont(forTextStyle: .callout)
+        generateButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        generateButton.accessibilityHint = "Generates a 20-character password"
         generateButton.contentHorizontalAlignment = .leading
         generateButton.addTarget(self, action: #selector(generateTapped), for: .touchUpInside)
 
         errorLabel.textColor = .systemRed
         errorLabel.font = .preferredFont(forTextStyle: .footnote)
+        errorLabel.adjustsFontForContentSizeCategory = true
         errorLabel.numberOfLines = 0
         errorLabel.isHidden = true
 
         spinner.hidesWhenStopped = true
+        spinner.accessibilityLabel = "Saving login"
 
         let stack = UIStackView(arrangedSubviews: [
             nameField,
@@ -98,7 +124,10 @@ final class AddCredentialViewController: UIViewController {
 
     private func configureField(_ field: UITextField, placeholder: String, text: String) {
         field.borderStyle = .roundedRect
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
         field.placeholder = placeholder
+        field.accessibilityLabel = placeholder
         field.text = text
         field.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     }

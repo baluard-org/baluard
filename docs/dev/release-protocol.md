@@ -14,7 +14,7 @@ One runbook for shipping a Baluard release across every variant. All commands ru
 | Browser extension (Firefox) | `dist/baluard-extension-<version>-firefox.zip` | Firefox AMO, gecko ID `baluard@actitud.xyz` |
 | Native messaging host | `baluard-nmh` + four host manifests | Shipped inside the deb and rpm with system-wide manifests (see below); dev installs use `just install-nmh-manifest` |
 | Mobile Android | Release APK | GitHub Releases and the F-Droid repository at `https://packages.baluard.app/fdroid/repo/` |
-| Mobile iOS | none | No pipeline yet |
+| Mobile iOS | Signed `.ipa` (`Baluard.app` + `BaluardAutoFill.appex`) | App Store Connect / TestFlight (manual macOS Xcode archive; see below) |
 
 ## Version bump
 
@@ -199,10 +199,34 @@ The desktop confirm-first flow: the Rust command surface (`desktop/src-tauri/src
 - A cargo no-op build restores a missing binary as a hardlink to its `deps/` artifact with the ORIGINAL mtime, so `rm`-ing `target/release/<bin>` and rebuilding proves nothing was rebuilt (the file reappears byte-identical). Remove the matching `deps/<bin>-*` artifacts too (a `cargo clean -p` run proved insufficient once), or clean the package's target dir wholesale when in doubt.
 - `e2e-desktop` refuses to start without `desktop/src-tauri/target/debug/baluard-desktop`; the recipe's error names the exact build (`PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig cargo build --manifest-path desktop/src-tauri/Cargo.toml`), so produce the debug binary before the gate instead of burning a cycle on the instant rc=1.
 
+## Mobile iOS (TestFlight & App Store Connect)
+
+iOS builds run on a macOS host with Xcode and the Rust Apple targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`).
+
+1. Build the Rust static XCFramework and Swift UniFFI bindings: `just ios-xcframework` (outputs `mobile/iosApp/Frameworks/BaluardCore.xcframework` and `mobile/iosApp/BaluardCore/Generated/BaluardCore.swift`).
+2. Ensure Apple Developer portal provisioning profiles exist for both `app.baluard.mobile` and `app.baluard.mobile.autofill` with App Group `group.app.baluard.mobile`, Keychain Sharing `$(AppIdentifierPrefix)app.baluard.shared`, and `com.apple.developer.authentication-services.autofill-credential-provider` enabled.
+3. Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `mobile/iosApp/Baluard.xcodeproj/project.pbxproj` (and `CFBundleShortVersionString` in `mobile/iosApp/Baluard/Info.plist`), then archive and export:
+
+```bash
+xcodebuild -project mobile/iosApp/Baluard.xcodeproj \
+  -scheme Baluard \
+  -configuration Release \
+  -destination 'generic/platform=iOS' \
+  -archivePath build/Baluard.xcarchive \
+  archive
+xcodebuild -exportArchive \
+  -archivePath build/Baluard.xcarchive \
+  -exportOptionsPlist mobile/iosApp/ExportOptions.plist \
+  -exportPath build/ios-export
+```
+
+4. Upload the exported `.ipa` to TestFlight / App Store Connect (`xcrun altool --upload-app` or Transporter) using an App Store Connect API key.
+5. **App Store Review notes**: explain that Baluard is an offline-first, git-native password and passkey manager with no central server; include a demo vault password or note that reviewers can create a new vault in-app, enable Face ID / Touch ID in Settings, and test AutoFill + passkeys in Settings > Passwords > Password Options (`BaluardAutoFill`).
+
 ## Known gaps
 
 - macOS: ad-hoc signing only; no Developer ID certificate or notarization. The aarch64 release bundle comes off `scripts/build-macos-aarch64-deliverable.sh`, which encodes the SDK tbd shims, per-entry zip compression, and the updater-key requirement; keep its checked-in pipeline current instead of reviving /tmp copies.
-- iOS: no build or store pipeline.
+- iOS: manual macOS Xcode archive/upload; no automated CI TestFlight upload yet.
 - Windows: no MSI (WiX is Windows-only); no Authenticode signing, so SmartScreen warns. Clean Windows machines need the VC++ redistributable (`VC_redist.x64.exe`) before the bundled exes run; the release notes carry this prerequisite and bundling it into NSIS is still open.
 - Windows installer: verified interactively on the Windows 11 smoke VM (uninstall old version, clean install, app launch over WebView2). A non-interactive start (ssh, scheduled task) exits with code 123 before any UI; that is a launch-context artifact, not an installer bug. Repairing a published release's artifacts happens by force-moving the tag per the pipeline section above, not by rebuilding a tag in place.
 - Desktop updater: the feed endpoint and publish job exist (release.yml `publish-updates`); the residual gap is publish-side signature re-verification and manifest expiry (deferred M5/M9).

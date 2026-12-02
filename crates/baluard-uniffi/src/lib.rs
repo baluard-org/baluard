@@ -3454,6 +3454,153 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn passkey_provider_rejects_mismatched_rp_and_uses_client_data_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().to_str().unwrap().to_string();
+        let vault = create_vault(path, "pw".to_string(), "dev".to_string())
+            .await
+            .unwrap();
+        vault.unlock("pw".to_string()).await.unwrap();
+
+        let challenge = "Y2hhbGxlbmdlLWJ5dGVzLWZpeGVkLTEyMzQ1Njc4";
+        // 32-byte clientDataHash (base64url) as supplied by iOS ASPasskeyCredentialRequest.
+        let client_data_hash = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+        let bad_rp_request = serde_json::json!({
+            "rp": {"id": "evil.com", "name": "Evil"},
+            "user": {
+                "id": "dGVzdC11c2VyLWlkLTAwMDE",
+                "name": "u@example.com",
+                "displayName": "User One"
+            },
+            "challenge": challenge,
+            "pubKeyCredParams": [{"type": "public-key", "alg": -7}]
+        })
+        .to_string();
+
+        let err = vault
+            .passkey_provider_register(
+                bad_rp_request,
+                "https://example.com".into(),
+                None,
+                Some(client_data_hash.into()),
+                true,
+            )
+            .await
+            .expect_err("mismatched rp.id for origin must fail");
+        assert!(
+            format!("{err}").contains("not valid for origin"),
+            "got: {err}"
+        );
+
+        let public_suffix_request = serde_json::json!({
+            "rp": {"id": "com", "name": "com"},
+            "user": {
+                "id": "dGVzdC11c2VyLWlkLTAwMDE",
+                "name": "u@example.com",
+                "displayName": "User One"
+            },
+            "challenge": challenge,
+            "pubKeyCredParams": [{"type": "public-key", "alg": -7}]
+        })
+        .to_string();
+        let err = vault
+            .passkey_provider_register(
+                public_suffix_request,
+                "https://example.com".into(),
+                None,
+                Some(client_data_hash.into()),
+                true,
+            )
+            .await
+            .expect_err("public suffix rp.id must fail");
+        assert!(
+            format!("{err}").contains("not valid for origin"),
+            "got: {err}"
+        );
+
+        // Valid OS-aligned origin + rp.id with clientDataHash succeeds.
+        let valid_reg_request = serde_json::json!({
+            "rp": {"id": "example.com", "name": "example.com"},
+            "user": {
+                "id": "dGVzdC11c2VyLWlkLTAwMDE",
+                "name": "u@example.com",
+                "displayName": "User One"
+            },
+            "challenge": challenge,
+            "pubKeyCredParams": [{"type": "public-key", "alg": -7}]
+        })
+        .to_string();
+        let reg = vault
+            .passkey_provider_register(
+                valid_reg_request,
+                "https://example.com".into(),
+                None,
+                Some(client_data_hash.into()),
+                true,
+            )
+            .await
+            .expect("valid iOS clientDataHash registration");
+        let r: serde_json::Value = serde_json::from_str(&reg).unwrap();
+        let cred_id = r["credential_id"].as_str().unwrap().to_string();
+        vault
+            .passkey_store_registered(
+                r["ceremony_id"].as_str().unwrap().into(),
+                None,
+                Some(r#"{"name":"example.com"}"#.into()),
+            )
+            .await
+            .unwrap();
+
+        // Assertion with mismatched rpId for origin must fail.
+        let bad_assert = serde_json::json!({
+            "challenge": challenge,
+            "rpId": "evil.com",
+            "userVerification": "required",
+            "allowCredentials": [{"type": "public-key", "id": cred_id}]
+        })
+        .to_string();
+        let err = vault
+            .passkey_provider_assert(
+                bad_assert,
+                "https://example.com".into(),
+                cred_id.clone(),
+                None,
+                Some(client_data_hash.into()),
+                true,
+            )
+            .await
+            .expect_err("mismatched assertion rpId must fail");
+        assert!(
+            format!("{err}").contains("not valid for origin"),
+            "got: {err}"
+        );
+
+        // Valid assertion with clientDataHash succeeds and returns signature + authenticatorData.
+        let good_assert = serde_json::json!({
+            "challenge": challenge,
+            "rpId": "example.com",
+            "userVerification": "required",
+            "allowCredentials": [{"type": "public-key", "id": cred_id}]
+        })
+        .to_string();
+        let assertion = vault
+            .passkey_provider_assert(
+                good_assert,
+                "https://example.com".into(),
+                cred_id,
+                None,
+                Some(client_data_hash.into()),
+                true,
+            )
+            .await
+            .expect("valid iOS clientDataHash assertion");
+        let a: serde_json::Value = serde_json::from_str(&assertion).unwrap();
+        assert!(a["assertion_response"]["response"]["authenticatorData"].is_string());
+        assert!(a["assertion_response"]["response"]["signature"].is_string());
+    }
+
+    #[tokio::test]
     async fn import_export_roundtrip_via_ffi() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().to_str().unwrap().to_string();

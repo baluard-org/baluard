@@ -491,8 +491,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 Build the Rust `staticlib` slices, generate Swift UniFFI bindings (`BaluardCore.swift`, `BaluardCoreFFI.h`, `BaluardCoreFFI.modulemap`), and package `BaluardCore.xcframework`:
 
 ```sh
-just ios-xcframework             # full features for the main app -> mobile/iosApp/Frameworks/BaluardCore.xcframework
-just ios-xcframework-extension   # --no-default-features (no p2p/iroh) for BaluardAutoFill
+just ios-xcframework             # -> mobile/iosApp/Frameworks/BaluardCore.xcframework
 ```
 
 Build the KMP framework for the iOS simulator:
@@ -505,7 +504,7 @@ cd mobile
 
 Link ownership in `mobile/iosApp/`:
 - **Main app**: Swift links `BaluardCore.xcframework` + `BaluardShared.framework` and registers its `IosBaluardFfiBridge` implementation via `IosBaluardBridgeRegistry` at startup so `libbaluard_uniffi.a` is linked once.
-- **`BaluardAutoFill` extension**: separate OS process using native UIKit (not `BaluardShared.framework` or Compose); links `BaluardCoreExtension.xcframework` directly via Swift UniFFI bindings to stay under the extension memory cap.
+- **`BaluardAutoFill` extension**: separate OS process using native UIKit (not `BaluardShared.framework` or Compose); links `BaluardCore.xcframework` directly via Swift UniFFI bindings to stay under the extension memory cap.
 
 ---
 
