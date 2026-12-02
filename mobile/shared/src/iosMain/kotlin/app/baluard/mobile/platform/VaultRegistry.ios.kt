@@ -59,11 +59,16 @@ actual object VaultRegistry {
 
     actual fun loadActiveVault(): String? {
         val path = d.stringForKey(KEY) ?: return null
-        if (!isVault(path)) {
-            d.removeObjectForKey(KEY)
-            return null
+        if (isVault(path)) return path
+        // iOS sandbox container UUIDs can rotate on reinstall/update; rebind by folder name.
+        val folderName = path.substringAfterLast('/')
+        val rebound = listVaults().firstOrNull { it.path.substringAfterLast('/') == folderName }
+        if (rebound != null) {
+            saveActiveVault(rebound.path)
+            return rebound.path
         }
-        return path
+        d.removeObjectForKey(KEY)
+        return null
     }
 
     actual fun saveActiveVault(path: String) {
