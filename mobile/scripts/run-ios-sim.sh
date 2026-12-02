@@ -20,7 +20,7 @@ DERIVED_DATA="${MOBILE_DIR}/iosApp/build/sim-derived"
 BUNDLE_ID="app.baluard.mobile"
 DEVICE_NAME="${1:-${IOS_SIM_DEVICE:-}}"
 
-if [[ ! -d "${MOBILE_DIR}/iosApp/BaluardCore.xcframework" ]]; then
+if [[ ! -d "${MOBILE_DIR}/iosApp/Frameworks/BaluardCore.xcframework" ]]; then
   echo "ERROR: BaluardCore.xcframework missing. Run 'just ios-xcframework' first." >&2
   exit 1
 fi
