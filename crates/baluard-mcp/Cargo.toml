@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Transport-free MCP agent-access primitives (ADR 0116): tool registry, policy decisions, caps, pairing registry"
 
 [dependencies]
-baluard-core = { path = "../baluard-core" }
+baluard-core = { path = "../baluard-core", default-features = false, features = ["git-sync", "passkey-ceremony", "uri-match"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
