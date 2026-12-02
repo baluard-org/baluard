@@ -20,7 +20,12 @@ import platform.AuthenticationServices.ASCredentialServiceIdentifierType
 import platform.AuthenticationServices.ASPasskeyCredentialIdentity
 import platform.AuthenticationServices.ASPasswordCredentialIdentity
 import platform.Foundation.NSData
+import platform.Foundation.NSThread
 import platform.Foundation.create
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationState
+import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_sync
 
 /**
  * iOS `actual` for [CredentialStoreSync] backed by `ASCredentialIdentityStore`.
@@ -29,6 +34,10 @@ import platform.Foundation.create
  * in the OS store so QuickType and `BaluardAutoFill` can offer them and unlock
  * via Keychain KEK (`unlock_with_kek`). When biometrics are not enrolled,
  * locking clears the OS store so no domain/username hints remain exposed.
+ *
+ * All store writes are skipped while the app is backgrounded: the identity-store
+ * daemon rejects them with ASCredentialIdentityStoreErrorDomain Code 0
+ * (InternalError). Foreground triggers (`ON_START`, unlock, mutations) re-sync.
  */
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class, ExperimentalEncodingApi::class)
 actual object CredentialStoreSync {
@@ -95,6 +104,7 @@ actual object CredentialStoreSync {
 
     actual suspend fun onVaultLocked(biometricEnrolled: Boolean) {
         if (biometricEnrolled) return
+        if (!isAppForeground()) return
         suspendCancellableCoroutine<Unit> { cont ->
             ASCredentialIdentityStore.sharedStore.removeAllCredentialIdentitiesWithCompletion { _, _ ->
                 cont.resume(Unit)
@@ -109,6 +119,10 @@ actual object CredentialStoreSync {
     }
 
     private suspend fun replaceIdentities(identities: List<Any>) {
+        if (!isAppForeground()) {
+            platformLogE("CredentialStoreSync", "skip replace: app backgrounded, deferring to next foreground sync")
+            return
+        }
         suspendCancellableCoroutine<Unit> { cont ->
             ASCredentialIdentityStore.sharedStore.replaceCredentialIdentitiesWithIdentities(identities) { _, error ->
                 if (error != null) platformLogE("CredentialStoreSync", "replace identities failed: ${error.localizedDescription}")
@@ -120,6 +134,18 @@ actual object CredentialStoreSync {
     private fun decodeBase64UrlOrStandard(input: String): ByteArray? =
         runCatching { Base64.UrlSafe.decode(input.trimEnd('=')) }.getOrNull()
             ?: runCatching { Base64.Default.decode(input) }.getOrNull()
+
+    // applicationState is main-thread-only; hop over when called from a worker.
+    private fun isAppForeground(): Boolean {
+        if (NSThread.isMainThread) {
+            return UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateBackground
+        }
+        var foreground = false
+        dispatch_sync(dispatch_get_main_queue()) {
+            foreground = UIApplication.sharedApplication.applicationState != UIApplicationState.UIApplicationStateBackground
+        }
+        return foreground
+    }
 
     private fun ByteArray.toNSData(): NSData {
         if (isEmpty()) return NSData()
