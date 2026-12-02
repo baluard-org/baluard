@@ -152,6 +152,9 @@ libgit2-sys = { version = "0.18", features = ["vendored"] }
 # Force the vendored libgit2 build on iOS (no system libgit2 in the iOS SDK,
 # and host pkg-config would resolve macOS/Homebrew libraries).
 libgit2-sys = { version = "0.18", features = ["vendored"] }
+# keyring's v1 feature enables keychain only, but apple-native-keyring-store
+# fails to compile on iOS unless protected is unified here.
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [target.'cfg(all(target_os = "linux"))'.dependencies]
 # TPM 2.0 backend over the TCG ESYS stack; links libtss2-esys/mu/rc
