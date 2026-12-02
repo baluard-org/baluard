@@ -24,9 +24,9 @@
 
 # ── UniFFI generated FFI surface ────────────────────────────────────────
 # UniffiLib binds by method name through Native.load.
--keep interface app.baluard.mobile.UniffiLib { *; }
+-keep interface app.baluard.mobile.uniffi.UniffiLib { *; }
 # Keep UniFFI callback interface implementations registered toward Rust.
--keep class app.baluard.mobile.UniffiCallbackInterface* { *; }
+-keep class app.baluard.mobile.uniffi.UniffiCallbackInterface* { *; }
 
 # ── WorkManager: app Worker is instantiated reflectively by the runtime ──
 -keep class * extends androidx.work.ListenableWorker {

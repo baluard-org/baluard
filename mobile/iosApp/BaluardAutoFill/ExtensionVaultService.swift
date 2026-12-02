@@ -3,7 +3,7 @@ import Foundation
 import LocalAuthentication
 import Security
 
-enum ExtensionAuthError: LocalizedError {
+enum ExtensionAuthError: LocalizedError, Equatable {
     case noVaultConfigured
     case biometricsUnavailable
     case biometricEnrollmentMissing
@@ -33,12 +33,30 @@ enum ExtensionAuthError: LocalizedError {
             return "Unexpected passkey response from vault."
         }
     }
+    var isMissingMainAppSetup: Bool {
+        switch self {
+        case .noVaultConfigured, .biometricsUnavailable, .biometricEnrollmentMissing:
+            return true
+        case .biometricCanceled, .deviceNotUnlockedSinceBoot, .unlockFailed,
+             .invalidResponse, .invalidPasskeyResponse:
+            return false
+        }
+    }
 }
 
 struct AutoFillMatch: Sendable {
     let id: String
     let name: String
     let username: String
+}
+
+struct AutoFillPasskeyMatch: Sendable {
+    let cipherId: String
+    let credentialId: Data
+    let credentialIdB64: String
+    let rpId: String
+    let userName: String
+    let userHandle: Data
 }
 
 struct DecryptedLogin: Sendable {
@@ -163,6 +181,57 @@ final class ExtensionVaultService {
         }
     }
 
+    func queryPasskeys(
+        vault: MobileVault,
+        rpId: String,
+        allowedCredentialIds: [Data]
+    ) async throws -> [AutoFillPasskeyMatch] {
+        let normalizedRp = rpId.lowercased()
+        let allowedSet = Set(allowedCredentialIds)
+        let metas = try await vault.listCiphers()
+        var results: [AutoFillPasskeyMatch] = []
+
+        for meta in metas where !meta.archived {
+            let raw = try await vault.getCipher(id: meta.id, decrypt: false)
+            guard
+                let data = raw.data(using: .utf8),
+                let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                let passkeys = obj["fido2_credentials"] as? [[String: Any]],
+                !passkeys.isEmpty
+            else { continue }
+            let fallbackUser = (obj["username"] as? String) ?? meta.name
+
+            for pk in passkeys {
+                if (pk["private_key_missing"] as? Bool) == true { continue }
+                guard let pkRp = pk["rp_id"] as? String, !pkRp.isEmpty else { continue }
+                let normalizedPkRp = pkRp.lowercased()
+                let rpMatches = normalizedRp == normalizedPkRp
+                    || normalizedRp.hasSuffix(".\(normalizedPkRp)")
+                guard rpMatches else { continue }
+
+                guard
+                    let credIdB64 = pk["credential_id"] as? String,
+                    let credIdData = Self.base64UrlDecode(credIdB64)
+                else { continue }
+                if !allowedSet.isEmpty, !allowedSet.contains(credIdData) { continue }
+
+                let userHandle = (pk["user_handle"] as? String).flatMap(Self.base64UrlDecode) ?? Data()
+                let userName = (pk["user_name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackUser
+                results.append(
+                    AutoFillPasskeyMatch(
+                        cipherId: meta.id,
+                        credentialId: credIdData,
+                        credentialIdB64: credIdB64,
+                        rpId: pkRp,
+                        userName: userName,
+                        userHandle: userHandle
+                    )
+                )
+            }
+        }
+        return results
+    }
+
     func loadPassword(vault: MobileVault, cipherId: String) async throws -> DecryptedLogin {
         let raw = try await vault.getCipher(id: cipherId, decrypt: true)
         guard
@@ -238,6 +307,17 @@ final class ExtensionVaultService {
 
     private static func isVault(at path: String) -> Bool {
         FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".baluard"))
+    }
+
+    private static func base64UrlDecode(_ string: String) -> Data? {
+        var b64 = string
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem != 0 {
+            b64.append(String(repeating: "=", count: 4 - rem))
+        }
+        return Data(base64Encoded: b64)
     }
 
     private static func sha256Hex(_ input: String) -> String {

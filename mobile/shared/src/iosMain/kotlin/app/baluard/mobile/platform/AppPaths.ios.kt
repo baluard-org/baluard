@@ -27,6 +27,10 @@ actual object AppPaths {
             applyUntilFirstUnlockProtection(root)
             return root
         }
+        platform.Foundation.NSLog(
+            "Baluard AppPaths: App Group %@ unavailable; falling back to Application Support",
+            APP_GROUP_ID,
+        )
         val url = fm.URLsForDirectory(NSApplicationSupportDirectory, NSUserDomainMask)
             .firstOrNull() as? NSURL
         // Fail closed: a missing Application Support must not resolve the

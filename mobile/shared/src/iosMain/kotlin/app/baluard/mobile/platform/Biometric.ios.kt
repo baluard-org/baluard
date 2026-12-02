@@ -208,7 +208,7 @@ actual class Biometric actual constructor() {
             null,
         ) ?: return -1
 
-        val data = kek.toNSData()
+        val data = kek.toMutableNSData()
         val retainedData = CFBridgingRetain(data)
         val query = baseQuery(SERVICE_KEK, account)
         return try {
@@ -217,6 +217,7 @@ actual class Biometric actual constructor() {
             CFDictionaryAddValue(query, kSecValueData, retainedData)
             SecItemAdd(query, null)
         } finally {
+            data.zeroize()
             CFRelease(accessControl)
             if (retainedData != null) CFRelease(retainedData)
             if (query != null) CFRelease(query)
@@ -370,6 +371,30 @@ private fun ByteArray.toNSData(): NSData {
     if (isEmpty()) return NSData()
     return usePinned { pinned ->
         NSData.create(bytes = pinned.addressOf(0), length = size.toULong())
+    }
+}
+
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+private fun ByteArray.toMutableNSData(): platform.Foundation.NSMutableData {
+    val mutable = platform.Foundation.NSMutableData.create(length = size.toULong())
+        ?: return platform.Foundation.NSMutableData()
+    if (isNotEmpty()) {
+        val dst = mutable.mutableBytes
+        if (dst != null) {
+            usePinned { pinned ->
+                memcpy(dst, pinned.addressOf(0), size.toULong())
+            }
+        }
+    }
+    return mutable
+}
+
+@OptIn(ExperimentalForeignApi::class)
+private fun platform.Foundation.NSMutableData.zeroize() {
+    val len = length
+    val ptr = mutableBytes ?: return
+    if (len > 0uL) {
+        platform.posix.memset(ptr, 0, len)
     }
 }
 

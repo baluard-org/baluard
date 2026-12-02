@@ -6,11 +6,14 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private let service = ExtensionVaultService()
     private var unlockedVault: MobileVault?
     private var matches: [AutoFillMatch] = []
+    private var passkeyMatches: [AutoFillPasskeyMatch] = []
+    private var passkeyRequestParams: ASPasskeyCredentialRequestParameters?
     private var targetUrl: String = ""
     private var targetDomain: String = ""
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let statusLabel = UILabel()
+    private let openAppButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var navController: UINavigationController?
     private let listController = UIViewController()
@@ -32,6 +35,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - ASCredentialProviderViewController (iOS 17+)
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        passkeyRequestParams = nil
+        passkeyMatches = []
         let (target, domain) = Self.extractTarget(from: serviceIdentifiers)
         targetUrl = target
         targetDomain = domain
@@ -45,7 +50,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         for serviceIdentifiers: [ASCredentialServiceIdentifier],
         requestParameters: ASPasskeyCredentialRequestParameters
     ) {
-        prepareCredentialList(for: serviceIdentifiers)
+        passkeyRequestParams = requestParameters
+        passkeyMatches = []
+        let rpId = requestParameters.relyingPartyIdentifier
+        let (extractedUrl, extractedDomain) = Self.extractTarget(from: serviceIdentifiers)
+        targetDomain = rpId.isEmpty ? extractedDomain : rpId
+        targetUrl = extractedUrl.isEmpty && !targetDomain.isEmpty ? "https://\(targetDomain)" : extractedUrl
+
+        Task { @MainActor [weak self] in
+            await self?.unlockAndLoadMatches(target: self?.targetUrl ?? "")
+        }
     }
 
     override func provideCredentialWithoutUserInteraction(for credentialRequest: ASCredentialRequest) {
@@ -104,10 +118,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             if service.hasBiometricKek(vaultPath: vaultPath) {
                 showStatus("Baluard AutoFill is ready. Face ID / Touch ID is enabled for your active vault.")
             } else {
-                showStatus("Enable Biometric Unlock in Baluard Settings so AutoFill can unlock without your master password.")
+                showStatus(
+                    "Enable Biometric Unlock in Baluard Settings so AutoFill can unlock without your master password.",
+                    offerOpenApp: true
+                )
             }
         } else {
-            showStatus("No Baluard vault found. Open Baluard to create or open a vault.")
+            showStatus(
+                "No Baluard vault found. Open Baluard to create or open a vault.",
+                offerOpenApp: true
+            )
         }
     }
 
@@ -163,12 +183,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.isHidden = true
 
+        openAppButton.setTitle("Open Baluard", for: .normal)
+        openAppButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        openAppButton.titleLabel?.adjustsFontForContentSizeCategory = true
+        openAppButton.addTarget(self, action: #selector(openMainAppTapped), for: .touchUpInside)
+        openAppButton.translatesAutoresizingMaskIntoConstraints = false
+        openAppButton.isHidden = true
+
         spinner.hidesWhenStopped = true
         spinner.accessibilityLabel = "Unlocking vault"
         spinner.translatesAutoresizingMaskIntoConstraints = false
 
         listController.view.addSubview(tableView)
         listController.view.addSubview(statusLabel)
+        listController.view.addSubview(openAppButton)
         listController.view.addSubview(spinner)
 
         NSLayoutConstraint.activate([
@@ -180,6 +208,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             statusLabel.centerYAnchor.constraint(equalTo: listController.view.centerYAnchor),
             statusLabel.leadingAnchor.constraint(equalTo: listController.view.layoutMarginsGuide.leadingAnchor),
             statusLabel.trailingAnchor.constraint(equalTo: listController.view.layoutMarginsGuide.trailingAnchor),
+
+            openAppButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 16),
+            openAppButton.centerXAnchor.constraint(equalTo: listController.view.centerXAnchor),
 
             spinner.centerXAnchor.constraint(equalTo: listController.view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: listController.view.centerYAnchor),
@@ -212,17 +243,29 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func unlockAndLoadMatches(target: String) async {
         spinner.startAnimating()
         statusLabel.isHidden = true
+        openAppButton.isHidden = true
         tableView.isHidden = true
 
         do {
             let vault = try await ensureUnlockedVault()
-            let found = try await service.queryLogins(vault: vault, target: target)
-            matches = found
+            let foundLogins = try await service.queryLogins(vault: vault, target: target)
+            let foundPasskeys: [AutoFillPasskeyMatch]
+            if let params = passkeyRequestParams {
+                foundPasskeys = try await service.queryPasskeys(
+                    vault: vault,
+                    rpId: params.relyingPartyIdentifier,
+                    allowedCredentialIds: params.allowedCredentials
+                )
+            } else {
+                foundPasskeys = []
+            }
+            matches = foundLogins
+            passkeyMatches = foundPasskeys
             spinner.stopAnimating()
             listController.navigationItem.rightBarButtonItem?.isEnabled = true
 
-            if found.isEmpty {
-                showStatus("No saved logins for \(targetDomain.isEmpty ? "this site" : targetDomain). Tap + to add one.")
+            if foundLogins.isEmpty && foundPasskeys.isEmpty {
+                showStatus("No saved credentials for \(targetDomain.isEmpty ? "this site" : targetDomain). Tap + to add one.")
             } else {
                 tableView.isHidden = false
                 tableView.reloadData()
@@ -230,13 +273,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         } catch {
             spinner.stopAnimating()
             listController.navigationItem.rightBarButtonItem?.isEnabled = false
-            showStatus(error.localizedDescription)
+            let offerOpen = (error as? ExtensionAuthError)?.isMissingMainAppSetup == true
+            showStatus(error.localizedDescription, offerOpenApp: offerOpen)
         }
     }
 
     private func providePassword(cipherId: String) {
         spinner.startAnimating()
         statusLabel.isHidden = true
+        openAppButton.isHidden = true
         tableView.isHidden = true
 
         Task { @MainActor [weak self] in
@@ -251,8 +296,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     completionHandler: nil
                 )
             } catch {
+                await self.lockVault()
                 self.spinner.stopAnimating()
-                self.showStatus(error.localizedDescription)
+                self.cancelForAuthOrFailure(error)
             }
         }
     }
@@ -261,8 +307,25 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         request: ASPasskeyCredentialRequest,
         identity: ASPasskeyCredentialIdentity
     ) {
+        performPasskeyAssertion(
+            rpId: identity.relyingPartyIdentifier,
+            credentialID: identity.credentialID,
+            userHandleFallback: identity.userHandle,
+            clientDataHash: request.clientDataHash,
+            userVerification: request.userVerificationPreference
+        )
+    }
+
+    private func performPasskeyAssertion(
+        rpId: String,
+        credentialID: Data,
+        userHandleFallback: Data,
+        clientDataHash: Data,
+        userVerification: ASAuthorizationPublicKeyCredentialUserVerificationPreference
+    ) {
         spinner.startAnimating()
         statusLabel.isHidden = true
+        openAppButton.isHidden = true
         tableView.isHidden = true
         listController.navigationItem.rightBarButtonItem?.isEnabled = false
 
@@ -271,14 +334,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             do {
                 let vault = try await self.ensureUnlockedVault()
                 // rpId and clientDataHash come exclusively from the OS request/identity.
-                let rpId = identity.relyingPartyIdentifier
                 let origin = "https://\(rpId)"
-                let credentialIdB64 = Self.base64UrlEncode(identity.credentialID)
-                let clientDataHashB64 = Self.base64UrlEncode(request.clientDataHash)
+                let credentialIdB64 = Self.base64UrlEncode(credentialID)
+                let clientDataHashB64 = Self.base64UrlEncode(clientDataHash)
                 let requestObj: [String: Any] = [
                     "challenge": Self.randomChallengeBase64Url(),
                     "rpId": rpId,
-                    "userVerification": Self.userVerificationString(request.userVerificationPreference),
+                    "userVerification": Self.userVerificationString(userVerification),
                     "allowCredentials": [
                         ["type": "public-key", "id": credentialIdB64]
                     ],
@@ -303,15 +365,24 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 else {
                     throw ExtensionAuthError.invalidPasskeyResponse
                 }
+                let resolvedHandle: Data
+                if let handleB64 = response["userHandle"] as? String,
+                   !handleB64.isEmpty,
+                   let decodedHandle = Self.base64UrlDecode(handleB64)
+                {
+                    resolvedHandle = decodedHandle
+                } else {
+                    resolvedHandle = userHandleFallback
+                }
                 _ = try? await vault.passkeyConsumeAssertion(ceremonyId: ceremonyId)
 
                 let credential = ASPasskeyAssertionCredential(
-                    userHandle: identity.userHandle,
+                    userHandle: resolvedHandle,
                     relyingParty: rpId,
                     signature: signature,
-                    clientDataHash: request.clientDataHash,
+                    clientDataHash: clientDataHash,
                     authenticatorData: authData,
-                    credentialID: identity.credentialID
+                    credentialID: credentialID
                 )
                 await self.lockVault()
                 self.extensionContext.completeAssertionRequest(
@@ -319,8 +390,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     completionHandler: nil
                 )
             } catch {
+                await self.lockVault()
                 self.spinner.stopAnimating()
-                self.showStatus(error.localizedDescription)
+                self.cancelForAuthOrFailure(error)
             }
         }
     }
@@ -331,6 +403,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     ) {
         spinner.startAnimating()
         statusLabel.isHidden = true
+        openAppButton.isHidden = true
         tableView.isHidden = true
         listController.navigationItem.rightBarButtonItem?.isEnabled = false
 
@@ -387,6 +460,12 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     throw ExtensionAuthError.invalidPasskeyResponse
                 }
 
+                let credential = ASPasskeyRegistrationCredential(
+                    relyingParty: rpId,
+                    clientDataHash: request.clientDataHash,
+                    credentialID: credentialIdData,
+                    attestationObject: attestationObject
+                )
                 let newLoginJson = try Self.encodeJson([
                     "name": rpId,
                     "username": identity.userName,
@@ -396,21 +475,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     cipherId: nil,
                     newLogin: newLoginJson
                 )
-
-                let credential = ASPasskeyRegistrationCredential(
-                    relyingParty: rpId,
-                    clientDataHash: request.clientDataHash,
-                    credentialID: credentialIdData,
-                    attestationObject: attestationObject
-                )
                 await self.lockVault()
                 self.extensionContext.completeRegistrationRequest(
                     using: credential,
                     completionHandler: nil
                 )
             } catch {
+                await self.lockVault()
                 self.spinner.stopAnimating()
-                self.showStatus(error.localizedDescription)
+                self.cancelForAuthOrFailure(error)
             }
         }
     }
@@ -421,10 +494,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         try? await vault.lock()
     }
 
-    private func showStatus(_ text: String) {
+    private func showStatus(_ text: String, offerOpenApp: Bool = false) {
         statusLabel.text = text
         statusLabel.isHidden = false
+        openAppButton.isHidden = !offerOpenApp
         tableView.isHidden = true
+    }
+
+    private func cancelForAuthOrFailure(_ error: Error) {
+        let code: ASExtensionError.Code =
+            (error as? ExtensionAuthError) == .biometricCanceled ? .userCanceled : .failed
+        extensionContext.cancelRequest(
+            withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue)
+        )
+    }
+
+    @objc private func openMainAppTapped() {
+        guard let url = URL(string: "baluard://unlock") else {
+            cancelWithError(.userCanceled)
+            return
+        }
+        extensionContext.open(url) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cancelWithError(.userCanceled)
+            }
+        }
     }
 
     private func cancelWithError(_ code: ASExtensionError.Code) {
@@ -547,17 +641,49 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 }
 
 extension CredentialProviderViewController: UITableViewDataSource, UITableViewDelegate {
+    private var hasPasskeySection: Bool { !passkeyMatches.isEmpty }
+
+    func numberOfSections(in tableView: UITableView) -> Int {
+        hasPasskeySection ? 2 : 1
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        if hasPasskeySection {
+            return section == 0 ? "Passkeys" : "Logins"
+        }
+        return nil
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        matches.count
+        if hasPasskeySection && section == 0 {
+            return passkeyMatches.count
+        }
+        return matches.count
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "CredentialCell", for: indexPath)
-        let match = matches[indexPath.row]
         var config = cell.defaultContentConfiguration()
+
+        if hasPasskeySection && indexPath.section == 0 {
+            let pk = passkeyMatches[indexPath.row]
+            let title = pk.userName.isEmpty ? pk.rpId : pk.userName
+            config.text = title
+            config.secondaryText = "Passkey for \(pk.rpId)"
+            config.image = UIImage(systemName: "person.badge.key.fill")
+            cell.contentConfiguration = config
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityLabel = "Passkey for \(title), \(pk.rpId)"
+            cell.accessibilityHint = "Double-tap to sign in with passkey"
+            cell.accessibilityTraits = .button
+            return cell
+        }
+
+        let match = matches[indexPath.row]
         let title = match.name.isEmpty ? match.username : match.name
         config.text = title
         config.secondaryText = match.username.isEmpty ? nil : match.username
+        config.image = nil
         cell.contentConfiguration = config
         cell.accessoryType = .disclosureIndicator
         cell.accessibilityLabel = match.username.isEmpty ? title : "\(title), \(match.username)"
@@ -568,6 +694,17 @@ extension CredentialProviderViewController: UITableViewDataSource, UITableViewDe
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
+        if hasPasskeySection && indexPath.section == 0, let params = passkeyRequestParams {
+            let pk = passkeyMatches[indexPath.row]
+            performPasskeyAssertion(
+                rpId: pk.rpId,
+                credentialID: pk.credentialId,
+                userHandleFallback: pk.userHandle,
+                clientDataHash: params.clientDataHash,
+                userVerification: params.userVerificationPreference
+            )
+            return
+        }
         let match = matches[indexPath.row]
         providePassword(cipherId: match.id)
     }

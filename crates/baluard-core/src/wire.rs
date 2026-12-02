@@ -2,6 +2,8 @@
 //! `kind` and flat top-level fields. Shared by the daemon IPC handlers and
 //! the CLI's `--direct` mode so the two cannot drift apart.
 
+use base64::Engine as _;
+
 use crate::types::Cipher;
 
 /// Strip passkey private key material from the nested kind JSON. Flat
@@ -66,6 +68,9 @@ pub fn cipher_to_json(c: &Cipher) -> serde_json::Value {
                             "rp_id": pk.rp_id,
                             "rp_name": pk.rp_name,
                             "user_name": pk.user_name,
+                            "user_handle": pk.user_handle.as_ref().map(|h| {
+                                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(h)
+                            }),
                             "name": pk.name,
                             "counter": pk.counter,
                             "creation_date": pk.creation_date,
@@ -196,7 +201,7 @@ mod tests {
                     key_value: pkcs8.into(),
                     rp_id: "amazon.com".into(),
                     rp_name: None,
-                    user_handle: None,
+                    user_handle: Some(vec![1, 2, 3, 4]),
                     user_name: None,
                     user_display_name: None,
                     counter: 0,
@@ -242,5 +247,6 @@ mod tests {
             flat.get("key_value").is_none(),
             "flat projection carries key_value"
         );
+        assert_eq!(flat["user_handle"], "AQIDBA");
     }
 }
