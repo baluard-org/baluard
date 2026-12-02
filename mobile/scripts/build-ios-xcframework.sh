@@ -50,10 +50,9 @@ for t in "${TARGETS[@]}"; do
   fi
 done
 
-CARGO_ARGS=(rustc -p baluard-uniffi --release --crate-type staticlib)
+CARGO_ARGS=(rustc -p baluard-uniffi --release --crate-type staticlib --no-default-features)
 OUT_NAME="BaluardCore"
 if (( NO_P2P )); then
-  CARGO_ARGS+=(--no-default-features)
   OUT_NAME="BaluardCoreExtension"
 fi
 
