@@ -35,7 +35,7 @@ for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
     if "iOS" not in runtime:
         continue
     for d in devs:
-        if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+        if d.get("isAvailable"):
             devices.append(d)
 
 if not devices:
@@ -49,12 +49,13 @@ if target:
     print(f"ERROR: No available iOS simulator matching '{target}'.", file=sys.stderr)
     sys.exit(3)
 
-for d in devices:
-    if d.get("state") == "Booted":
-        print(d["udid"])
-        sys.exit(0)
+booted = [d for d in devices if d.get("state") == "Booted"]
+if booted:
+    print(booted[0]["udid"])
+    sys.exit(0)
 
-print(devices[0]["udid"])
+iphones = [d for d in devices if "iPhone" in d.get("name", "")]
+print((iphones or devices)[0]["udid"])
 PY
 )"
 
