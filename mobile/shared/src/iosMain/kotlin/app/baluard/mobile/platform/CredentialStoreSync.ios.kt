@@ -35,8 +35,6 @@ actual object CredentialStoreSync {
     private val json = Json { ignoreUnknownKeys = true }
 
     actual suspend fun refresh(vault: MobileVaultInterface) {
-        if (!checkStoreEnabled()) return
-
         val metas = runCatching { vault.listCiphers() }.getOrNull() ?: return
         val identities = mutableListOf<Any>()
 
@@ -110,16 +108,10 @@ actual object CredentialStoreSync {
         }
     }
 
-    private suspend fun checkStoreEnabled(): Boolean =
-        suspendCancellableCoroutine { cont ->
-            ASCredentialIdentityStore.sharedStore.getCredentialIdentityStoreStateWithCompletion { state ->
-                cont.resume(state?.isEnabled() == true)
-            }
-        }
-
     private suspend fun replaceIdentities(identities: List<Any>) {
         suspendCancellableCoroutine<Unit> { cont ->
-            ASCredentialIdentityStore.sharedStore.replaceCredentialIdentitiesWithIdentities(identities) { _, _ ->
+            ASCredentialIdentityStore.sharedStore.replaceCredentialIdentitiesWithIdentities(identities) { _, error ->
+                if (error != null) platformLogE("CredentialStoreSync", "replace identities failed: ${error.localizedDescription}")
                 cont.resume(Unit)
             }
         }

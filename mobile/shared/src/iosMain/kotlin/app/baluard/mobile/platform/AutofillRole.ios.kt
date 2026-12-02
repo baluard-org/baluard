@@ -24,8 +24,11 @@ actual object AutofillRole {
             cachedEnabled = state?.isEnabled() == true
             dispatch_semaphore_signal(semaphore)
         }
-        // XPC query typically completes in a few milliseconds; fall back to cached state if slow.
-        dispatch_semaphore_wait(semaphore, dispatch_time_after_ms(200L))
+        // The completion also refreshes the cache, so a slow XPC reply still
+        // corrects the next call instead of leaving a stale false.
+        if (dispatch_semaphore_wait(semaphore, dispatch_time_after_ms(STATE_WAIT_MS)) != 0L) {
+            platformLogE("AutofillRole", "identity store state query timed out; using cached value")
+        }
         return cachedEnabled
     }
 
@@ -35,6 +38,8 @@ actual object AutofillRole {
         }
     }
 }
+
+private const val STATE_WAIT_MS = 1500L
 
 private fun dispatch_time_after_ms(ms: Long): platform.darwin.dispatch_time_t =
     platform.darwin.dispatch_time(DISPATCH_TIME_NOW, ms * 1_000_000L)
