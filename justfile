@@ -1135,6 +1135,10 @@ ios-bindings:
 ios-xcframework:
 	cd mobile && ./scripts/build-ios-xcframework.sh
 
+# Build Baluard.app, boot an iOS Simulator, install, and launch on macOS.
+ios-sim device="":
+	cd mobile && ./scripts/run-ios-sim.sh "{{ device }}"
+
 # ── Version ─────────────────────────────────────────────────────────────────
 
 # Show version
