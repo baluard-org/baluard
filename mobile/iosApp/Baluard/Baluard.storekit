@@ -3,15 +3,13 @@
     "eula" : "",
     "policies" : [
       {
-        "localization" : {
-          "description" : "",
-          "displayName" : ""
-        },
-        "policyType" : "AGE_RATING"
+        "locale" : "en_US",
+        "policyText" : "",
+        "policyURL" : ""
       }
     ]
   },
-  "identifier" : "A1B2C3D4-E5F6-4789-ABCD-0123456789AB",
+  "identifier" : "7CCECB84",
   "nonRenewingSubscriptions" : [
 
   ],
@@ -19,96 +17,77 @@
 
   ],
   "settings" : {
+    "_askToBuyEnabled" : false,
+    "_billingGracePeriodEnabled" : false,
+    "_billingIssuesEnabled" : false,
+    "_disableDialogs" : false,
     "_failTransactionsEnabled" : false,
     "_locale" : "en_US",
+    "_renewalBillingIssuesEnabled" : false,
     "_storefront" : "USA",
     "_storeKitErrors" : [
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Load Products"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Purchase"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Verification"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "App Store Sync"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Subscription Status"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "App Transaction"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Manage Subscriptions Sheet"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Refund Request Sheet"
-      },
-      {
-        "current" : null,
-        "enabled" : false,
-        "name" : "Offer Code Redeem Sheet"
-      }
-    ]
+
+    ],
+    "_timeRate" : 0
   },
+  "subscriptionBundleGroups" : [
+
+  ],
   "subscriptionGroups" : [
     {
-      "id" : "21500001",
+      "id" : "AAD58972",
       "localizations" : [
-        {
-          "description" : "Sync, authenticator codes, and shared vaults.",
-          "displayName" : "Baluard Fellowship",
-          "locale" : "en_US"
-        }
+
       ],
-      "name" : "Baluard Fellowship",
+      "name" : "Baluard Supporter",
       "subscriptions" : [
         {
           "adHocOffers" : [
 
           ],
+          "billingPlans" : [
+            {
+              "billingPlanType" : "BILLED_UPFRONT",
+              "commitmentDisplayPrice" : "9.99",
+              "displayPrice" : "9.99",
+              "internalID" : "E64A725D",
+              "isEnabled" : true
+            }
+          ],
           "codeOffers" : [
 
           ],
-          "displayPrice" : "4.99",
+          "displayPrice" : "9.99",
           "familyShareable" : false,
           "groupNumber" : 1,
-          "internalID" : "67000001",
+          "internalID" : "968710A8",
           "introductoryOffer" : {
-            "internalID" : "67000002",
+            "billingPlanType" : "BILLED_UPFRONT",
+            "internalID" : "874AEDF9",
+            "numberOfPeriods" : 1,
             "paymentMode" : "free",
             "subscriptionPeriod" : "P2W"
           },
+          "introductoryOffers" : [
+            {
+              "billingPlanType" : "BILLED_UPFRONT",
+              "internalID" : "874AEDF9",
+              "numberOfPeriods" : 1,
+              "paymentMode" : "free",
+              "subscriptionPeriod" : "P2W"
+            }
+          ],
           "localizations" : [
             {
-              "description" : "Sync, authenticator codes, and shared vaults.",
-              "displayName" : "Baluard Fellowship (Yearly)",
+              "description" : "",
+              "displayName" : "",
               "locale" : "en_US"
             }
           ],
           "productID" : "baluard_supporter_yearly",
           "recurringSubscriptionPeriod" : "P1Y",
           "referenceName" : "Baluard Supporter Yearly",
-          "subscriptionGroupID" : "21500001",
+          "subscriptionGroupID" : "AAD58972",
           "type" : "RecurringSubscription",
           "winbackOffers" : [
 
@@ -117,8 +96,11 @@
       ]
     }
   ],
+  "subscriptionSuiteGroups" : [
+
+  ],
   "version" : {
-    "major" : 4,
-    "minor" : 0
+    "major" : 6,
+    "minor" : 3
   }
 }
