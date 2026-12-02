@@ -55,9 +55,11 @@ actual object CredentialStoreSync {
      * its autofill queries on demand.
      */
     actual suspend fun onAppForeground() {
-        if (!pendingClear) return
+        // Keep the flag until the write can actually run: ON_START can fire
+        // while the system still reports the app as backgrounded.
+        if (!pendingClear || !isAppForeground()) return
         pendingClear = false
-        if (isAppForeground()) removeAllIdentities()
+        removeAllIdentities()
     }
 
     actual suspend fun refresh(vault: MobileVaultInterface) {
