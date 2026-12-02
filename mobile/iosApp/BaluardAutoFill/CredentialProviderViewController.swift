@@ -362,7 +362,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                         "userVerification": Self.userVerificationString(request.userVerificationPreference),
                     ],
                 ]
-                if let excluded = request.excludedCredentials, !excluded.isEmpty {
+                if #available(iOS 18.0, *), let excluded = request.excludedCredentials, !excluded.isEmpty {
                     requestObj["excludeCredentials"] = excluded.map { desc in
                         ["type": "public-key", "id": Self.base64UrlEncode(desc.credentialID)]
                     }
