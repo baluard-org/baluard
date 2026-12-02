@@ -11,6 +11,8 @@ local.properties
 DerivedData/
 *.xcworkspace/xcuserdata/
 Pods/
+iosApp/Frameworks/
+iosApp/BaluardCore/Generated/
 
 # Kotlin/Native framework build output
 *.framework/
