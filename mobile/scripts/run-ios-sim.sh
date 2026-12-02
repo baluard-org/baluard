@@ -83,7 +83,10 @@ xcodebuild \
   -scheme Baluard \
   -destination "id=${UDID}" \
   -derivedDataPath "$DERIVED_DATA" \
-  CODE_SIGNING_ALLOWED=NO \
+  # Ad-hoc signing keeps the app-group container registered across reinstalls;
+  # CODE_SIGNING_ALLOWED=NO builds lose it and the AutoFill extension loses the
+  # vaults (2026-12-02).
+  CODE_SIGN_IDENTITY="-" \
   build
 
 APP_PATH="${DERIVED_DATA}/Build/Products/Debug-iphonesimulator/Baluard.app"
