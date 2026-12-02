@@ -346,7 +346,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 }
                 let credential = ASOneTimeCodeCredential(code: code)
                 self.extensionContext.completeOneTimeCodeRequest(
-                    withSelectedCredential: credential,
+                    using: credential,
                     completionHandler: nil
                 )
             } catch {
