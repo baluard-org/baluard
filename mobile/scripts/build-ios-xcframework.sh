@@ -61,27 +61,31 @@ build_target() {
   local target="$1"
   local sdk="$2"
   local arch_flag="$3"
+  local min_flag="$4"
   local sdk_path
   sdk_path="$(xcrun --sdk "$sdk" --show-sdk-path)"
   local cc
   cc="$(xcrun --sdk "$sdk" --find clang)"
   local ar
   ar="$(xcrun --sdk "$sdk" --find ar)"
+  local target_env="${target//-/_}"
 
   echo "==> Building baluard-uniffi ($target, sdk=$sdk)..."
   (
     cd "$REPO_ROOT"
-    SDKROOT="$sdk_path" \
-    CC="$cc" \
-    AR="$ar" \
-    CFLAGS="-isysroot $sdk_path -arch $arch_flag -mios-version-min=$IPHONEOS_DEPLOYMENT_TARGET" \
-    cargo "${CARGO_ARGS[@]}" --target "$target"
+    # Scope CC/AR/CFLAGS to the Rust target triple so host build-scripts
+    # (e.g. psm on aarch64-apple-darwin) still compile against the macOS SDK.
+    env \
+      "CC_${target_env}=$cc" \
+      "AR_${target_env}=$ar" \
+      "CFLAGS_${target_env}=-isysroot $sdk_path -arch $arch_flag $min_flag" \
+      cargo "${CARGO_ARGS[@]}" --target "$target"
   )
 }
 
-build_target "aarch64-apple-ios" "iphoneos" "arm64"
-build_target "aarch64-apple-ios-sim" "iphonesimulator" "arm64"
-build_target "x86_64-apple-ios" "iphonesimulator" "x86_64"
+build_target "aarch64-apple-ios" "iphoneos" "arm64" "-mios-version-min=$IPHONEOS_DEPLOYMENT_TARGET"
+build_target "aarch64-apple-ios-sim" "iphonesimulator" "arm64" "-mios-simulator-version-min=$IPHONEOS_DEPLOYMENT_TARGET"
+build_target "x86_64-apple-ios" "iphonesimulator" "x86_64" "-mios-simulator-version-min=$IPHONEOS_DEPLOYMENT_TARGET"
 
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
