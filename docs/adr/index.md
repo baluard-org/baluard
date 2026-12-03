@@ -120,3 +120,4 @@ Numbered in design chronology. Each record carries its context, decision, and co
 | [0114](0114-browser-tethered-to-mobile.md) | Browser Extension Tethered to the Mobile App (unlock authority over a relay) |
 | [0115](0115-dependency-advisory-backlog.md) | Dependency Advisory Backlog (accepted-risk families) |
 | [0116](0116-mcp-agent-server.md) | MCP Agent Server (coding agents read logins and TOTP under per-read approval) |
+| [0117](0117-post-quantum-transition.md) | Post-Quantum Transition (hybrid X25519MLKEM768 keywrap now, ML-DSA track, TLS providers) |
