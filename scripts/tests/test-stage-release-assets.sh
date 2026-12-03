@@ -52,6 +52,16 @@ ART="$TMP/artifacts"
 OUT="$TMP/release-upload"
 VER=0.1.0
 
+# The stage script's content gate runs the tarball's baluard binary, so
+# fixtures carry a shim that reports the staged version.
+make_cli_tarball() {
+  local dest="$1"
+  mkdir -p "$TMP/clibin"
+  printf '#!/bin/sh\necho "baluard %s"\n' "$VER" > "$TMP/clibin/baluard"
+  chmod +x "$TMP/clibin/baluard"
+  tar -czf "$dest" -C "$TMP/clibin" baluard
+}
+
 make_artifacts() {
   mkdir -p "$ART"
   : > "$ART/Baluard_${VER}_amd64.AppImage"
@@ -60,7 +70,7 @@ make_artifacts() {
   : > "$ART/Baluard_${VER}_amd64.deb.sig"
   : > "$ART/Baluard-${VER}-1.x86_64.rpm"
   : > "$ART/Baluard-${VER}-1.x86_64.rpm.sig"
-  : > "$ART/baluard-${VER}-linux-amd64.tar.gz"
+  make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
   : > "$ART/baluard-${VER}-linux-amd64.tar.gz.sig"
   : > "$ART/Baluard_${VER}_x64-setup.exe"
   : > "$ART/Baluard_${VER}_x64-setup.exe.sig"
@@ -172,12 +182,12 @@ check_set "${EXPECT[@]}"
 # --- Case 3: CI layout (windows CLI archive name, macos dmg) collision-free ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-: > "$ART/baluard-cli-linux-x86_64.tar.gz"
-: > "$ART/baluard-cli-macos-aarch64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-macos-aarch64.tar.gz"
 : > "$ART/Baluard_${VER}_aarch64.dmg"
 : > "$ART/Baluard_${VER}_aarch64.app.tar.gz"
 : > "$ART/Baluard_${VER}_aarch64.app.tar.gz.sig"
-: > "$ART/baluard-cli-windows-x86_64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-windows-x86_64.tar.gz"
 PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --output "$OUT" "$ART" > "$TMP/out3.log" 2>&1
 # The Windows CLI tarball is a release artifact since CLI self-update ships;
@@ -194,18 +204,20 @@ if [[ -f "$OUT/baluard-cli-windows-x86_64.tar.gz" ]]; then
   exit 1
 fi
 
-# --- Case 4: target collision is a loud failure ---
+# --- Case 4: the retired versionless CLI name must fail loudly, never
+# stage (a stale leftover of it shipped 0.7.5 bytes for every release
+# from 0.8.1 through 0.14.0) ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-: > "$ART/baluard-${VER}-linux-amd64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
 : > "$ART/baluard-cli-linux-x86_64.tar.gz"
 if PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --output "$OUT" "$ART" > "$TMP/out4.log" 2>&1; then
-  echo "FAIL: collision case must exit nonzero" >&2
+  echo "FAIL: retired versionless CLI tarball must not stage" >&2
   exit 1
 fi
-if ! grep -qi "collision" "$TMP/out4.log"; then
-  echo "FAIL: collision error must name the problem" >&2
+if ! grep -q "baluard-cli-linux-x86_64.tar.gz" "$TMP/out4.log"; then
+  echo "FAIL: unmapped error must name the retired file" >&2
   cat "$TMP/out4.log" >&2
   exit 1
 fi
@@ -232,7 +244,8 @@ fi
 # --- Case 5b: wrong arch or stale version must NOT pass the pinned rows ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-: > "$ART/baluard-cli-linux-x86_64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
+: > "$ART/baluard-0.0.9-linux-amd64.tar.gz"
 : > "$ART/Baluard_${VER}-1.aarch64.rpm"
 : > "$ART/Baluard_0.0.9_aarch64.app.tar.gz"
 : > "$ART/Baluard_${VER}_x64.dmg"
@@ -241,7 +254,7 @@ if PATH="$BIN:$PATH" "$STAGE" \
   echo "FAIL: wrong-arch/stale-version artifacts must exit nonzero" >&2
   exit 1
 fi
-for stray in "aarch64.rpm" "0.0.9_aarch64.app.tar.gz" "x64.dmg"; do
+for stray in "aarch64.rpm" "0.0.9_aarch64.app.tar.gz" "x64.dmg" "0.0.9-linux-amd64"; do
   if ! grep -q "$stray" "$TMP/out5b.log"; then
     echo "FAIL: unmapped error must name the $stray stray" >&2
     cat "$TMP/out5b.log" >&2
@@ -252,7 +265,7 @@ done
 # --- Case 5c: --require refuses an incomplete staged set ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-: > "$ART/baluard-cli-linux-x86_64.tar.gz"
+make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
 if PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --require "Baluard-amd64.deb,Baluard-amd64.AppImage" \
   --output "$OUT" "$ART" > "$TMP/out5c.log" 2>&1; then

@@ -4,7 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- No user-facing changes yet.
+- Sync no longer deadlocks after a device publishes its post-quantum key while its push is still queued: a key that never reached the remote no longer trips the anti-strip guard, so the queued commit merges and publishes on the next cycle.
+- Fixed the CLI self-update archive: every release since 0.8.1 shipped a stale 0.7.5 binary inside it (self-update refused it); the archive is now built by the release pipeline itself and checked for the right version before publishing.
 
 ## 0.14.0 - 2026-12-03
 

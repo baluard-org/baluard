@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build the CLI/daemon archive that `baluard self-update` downloads and
+# the mise backend consumes. The filename carries the workspace version
+# so a stale leftover in dist/ can never shadow a fresh build; the
+# stage map matches versioned CLI names only.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+VER="$(sed -nE 's/^version = "(.*)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+[[ -n "$VER" ]] || { echo "workspace version not found in Cargo.toml" >&2; exit 1; }
+OUT="$ROOT/dist"
+mkdir -p "$OUT"
+TARGET="$OUT/baluard-${VER}-linux-amd64.tar.gz"
+
+cd "$ROOT"
+cargo build --release -p baluard-daemon -p baluard-cli \
+  --features baluard-daemon/fido2,baluard-cli/fido2
+
+cli_version="$(./target/release/baluard --version)"
+[[ "$cli_version" == "baluard $VER" ]] ||
+  { echo "CLI version mismatch: got '$cli_version', want 'baluard $VER'" >&2; exit 1; }
+daemon_version="$(./target/release/baluard-daemon --build-info |
+  sed -nE 's/.*"version":"([^"]*)".*/\1/p')"
+[[ "$daemon_version" == "$VER" ]] ||
+  { echo "daemon version mismatch: got '$daemon_version', want $VER" >&2; exit 1; }
+
+tar -czf "$TARGET" -C "$ROOT/target/release" baluard baluard-daemon
+echo "wrote $TARGET (cli $cli_version, daemon $daemon_version)"

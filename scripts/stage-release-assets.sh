@@ -86,9 +86,8 @@ while IFS= read -r f; do
     "Baluard_${VER}_amd64.AppImage.sig")      target="Baluard-amd64.AppImage.sig" ;;
     "Baluard_${VER}_amd64.deb")               target="Baluard-amd64.deb" ;;
     "Baluard-${VER}"-*.x86_64.rpm)            target="Baluard-amd64.rpm" ;;
-    "baluard-${VER}-linux-amd64.tar.gz" | "baluard-cli-linux-x86_64.tar.gz")
-                                              target="Baluard-cli-amd64.tar.gz" ;;
-    "baluard-cli-macos-aarch64.tar.gz")       target="Baluard-cli-darwin-arm64.tar.gz" ;;
+    "baluard-${VER}-linux-amd64.tar.gz")      target="Baluard-cli-amd64.tar.gz" ;;
+    "baluard-${VER}-macos-aarch64.tar.gz")    target="Baluard-cli-darwin-arm64.tar.gz" ;;
     *"${VER}"*aarch64.app.tar.gz.sig)         target="Baluard-arm64.app.tar.gz.sig" ;;
     *"${VER}"*aarch64.app.tar.gz)             target="Baluard-arm64.app.tar.gz" ;;
     "Baluard_${VER}_x64-setup.exe")           target="Baluard-amd64-setup.exe" ;;
@@ -107,7 +106,7 @@ while IFS= read -r f; do
     *.deb.sig | *.rpm.sig | *.tar.gz.sig | *.zip.sig) ;;
     # CLI/daemon archive consumed by `baluard self-update` and the mise
     # github backend; named with os+arch tokens so both matchers resolve it
-    "baluard-cli-windows-x86_64.tar.gz")          target="Baluard-cli-windows-x86_64.tar.gz" ;;
+    "baluard-${VER}-windows-x86_64.tar.gz")       target="Baluard-cli-windows-x86_64.tar.gz" ;;
     SHA256SUMS | SHA256SUMS.sig | checksums.txt) ;;
     *) unmapped+=("$b") ;;
   esac
@@ -132,6 +131,21 @@ fi
 # The empty-dist guard must fire before the always-present key staging, or
 # every bare call would silently stage a release set of checksums plus key.
 [[ ${#MAP[@]} -gt 0 ]] || die "no artifacts mapped from $SRC"
+
+# Content gate for the self-update archives: matching the filename cannot
+# see inside a tarball, and every release from 0.8.1 through 0.14.0
+# shipped a stale 0.7.5 binary because nothing checked (found by the
+# first real self-update; fixed during the 0.14.0 repair).
+shopt -s nullglob
+for archive in "$OUT_ABS"/Baluard-cli-*.tar.gz; do
+  work="$(mktemp -d)"
+  tar -xzf "$archive" -C "$work" baluard
+  got="$("$work/baluard" --version 2>/dev/null || true)"
+  rm -rf "$work"
+  [[ "$got" == "baluard $VER" ]] ||
+    die "staged CLI archive $(basename "$archive") carries '$got', want 'baluard $VER'"
+done
+shopt -u nullglob
 
 # The README's manual-verify flow downloads the minisign public key from the
 # same release page (minisign -V -p updater.pub); it is committed repo

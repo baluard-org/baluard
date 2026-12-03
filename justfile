@@ -686,6 +686,7 @@ build-linux:
 	[[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]] || { echo "updater signing key missing"; exit 1; }
 	export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=
 	just desktop-build
+	bash scripts/build-cli-tarball.sh
 	grep -aq "$BALUARD_GITLAB_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
 	grep -aq "$BALUARD_CODEBERG_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
 	INNER
