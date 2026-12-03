@@ -2054,6 +2054,31 @@ mod tests {
     use super::*;
     use crate::crypto::{hpke_wrap, signature as sig};
 
+    /// PQ-5 (ADR 0117) record-size check: a fully PQ-loaded enrollment
+    /// payload (hybrid wrap key + ML-DSA signing key, hex-encoded) must
+    /// stay far under the 64 KiB record caps at the NMH/IPC edges and
+    /// inside the 4 MiB IPC frame cap with room for the approval flows.
+    #[test]
+    fn fully_pq_enrollment_payload_stays_under_record_caps() {
+        let mut payload = make_payload("pq-loaded");
+        payload.hybrid_encryption_public_key =
+            Some("04".repeat(crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN / 2));
+        payload.pq_signing_public_key =
+            Some("ab".repeat(crate::crypto::pq_sig::MLDSA65_VK_LEN / 2));
+        payload.sig_algo = crate::crypto::pq_sig::PQ_SIG_ALGO_MLDSA65;
+        let bytes = serde_json::to_vec(&payload).expect("serialize");
+        assert!(
+            bytes.len() < 64 * 1024,
+            "PQ enrollment payload is {} bytes, record caps allow 64 KiB",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() < 16 * 1024,
+            "unexpected growth: {} bytes",
+            bytes.len()
+        );
+    }
+
     fn make_payload(name: &str) -> EnrollmentPayload {
         let (_, x_pk) = hpke_wrap::generate_x25519_keypair();
         let (_, e_pk) = sig::generate_ed25519_keypair();

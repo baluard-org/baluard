@@ -551,6 +551,40 @@ mod tests {
         RootKey::from_bytes(bytes)
     }
 
+    /// PQ-5 (ADR 0117) record-size check: a kit carrying the hybrid
+    /// recipient key must stay far under the kit file cap and comfortably
+    /// inside any print/QR distribution channel the letter rides.
+    #[test]
+    fn kit_with_hybrid_recipient_stays_under_record_caps() {
+        let hybrid_hex = "04".repeat(hpke_wrap::HYBRID_PUBLIC_KEY_LEN / 2);
+        let kit = RecoveryKitFile {
+            format: KIT_FORMAT,
+            vault_id: Uuid::new_v4().to_string(),
+            recipient_pub: "aa".repeat(64),
+            hybrid_recipient_pub: Some(hybrid_hex),
+            ephemeral_pub: "bb".repeat(64),
+            encrypted_key: "cc".repeat(96),
+            tag: "dd".repeat(32),
+            suite: Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768),
+            verifier_pub: None,
+            created_at: 0,
+            root_check: "ee".repeat(64),
+        };
+        let bytes = serde_json::to_vec(&kit).expect("serialize");
+        assert!(
+            bytes.len() < MAX_KIT_BYTES as usize,
+            "kit with hybrid recipient is {} bytes, cap {MAX_KIT_BYTES}",
+            bytes.len()
+        );
+        // Print/QR distribution headroom: the sealed letter rides plain
+        // text channels with a few KiB of comfort.
+        assert!(
+            bytes.len() < 8 * 1024,
+            "kit with hybrid recipient is {} bytes",
+            bytes.len()
+        );
+    }
+
     #[test]
     fn kit_roundtrip_rewrap_disable_and_refusals() {
         let (_dir, path) = temp_vault("kit-roundtrip");
