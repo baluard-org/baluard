@@ -3857,6 +3857,8 @@ pub fn handle_enroll_with_phrase(
                 epoch: None,
                 registry_version: None,
                 hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
+                pq_signing_public_key: None,
+                sig_algo: 0,
             };
 
             // Open DeviceManager and enroll. The policy comes from

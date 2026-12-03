@@ -135,6 +135,29 @@ enum McpAction {
     },
 }
 
+/// Hidden release tooling for the PQ updater anchor (ADR 0117 PQ-2).
+/// The seed is a release-machine secret (like the minisign/tauri key) and
+/// must never live in the repo; only the verifying key is committed.
+#[derive(Subcommand)]
+enum UpdateAnchorCommand {
+    /// Generate a fresh ML-DSA-87 anchor seed; print the verifying key.
+    #[command(hide = true)]
+    Keygen {
+        /// Where to write the 32-byte seed (hex, 0600).
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Produce `<file>.pqsig`, a detached ML-DSA-87 signature sidecar.
+    #[command(hide = true)]
+    Sign {
+        /// File to sign (typically SHA256SUMS).
+        file: std::path::PathBuf,
+        /// Seed source; defaults to ~/.baluard/pq-anchor.key.
+        #[arg(long)]
+        key: Option<std::path::PathBuf>,
+    },
+}
+
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // Pre-existing: Commands has unit + struct variants of widely different sizes
 enum Commands {
@@ -518,6 +541,10 @@ enum Commands {
 
     /// Update the CLI + daemon binaries in place from the latest release.
     SelfUpdate,
+
+    /// Release tooling for the PQ updater anchor (hidden; not user surface).
+    #[command(subcommand)]
+    UpdateAnchor(UpdateAnchorCommand),
 
     /// Manage vaults (list, switch, prune stale).
     Vaults {
@@ -2591,6 +2618,13 @@ fn main() {
         },
 
         Commands::SelfUpdate => update::self_update().map_err(Box::<dyn std::error::Error>::from),
+        Commands::UpdateAnchor(action) => match action {
+            UpdateAnchorCommand::Keygen { out } => {
+                update::anchor_keygen(&out).map_err(Box::<dyn std::error::Error>::from)
+            }
+            UpdateAnchorCommand::Sign { file, key } => update::anchor_sign(&file, key.as_deref())
+                .map_err(Box::<dyn std::error::Error>::from),
+        },
 
         Commands::Ping => {
             match client::request_to("ping", "", cli.socket.as_deref()) {

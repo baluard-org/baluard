@@ -276,6 +276,14 @@ pub enum SyncError {
     )]
     UnsignedCommitRefused,
 
+    #[error(
+        "device published a PQ signing key; a dual ML-DSA signature is required (grace window closed)"
+    )]
+    PqSignatureRequired,
+
+    #[error("commit carries an unexpected PQ signature header")]
+    PqHeaderInvalid,
+
     #[error("rollback detected on object {0}")]
     RollbackDetected(String),
 

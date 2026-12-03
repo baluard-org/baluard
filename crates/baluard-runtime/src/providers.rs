@@ -845,6 +845,8 @@ pub fn enroll_device_pre_unlock(
         epoch: None,
         registry_version: None,
         hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
+        pq_signing_public_key: None,
+        sig_algo: 0,
     };
 
     // Prove the master password BEFORE any enrollment write: a mistyped

@@ -21,7 +21,34 @@ use base64::Engine;
 
 /// Git sync engine wrapping git2-rs operations.
 /// Device roster for one commit: device UUID → Ed25519 verifying key bytes.
-type DeviceRoster = std::collections::BTreeMap<String, [u8; 32]>;
+#[derive(Debug, Clone)]
+struct DeviceRosterEntry {
+    ed25519_vk: [u8; 32],
+    /// ML-DSA-65 verifying key once the device published one (PQ-2).
+    pq_vk: Option<std::sync::Arc<[u8; crate::crypto::pq_sig::MLDSA65_VK_LEN]>>,
+}
+
+impl DeviceRosterEntry {
+    fn from_registry_entry(entry: &crate::vault::manifest::DeviceEntry) -> Option<Self> {
+        let bytes = hex::decode(&entry.signing_public_key).ok()?;
+        let ed25519_vk = <[u8; 32]>::try_from(bytes.as_slice()).ok()?;
+        let pq_vk = entry
+            .hybrid_signing_public_key
+            .as_deref()
+            .and_then(crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex)
+            .and_then(|b| {
+                <[u8; crate::crypto::pq_sig::MLDSA65_VK_LEN]>::try_from(b.as_slice()).ok()
+            })
+            .map(std::sync::Arc::new);
+        Some(Self { ed25519_vk, pq_vk })
+    }
+}
+
+type DeviceRoster = std::collections::BTreeMap<String, DeviceRosterEntry>;
+
+/// PQ-2 (ADR 0117): length of the Ed25519-only grace window, measured
+/// from the first roster observation of a PQ signing key.
+const PQ_SIG_GRACE_SECS: u64 = 90 * 24 * 3600;
 /// One fleet-panel row: (device id, last commit oid, last push RFC3339).
 pub type FleetActivityRow = (String, git2::Oid, String);
 /// S1a: resolved member state per commit: device UUID -> role, plus
@@ -1149,10 +1176,8 @@ impl SyncEngine {
             let reg = serde_json::from_str::<crate::devices::DeviceRegistry>(data).ok()?;
             let mut roster = DeviceRoster::new();
             for (id, entry) in &reg.devices {
-                if let Ok(bytes) = hex::decode(&entry.signing_public_key)
-                    && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
-                {
-                    roster.insert(id.to_string(), arr);
+                if let Some(e) = DeviceRosterEntry::from_registry_entry(entry) {
+                    roster.insert(id.to_string(), e);
                 }
             }
             Some(roster)
@@ -1710,14 +1735,25 @@ impl SyncEngine {
             let raw = buf
                 .as_str()
                 .map_err(|_| SyncError::Git("commit buffer not UTF-8".into()))?;
-            let ed_sig = crate::crypto::signature::sign(signing_key, raw.as_bytes())
+            // PQ-2 (ADR 0117): dual-sign when this device holds an ML-DSA
+            // seed AND the parent roster already carries its published PQ
+            // key — the publish commit itself stays Ed25519-only so the
+            // parent-roster policy accepts it. Ed25519 signs over the
+            // content WITH the PQ header: extract_signature strips only
+            // gpgsig, so old binaries verify the same bytes we signed.
+            let raw_to_sign = match self.pq_commit_signature(repo, tree, parents, raw) {
+                Some(pq_field) => Self::insert_commit_header(raw, "baluard-pqsig", &pq_field)
+                    .map_err(SyncError::Git)?,
+                None => raw.to_string(),
+            };
+            let ed_sig = crate::crypto::signature::sign(signing_key, raw_to_sign.as_bytes())
                 .map_err(|e| SyncError::Git(format!("sign: {e}")))?;
             let sig_b64 = base64::engine::general_purpose::STANDARD.encode(ed_sig.to_bytes());
             let sig_field = format!(
                 "-----BEGIN BALUARD SIGNATURE-----\n{sig_b64}\n-----END BALUARD SIGNATURE-----"
             );
             let oid = repo
-                .commit_signed(raw, &sig_field, None)
+                .commit_signed(&raw_to_sign, &sig_field, None)
                 .map_err(|e| SyncError::Git(format!("commit_signed: {e}")))?;
             Ok(oid)
         } else if Self::commit_line_is_enrolled(repo, tree, parents) {
@@ -1734,6 +1770,271 @@ impl SyncEngine {
             Ok(oid)
         }
     }
+    /// Insert `header <first-line>` plus space-prefixed continuation lines
+    /// before the blank line that ends a commit object's header block.
+    /// Mirrors git's gpgsig armoring so extract-style parsers can strip it.
+    fn insert_commit_header(raw: &str, name: &str, armored: &str) -> Result<String, String> {
+        let boundary = raw
+            .find("\n\n")
+            .ok_or_else(|| "commit buffer has no header/message boundary".to_string())?;
+        let mut out = String::with_capacity(raw.len() + armored.len() + name.len() + 2);
+        out.push_str(&raw[..boundary + 1]);
+        let mut lines = armored.lines();
+        let first = lines.next().ok_or_else(|| "empty signature".to_string())?;
+        out.push_str(name);
+        out.push(' ');
+        out.push_str(first);
+        out.push('\n');
+        for line in lines {
+            out.push(' ');
+            out.push_str(line);
+            out.push('\n');
+        }
+        out.push_str(&raw[boundary + 1..]);
+        Ok(out)
+    }
+
+    /// True when the first-parent roster (or, for the registry-introducing
+    /// commit, the worktree roster) already carries this device's ML-DSA
+    /// key, and this device holds the signing seed to match it.
+    fn pq_commit_signature(
+        &self,
+        repo: &Repository,
+        tree: &git2::Tree<'_>,
+        parents: &[&git2::Commit<'_>],
+        raw_unsigned: &str,
+    ) -> Option<String> {
+        let seed =
+            Self::load_mldsa65_seed(&self.vault_path, self.devkey_seal.as_deref()).ok()??;
+        // Dual-sign only when the parent roster already carries this
+        // device's published PQ key: the verification policy reads the
+        // parent roster, so the publish commit itself must stay
+        // Ed25519-only to be admissible.
+        let has_pq_in_parent = parents
+            .first()
+            .and_then(|parent| {
+                Self::roster_tree_lookup(repo, parent, &mut Default::default())
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|r| r.get(&self.device_id).cloned())
+            .and_then(|e| e.pq_vk)
+            .is_some();
+        if !has_pq_in_parent {
+            return None;
+        }
+        let _ = tree;
+        let mut msg = Vec::with_capacity(1 + raw_unsigned.len());
+        msg.push(crate::crypto::pq_sig::PQ_SIG_ALGO_MLDSA65);
+        msg.extend_from_slice(raw_unsigned.as_bytes());
+        let sig = crate::crypto::pq_sig::mldsa65_sign(&seed, &msg).ok()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(sig);
+        Some(format!(
+            "-----BEGIN BALUARD PQ SIGNATURE-----\n{b64}\n-----END BALUARD PQ SIGNATURE-----"
+        ))
+    }
+
+    /// This device's ML-DSA-65 signing seed: cached keyring-style device
+    /// cache first, then the sealed privkey file. Hardware-sealed files
+    /// return None (hardware-sealed devices stay classical for signing,
+    /// mirroring the PQ-1 encryption limitation).
+    fn load_mldsa65_seed(
+        vault_path: &Path,
+        devkey_seal: Option<&[u8; 32]>,
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, BaluardError> {
+        let path = vault_path.join("meta/device-privkey.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        if crate::vault::device_privkey::file_kind(&path)
+            == crate::vault::device_privkey::PrivkeyFileKind::SealedHw
+        {
+            return Ok(None);
+        }
+        let data = crate::vault::device_privkey::read_privkey_file(&path, devkey_seal)
+            .map_err(|e| SyncError::Git(format!("read privkey: {e}")))?;
+        let v: serde_json::Value = serde_json::from_str(&data)
+            .map_err(|e| SyncError::Git(format!("parse privkey: {e}")))?;
+        use zeroize::Zeroize;
+        let Some(hex_str) = v["mldsa65_private"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let mut bytes =
+            hex::decode(hex_str).map_err(|e| SyncError::Git(format!("mldsa65 hex: {e}")))?;
+        let arr: [u8; 32] = bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| SyncError::Git("invalid mldsa65 seed length".into()))?;
+        bytes.zeroize();
+        Ok(Some(zeroize::Zeroizing::new(arr)))
+    }
+
+    /// Split a commit's extracted signed data into (pq_signature_bytes |
+    /// None, data_without_the_pqsig_header). `signed_data` is exactly the
+    /// string create_signed_commit handed to Ed25519, so stripping the
+    /// inserted `baluard-pqsig` header block reconstructs the original
+    /// unsigned buffer and the PQ message is [algo_byte] ++ stripped.
+    fn strip_pq_header_from_signed_data(
+        signed_data: &str,
+    ) -> Result<(Option<Vec<u8>>, String), SyncError> {
+        let mut pq_sig: Option<Vec<u8>> = None;
+        let mut out = String::with_capacity(signed_data.len());
+        let mut in_pq_header = false;
+        let mut armor = String::new();
+        for line in signed_data.split('\n') {
+            if in_pq_header {
+                if let Some(cont) = line.strip_prefix(' ') {
+                    armor.push_str(cont);
+                    armor.push('\n');
+                    continue;
+                }
+                // Header block ended; the current line belongs to the output.
+                in_pq_header = false;
+            }
+            if let Some(first) = line.strip_prefix("baluard-pqsig ") {
+                in_pq_header = true;
+                armor.clear();
+                armor.push_str(first);
+                armor.push('\n');
+                continue;
+            }
+            if line.starts_with("baluard-pqsig") {
+                return Err(SyncError::PqHeaderInvalid);
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        // The final split element contributed a trailing newline the
+        // original did not have when it was empty; drop one trailing '\n'
+        // to restore byte parity with the pre-insertion buffer.
+        if out.ends_with('\n') && !signed_data.ends_with('\n') {
+            out.pop();
+        }
+        let block = armor.trim_end_matches('\n');
+        if !block.is_empty() {
+            if !block.contains("-----BEGIN BALUARD PQ SIGNATURE-----")
+                || !block.contains("-----END BALUARD PQ SIGNATURE-----")
+            {
+                return Err(SyncError::PqHeaderInvalid);
+            }
+            let b64 = block
+                .replace("-----BEGIN BALUARD PQ SIGNATURE-----", "")
+                .replace("-----END BALUARD PQ SIGNATURE-----", "")
+                .replace('\n', "");
+            pq_sig = Some(
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .map_err(|_| SyncError::PqHeaderInvalid)?,
+            );
+        } else if in_pq_header {
+            return Err(SyncError::PqHeaderInvalid);
+        }
+        Ok((pq_sig, out))
+    }
+
+    /// Registry version in the commit's first parent's tree (0 when the
+    /// commit has no parent or introduces the registry).
+    fn parent_roster_version(
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+    ) -> Result<u64, BaluardError> {
+        let Some(parent) = commit.parents().next() else {
+            return Ok(0);
+        };
+        let tree = parent
+            .tree()
+            .map_err(|e| SyncError::Git(format!("parent tree: {e}")))?;
+        let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")? else {
+            return Ok(0);
+        };
+        let reg: crate::devices::DeviceRegistry = serde_json::from_slice(&bytes)
+            .map_err(|e| SyncError::Git(format!("parse devices blob: {e}")))?;
+        Ok(u64::from(reg.version))
+    }
+
+    /// PQ-2 AND policy (ADR 0117): a device whose roster entry carries an
+    /// ML-DSA key must dual-sign every commit once the sticky generation
+    /// floor is set or the 90-day grace window has closed. A device whose
+    /// entry is classical-only must not carry a PQ header at all.
+    #[allow(clippy::too_many_arguments)]
+    fn enforce_pq_commit_policy(
+        &self,
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+        roster: &DeviceRoster,
+        signer: &str,
+        parent_roster_version: u64,
+    ) -> Result<(), BaluardError> {
+        let Some(entry) = roster.get(signer) else {
+            // Fallback-admitted (phrase/kit) signers are the documented
+            // TOFU trust anchors; no PQ requirement applies.
+            return Ok(());
+        };
+        let (sig_buf, signed_data) = repo
+            .extract_signature(&commit.id(), None)
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
+        let signed_data = signed_data
+            .as_str()
+            .map_err(|_| SyncError::InvalidCommitSignature)?;
+        let _ = sig_buf;
+        let (pq_sig, content) = Self::strip_pq_header_from_signed_data(signed_data)?;
+        let Some(pq_vk) = entry.pq_vk.as_ref() else {
+            if pq_sig.is_some() {
+                return Err(SyncError::PqHeaderInvalid.into());
+            }
+            return Ok(());
+        };
+        match pq_sig {
+            Some(sig) => {
+                let mut msg = Vec::with_capacity(1 + content.len());
+                msg.push(crate::crypto::pq_sig::PQ_SIG_ALGO_MLDSA65);
+                msg.extend_from_slice(content.as_bytes());
+                crate::crypto::pq_sig::mldsa65_verify(pq_vk, &msg, &sig)
+                    .map_err(|_| SyncError::InvalidCommitSignature)?;
+                // Seeing a dual-signed commit at this roster version is a
+                // dual-signed floor transition: the sticky ratchet never
+                // accepts lower again.
+                let mut ratchet =
+                    crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+                if ratchet
+                    .min_pq_sig_generation
+                    .is_none_or(|f| f < parent_roster_version)
+                {
+                    ratchet.min_pq_sig_generation = Some(parent_roster_version);
+                    let _ = ratchet.save(&self.vault_path);
+                }
+                Ok(())
+            }
+            None => {
+                let ratchet =
+                    crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+                let floor_hit = ratchet
+                    .min_pq_sig_generation
+                    .is_some_and(|f| parent_roster_version >= f);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let window_closed = ratchet
+                    .pq_sig_started_at
+                    .is_some_and(|t| now.saturating_sub(t) >= PQ_SIG_GRACE_SECS);
+                if floor_hit || window_closed {
+                    if window_closed && ratchet.min_pq_sig_generation.is_none() {
+                        let mut r = ratchet;
+                        r.min_pq_sig_generation = Some(parent_roster_version);
+                        let _ = r.save(&self.vault_path);
+                    }
+                    Err(SyncError::PqSignatureRequired.into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// Collect all commits between `ancestor` (exclusive) and `descendant`
     /// (inclusive) for signature verification. Walks ALL parents of merge
     /// commits (peer review fix for C2 residual: previously first-parent
@@ -4020,7 +4321,11 @@ impl SyncEngine {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        crate::sync::msgbus::read_board_tree(repo, &vault_root, &roster, Some(&commit), now)
+        let ed_roster: std::collections::BTreeMap<String, [u8; 32]> = roster
+            .iter()
+            .map(|(k, v)| (k.clone(), v.ed25519_vk))
+            .collect();
+        crate::sync::msgbus::read_board_tree(repo, &vault_root, &ed_roster, Some(&commit), now)
     }
 
     /// Compact the attachments line: force-replace it with a fresh
@@ -4590,8 +4895,8 @@ impl SyncEngine {
                 // (gossip is deny-only — it can refuse a pull, never admit
                 // content).
                 let mut verified_device: Option<String> = None;
-                for (device, pubkey) in &roster {
-                    if ann.verify(&vault_tag, pubkey).is_ok() {
+                for (device, entry) in &roster {
+                    if ann.verify(&vault_tag, &entry.ed25519_vk).is_ok() {
                         verified_device = Some(device.clone());
                         break;
                     }
@@ -5529,6 +5834,32 @@ impl SyncEngine {
                             }
                             (None, None, None) => None,
                         };
+                        // PQ-2 signing key: same ancestor-aware monotonic rules.
+                        let b_k = in_base.and_then(|b| b.hybrid_signing_public_key.as_ref());
+                        let o_k = o.hybrid_signing_public_key.as_ref();
+                        let t_k = t.hybrid_signing_public_key.as_ref();
+                        c.hybrid_signing_public_key = match (b_k, o_k, t_k) {
+                            (Some(_), None, _) | (Some(_), _, None) => return None,
+                            (None, Some(ok), None) => Some(ok.clone()),
+                            (None, None, Some(tk)) => Some(tk.clone()),
+                            (None, Some(ok), Some(tk)) => {
+                                if ok == tk {
+                                    Some(ok.clone())
+                                } else {
+                                    return None;
+                                }
+                            }
+                            (Some(bk), Some(ok), Some(tk)) => {
+                                if ok == tk || tk == bk {
+                                    Some(ok.clone())
+                                } else if ok == bk {
+                                    Some(tk.clone())
+                                } else {
+                                    return None;
+                                }
+                            }
+                            (None, None, None) => None,
+                        };
                         c
                     } else {
                         let b = in_base?;
@@ -5541,6 +5872,11 @@ impl SyncEngine {
                         };
                         if b.hybrid_encryption_public_key.is_some()
                             && chosen_alt.hybrid_encryption_public_key.is_none()
+                        {
+                            return None;
+                        }
+                        if b.hybrid_signing_public_key.is_some()
+                            && chosen_alt.hybrid_signing_public_key.is_none()
                         {
                             return None;
                         }
@@ -5749,14 +6085,14 @@ impl SyncEngine {
             .into());
         };
         for entry in new_entries {
-            let Some(vk_bytes) = roster.get(&entry.device_id) else {
+            let Some(roster_entry) = roster.get(&entry.device_id) else {
                 return Err(SyncError::RevocationInvalid(format!(
                     "entry seq {}: device {} not in roster at introduction",
                     entry.seq, entry.device_id
                 ))
                 .into());
             };
-            let vk = ed25519_dalek::VerifyingKey::from_bytes(vk_bytes)
+            let vk = ed25519_dalek::VerifyingKey::from_bytes(&roster_entry.ed25519_vk)
                 .map_err(|e| SyncError::RevocationInvalid(format!("roster key: {e}")))?;
             entry.verify_signature(&vk).map_err(|e| {
                 SyncError::RevocationInvalid(format!("entry seq {}: {e}", entry.seq))
@@ -7494,7 +7830,7 @@ impl SyncEngine {
                         };
                         match admitted {
                             Some((signer, extended)) => {
-                                let bootstrap_key = extended.get(&signer).copied();
+                                let bootstrap_key = extended.get(&signer).map(|e| e.ed25519_vk);
                                 Self::check_commit_paths(
                                     repo,
                                     &commit,
@@ -7511,12 +7847,25 @@ impl SyncEngine {
                     }
                     other => other,
                 };
-                if let Err(e) = outcome {
-                    // S1b-1: this client just DETECTED a refused commit —
-                    // record it locally (best-effort, deduped per commit),
-                    // then propagate.
-                    Self::record_refusal(&self.vault_path, &oid.to_string()[..12], &e.to_string());
-                    return Err(e);
+                match outcome {
+                    Ok(signer) => {
+                        // PQ-2 AND policy: enforced only against the
+                        // first-parent roster, never the fallback-extended
+                        // rosters (phrase/kit admission stays TOFU).
+                        let version = Self::parent_roster_version(repo, &commit)?;
+                        self.enforce_pq_commit_policy(repo, &commit, &roster, &signer, version)?;
+                    }
+                    Err(e) => {
+                        // S1b-1: this client just DETECTED a refused commit —
+                        // record it locally (best-effort, deduped per commit),
+                        // then propagate.
+                        Self::record_refusal(
+                            &self.vault_path,
+                            &oid.to_string()[..12],
+                            &e.to_string(),
+                        );
+                        return Err(e);
+                    }
                 }
             }
             Self::check_min_client_version_in_commit(
@@ -7657,7 +8006,7 @@ impl SyncEngine {
                         };
                         match admitted {
                             Some((signer, extended)) => {
-                                let bootstrap_key = extended.get(&signer).copied();
+                                let bootstrap_key = extended.get(&signer).map(|e| e.ed25519_vk);
                                 Self::check_commit_paths(
                                     repo,
                                     &commit,
@@ -7724,9 +8073,9 @@ impl SyncEngine {
             return Ok(());
         };
         let mut roster = std::collections::HashMap::with_capacity(roster_bt.len());
-        for (id_str, vk) in &roster_bt {
+        for (id_str, entry) in &roster_bt {
             if let Ok(id) = uuid::Uuid::parse_str(id_str) {
-                roster.insert(id, *vk);
+                roster.insert(id, entry.ed25519_vk);
             }
         }
         let mut tree_cache = std::collections::HashMap::new();
@@ -7781,9 +8130,9 @@ impl SyncEngine {
             crate::error::VaultError::Corrupt("min-client-version without device roster".into())
         })?;
         let mut roster = std::collections::HashMap::with_capacity(roster_bt.len());
-        for (id_str, vk) in &roster_bt {
+        for (id_str, entry) in &roster_bt {
             if let Ok(id) = uuid::Uuid::parse_str(id_str) {
-                roster.insert(id, *vk);
+                roster.insert(id, entry.ed25519_vk);
             }
         }
         let members = Self::members_tree_lookup(repo, commit, tree_cache)?;
@@ -7888,7 +8237,13 @@ impl SyncEngine {
             let Ok(arr) = <[u8; 32]>::try_from(pk) else {
                 continue;
             };
-            extended.insert(id_str.clone(), arr);
+            extended.insert(
+                id_str.clone(),
+                DeviceRosterEntry {
+                    ed25519_vk: arr,
+                    pq_vk: None,
+                },
+            );
             added.push(id_str);
         }
         if added.len() != 1 {
@@ -7972,7 +8327,7 @@ impl SyncEngine {
                 continue;
             }
             let own_vk = match Self::roster_tree_lookup(repo, commit, &mut Default::default())? {
-                Some(own) => own.get(&entry_id).copied(),
+                Some(own) => own.get(&entry_id).map(|e| e.ed25519_vk),
                 None => None,
             };
             let Ok(entry_vk_bytes) = hex::decode(&entry.signing_public_key) else {
@@ -8023,7 +8378,13 @@ impl SyncEngine {
             // key — the proof admits the KEY, the signature binds the
             // COMMIT to it.
             let mut single: DeviceRoster = std::collections::BTreeMap::new();
-            single.insert(entry_id.clone(), entry_vk);
+            single.insert(
+                entry_id.clone(),
+                DeviceRosterEntry {
+                    ed25519_vk: entry_vk,
+                    pq_vk: None,
+                },
+            );
             if Self::verify_commit_against_roster_static(repo, commit.id(), &single).is_err() {
                 continue;
             }
@@ -8042,7 +8403,13 @@ impl SyncEngine {
                 }
             }
             let mut extended = parent_roster.clone();
-            extended.insert(entry_id.clone(), entry_vk);
+            extended.insert(
+                entry_id.clone(),
+                DeviceRosterEntry {
+                    ed25519_vk: entry_vk,
+                    pq_vk: None,
+                },
+            );
             return Ok(Some((entry_id, extended)));
         }
         Ok(None)
@@ -8102,10 +8469,8 @@ impl SyncEngine {
             Ok(reg) => {
                 let mut roster = std::collections::BTreeMap::new();
                 for (id, entry) in &reg.devices {
-                    if let Ok(bytes) = hex::decode(&entry.signing_public_key)
-                        && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
-                    {
-                        roster.insert(id.to_string(), arr);
+                    if let Some(e) = DeviceRosterEntry::from_registry_entry(entry) {
+                        roster.insert(id.to_string(), e);
                     }
                 }
                 Some(roster)
@@ -9442,7 +9807,7 @@ impl SyncEngine {
                 return Err(deny());
             };
             manifest
-                .verify_checkpoint(object_id, vk)
+                .verify_checkpoint(object_id, &vk.ed25519_vk)
                 .map_err(|_| deny())?;
         }
         if let Some(old) = old
@@ -9886,6 +10251,7 @@ impl SyncEngine {
                 if old_entry.last_seen_epoch != new_entry.last_seen_epoch
                     || old_entry.hybrid_encryption_public_key
                         != new_entry.hybrid_encryption_public_key
+                    || old_entry.hybrid_signing_public_key != new_entry.hybrid_signing_public_key
                 {
                     return false;
                 }
@@ -9904,6 +10270,19 @@ impl SyncEngine {
                     }
                     _ => {}
                 }
+                // PQ-2 signing key follows the same publish-only rule.
+                match (
+                    old_entry.hybrid_signing_public_key.as_deref(),
+                    new_entry.hybrid_signing_public_key.as_deref(),
+                ) {
+                    (Some(_), None) => return false,
+                    (_, Some(k))
+                        if crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex(k).is_none() =>
+                    {
+                        return false;
+                    }
+                    _ => {}
+                }
             }
         }
         new_reg.devices.contains_key(&signer_id)
@@ -9914,7 +10293,8 @@ impl SyncEngine {
         repo: &Repository,
         commit: &git2::Commit<'_>,
     ) -> Result<(), BaluardError> {
-        let ratchet = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
         if !ratchet.has_hybrid
             && ratchet.hybrid_devices.is_empty()
             && ratchet.hybrid_members.is_empty()
@@ -9924,6 +10304,7 @@ impl SyncEngine {
         let tree = commit
             .tree()
             .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+        let mut ratchet_dirty = false;
         if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
             && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
         {
@@ -9933,6 +10314,21 @@ impl SyncEngine {
                     .as_deref()
                     .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
                 ratchet.ensure_device_not_downgraded(dev_id, h.as_deref())?;
+                // PQ-2: the first roster observation of any ML-DSA signing
+                // key starts the 90-day Ed25519-only grace clock, sticky.
+                if entry
+                    .hybrid_signing_public_key
+                    .as_deref()
+                    .map(crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex)
+                    .is_some()
+                {
+                    ratchet_dirty |= ratchet.observe_pq_signing(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs(),
+                    );
+                }
             }
         }
         if let Ok(members_te) =
@@ -9964,6 +10360,9 @@ impl SyncEngine {
                     ratchet.ensure_member_not_downgraded(&member.id, h.as_deref())?;
                 }
             }
+        }
+        if ratchet_dirty {
+            let _ = ratchet.save(&self.vault_path);
         }
         Ok(())
     }
@@ -10037,9 +10436,9 @@ impl SyncEngine {
         // Find the roster key that validates this signature. The matching
         // entry IS the signing device binding; the P7 net-diff check
         // resolves the signer's policy row from it.
-        for (device_id, vk_bytes) in roster {
+        for (device_id, entry) in roster {
             if crate::sync::commit::verify_commit_signature(
-                vk_bytes,
+                &entry.ed25519_vk,
                 signed_data.as_bytes(),
                 &sig_bytes,
             )
@@ -12548,6 +12947,7 @@ mod tests {
                 enrolled_at: 1,
                 last_seen_epoch: 8,
                 hybrid_encryption_public_key: None,
+                hybrid_signing_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12615,6 +13015,7 @@ mod tests {
                 enrolled_by: None,
                 last_seen_epoch: 0,
                 hybrid_encryption_public_key: None,
+                hybrid_signing_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12708,6 +13109,7 @@ mod tests {
                 enrolled_by: None,
                 last_seen_epoch: 0,
                 hybrid_encryption_public_key: None,
+                hybrid_signing_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12768,6 +13170,7 @@ mod tests {
                     enrolled_by: Some(id_a),
                     last_seen_epoch: 0,
                     hybrid_encryption_public_key: None,
+                    hybrid_signing_public_key: None,
                     extra: Default::default(),
                 },
             );
@@ -13014,6 +13417,7 @@ mod tests {
                     enrolled_by: None,
                     last_seen_epoch: 0,
                     hybrid_encryption_public_key: None,
+                    hybrid_signing_public_key: None,
                     extra: Default::default(),
                 },
             );
@@ -18633,6 +19037,7 @@ mod tests {
             enrolled_by: None,
             last_seen_epoch: epoch,
             hybrid_encryption_public_key: None,
+            hybrid_signing_public_key: None,
             extra: Default::default(),
         };
 

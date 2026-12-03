@@ -152,6 +152,49 @@ fn verify_sums_signature(
     Ok(())
 }
 
+/// PQ-2 (ADR 0117): dual-anchor window for the ML-DSA-87 sidecar.
+/// 0 = verified when present, absence tolerated; 1 = required.
+const PQ_ANCHOR_GENERATION: u32 = 0;
+
+/// Fetch and enforce the detached ML-DSA-87 sidecar for the sums. A
+/// present-but-invalid sidecar is fatal; absence is tolerated only in
+/// generation 0.
+async fn enforce_pq_sidecar(sums_url: &str, sums_text: &str) -> Result<(), String> {
+    let pq_url = sums_url
+        .strip_suffix("SHA256SUMS")
+        .map(|base| format!("{base}SHA256SUMS.pqsig"))
+        .unwrap_or_else(|| format!("{sums_url}.pqsig"));
+    let fetched = match get_bytes(&pq_url).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return if PQ_ANCHOR_GENERATION != 0 {
+                Err("SHA256SUMS.pqsig is required from PQ anchor generation 1".into())
+            } else {
+                Ok(())
+            };
+        }
+    };
+    let sidecar = String::from_utf8(fetched).map_err(|_| "pqsig is not text".to_string())?;
+    let mut hex_pk = include_str!("../../../updater-pq.pub")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<String>();
+    hex_pk.retain(|c| !c.is_whitespace());
+    let mut vk = [0u8; baluard_core::crypto::pq_sig::MLDSA87_VK_LEN];
+    let pk_bytes = hex::decode(hex_pk.trim())
+        .map_err(|_| "embedded updater-pq.pub is not valid hex".to_string())?;
+    if pk_bytes.len() != vk.len() {
+        return Err(format!(
+            "updater-pq.pub has {} bytes, expected {}",
+            pk_bytes.len(),
+            vk.len()
+        ));
+    }
+    vk.copy_from_slice(&pk_bytes);
+    baluard_core::crypto::pq_sig::verify_sidecar(&vk, sums_text.as_bytes(), &sidecar)
+        .map_err(|e| format!("SHA256SUMS.pqsig failed verification: {e}"))
+}
+
 /// The sums signature is the tauri signer's base64-wrapped minisign text.
 fn decode_signature(sig_bytes: &[u8]) -> Result<Signature, String> {
     let text = std::str::from_utf8(sig_bytes).map_err(|_| "signature is not text".to_string())?;
@@ -236,6 +279,7 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
     let pubkey = PublicKey::decode(include_str!("../../../updater.pub"))
         .map_err(|_| "embedded updater public key is invalid".to_string())?;
     verify_sums_signature(&pubkey, &sums_text, &sig, &release.tag)?;
+    enforce_pq_sidecar(&release.sums_url, &sums_text).await?;
     let expected = sums_digest_for(&sums_text, ASSET_NAME)?;
 
     // 2. Stream the zip to disk, hashing as bytes arrive: the 440 MB zip

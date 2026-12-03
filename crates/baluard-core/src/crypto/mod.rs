@@ -7,6 +7,7 @@ pub mod cert;
 pub mod hkdf_derive;
 pub mod hpke_wrap;
 pub mod kdf;
+pub mod pq_sig;
 pub mod signature;
 pub mod totp;
 #[cfg(feature = "passkey-ceremony")]

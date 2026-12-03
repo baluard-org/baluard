@@ -17,6 +17,7 @@ hmac.workspace = true
 x25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 hpke.workspace = true
+ml-dsa.workspace = true
 rand.workspace = true
 getrandom.workspace = true
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519"] }

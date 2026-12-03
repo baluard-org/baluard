@@ -29,6 +29,7 @@ sha1 = "0.11"
 hmac = "0.13"
 x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
 ed25519-dalek = { version = "3", features = ["rand_core", "zeroize"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 hpke = { version = "0.15", features = ["aes"] }
 rand = "0.10"
 getrandom = "0.4"

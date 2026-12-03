@@ -34,6 +34,13 @@ const ALLOW_LEGACY_MINISIGN: bool = true;
 // same key is embedded inline in desktop/src-tauri/tauri.conf.json and must
 // rotate together with it.
 const MINISIGN_PUBKEY: &str = include_str!("../../../updater.pub");
+/// PQ-2 (ADR 0117): ML-DSA-87 updater-anchor verifying key. The seed is a
+/// release-machine secret; only the public half is committed.
+const PQ_ANCHOR_PUBKEY_HEX: &str = include_str!("../../../updater-pq.pub");
+/// Dual-anchor window: 0 = the PQ sidecar is verified when present but a
+/// release without one is still accepted; 1 = required. Flipping this is a
+/// deliberate, reviewed event after a sidecar-carrying release has shipped.
+const PQ_ANCHOR_GENERATION: u32 = 0;
 
 #[derive(Serialize, Deserialize)]
 struct UpdateState {
@@ -211,6 +218,105 @@ fn decode_sig_artifact(bytes: &str) -> String {
             String::from_utf8(decoded).unwrap_or_else(|_| bytes.to_string())
         }
         _ => bytes.to_string(),
+    }
+}
+
+/// Hidden release tooling (ADR 0117 PQ-2): mint the ML-DSA-87 anchor
+/// seed and print the verifying key hex for `updater-pq.pub`.
+pub fn anchor_keygen(out: &Path) -> Result<()> {
+    let (seed, vk) = baluard_core::crypto::pq_sig::generate_mldsa87_keypair()
+        .map_err(|e| anyhow!("ml-dsa keygen failed: {e}"))?;
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.write(true).create_new(true).open(out)?;
+    }
+    use std::io::Write;
+    std::fs::File::options()
+        .append(true)
+        .open(out)?
+        .write_all(&hex::encode(seed.as_slice()).into_bytes())?;
+    println!("{}", hex::encode(vk));
+    Ok(())
+}
+
+/// Hidden release tooling: sign `file` into `<file>.pqsig`.
+pub fn anchor_sign(file: &Path, key: Option<&Path>) -> Result<()> {
+    let key_path = match key {
+        Some(k) => k.to_path_buf(),
+        None => home_key_path()?,
+    };
+    let hex_seed = std::fs::read_to_string(&key_path)
+        .with_context(|| format!("reading anchor seed from {}", key_path.display()))?;
+    let mut seed = [0u8; 32];
+    let bytes = hex::decode(hex_seed.trim()).context("anchor seed is not valid hex")?;
+    if bytes.len() != 32 {
+        bail!("anchor seed must be 32 bytes");
+    }
+    seed.copy_from_slice(&bytes);
+    let msg = std::fs::read(file)?;
+    let sig = baluard_core::crypto::pq_sig::mldsa87_sign(&seed, &msg)
+        .map_err(|e| anyhow!("ml-dsa sign failed: {e}"))?;
+    let out = file.with_extension("pqsig");
+    std::fs::write(&out, baluard_core::crypto::pq_sig::encode_sidecar(&sig))?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
+fn home_key_path() -> Result<PathBuf> {
+    let home = std::env::var("HOME").context("HOME is not set")?;
+    Ok(PathBuf::from(home).join(".baluard").join("pq-anchor.key"))
+}
+
+/// Verify the detached PQ sidecar for SHA256SUMS under the committed
+/// anchor key. Any present-but-invalid sidecar is fatal.
+fn verify_pq_sidecar(sums: &str, sidecar: &str) -> Result<()> {
+    let mut hex_pk = PQ_ANCHOR_PUBKEY_HEX
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.starts_with("untrusted comment:"))
+        .collect::<String>();
+    hex_pk.retain(|c| !c.is_whitespace());
+    let mut vk = [0u8; baluard_core::crypto::pq_sig::MLDSA87_VK_LEN];
+    let bytes = hex::decode(hex_pk.trim()).context("updater-pq.pub is not valid hex")?;
+    if bytes.len() != vk.len() {
+        bail!(
+            "updater-pq.pub has {} bytes, expected {}",
+            bytes.len(),
+            vk.len()
+        );
+    }
+    vk.copy_from_slice(&bytes);
+    baluard_core::crypto::pq_sig::verify_sidecar(&vk, sums.as_bytes(), sidecar)
+        .map_err(|e| anyhow!("SHA256SUMS.pqsig failed verification: {e}"))
+}
+
+/// Fetch and enforce the PQ sidecar. Absence is tolerated only while
+/// [`PQ_ANCHOR_GENERATION`] is 0; once flipped, a release without the
+/// sidecar fails the update.
+fn enforce_pq_sidecar(
+    client: &reqwest::blocking::Client,
+    release_base: &str,
+    sums: &str,
+) -> Result<()> {
+    match download(client, release_base, "SHA256SUMS.pqsig") {
+        Ok(bytes) => {
+            let sidecar =
+                String::from_utf8(bytes).context("SHA256SUMS.pqsig is not valid UTF-8")?;
+            verify_pq_sidecar(sums, &sidecar)?;
+            println!("PQ anchor signature verified.");
+            Ok(())
+        }
+        Err(e) => {
+            if PQ_ANCHOR_GENERATION != 0 {
+                bail!("SHA256SUMS.pqsig is required from PQ anchor generation 1: {e}");
+            }
+            let _ = e;
+            Ok(())
+        }
     }
 }
 
@@ -509,6 +615,7 @@ fn self_update_from(
     let sig = String::from_utf8(sig).context("SHA256SUMS.sig is not valid UTF-8")?;
     let sig = decode_sig_artifact(&sig);
     verify_sums(pk, &sums, &sig, &latest.to_string())?;
+    enforce_pq_sidecar(client, &release_base, &sums)?;
     let expected = expected_digest(&sums, asset)?;
     let actual = sha256_hex(&archive);
     if !digests_equal(&expected, &actual) {
@@ -570,6 +677,21 @@ fn self_update_from(
 
 #[cfg(test)]
 mod tests {
+    use baluard_core::crypto::pq_sig;
+
+    /// The updater's PQ sidecar path verifies a well-formed sidecar and
+    /// refuses tampering; exercised with a locally generated anchor pair so
+    /// the committed updater-pq.pub stays out of test data.
+    #[test]
+    fn pq_sidecar_verifies_and_refuses_tampering() {
+        let (seed, vk) = pq_sig::generate_mldsa87_keypair().unwrap();
+        let sums = "abc123  Baluard-cli-amd64.tar.gz\n";
+        let sig = pq_sig::mldsa87_sign(&seed, sums.as_bytes()).unwrap();
+        let sidecar = pq_sig::encode_sidecar(&sig);
+        pq_sig::verify_sidecar(&vk, sums.as_bytes(), &sidecar).unwrap();
+        assert!(pq_sig::verify_sidecar(&vk, b"tampered", &sidecar).is_err());
+    }
+
     use super::*;
     use base64::Engine as _;
 

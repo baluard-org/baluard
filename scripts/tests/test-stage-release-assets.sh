@@ -43,6 +43,8 @@ chmod +x "$BIN/rsign"
 # TAURI_SIGNING_PRIVATE_KEY (checked first by the script) leak into the run
 printf 'untrusted comment: fake\nsecret: fake\n' | base64 > "$TMP/fake-updater-key"
 export BALUARD_UPDATER_KEY="$TMP/fake-updater-key"
+# Hermetic default: no PQ anchor seed anywhere, so the sidecar branch skips.
+export BALUARD_PQ_ANCHOR_KEY="$TMP/absent-pq-key"
 export BALUARD_TAURI_BIN="npx --yes @tauri-apps/cli@fake-signer"
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
@@ -309,5 +311,44 @@ if [[ -d "$OUT" ]]; then
   echo "FAIL: staging must not run when the updater key is missing" >&2
   exit 1
 fi
+
+# --- Case 7: a PQ anchor seed produces SHA256SUMS.pqsig via the CLI ---
+# The crypto itself is covered by the CLI unit tests; the staging contract
+# under test is "seed present -> sidecar staged alongside the sums".
+rm -rf "$ART" "$OUT"
+make_artifacts
+printf 'fake-seed-64-hex-chars-not-a-real-key-0000000000000000000000000000\n' \
+  > "$TMP/pq-anchor.key"
+cat > "$BIN/baluard" <<'SHIM'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "${1:-}" == "update-anchor" && "${2:-}" == "sign" ]] || {
+  echo "fake baluard: unsupported invocation: $*" >&2
+  exit 64
+}
+# Consume the documented flags; write the sidecar the stage script checks.
+# The file to sign is the last positional argument after the flags.
+file="${@: -1}"
+[[ -n "$file" && "$file" != --* ]] || {
+  echo "fake baluard: no file to sign" >&2
+  exit 65
+}
+printf 'untrusted comment: fake PQ anchor signature\nfakehex\n' > "$file.pqsig"
+SHIM
+chmod +x "$BIN/baluard"
+if PATH="$BIN:$PATH" BALUARD_PQ_ANCHOR_KEY="$TMP/pq-anchor.key" \
+  BALUARD_CLI="$BIN/baluard" \
+  "$STAGE" \
+  --version "$VER" --apk "$TMP/fake.apk" --output "$OUT" "$ART" > "$TMP/out7.log" 2>&1; then
+  :
+else
+  echo "FAIL: staging with a PQ anchor seed must succeed" >&2
+  cat "$TMP/out7.log" >&2
+  exit 1
+fi
+[[ -s "$OUT/SHA256SUMS.pqsig" ]] || {
+  echo "FAIL: SHA256SUMS.pqsig missing after staged signing" >&2
+  exit 1
+}
 
 echo "PASS: test-stage-release-assets.sh"

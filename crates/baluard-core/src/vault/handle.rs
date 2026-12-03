@@ -7103,6 +7103,15 @@ impl VaultHandle {
         let migrated_files = self.migrate_vault_to_v4()?;
         if let Ok(mut ratchet) = super::pq_ratchet::PqRatchetState::load_or_default(&self.path) {
             ratchet.mark_has_hybrid();
+            // PQ-2: the admin cutover enters PQ signing mode. From now on
+            // devices publish their ML-DSA keys on unlock and the AND
+            // signature policy engages per device as keys land.
+            ratchet.observe_pq_signing(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            );
             let _ = ratchet.save(&self.path);
         }
 
@@ -13250,6 +13259,9 @@ pub(crate) struct DevicePrivKeys {
     pub(crate) x25519: x25519_dalek::StaticSecret,
     pub(crate) ed25519: ed25519_dalek::SigningKey,
     pub(crate) hybrid: Option<zeroize::Zeroizing<[u8; 32]>>,
+    /// PQ-2 (ADR 0117): ML-DSA-65 signing seed. Stored but only published
+    /// to the roster once the vault entered PQ signing mode.
+    pub(crate) mldsa65: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 /// Load device private keys: injected keystore first (mobile), then the
@@ -13268,12 +13280,16 @@ fn store_keystore_hybrid_seed(
     device_id: Uuid,
     privs: &DevicePrivKeys,
     seed: &[u8; 32],
+    mldsa65_seed: Option<&[u8; 32]>,
 ) -> Option<Vec<u8>> {
     let mut doc = serde_json::json!({
         "x25519_private": hex::encode(privs.x25519.to_bytes()),
         "ed25519_private": hex::encode(privs.ed25519.to_bytes()),
         "hybrid_private": hex::encode(seed),
     });
+    if let Some(m) = mldsa65_seed {
+        doc["mldsa65_private"] = serde_json::Value::String(hex::encode(m));
+    }
     let payload = zeroize::Zeroizing::new(serde_json::to_vec(&doc).ok()?);
     super::device_privkey::zeroize_json_strings(&mut doc);
     let id_slot = device_id.to_string();
@@ -13451,10 +13467,26 @@ fn parse_privkey_json(json: &str) -> Result<DevicePrivKeys, BaluardError> {
         hybrid_arr = Some(zeroize::Zeroizing::new(arr));
     }
 
+    let mut mldsa_arr = None;
+    if let Some(m) = data["mldsa65_private"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let mut m_bytes =
+            hex::decode(m).map_err(|e| VaultError::Corrupt(format!("mldsa65 hex: {e}")))?;
+        let arr: [u8; 32] = m_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::Corrupt("invalid mldsa65 seed length".into()))?;
+        m_bytes.zeroize();
+        mldsa_arr = Some(zeroize::Zeroizing::new(arr));
+    }
+
     Ok(DevicePrivKeys {
         x25519: x25519_dalek::StaticSecret::from(x_arr),
         ed25519: ed25519_dalek::SigningKey::from_bytes(&ed_arr),
         hybrid: hybrid_arr,
+        mldsa65: mldsa_arr,
     })
 }
 
@@ -13490,6 +13522,13 @@ impl VaultHandle {
         let privkey_path = self.path.join("meta/device-privkey.json");
         let mut hybrid_pub_opt: Option<Vec<u8>> = None;
         let mut classic_pub_opt: Option<x25519_dalek::PublicKey> = None;
+        // PQ-2: this device's freshly stored ML-DSA-65 (seed, verifying key)
+        // once durability is proven. Publication to the roster is gated on
+        // the vault having entered PQ signing mode.
+        let mut mldsa65_local: Option<(
+            zeroize::Zeroizing<[u8; 32]>,
+            [u8; crate::crypto::pq_sig::MLDSA65_VK_LEN],
+        )> = None;
 
         // 1. Keystore path (mobile/injected) if configured.
         if let Some(keystore) = crate::vault::creation::get_global_keystore()
@@ -13498,17 +13537,53 @@ impl VaultHandle {
             classic_pub_opt = Some(x25519_dalek::PublicKey::from(&privs.x25519));
             if let Some(seed) = privs.hybrid.as_deref() {
                 hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(seed).ok();
+                // PQ-1-era vaults already store the hybrid seed; mint the
+                // PQ-2 signing seed beside it when missing.
+                if privs.mldsa65.is_none()
+                    && let Some(keystore) = crate::vault::creation::get_global_keystore()
+                    && let Some(mldsa_seed) = privs.mldsa65.clone().or_else(|| {
+                        let mut m = [0u8; 32];
+                        getrandom::fill(&mut m).ok()?;
+                        Some(zeroize::Zeroizing::new(m))
+                    })
+                {
+                    store_keystore_hybrid_seed(
+                        &keystore,
+                        self.device_id,
+                        &privs,
+                        seed,
+                        Some(&mldsa_seed),
+                    );
+                }
             } else {
                 let mut raw = [0u8; 32];
                 if getrandom::fill(&mut raw).is_ok() {
                     let seed = zeroize::Zeroizing::new(raw);
                     raw.zeroize();
+                    // Mint the PQ-2 signing seed in the same write so one
+                    // keystore record carries both PQ secrets.
+                    let mldsa_seed = privs.mldsa65.clone().or_else(|| {
+                        let mut m = [0u8; 32];
+                        getrandom::fill(&mut m).ok()?;
+                        Some(zeroize::Zeroizing::new(m))
+                    });
                     // Publish the hybrid key only after the seed is
                     // proven durable: a failed keystore write followed by
                     // publishing the pubkey would strand the next unlock
                     // with a hybrid wrap no key can open.
-                    hybrid_pub_opt =
-                        store_keystore_hybrid_seed(&keystore, self.device_id, &privs, &seed);
+                    hybrid_pub_opt = store_keystore_hybrid_seed(
+                        &keystore,
+                        self.device_id,
+                        &privs,
+                        &seed,
+                        mldsa_seed.as_deref(),
+                    );
+                    if hybrid_pub_opt.is_some()
+                        && let Some(ms) = mldsa_seed
+                        && let Ok(vk) = crate::crypto::pq_sig::mldsa65_vk_from_seed(&ms)
+                    {
+                        mldsa65_local = Some((ms, vk));
+                    }
                 }
             }
         }
@@ -13521,6 +13596,34 @@ impl VaultHandle {
             classic_pub_opt = Some(x25519_dalek::PublicKey::from(&privs.x25519));
             if let Some(seed) = privs.hybrid.as_deref() {
                 hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(seed).ok();
+                // PQ-1-era sealed vaults carry the hybrid seed already:
+                // add the PQ-2 signing seed beside it when missing.
+                if privs.mldsa65.is_none()
+                    && matches!(
+                        crate::vault::device_privkey::file_kind(&privkey_path),
+                        crate::vault::device_privkey::PrivkeyFileKind::Sealed
+                            | crate::vault::device_privkey::PrivkeyFileKind::LegacyPlaintext
+                    )
+                    && let Some(mldsa_seed) = privs.mldsa65.clone().or_else(|| {
+                        let mut m = [0u8; 32];
+                        getrandom::fill(&mut m).ok()?;
+                        Some(zeroize::Zeroizing::new(m))
+                    })
+                    && matches!(
+                        crate::vault::device_privkey::upgrade_privkey_with_hybrid(
+                            &privkey_path,
+                            &devkey_seal,
+                            self.device_id,
+                            seed,
+                            Some(&mldsa_seed),
+                        ),
+                        Ok(true)
+                    )
+                {
+                    mldsa65_local = crate::crypto::pq_sig::mldsa65_vk_from_seed(&mldsa_seed)
+                        .ok()
+                        .map(|vk| (mldsa_seed, vk));
+                }
             } else if matches!(
                 crate::vault::device_privkey::file_kind(&privkey_path),
                 crate::vault::device_privkey::PrivkeyFileKind::Sealed
@@ -13530,19 +13633,42 @@ impl VaultHandle {
                 if getrandom::fill(&mut raw).is_ok() {
                     let seed = zeroize::Zeroizing::new(raw);
                     raw.zeroize();
+                    // PQ-2: mint the signing seed in the same upgrade so
+                    // one sealed rewrite carries both PQ secrets.
+                    let mldsa_seed = privs.mldsa65.clone().or_else(|| {
+                        let mut m = [0u8; 32];
+                        getrandom::fill(&mut m).ok()?;
+                        Some(zeroize::Zeroizing::new(m))
+                    });
                     if matches!(
                         crate::vault::device_privkey::upgrade_privkey_with_hybrid(
                             &privkey_path,
                             &devkey_seal,
                             self.device_id,
                             &seed,
+                            mldsa_seed.as_deref(),
                         ),
                         Ok(true)
                     ) {
                         hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(&seed).ok();
+                        if let Some(ms) = mldsa_seed
+                            && let Ok(vk) = crate::crypto::pq_sig::mldsa65_vk_from_seed(&ms)
+                        {
+                            mldsa65_local = Some((ms, vk));
+                        }
                     }
                 }
             }
+        }
+
+        // Surface an already-stored ML-DSA seed so publication can run on
+        // later unlocks, not only on the minting unlock.
+        if mldsa65_local.is_none()
+            && let Ok(privs) = load_device_privkeys(&self.path, self.device_id, Some(&devkey_seal))
+            && let Some(ms) = privs.mldsa65.as_deref()
+            && let Ok(vk) = crate::crypto::pq_sig::mldsa65_vk_from_seed(ms)
+        {
+            mldsa65_local = Some((zeroize::Zeroizing::new(*ms), vk));
         }
 
         let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.path)
@@ -13593,6 +13719,36 @@ impl VaultHandle {
                     );
                 }
             }
+        }
+
+        // PQ-2 (ADR 0117): publish this device's ML-DSA-65 verifying key
+        // once the vault has entered PQ signing mode (an admin ran the PQ
+        // upgrade, which sets pq_sig_started_at). Storage happens on every
+        // unlock; roster publication only in signing mode so unaudited
+        // ml-dsa 0.1.x stays off the default path.
+        if let Some((_seed, vk)) = mldsa65_local.as_ref()
+            && ratchet.pq_sig_started_at.is_some()
+            && self
+                .device_manager
+                .registry
+                .devices
+                .get(&self.device_id)
+                .is_some_and(|e| e.hybrid_signing_public_key.is_none())
+            && matches!(
+                self.device_manager
+                    .registry
+                    .set_pq_signing_public_key(&self.device_id, vk),
+                Ok(())
+            )
+        {
+            self.sync_registry_from_device_manager();
+            let _ = self.device_manager.auto_save_result();
+            ratchet_changed |= ratchet.observe_pq_signing(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            );
         }
 
         // Lazily populate MemberFile::identity_hybrid_wrap_pubkey if bound.
@@ -23654,6 +23810,8 @@ mod tests {
             epoch: None,
             registry_version: None,
             hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
         };
 
         let mut dm = DeviceManager::load_from_vault(path).unwrap();

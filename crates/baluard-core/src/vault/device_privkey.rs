@@ -363,25 +363,41 @@ pub fn reseal_if_legacy(
     Ok(true)
 }
 
-/// Add a `hybrid_private` 32-byte X-Wing seed to a `Sealed` or legacy
-/// `meta/device-privkey.json`, retaining the old sealed file on `.bak` and
-/// rolling back automatically unless the newly sealed file re-opens and
-/// verifies cleanly. Returns `Ok(false)` when `hybrid_private` is already
-/// present or when the file is hardware-sealed / missing.
+/// Add a `hybrid_private` X-Wing seed and/or a `mldsa65_private` ML-DSA-65
+/// seed to a `Sealed` or legacy `meta/device-privkey.json`, retaining the
+/// old sealed file on `.bak` and rolling back automatically unless the
+/// newly sealed file re-opens and verifies cleanly. Each missing field is
+/// added independently, so a file upgraded for PQ-1 encryption alone picks
+/// up PQ-2 signing on a later call. Returns `Ok(false)` when nothing was
+/// missing or when the file is hardware-sealed / missing.
 pub fn upgrade_privkey_with_hybrid(
     path: &Path,
     seal_key: &[u8; 32],
     device_id: Uuid,
     hybrid_seed: &[u8; 32],
+    mldsa65_seed: Option<&[u8; 32]>,
 ) -> Result<bool, BaluardError> {
-    upgrade_privkey_with_hybrid_with_verifier(path, seal_key, device_id, hybrid_seed, |opened| {
-        if opened["hybrid_private"].as_str().is_none() {
-            return Err(
-                VaultError::Corrupt("upgraded privkey missing hybrid_private".into()).into(),
-            );
-        }
-        Ok(())
-    })
+    let want_mldsa = mldsa65_seed.is_some();
+    upgrade_privkey_with_hybrid_with_verifier(
+        path,
+        seal_key,
+        device_id,
+        hybrid_seed,
+        mldsa65_seed,
+        |opened| {
+            if opened["hybrid_private"].as_str().is_none() {
+                return Err(
+                    VaultError::Corrupt("upgraded privkey missing hybrid_private".into()).into(),
+                );
+            }
+            if want_mldsa && opened["mldsa65_private"].as_str().is_none() {
+                return Err(
+                    VaultError::Corrupt("upgraded privkey missing mldsa65_private".into()).into(),
+                );
+            }
+            Ok(())
+        },
+    )
 }
 
 fn upgrade_privkey_with_hybrid_with_verifier<F>(
@@ -389,6 +405,7 @@ fn upgrade_privkey_with_hybrid_with_verifier<F>(
     seal_key: &[u8; 32],
     device_id: Uuid,
     hybrid_seed: &[u8; 32],
+    mldsa65_seed: Option<&[u8; 32]>,
     verify: F,
 ) -> Result<bool, BaluardError>
 where
@@ -406,15 +423,29 @@ where
     let (inner_json, _) = read_privkey_file_with_ck(path, Some(seal_key))?;
     let mut doc: serde_json::Value = serde_json::from_str(&inner_json)
         .map_err(|e| VaultError::Corrupt(format!("parse privkey inner json: {e}")))?;
-    if doc["hybrid_private"]
+    let has_hybrid = doc["hybrid_private"]
         .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_mldsa = doc["mldsa65_private"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty());
+    let wants_mldsa = mldsa65_seed.is_some();
+    if has_hybrid && (!wants_mldsa || has_mldsa) {
         return Ok(false);
     }
 
-    let hybrid_hex = zeroize::Zeroizing::new(hex::encode(hybrid_seed));
-    doc["hybrid_private"] = serde_json::Value::String(hybrid_hex.as_str().to_string());
+    let mut added_hybrid_hex: Option<zeroize::Zeroizing<String>> = None;
+    let mut added_mldsa_hex: Option<zeroize::Zeroizing<String>> = None;
+    if !has_hybrid {
+        let hex_val = zeroize::Zeroizing::new(hex::encode(hybrid_seed));
+        doc["hybrid_private"] = serde_json::Value::String(hex_val.as_str().to_string());
+        added_hybrid_hex = Some(hex_val);
+    }
+    if wants_mldsa && !has_mldsa {
+        let hex_val = zeroize::Zeroizing::new(hex::encode(mldsa65_seed.unwrap()));
+        doc["mldsa65_private"] = serde_json::Value::String(hex_val.as_str().to_string());
+        added_mldsa_hex = Some(hex_val);
+    }
     if doc["device_id"].as_str().is_none() {
         doc["device_id"] = serde_json::Value::String(device_id.to_string());
     }
@@ -422,13 +453,15 @@ where
         serde_json::to_string_pretty(&doc)
             .map_err(|e| VaultError::Metadata(format!("serialize upgraded privkey: {e}")))?,
     );
-    // Wipe the tree's string bytes (seed hex copy included) BEFORE
+    // Wipe the tree's string bytes (seed hex copies included) BEFORE
     // replacing the fields: a plain drop frees them unwiped.
     zeroize_json_strings(&mut doc);
     doc["hybrid_private"] = serde_json::Value::Null;
     doc["x25519_private"] = serde_json::Value::Null;
     doc["ed25519_private"] = serde_json::Value::Null;
-    drop(hybrid_hex);
+    doc["mldsa65_private"] = serde_json::Value::Null;
+    drop(added_hybrid_hex);
+    drop(added_mldsa_hex);
 
     let backup_path = path.with_extension("json.bak");
     super::write_vault_file(&backup_path, &old_file_bytes).map_err(|e| {
@@ -1374,6 +1407,7 @@ fn rotate_and_seal(
         x25519: new_x25519,
         ed25519: new_signing,
         hybrid: Some(new_hybrid_seed),
+        mldsa65: None,
     };
     crate::vault::handle::cache_device_signing_key(vault, device_id, &new_keys);
     Ok(true)
@@ -3827,6 +3861,8 @@ mod tests {
             epoch: None,
             registry_version: None,
             hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
         };
         let mut dm = DeviceManager::load_from_vault(dir.path()).unwrap();
         let enrolled = dm
@@ -4181,6 +4217,7 @@ mod tests {
             &seal_key,
             dev_id,
             &hybrid_seed,
+            None,
             |_opened| Err(VaultError::Corrupt("injected verify failure".into()).into()),
         )
         .unwrap_err();
@@ -4189,7 +4226,7 @@ mod tests {
         assert!(!path.with_extension("json.bak").exists());
 
         // Succeeding path adds hybrid_private cleanly and cleans backup.
-        assert!(upgrade_privkey_with_hybrid(&path, &seal_key, dev_id, &hybrid_seed).unwrap());
+        assert!(upgrade_privkey_with_hybrid(&path, &seal_key, dev_id, &hybrid_seed, None).unwrap());
         let (reopened, _) = read_privkey_file_with_ck(&path, Some(&seal_key)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&reopened).unwrap();
         assert_eq!(

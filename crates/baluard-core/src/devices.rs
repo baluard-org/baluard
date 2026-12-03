@@ -129,11 +129,32 @@ impl DeviceRegistry {
             enrolled_by,
             last_seen_epoch: 0,
             hybrid_encryption_public_key: hybrid_hex,
+            hybrid_signing_public_key: None,
             extra: serde_json::Map::new(),
         };
 
         self.devices.insert(device_id, entry.clone());
         Ok(entry)
+    }
+
+    /// PQ-2 (ADR 0117): publish a device's ML-DSA-65 verifying key
+    /// (1952 bytes) into its roster entry. The key is validated here and
+    /// re-validated by the roster delta rules on every sync.
+    pub fn set_pq_signing_public_key(
+        &mut self,
+        device_id: &Uuid,
+        pq_signing_public_key: &[u8],
+    ) -> Result<(), DeviceError> {
+        if pq_signing_public_key.len() != crate::crypto::pq_sig::MLDSA65_VK_LEN {
+            return Err(DeviceError::EnrollmentRejected(
+                "invalid PQ signing public key length".into(),
+            ));
+        }
+        let entry = self.devices.get_mut(device_id).ok_or_else(|| {
+            DeviceError::EnrollmentRejected(format!("device {device_id} not enrolled"))
+        })?;
+        entry.hybrid_signing_public_key = Some(hex::encode(pq_signing_public_key));
+        Ok(())
     }
 
     /// Publish or verify a device's hybrid X25519MLKEM768 public key.

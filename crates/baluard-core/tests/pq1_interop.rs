@@ -532,3 +532,150 @@ fn gate1_real_v096_fixture_opens_on_v4() {
         "fixture ciphers: {names:?}"
     );
 }
+
+// ── Gate 4: PQ-2 dual signatures ─────────────────────────────────────
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn own_device_id(dir: &std::path::Path, seal: &[u8; 32]) -> Uuid {
+    let (inner, _) = device_privkey::read_privkey_file_with_ck(
+        &dir.join("meta/device-privkey.json"),
+        Some(seal),
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&inner).unwrap();
+    Uuid::parse_str(v["device_id"].as_str().unwrap()).unwrap()
+}
+
+fn devkey_seal_for(dir: &std::path::Path, pw: &str) -> zeroize::Zeroizing<[u8; 32]> {
+    use baluard_core::crypto::{hkdf_derive, kdf};
+    let raw = std::fs::read_to_string(dir.join("meta/kdf-params.json")).unwrap();
+    let kek = kdf::derive_kek(pw, &kdf::parse_kdf_params(&raw).unwrap()).unwrap();
+    hkdf_derive::derive_devkey_seal_key(&kek).unwrap()
+}
+
+/// Gate 4 (ADR 0117 PQ-2): a device that published an ML-DSA signing key
+/// dual-signs its commits; verification enforces the AND policy, accepts
+/// the publish commit Ed25519-only, refuses a stripped-downgrade commit
+/// once the floor is sticky, and the whole chain stays verifiable by the
+/// unchanged Ed25519 path.
+#[test]
+fn gate4_dual_signature_publish_downgrade_and_floor() {
+    use baluard_core::devices::DeviceRegistry;
+    use baluard_core::sync::commit::COMMIT_MESSAGE;
+    use baluard_core::sync::engine::SyncEngine;
+    use baluard_core::vault::pq_ratchet::PqRatchetState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut handle, _) = VaultCreator::new(dir.path(), MASTER_PW, "PQ2 Device")
+        .kdf_profile(KdfProfile::MobileLow)
+        .execute()
+        .unwrap();
+    let seal = devkey_seal_for(dir.path(), MASTER_PW);
+
+    // 1. First unlock mints both PQ secrets (storage only, nothing published).
+    handle.unlock(MASTER_PW).unwrap();
+    {
+        let (inner, _) = device_privkey::read_privkey_file_with_ck(
+            &dir.path().join("meta/device-privkey.json"),
+            Some(&seal),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&inner).unwrap();
+        assert!(
+            v["mldsa65_private"].as_str().is_some(),
+            "first unlock must store the ML-DSA seed"
+        );
+    }
+
+    // 2. Enter PQ signing mode (the admin cutover equivalent).
+    let mut ratchet = PqRatchetState::load_or_default(dir.path()).unwrap();
+    assert!(ratchet.observe_pq_signing(now_secs()));
+    ratchet.save(dir.path()).unwrap();
+
+    // 3. Second unlock publishes the ML-DSA verifying key into the roster.
+    handle.lock();
+    handle.unlock(MASTER_PW).unwrap();
+    let dev_id = own_device_id(dir.path(), &seal);
+    let reg: DeviceRegistry = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("meta/devices.json")).unwrap(),
+    )
+    .unwrap();
+    let entry = reg.devices.get(&dev_id).expect("self roster entry");
+    assert!(
+        entry.hybrid_signing_public_key.is_some(),
+        "signing mode unlock must publish the ML-DSA key"
+    );
+
+    // 4. Sync history: the publish commit (parent roster lacks the key) is
+    //    Ed25519-only; the next commit is dual-signed.
+    let eng = SyncEngine::new(dir.path(), &dev_id.to_string(), Some(&seal));
+    let repo = eng.init_repo().unwrap();
+    eng.commit_all(&repo, COMMIT_MESSAGE).unwrap();
+    let _ = handle
+        .add_cipher(&login_cipher("PQ2 Site", "alice", "pq-pass"))
+        .unwrap();
+    eng.commit_all(&repo, COMMIT_MESSAGE).unwrap();
+    let dual_oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+    eng.verify_commit_signatures(&repo, &[dual_oid])
+        .expect("dual-signed commit must verify under the AND policy");
+
+    // 5. Downgrade forge: same tree and signer, but no PQ header. The
+    //    sticky floor from the dual commit refuses it.
+    let dual = repo.find_commit(dual_oid).unwrap();
+    let parents: Vec<git2::Commit<'_>> = dual.parents().collect();
+    let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+    let buf = repo
+        .commit_create_buffer(
+            &dual.author(),
+            &dual.committer(),
+            COMMIT_MESSAGE,
+            &dual.tree().unwrap(),
+            &parent_refs,
+        )
+        .unwrap();
+    let raw = buf.as_str().unwrap();
+    let (inner, _) = device_privkey::read_privkey_file_with_ck(
+        &dir.path().join("meta/device-privkey.json"),
+        Some(&seal),
+    )
+    .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&inner).unwrap();
+    use zeroize::Zeroize;
+    let mut ed_bytes = hex::decode(v["ed25519_private"].as_str().unwrap()).unwrap();
+    let ed =
+        ed25519_dalek::SigningKey::from_bytes(<&[u8; 32]>::try_from(ed_bytes.as_slice()).unwrap());
+    ed_bytes.zeroize();
+    let sig = baluard_core::crypto::signature::sign(&ed, raw.as_bytes()).unwrap();
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+    let sig_field =
+        format!("-----BEGIN BALUARD SIGNATURE-----\n{b64}\n-----END BALUARD SIGNATURE-----");
+    let forged_oid = repo.commit_signed(raw, &sig_field, None).unwrap();
+    repo.reference("refs/heads/forge", forged_oid, true, "downgrade attempt")
+        .unwrap();
+    let err = eng
+        .verify_commit_signatures(&repo, &[forged_oid])
+        .expect_err("Ed25519-only commit from a PQ-keyed device must be refused");
+    assert!(
+        err.to_string()
+            .to_lowercase()
+            .contains("dual ml-dsa signature"),
+        "expected the PQ-required wording, got: {err}"
+    );
+    repo.find_reference("refs/heads/forge")
+        .unwrap()
+        .delete()
+        .unwrap();
+
+    // 6. The unchanged Ed25519-only verification path still validates the
+    //    whole honest history (old-binary compatibility shape).
+    let publish_oid = dual.parent_id(0).unwrap();
+    eng.verify_commit_signatures(&repo, &[publish_oid])
+        .expect("Ed25519-only publish commit must stay verifiable");
+}

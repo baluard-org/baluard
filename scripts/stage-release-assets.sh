@@ -167,6 +167,23 @@ export TAURI_SIGNING_PRIVATE_KEY
 "$SCRIPT_DIR/sign-updater-sigs.sh" --version "$VER" --only-sums "$OUT_ABS"
 [[ -s "$OUT_ABS/SHA256SUMS.sig" ]] || die "SHA256SUMS.sig missing after signing"
 
+# PQ-2 (ADR 0117): detached ML-DSA-87 sidecar over SHA256SUMS when the
+# anchor seed exists on this machine. Optional in generation 0 — the CLI
+# and portable updaters verify the sidecar when present and tolerate its
+# absence until the dual-anchor window closes — so legs without the seed
+# key keep working.
+PQ_ANCHOR_KEY="${BALUARD_PQ_ANCHOR_KEY:-$HOME/.baluard/pq-anchor.key}"
+if [[ -s "$PQ_ANCHOR_KEY" ]]; then
+  echo "signing SHA256SUMS.pqsig (PQ anchor)"
+  CLI_BIN="${BALUARD_CLI:-$SCRIPT_DIR/../target/release/baluard}"
+  [[ -x "$CLI_BIN" ]] || die "PQ anchor key present but the baluard CLI is missing at $CLI_BIN"
+  (cd "$OUT_ABS" && "$CLI_BIN" update-anchor sign --key "$PQ_ANCHOR_KEY" SHA256SUMS >/dev/null) \
+    || die "SHA256SUMS.pqsig signing failed"
+  [[ -s "$OUT_ABS/SHA256SUMS.pqsig" ]] || die "SHA256SUMS.pqsig missing after signing"
+else
+  echo "no PQ anchor seed at $PQ_ANCHOR_KEY; skipping SHA256SUMS.pqsig (generation 0)"
+fi
+
 # Publish provenance: release-publish refuses an upload set whose marker
 # does not match the tag, so a leftover set from another cycle can never
 # reach a release. Dot-prefixed so the upload glob skips it.

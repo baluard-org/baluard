@@ -217,6 +217,14 @@ pub struct EnrollmentPayload {
     /// PQ-1: optional X25519MLKEM768 hybrid public key (1216 bytes, hex-encoded).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hybrid_encryption_public_key: Option<String>,
+    /// PQ-2: optional ML-DSA-65 verifying key (1952 bytes, hex-encoded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_signing_public_key: Option<String>,
+    /// PQ-2: signing algorithm byte for the enrolled keys (0 = Ed25519,
+    /// 1 = ML-DSA-65). Lives inside the signed payload so verification
+    /// derives requirements from the payload, not from self-declaration.
+    #[serde(default)]
+    pub sig_algo: u8,
 }
 
 /// Approval signature from an existing enrolled device.
@@ -969,11 +977,44 @@ impl DeviceManager {
             None => None,
         };
 
+        // PQ-2: validate the optional ML-DSA-65 key and algorithm byte.
+        let pq_vk = match payload
+            .pq_signing_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(k) => {
+                let bytes =
+                    crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex(k).ok_or_else(|| {
+                        DeviceError::EnrollmentRejected("invalid PQ signing public key".into())
+                    })?;
+                if payload.sig_algo != crate::crypto::pq_sig::PQ_SIG_ALGO_MLDSA65 {
+                    return Err(DeviceError::EnrollmentRejected(format!(
+                        "sig_algo {} does not match the enrolled PQ signing key",
+                        payload.sig_algo
+                    ))
+                    .into());
+                }
+                Some(bytes)
+            }
+            None => {
+                if payload.sig_algo != crate::crypto::pq_sig::PQ_SIG_ALGO_ED25519 {
+                    return Err(DeviceError::EnrollmentRejected(format!(
+                        "sig_algo {} declared without a PQ signing key",
+                        payload.sig_algo
+                    ))
+                    .into());
+                }
+                None
+            }
+        };
+
         // Record nonce
         self.record_nonce(payload.nonce.clone());
 
         // Enroll in registry
-        let entry = self.registry.enroll_with_hybrid_id(
+        let mut entry = self.registry.enroll_with_hybrid_id(
             payload.device_id,
             payload.name.clone(),
             enc_arr,
@@ -981,6 +1022,13 @@ impl DeviceManager {
             hybrid_pk.as_deref(),
             approval.map(|a| a.approver_device_id),
         )?;
+        if let Some(pk) = pq_vk.as_deref() {
+            self.registry
+                .set_pq_signing_public_key(&entry.device_id, pk)?;
+            if let Some(e) = self.registry.devices.get_mut(&entry.device_id) {
+                e.clone_into(&mut entry);
+            }
+        }
 
         // MISS-4: auto-persist enrollment
         self.auto_save_result()?;
@@ -2024,6 +2072,8 @@ mod tests {
             epoch: None,
             registry_version: None,
             hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
         }
     }
 
@@ -2054,6 +2104,8 @@ mod tests {
             epoch: None,
             registry_version: None,
             hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
         };
         (payload, x_sk, e_sk)
     }
@@ -2111,6 +2163,8 @@ mod tests {
             epoch: None,
             registry_version: None,
             hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
         };
         let approver_id = p1.device_id;
         mgr.enroll(&p1, None).unwrap();

@@ -276,6 +276,7 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
             enrolled_by: None,
             last_seen_epoch: 0,
             hybrid_encryption_public_key: None,
+            hybrid_signing_public_key: None,
             extra: Default::default(),
         },
     );

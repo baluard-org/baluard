@@ -44,6 +44,11 @@ pub struct PqRatchetState {
     /// Unix timestamp when mixed-fleet grace tracking started (first hybrid key observed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hybrid_started_at: Option<u64>,
+    /// Unix timestamp when a PQ signing key was first observed in a roster
+    /// (PQ-2). Starts the 90-day Ed25519-only grace window after which
+    /// PQ-published devices must sign dual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_sig_started_at: Option<u64>,
     /// Forward-compat preservation of future ratchet fields.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -63,6 +68,7 @@ impl Default for PqRatchetState {
             hybrid_members: BTreeSet::new(),
             min_pq_sig_generation: None,
             hybrid_started_at: None,
+            pq_sig_started_at: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -92,6 +98,16 @@ impl PqRatchetState {
     }
 
     /// Ratchet `has_hybrid` to true. Returns true if state changed.
+    /// Sticky PQ-2 observation: record the first time a PQ signing key was
+    /// seen in a roster. Never rewinds.
+    pub fn observe_pq_signing(&mut self, now: u64) -> bool {
+        if self.pq_sig_started_at.is_none() {
+            self.pq_sig_started_at = Some(now);
+            return true;
+        }
+        false
+    }
+
     pub fn mark_has_hybrid(&mut self) -> bool {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -174,6 +190,12 @@ impl PqRatchetState {
 pub fn decode_hybrid_pubkey_hex(hex_str: &str) -> Option<Vec<u8>> {
     let bytes = hex::decode(hex_str.trim()).ok()?;
     (bytes.len() == crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN).then_some(bytes)
+}
+
+/// Decode a hex-encoded ML-DSA-65 verifying key (1952 bytes).
+pub fn decode_pq_signing_pubkey_hex(hex_str: &str) -> Option<Vec<u8>> {
+    let bytes = hex::decode(hex_str.trim()).ok()?;
+    (bytes.len() == crate::crypto::pq_sig::MLDSA65_VK_LEN).then_some(bytes)
 }
 
 #[cfg(test)]

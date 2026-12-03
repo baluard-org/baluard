@@ -161,6 +161,11 @@ pub struct DeviceEntry {
     /// Present on v4+ devices; `None` on legacy v3.x devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hybrid_encryption_public_key: Option<String>,
+    /// PQ-2 (ADR 0117): ML-DSA-65 verifying key (1952 bytes, hex-encoded)
+    /// once the device publishes a PQ signing key. Present implies the
+    /// dual-signature policy applies to this device's commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_signing_public_key: Option<String>,
     /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields such as future
     /// keys when re-writing a device entry.
     #[serde(flatten)]
