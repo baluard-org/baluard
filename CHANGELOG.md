@@ -4,6 +4,10 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- No user-facing changes yet.
+
+## 0.14.0 - 2026-12-03
+
 - Post-quantum protection for vault confidentiality: every device and member key wrap now uses the X25519MLKEM768 hybrid, and a PQ epoch rotation re-wraps the vault so older classical wraps in sync history stop protecting anything new. Older Baluard versions cannot open PQ vaults; update every device before running the PQ upgrade (baluard device pq-upgrade).
 - Signatures are PQ-ready: devices can publish ML-DSA signing keys, commits carry a second post-quantum signature alongside Ed25519 once a device has published, and the update channel gains an ML-DSA-87 anchor signature that future updaters verify.
 - SSH agent users can now import and serve OpenSSH 10.6 hybrid ssh-mldsa44-ed25519 keys; desktop TLS negotiates post-quantum key exchange with GitHub and GitLab.
