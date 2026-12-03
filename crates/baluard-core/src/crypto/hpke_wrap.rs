@@ -129,7 +129,11 @@ fn build_hpke_info(
 
     let domain = b"baluard-hpke-wrap-v3";
     let ctx_bytes = context.as_bytes();
-    let extra = if hybrid_recipient_pub.is_some() { 40 } else { 0 };
+    let extra = if hybrid_recipient_pub.is_some() {
+        40
+    } else {
+        0
+    };
     let mut info = Vec::with_capacity(domain.len() + 1 + 2 + 8 + ctx_bytes.len() + extra);
     info.extend_from_slice(domain);
     info.push(HPKE_WRAP_FORMAT_VERSION);
@@ -181,7 +185,9 @@ pub fn derive_hybrid_keypair_from_ikm(
 }
 
 /// Compute the 1216-byte X-Wing public key from a 32-byte private seed.
-pub fn hybrid_public_from_seed(seed: &[u8; HYBRID_PRIVATE_KEY_LEN]) -> Result<Vec<u8>, CryptoError> {
+pub fn hybrid_public_from_seed(
+    seed: &[u8; HYBRID_PRIVATE_KEY_LEN],
+) -> Result<Vec<u8>, CryptoError> {
     let sk = <XWingRejectNonContrib as hpke::kem::Kem>::PrivateKey::from_bytes(seed)
         .map_err(|e| CryptoError::HpkeFailed(format!("hybrid privkey import: {e}")))?;
     let pk = <XWingRejectNonContrib as hpke::kem::Kem>::sk_to_pk(&sk);
@@ -732,8 +738,8 @@ mod tests {
         let (hybrid_seed, hybrid_pk) = generate_hybrid_keypair();
         let secret = b"root-key-32-bytes-of-randomness!!";
 
-        let out = wrap_for_recipient(secret, &classic_pk, Some(&hybrid_pk), "root-key-keywrap")
-            .unwrap();
+        let out =
+            wrap_for_recipient(secret, &classic_pk, Some(&hybrid_pk), "root-key-keywrap").unwrap();
         assert_eq!(out.suite, Some(HpkeSuite::HybridX25519MlKem768));
         assert_eq!(out.ephemeral_public.len(), HYBRID_ENCAPPED_LEN);
 
@@ -765,7 +771,8 @@ mod tests {
         );
 
         // Classic wrap presented with Some(Hybrid) hint must fail without classic fallback.
-        let classic_out = wrap_for_recipient(secret, &classic_pk, None, "root-key-keywrap").unwrap();
+        let classic_out =
+            wrap_for_recipient(secret, &classic_pk, None, "root-key-keywrap").unwrap();
         assert_eq!(classic_out.suite, None);
         assert!(
             unwrap_for_recipient(
@@ -888,9 +895,12 @@ mod tests {
         let pinned_ct = "5a888335e4e9fba152e37bf07931e44de9e6fbeb22524082baaf9ef45a4e6eb9";
         let pinned_tag = "8d51c5bb0ebd9caea5fda1080eb50470";
 
-        assert_eq!(hex::encode(&*seed), pinned_seed);
+        assert_eq!(hex::encode(*seed), pinned_seed);
         assert_eq!(hex::encode(&pk), pinned_pk);
-        assert_eq!(hex::encode(hybrid_public_from_seed(&seed).unwrap()), pinned_pk);
+        assert_eq!(
+            hex::encode(hybrid_public_from_seed(&seed).unwrap()),
+            pinned_pk
+        );
 
         let enc = hex::decode(pinned_enc).unwrap();
         let ct = hex::decode(pinned_ct).unwrap();

@@ -152,7 +152,10 @@ impl SignedContactCard {
                 "card needs the identity wrap pubkey".into(),
             )));
         }
-        let hybrid = match identity_hybrid_wrap_pubkey.map(str::trim).filter(|s| !s.is_empty()) {
+        let hybrid = match identity_hybrid_wrap_pubkey
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(h) => {
                 if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_none() {
                     return Err(BaluardError::from(VaultError::InvalidOperation(

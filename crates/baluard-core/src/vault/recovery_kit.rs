@@ -394,9 +394,11 @@ pub fn rewrap_kit(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(h) => Some(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
-            VaultError::Corrupt("invalid recovery kit hybrid recipient pubkey".into())
-        })?),
+        Some(h) => Some(
+            crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::Corrupt("invalid recovery kit hybrid recipient pubkey".into())
+            })?,
+        ),
         None => {
             if matches!(kit.suite, Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)) {
                 return Err(crate::error::CryptoError::HybridDowngradeRefused.into());

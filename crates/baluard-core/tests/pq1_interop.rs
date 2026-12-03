@@ -17,9 +17,7 @@ use baluard_core::vault::creation::VaultCreator;
 use baluard_core::vault::device_privkey;
 use baluard_core::vault::handle::{CipherRead, VaultHandle};
 use baluard_core::vault::keywrap;
-use baluard_core::vault::min_version::{
-    self, MIN_CLIENT_VERSION_FILE, PQ_V4_MIN_CLIENT_VERSION,
-};
+use baluard_core::vault::min_version::{self, MIN_CLIENT_VERSION_FILE, PQ_V4_MIN_CLIENT_VERSION};
 use baluard_core::vault::pq_ratchet::PQ_RATCHET_FILE;
 use uuid::Uuid;
 
@@ -49,6 +47,19 @@ fn login_cipher(name: &str, username: &str, password: &str) -> CipherInput {
         archived: false,
         reprompt: false,
         tags: vec![],
+    }
+}
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
     }
 }
 
@@ -82,14 +93,13 @@ fn convert_to_pinned_v3_vault(
 
     // Unseal dev1 privkeys and re-seal classic-only (no hybrid_private).
     let dev1_id = handle.device_id;
-    let dev1_raw =
-        device_privkey::read_privkey_file(&vault_path.join("meta/device-privkey.json"), Some(&seal))
-            .unwrap();
+    let dev1_raw = device_privkey::read_privkey_file(
+        &vault_path.join("meta/device-privkey.json"),
+        Some(&seal),
+    )
+    .unwrap();
     let mut dev1_json: serde_json::Value = serde_json::from_str(&dev1_raw).unwrap();
-    dev1_json
-        .as_object_mut()
-        .unwrap()
-        .remove("hybrid_private");
+    dev1_json.as_object_mut().unwrap().remove("hybrid_private");
     let dev1_x_bytes = hex::decode(dev1_json["x25519_private"].as_str().unwrap()).unwrap();
     let dev1_x =
         x25519_dalek::StaticSecret::from(<[u8; 32]>::try_from(dev1_x_bytes.as_slice()).unwrap());
@@ -197,7 +207,11 @@ fn gate1_pinned_v3_vault_opens_on_v4_and_preserves_mixed_fleet_compatibility() {
 
     // New cipher written in mixed fleet uses v3 envelope version.
     let cid = handle
-        .add_cipher(&login_cipher("Mixed Fleet Entry", "alice@example.org", "pw1"))
+        .add_cipher(&login_cipher(
+            "Mixed Fleet Entry",
+            "alice@example.org",
+            "pw1",
+        ))
         .unwrap();
     let cipher_bytes = std::fs::read(dir.path().join(format!("ciphers/{cid}.enc"))).unwrap();
     assert_eq!(
@@ -214,7 +228,10 @@ fn gate1_pinned_v3_vault_opens_on_v4_and_preserves_mixed_fleet_compatibility() {
     let kw2_raw =
         std::fs::read_to_string(dir.path().join(format!("meta/keywrap/{dev2_id}.json"))).unwrap();
     let parsed2 = keywrap::parse_keywrap_json(&kw2_raw).unwrap();
-    assert!(parsed2.suite.is_none(), "dev2 keywrap remains classic while mixed");
+    assert!(
+        parsed2.suite.is_none(),
+        "dev2 keywrap remains classic while mixed"
+    );
     let unwrapped = hpke_wrap::unwrap_for_recipient(
         parsed2.suite,
         &parsed2.ephemeral_public,
@@ -249,6 +266,13 @@ fn gate2_v4_vault_and_hybrid_wraps_fail_closed_without_fallback() {
         other => panic!("expected VaultMinClientTooNew, got {other:?}"),
     }
 
+    // A genuinely shipped pre-PQ-0 release line must also be refused
+    // (semver path with a real adjacent version, not just the sentinel).
+    assert!(matches!(
+        min_version::check_vault_for_version(dir.path(), "0.13.2"),
+        Err(BaluardError::Vault(VaultError::VaultMinClientTooNew { .. }))
+    ));
+
     // 2. Hybrid keywrap rejects classic-only unwrap (must NEVER silently fall
     // back to X25519 alone when suite == HybridX25519MlKem768).
     let kw_raw =
@@ -263,9 +287,11 @@ fn gate2_v4_vault_and_hybrid_wraps_fail_closed_without_fallback() {
     let kdf_params = kdf::parse_kdf_params(&kdf_raw).unwrap();
     let kek = kdf::derive_kek(MASTER_PW, &kdf_params).unwrap();
     let seal = hkdf_derive::derive_devkey_seal_key(&kek).unwrap();
-    let priv_raw =
-        device_privkey::read_privkey_file(&dir.path().join("meta/device-privkey.json"), Some(&seal))
-            .unwrap();
+    let priv_raw = device_privkey::read_privkey_file(
+        &dir.path().join("meta/device-privkey.json"),
+        Some(&seal),
+    )
+    .unwrap();
     let priv_json: serde_json::Value = serde_json::from_str(&priv_raw).unwrap();
     let x_bytes = hex::decode(priv_json["x25519_private"].as_str().unwrap()).unwrap();
     let x_sk = x25519_dalek::StaticSecret::from(<[u8; 32]>::try_from(x_bytes.as_slice()).unwrap());
@@ -290,7 +316,10 @@ fn gate2_v4_vault_and_hybrid_wraps_fail_closed_without_fallback() {
     // 4. v4 cipher envelope uses v4 header + v4 AAD (v3 AAD cannot verify).
     let mut handle = VaultHandle::open(dir.path()).unwrap();
     handle.unlock(MASTER_PW).unwrap();
-    assert_eq!(handle.write_envelope_version(), baluard_core::BALUARD_VERSION);
+    assert_eq!(
+        handle.write_envelope_version(),
+        baluard_core::BALUARD_VERSION
+    );
     let cid = handle
         .add_cipher(&login_cipher("PQ Cipher", "bob@example.org", "pw4"))
         .unwrap();
@@ -386,7 +415,10 @@ fn gate3_mixed_fleet_sync_ratchet_and_epoch_rotation_cutover() {
 
     // Classic dev2 pulls dev1's mixed-fleet update cleanly (no v4 floor yet).
     let pulled2 = eng2.pull(&repo2, "origin").unwrap();
-    assert!(matches!(pulled2, PullResult::FastForward | PullResult::Merged));
+    assert!(matches!(
+        pulled2,
+        PullResult::FastForward | PullResult::Merged
+    ));
     assert!(dev2_dir.path().join(format!("ciphers/{c1}.enc")).exists());
 
     // Downgrade guard layer 1: even if dev2 mutates meta/devices.json on disk
@@ -408,7 +440,11 @@ fn gate3_mixed_fleet_sync_ratchet_and_epoch_rotation_cutover() {
             .get_mut(&dev1_id)
             .unwrap()
             .hybrid_encryption_public_key = None;
-        std::fs::write(&dev2_devices_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
+        std::fs::write(
+            &dev2_devices_path,
+            serde_json::to_string_pretty(&reg).unwrap(),
+        )
+        .unwrap();
     }
     eng2.commit_all(&repo2, COMMIT_MESSAGE).unwrap();
     let reg_after_commit: baluard_core::devices::DeviceRegistry =
@@ -454,11 +490,45 @@ fn gate3_mixed_fleet_sync_ratchet_and_epoch_rotation_cutover() {
         min_version::check_vault_for_version(verify_dir.path(), PQ_V4_MIN_CLIENT_VERSION).is_ok()
     );
 
+    // The floor sticks locally: once the v4 requirement was accepted,
+    // deleting the marker must not lower the bar for an older client
+    // (review F4 anti-rollback).
+    let marker_path = verify_dir.path().join(MIN_CLIENT_VERSION_FILE);
+    assert!(marker_path.exists());
+    std::fs::remove_file(&marker_path).unwrap();
+    assert!(matches!(
+        min_version::check_vault_for_version(verify_dir.path(), "0.13.2"),
+        Err(BaluardError::Vault(VaultError::VaultMinClientTooNew { .. }))
+    ));
+
     drop(handle1);
     let mut reopened = VaultHandle::open(dev1_dir.path()).unwrap();
     reopened.unlock(MASTER_PW).unwrap();
-    assert_eq!(
-        cipher_name(reopened.get_cipher(c1).unwrap()),
-        "Shared Bank"
+    assert_eq!(cipher_name(reopened.get_cipher(c1).unwrap()), "Shared Bank");
+}
+
+/// Gate 1 against REAL pre-PQ bytes: the committed v096 interop fixture
+/// (created by a pre-PQ-0 release binary) must open and decrypt on the v4
+/// code line, pinning back-compat against actual history rather than a
+/// rewritten fixture (review F2).
+#[test]
+fn gate1_real_v096_fixture_opens_on_v4() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../baluard-cli/tests/fixtures/v096-vault/vaults/baluard-fixture");
+    assert!(src.exists(), "fixture missing: {}", src.display());
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("vault");
+    copy_dir_all(&src, &dst);
+
+    let mut handle = VaultHandle::open(&dst).unwrap();
+    handle.unlock("interop-fixture-0.9.6").unwrap();
+    let ids = handle.list_cipher_ids().unwrap();
+    let names: Vec<String> = ids
+        .into_iter()
+        .map(|id| cipher_name(handle.get_cipher(id).unwrap()))
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains("InterOp Site")),
+        "fixture ciphers: {names:?}"
     );
 }

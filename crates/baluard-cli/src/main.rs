@@ -2360,9 +2360,12 @@ fn main() {
             DeviceCommands::PqStatus => {
                 commands::handle_pq_status(mode, &vault_path, cli.socket.as_deref())
             }
-            DeviceCommands::PqUpgrade { remove_outdated } => {
-                commands::handle_pq_upgrade(mode, &vault_path, cli.socket.as_deref(), remove_outdated)
-            }
+            DeviceCommands::PqUpgrade { remove_outdated } => commands::handle_pq_upgrade(
+                mode,
+                &vault_path,
+                cli.socket.as_deref(),
+                remove_outdated,
+            ),
         },
 
         // Settings

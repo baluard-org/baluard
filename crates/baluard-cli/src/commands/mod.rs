@@ -3480,14 +3480,14 @@ pub fn handle_pq_status(
         .map(|a| a.len())
         .unwrap_or(0);
     let grace_expired = data["grace_expired"].as_bool().unwrap_or(false);
-    let floor_enforced = data["min_client_version_stamped"].as_bool().unwrap_or(false);
+    let floor_enforced = data["min_client_version_stamped"]
+        .as_bool()
+        .unwrap_or(false);
 
     if all_updated {
         println!("Security upgrade: complete ({updated} device(s) protected).");
     } else {
-        println!(
-            "Security upgrade: compatibility mode ({updated} updated, {outdated} outdated)."
-        );
+        println!("Security upgrade: compatibility mode ({updated} updated, {outdated} outdated).");
         if grace_expired {
             println!(
                 "Outdated devices have exceeded the 14-day grace period. Run `baluard device pq-upgrade --remove-outdated` to finish the upgrade."
@@ -3496,7 +3496,11 @@ pub fn handle_pq_status(
     }
     println!(
         "Outdated device lockout: {}",
-        if floor_enforced { "enforced" } else { "pending" }
+        if floor_enforced {
+            "enforced"
+        } else {
+            "pending"
+        }
     );
     Ok(())
 }
@@ -3529,6 +3533,12 @@ pub fn handle_pq_upgrade(
     println!("Security upgrade completed and vault keys rotated.");
     if excluded > 0 {
         println!("Removed {excluded} outdated device(s).");
+    }
+    let skipped = data["skipped_entries"].as_u64().unwrap_or(0);
+    if skipped > 0 {
+        println!(
+            "{skipped} entry(ies) stayed on the old key; re-run the upgrade after fixing them."
+        );
     }
     println!(
         "Recommendation: update your highest-value passwords (email, banking, primary accounts) first."
@@ -3880,7 +3890,7 @@ pub fn handle_enroll_with_phrase(
                 "device_id": result.device_id.to_string(),
                 "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
                 "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-                "hybrid_private": hex::encode(&*hybrid_seed),
+                "hybrid_private": hex::encode(*hybrid_seed),
             });
             drop(hybrid_seed);
             let privkey_json = serde_json::to_string_pretty(&privkey_data)?;

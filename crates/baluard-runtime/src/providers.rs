@@ -820,8 +820,7 @@ pub fn enroll_device_pre_unlock(
     let (x25519_secret, x25519_public) = baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
     let (ed25519_signing, ed25519_verifying) =
         baluard_core::crypto::signature::generate_ed25519_keypair();
-    let (hybrid_seed, hybrid_public) =
-        baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
+    let (hybrid_seed, hybrid_public) = baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
 
     let mut nonce_bytes = [0u8; 32];
     getrandom::fill(&mut nonce_bytes).expect("os entropy");
@@ -878,7 +877,7 @@ pub fn enroll_device_pre_unlock(
         "device_id": result.device_id.to_string(),
         "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
         "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-        "hybrid_private": hex::encode(&*hybrid_seed),
+        "hybrid_private": hex::encode(*hybrid_seed),
     });
     drop(hybrid_seed);
     let privkey_path = vault_path.join("meta/device-privkey.json");

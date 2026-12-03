@@ -226,8 +226,11 @@ pub fn resign_if_signed_by(
     if existing.signer_device_id != previous_signer_device_id {
         return Ok(());
     }
-    let marker =
-        MinClientVersionMarker::sign(&existing.min_client_version, new_signer_device_id, signing_key)?;
+    let marker = MinClientVersionMarker::sign(
+        &existing.min_client_version,
+        new_signer_device_id,
+        signing_key,
+    )?;
     marker.write_to_vault(vault_path)
 }
 
@@ -263,8 +266,11 @@ pub fn resign_if_signer_not_live_admin(
     if in_roster && is_live_admin {
         return Ok(());
     }
-    let marker =
-        MinClientVersionMarker::sign(&existing.min_client_version, new_signer_device_id, signing_key)?;
+    let marker = MinClientVersionMarker::sign(
+        &existing.min_client_version,
+        new_signer_device_id,
+        signing_key,
+    )?;
     marker.write_to_vault(vault_path)
 }
 
@@ -273,6 +279,24 @@ pub fn check_vault_for_version(
     vault_path: &Path,
     current_version: &str,
 ) -> Result<(), BaluardError> {
+    // Anti-rollback floor: the highest signed requirement this install
+    // has enforced locally outlives the marker file, so deleting or
+    // rewinding the marker must not lower the bar (review F4).
+    if let Ok(ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(vault_path)
+        && let Some(floor) = ratchet.min_client_floor.as_deref()
+        && let (Ok(f), Ok(c)) = (
+            semver::Version::parse(floor),
+            semver::Version::parse(current_version),
+        )
+        && f > c
+    {
+        return Err(VaultError::VaultMinClientTooNew {
+            required: floor.to_string(),
+            current: current_version.to_string(),
+        }
+        .into());
+    }
+
     let marker_path = vault_path.join(MIN_CLIENT_VERSION_FILE);
     let meta = match std::fs::symlink_metadata(&marker_path) {
         Ok(m) => m,
@@ -322,7 +346,30 @@ pub fn check_vault_for_version(
         &roster,
         strict_members.then_some(&admin_check as &dyn Fn(Uuid) -> bool),
         current_version,
-    )
+    )?;
+    record_min_client_floor(vault_path, &marker.min_client_version);
+    Ok(())
+}
+
+/// Persist the accepted requirement as the local floor when it is higher
+/// than anything seen before. Best-effort save: a ratchet write failure
+/// must not fail a check that already passed.
+fn record_min_client_floor(vault_path: &Path, required: &str) {
+    let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(vault_path)
+    else {
+        return;
+    };
+    let higher = match ratchet.min_client_floor.as_deref() {
+        None => true,
+        Some(f) => matches!(
+            (semver::Version::parse(required), semver::Version::parse(f)),
+            (Ok(a), Ok(b)) if a > b
+        ),
+    };
+    if higher {
+        ratchet.min_client_floor = Some(required.to_string());
+        let _ = ratchet.save(vault_path);
+    }
 }
 
 #[cfg(test)]

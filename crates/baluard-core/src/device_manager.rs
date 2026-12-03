@@ -960,9 +960,10 @@ impl DeviceManager {
             .filter(|s| !s.is_empty())
         {
             Some(h) => {
-                let bytes = crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
-                    DeviceError::EnrollmentRejected("invalid hybrid public key".into())
-                })?;
+                let bytes =
+                    crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                        DeviceError::EnrollmentRejected("invalid hybrid public key".into())
+                    })?;
                 Some(bytes)
             }
             None => None,
@@ -1475,7 +1476,7 @@ impl DeviceManager {
                 "device_id": new_device_id.to_string(),
                 "x25519_private": hex::encode(x25519_secret.to_bytes()),
                 "ed25519_private": hex::encode(ed_priv_bytes),
-                "hybrid_private": hex::encode(&*hybrid_seed),
+                "hybrid_private": hex::encode(*hybrid_seed),
             })
             .to_string(),
         );

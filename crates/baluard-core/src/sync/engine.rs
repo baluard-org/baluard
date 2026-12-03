@@ -9884,7 +9884,8 @@ impl SyncEngine {
             }
             if *id != signer_id {
                 if old_entry.last_seen_epoch != new_entry.last_seen_epoch
-                    || old_entry.hybrid_encryption_public_key != new_entry.hybrid_encryption_public_key
+                    || old_entry.hybrid_encryption_public_key
+                        != new_entry.hybrid_encryption_public_key
                 {
                     return false;
                 }
@@ -9934,18 +9935,25 @@ impl SyncEngine {
                 ratchet.ensure_device_not_downgraded(dev_id, h.as_deref())?;
             }
         }
-        if let Ok(members_te) = tree.get_path(std::path::Path::new(crate::vault::members::MEMBERS_DIR))
+        if let Ok(members_te) =
+            tree.get_path(std::path::Path::new(crate::vault::members::MEMBERS_DIR))
             && members_te.kind() == Some(git2::ObjectType::Tree)
             && let Ok(members_tree) = repo.find_tree(members_te.id())
         {
             for i in 0..members_tree.len() {
-                let Some(entry) = members_tree.get(i) else { continue };
+                let Some(entry) = members_tree.get(i) else {
+                    continue;
+                };
                 let Ok(name) = entry.name() else { continue };
                 if !name.ends_with(".json") || entry.kind() != Some(git2::ObjectType::Blob) {
                     continue;
                 }
-                let Ok(blob) = repo.find_blob(entry.id()) else { continue };
-                let Ok(member) = serde_json::from_slice::<crate::vault::members::MemberFile>(blob.content()) else {
+                let Ok(blob) = repo.find_blob(entry.id()) else {
+                    continue;
+                };
+                let Ok(member) =
+                    serde_json::from_slice::<crate::vault::members::MemberFile>(blob.content())
+                else {
                     continue;
                 };
                 if member.removed.is_none() && member.reset.is_none() {
@@ -10517,6 +10525,74 @@ mod tests {
         let err = SyncEngine::probe_remote("https://127.0.0.1:1/nope.git", None).unwrap_err();
         let msg = err.to_string();
         assert!(!msg.is_empty());
+    }
+
+    #[test]
+    fn pq_ratchet_refuses_hybrid_strip_in_incoming_roster() {
+        // A pre-PQ-0 client rewriting devices.json drops the hybrid
+        // key silently; once this install holds sticky ratchet state
+        // for that device the commit must be refused, not accepted.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let reg_json = reg.to_deterministic_json().unwrap();
+        std::fs::write(vault.join("meta/devices.json"), &reg_json).unwrap();
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        // HEAD commit carries a devices.json stripped of the hybrid
+        // field — exactly what a pre-PQ-0 binary writes back.
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let mut stripped: serde_json::Value = serde_json::from_str(&reg_json).unwrap();
+        for entry in stripped
+            .get_mut("devices")
+            .and_then(|d| d.as_object_mut())
+            .expect("devices map")
+            .values_mut()
+        {
+            entry
+                .as_object_mut()
+                .expect("device entry")
+                .remove("hybrid_encryption_public_key");
+        }
+        let blob = repo.blob(&serde_json::to_vec(&stripped).unwrap()).unwrap();
+        let mut meta_tb = repo.treebuilder(None).unwrap();
+        // git2's treebuilder insert takes the raw libgit2 filemode int:
+        // 0o100644 blob, 0o040000 tree.
+        meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+        let meta_id = meta_tb.write().unwrap();
+        let mut root_tb = repo.treebuilder(None).unwrap();
+        root_tb.insert("meta", meta_id, 0o040000).unwrap();
+        let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("t", "t@example.org").unwrap();
+        let commit_id = repo
+            .commit(Some("HEAD"), &sig, &sig, "strip", &tree, &[])
+            .unwrap();
+        let commit = repo.find_commit(commit_id).unwrap();
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        let err = engine
+            .check_pq_ratchet_in_commit(&repo, &commit)
+            .expect_err("strip must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("downgrade"),
+            "expected downgrade refusal, got: {msg}"
+        );
     }
 
     #[test]

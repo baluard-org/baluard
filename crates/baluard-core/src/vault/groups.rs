@@ -413,9 +413,11 @@ fn write_gkwrap_with_hybrid(
     gk: &[u8; 32],
 ) -> Result<(), BaluardError> {
     let hybrid_pub = match hybrid_wrap_pub_hex.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
-            VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
-        })?),
+        Some(h) => Some(
+            super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
+            })?,
+        ),
         None => None,
     };
     let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;
@@ -857,13 +859,8 @@ pub fn rewrap_own_gkwraps_with_hybrid(
         if !gkwrap_path(vault_path, &id, member_id).exists() {
             continue;
         }
-        let gk = open_gkwrap_with_hybrid(
-            vault_path,
-            &id,
-            member_id,
-            old_secret,
-            old_hybrid_secret,
-        )?;
+        let gk =
+            open_gkwrap_with_hybrid(vault_path, &id, member_id, old_secret, old_hybrid_secret)?;
         collected.push((id, gk));
     }
     for (id, gk) in &collected {

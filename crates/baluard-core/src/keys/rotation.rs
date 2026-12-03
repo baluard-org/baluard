@@ -75,9 +75,13 @@ pub fn initiate_epoch_rotation(
 /// Initiate a new vault epoch, wrapping the new Root Key hybrid (`X25519MLKEM768`)
 /// for each device that published a hybrid public key and classical X25519 for
 /// not-yet-upgraded devices.
+/// One roster recipient for epoch rotation: device id, classic X25519
+/// public key, and its optional hybrid public key.
+pub type DeviceRecipientKey = (Uuid, [u8; 32], Option<Vec<u8>>);
+
 pub fn initiate_epoch_rotation_with_suites(
     old_epoch: u64,
-    enrolled_device_pubs: &[(Uuid, [u8; 32], Option<Vec<u8>>)],
+    enrolled_device_pubs: &[DeviceRecipientKey],
     initiating_device_id: Uuid,
 ) -> Result<(RootKey, RekeyTransaction), BaluardError> {
     let new_root = RootKey::generate();

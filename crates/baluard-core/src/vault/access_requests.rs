@@ -166,8 +166,7 @@ fn catalog_path(vault_path: &Path) -> PathBuf {
 /// The approver set: live (non-tombstoned) Owner/Admin rows carrying a
 /// non-empty identity wrap pubkey, sorted by member id for determinism.
 pub fn approver_set(vault_path: &Path) -> Result<Vec<(Uuid, String)>, BaluardError> {
-    approver_set_with_hybrid(vault_path)
-        .map(|v| v.into_iter().map(|(id, w, _)| (id, w)).collect())
+    approver_set_with_hybrid(vault_path).map(|v| v.into_iter().map(|(id, w, _)| (id, w)).collect())
 }
 
 /// Approver set with optional hybrid wrap pubkeys (enforcing local PQ ratchet).
@@ -312,12 +311,17 @@ pub fn submit_request(
         let recip = x25519_dalek::PublicKey::from(crate::vault::collections::wrap_pubkey_bytes(
             wrap_pub_hex,
         )?);
-        let hybrid_pub = match hybrid_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
-                VaultError::InvalidOperation("Approver hybrid wrap key invalid.".into())
-            })?),
-            None => None,
-        };
+        let hybrid_pub =
+            match hybrid_hex
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(
+                    || VaultError::InvalidOperation("Approver hybrid wrap key invalid.".into()),
+                )?),
+                None => None,
+            };
         ratchet.ensure_member_not_downgraded(approver_id, hybrid_pub.as_deref())?;
         let wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
             payload_key.as_slice(),

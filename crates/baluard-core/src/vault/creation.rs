@@ -535,8 +535,8 @@ impl<'a> VaultCreator<'a> {
                 if let Some(keystore) = self.keystore {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
-                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
-                    let privkey_json = serde_json::json!({
+                    let mut hybrid_hex = hex::encode(*device_hybrid_seed);
+                    let mut privkey_json = serde_json::json!({
                         "x25519_private": x25519_hex,
                         "ed25519_private": ed25519_hex,
                         "hybrid_private": hybrid_hex,
@@ -545,6 +545,7 @@ impl<'a> VaultCreator<'a> {
                     ed25519_hex.zeroize();
                     hybrid_hex.zeroize();
                     let mut json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
+                    super::device_privkey::zeroize_json_strings(&mut privkey_json);
                     keystore.store_secret(&device_id.to_string(), &json_bytes)?;
                     keystore.store_secret(&format!("device:{device_id}"), &json_bytes)?;
                     json_bytes.zeroize();
@@ -554,11 +555,10 @@ impl<'a> VaultCreator<'a> {
                         "device_ed25519_signing",
                         &device_ed25519_signing.to_bytes(),
                     )?;
-                    keystore.store_secret("device_hybrid_seed", &*device_hybrid_seed)?;
                 } else {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
-                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
+                    let mut hybrid_hex = hex::encode(*device_hybrid_seed);
                     let mut json_str = format!(
                         "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\",\n  \"hybrid_private\": \"{}\"\n}}",
                         device_id, x25519_hex, ed25519_hex, hybrid_hex
@@ -851,10 +851,8 @@ impl<'a> VaultCreator<'a> {
                 let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
                 let (_rec_hybrid_sk, rec_hybrid_pub) = recovery_phrase_obj.derive_hybrid_keypair();
 
-                let root_key = super::keywrap::unwrap_recovery_json(
-                    &recovery_json_str,
-                    &recovery_phrase_obj,
-                )?;
+                let root_key =
+                    super::keywrap::unwrap_recovery_json(&recovery_json_str, &recovery_phrase_obj)?;
 
                 let rk_canary_path = path.join("meta/rk-canary.enc");
                 if !rk_canary_path.exists() {
@@ -919,8 +917,8 @@ impl<'a> VaultCreator<'a> {
                 if let Some(keystore) = self.keystore {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
-                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
-                    let privkey_json = serde_json::json!({
+                    let mut hybrid_hex = hex::encode(*device_hybrid_seed);
+                    let mut privkey_json = serde_json::json!({
                         "x25519_private": x25519_hex,
                         "ed25519_private": ed25519_hex,
                         "hybrid_private": hybrid_hex,
@@ -929,6 +927,7 @@ impl<'a> VaultCreator<'a> {
                     ed25519_hex.zeroize();
                     hybrid_hex.zeroize();
                     let mut json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
+                    super::device_privkey::zeroize_json_strings(&mut privkey_json);
                     keystore.store_secret(&device_id.to_string(), &json_bytes)?;
                     keystore.store_secret(&format!("device:{device_id}"), &json_bytes)?;
                     json_bytes.zeroize();
@@ -938,11 +937,10 @@ impl<'a> VaultCreator<'a> {
                         "device_ed25519_signing",
                         &device_ed25519_signing.to_bytes(),
                     )?;
-                    keystore.store_secret("device_hybrid_seed", &*device_hybrid_seed)?;
                 } else {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
-                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
+                    let mut hybrid_hex = hex::encode(*device_hybrid_seed);
                     let mut json_str = format!(
                         "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\",\n  \"hybrid_private\": \"{}\"\n}}",
                         device_id, x25519_hex, ed25519_hex, hybrid_hex

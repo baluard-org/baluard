@@ -343,7 +343,13 @@ pub fn write_space_wrap(
 ) -> Result<(), BaluardError> {
     let hybrid_hex = super::members::member_file_by_id(vault_path, *member_id)
         .and_then(|row| row.identity_hybrid_wrap_pubkey);
-    write_space_wrap_with_hybrid(vault_path, member_id, wrap_pub_hex, hybrid_hex.as_deref(), smk)
+    write_space_wrap_with_hybrid(
+        vault_path,
+        member_id,
+        wrap_pub_hex,
+        hybrid_hex.as_deref(),
+        smk,
+    )
 }
 
 /// Seal the SMK using explicit classic + optional hybrid member wrap pubkeys.
@@ -359,9 +365,11 @@ pub fn write_space_wrap_with_hybrid(
         .try_into()
         .map_err(|_| VaultError::InvalidOperation("That member's share key is invalid.".into()))?;
     let hybrid_pub = match hybrid_wrap_pub_hex.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
-            VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
-        })?),
+        Some(h) => Some(
+            super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
+            })?,
+        ),
         None => None,
     };
     let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;

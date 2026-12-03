@@ -36,6 +36,11 @@ pub struct PqRatchetState {
     /// Sticky floor for PQ signing generations (inert until Wave PQ-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_pq_sig_generation: Option<u64>,
+    /// Highest signed min-client requirement this install has enforced
+    /// on this vault. Outlives the marker file: deleting or rewinding
+    /// `meta/min-client-version.json` must never lower the bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_client_floor: Option<String>,
     /// Unix timestamp when mixed-fleet grace tracking started (first hybrid key observed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hybrid_started_at: Option<u64>,
@@ -51,6 +56,7 @@ fn default_ratchet_version() -> u32 {
 impl Default for PqRatchetState {
     fn default() -> Self {
         Self {
+            min_client_floor: None,
             version: PQ_RATCHET_FORMAT,
             has_hybrid: false,
             hybrid_devices: BTreeSet::new(),

@@ -103,9 +103,8 @@ pub fn build_device_keywrap_json(
         "tag": hex::encode(wrapped.tag),
     });
     if let Some(suite) = wrapped.suite {
-        doc["suite"] = serde_json::to_value(suite).map_err(|e| {
-            VaultError::Metadata(format!("serialize keywrap suite: {e}"))
-        })?;
+        doc["suite"] = serde_json::to_value(suite)
+            .map_err(|e| VaultError::Metadata(format!("serialize keywrap suite: {e}")))?;
     }
     Ok(doc)
 }
@@ -269,7 +268,10 @@ mod tests {
         })
         .to_string();
         let parsed = parse_keywrap_json(&hybrid_json).expect("hybrid keywrap should parse in PQ-1");
-        assert_eq!(parsed.suite, Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768));
+        assert_eq!(
+            parsed.suite,
+            Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)
+        );
         assert_eq!(parsed.ephemeral_public.len(), 1120);
 
         let unknown_json = serde_json::json!({

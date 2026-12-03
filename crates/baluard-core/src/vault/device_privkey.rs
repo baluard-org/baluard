@@ -28,6 +28,32 @@ use std::path::Path;
 
 use base64::Engine as _;
 use uuid::Uuid;
+
+/// Recursively wipe the byte storage of every string inside a JSON value
+/// before it is dropped: serde_json has no drop hook, so secret hex copies
+/// (device key material) would otherwise land on the heap as plain freed
+/// bytes. Call explicitly right before the value goes out of scope.
+pub(crate) fn zeroize_json_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => {
+            // SAFETY: zeroing the bytes leaves all-NUL content, which is
+            // valid UTF-8, so the String invariant is preserved.
+            let bytes = unsafe { s.as_mut_vec() };
+            zeroize::Zeroize::zeroize(bytes);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                zeroize_json_strings(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                zeroize_json_strings(item);
+            }
+        }
+        _ => {}
+    }
+}
 use zeroize::Zeroize;
 
 use crate::error::{BaluardError, VaultError};
@@ -350,7 +376,9 @@ pub fn upgrade_privkey_with_hybrid(
 ) -> Result<bool, BaluardError> {
     upgrade_privkey_with_hybrid_with_verifier(path, seal_key, device_id, hybrid_seed, |opened| {
         if opened["hybrid_private"].as_str().is_none() {
-            return Err(VaultError::Corrupt("upgraded privkey missing hybrid_private".into()).into());
+            return Err(
+                VaultError::Corrupt("upgraded privkey missing hybrid_private".into()).into(),
+            );
         }
         Ok(())
     })
@@ -394,6 +422,9 @@ where
         serde_json::to_string_pretty(&doc)
             .map_err(|e| VaultError::Metadata(format!("serialize upgraded privkey: {e}")))?,
     );
+    // Wipe the tree's string bytes (seed hex copy included) BEFORE
+    // replacing the fields: a plain drop frees them unwiped.
+    zeroize_json_strings(&mut doc);
     doc["hybrid_private"] = serde_json::Value::Null;
     doc["x25519_private"] = serde_json::Value::Null;
     doc["ed25519_private"] = serde_json::Value::Null;
@@ -401,9 +432,7 @@ where
 
     let backup_path = path.with_extension("json.bak");
     super::write_vault_file(&backup_path, &old_file_bytes).map_err(|e| {
-        BaluardError::from(VaultError::Metadata(format!(
-            "write privkey backup: {e}"
-        )))
+        BaluardError::from(VaultError::Metadata(format!("write privkey backup: {e}")))
     })?;
 
     let seal_res = (|| -> Result<(), BaluardError> {
@@ -1210,7 +1239,7 @@ fn rotate_and_seal(
             "device_id": device_id.to_string(),
             "x25519_private": hex::encode(new_x25519.to_bytes()),
             "ed25519_private": hex::encode(new_signing.to_bytes()),
-            "hybrid_private": hex::encode(&*new_hybrid_seed),
+            "hybrid_private": hex::encode(*new_hybrid_seed),
         })
         .to_string(),
     );
@@ -4163,7 +4192,10 @@ mod tests {
         assert!(upgrade_privkey_with_hybrid(&path, &seal_key, dev_id, &hybrid_seed).unwrap());
         let (reopened, _) = read_privkey_file_with_ck(&path, Some(&seal_key)).unwrap();
         let v: serde_json::Value = serde_json::from_str(&reopened).unwrap();
-        assert_eq!(v["hybrid_private"].as_str().unwrap(), hex::encode(hybrid_seed));
+        assert_eq!(
+            v["hybrid_private"].as_str().unwrap(),
+            hex::encode(hybrid_seed)
+        );
         assert!(!path.with_extension("json.bak").exists());
     }
 

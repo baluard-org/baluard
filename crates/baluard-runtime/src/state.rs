@@ -10794,7 +10794,7 @@ impl VaultState {
             "device_id": result.device_id.to_string(),
             "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
             "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-            "hybrid_private": hex::encode(&*hybrid_seed),
+            "hybrid_private": hex::encode(*hybrid_seed),
         });
         drop(hybrid_seed);
         let privkey_path = vault_path.join("meta/device-privkey.json");

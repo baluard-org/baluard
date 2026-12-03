@@ -1871,7 +1871,7 @@ pub fn create_introduction_with_email(
         "device_id": device_id.to_string(),
         "x25519_private": hex::encode(x25519_secret.to_bytes()),
         "ed25519_private": hex::encode(ed25519_signing.to_bytes()),
-        "hybrid_private": hex::encode(&*hybrid_seed),
+        "hybrid_private": hex::encode(*hybrid_seed),
     })
     .to_string();
     crate::vault::device_privkey::seal_file(
