@@ -843,7 +843,17 @@
     "thisDevice": "Este dispositivo",
     "lastSync": "Última sincronización",
     "never": "Nunca",
-    "revoke": "Revocar"
+    "revoke": "Revocar",
+    "needsUpdate": "Actualización pendiente",
+    "pqGraceActiveTitle": "Actualizaciones de dispositivos en curso",
+    "pqGraceActiveDesc": "{count} dispositivo(s) aún no tienen la última actualización de la aplicación. Actualízalos para completar la mejora de seguridad.",
+    "pqGraceExpiredTitle": "Mejora de seguridad lista para finalizar",
+    "pqGraceExpiredDesc": "{count} dispositivo(s) siguen sin actualizarse después de 14 días. Puedes quitarlos ahora para asegurar una protección más sólida.",
+    "pqFinishUpgrade": "Quitar dispositivos sin actualizar y finalizar",
+    "pqFinishUpgradeConfirm": "¿Quitar {count} dispositivo(s) sin actualizar y rotar las claves de la bóveda? Tendrán que actualizarse y volver a unirse. Después, conviene cambiar primero tus contraseñas más importantes.",
+    "pqUpgradeDoneTitle": "Mejora de seguridad completada",
+    "pqUpgradeDoneDesc": "Tu bóveda está protegida en los dispositivos actualizados y las claves se rotaron. Si quitaste dispositivos sin actualizar, conviene cambiar primero tus contraseñas más importantes (correo, banca, cuentas principales).",
+    "pqUpgradeDoneAck": "Ocultar"
   },
   "generator": {
     "title": "Generador de contraseñas",

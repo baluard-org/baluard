@@ -52,6 +52,10 @@ pub struct ContactCard {
     /// signed before the field existed still verify.
     #[serde(default)]
     pub email: Option<String>,
+    /// Hex X25519MLKEM768 hybrid wrap pubkey (1216 bytes). Included in the
+    /// signed payload only when present so pre-v4 cards verify byte-exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_hybrid_wrap_pubkey: Option<String>,
     /// Unix timestamp of card creation.
     pub created_at: u64,
 }
@@ -72,6 +76,11 @@ impl ContactCard {
         // cards signed before the field existed verify byte-exact.
         if let Some(email) = &self.email {
             payload.extend_from_slice(email.as_bytes());
+            payload.push(b'\n');
+        }
+        if let Some(hybrid) = &self.identity_hybrid_wrap_pubkey {
+            payload.extend_from_slice(b"hybrid:");
+            payload.extend_from_slice(hybrid.as_bytes());
             payload.push(b'\n');
         }
         payload.extend_from_slice(&self.created_at.to_le_bytes());
@@ -112,6 +121,27 @@ impl SignedContactCard {
         created_at: u64,
         signing_key: &ed25519_dalek::SigningKey,
     ) -> Result<Self, BaluardError> {
+        Self::sign_with_hybrid(
+            display_name,
+            identity_signing_pubkey,
+            identity_wrap_pubkey,
+            None,
+            email,
+            created_at,
+            signing_key,
+        )
+    }
+
+    /// Sign a contact card carrying both classic and hybrid wrap public keys.
+    pub fn sign_with_hybrid(
+        display_name: &str,
+        identity_signing_pubkey: &str,
+        identity_wrap_pubkey: &str,
+        identity_hybrid_wrap_pubkey: Option<&str>,
+        email: Option<&str>,
+        created_at: u64,
+        signing_key: &ed25519_dalek::SigningKey,
+    ) -> Result<Self, BaluardError> {
         if display_name.contains(['\n', '\r']) {
             return Err(BaluardError::from(VaultError::InvalidOperation(
                 "display name must not contain newlines".into(),
@@ -122,12 +152,24 @@ impl SignedContactCard {
                 "card needs the identity wrap pubkey".into(),
             )));
         }
+        let hybrid = match identity_hybrid_wrap_pubkey.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(h) => {
+                if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_none() {
+                    return Err(BaluardError::from(VaultError::InvalidOperation(
+                        "card hybrid wrap pubkey has invalid length or hex".into(),
+                    )));
+                }
+                Some(h.to_string())
+            }
+            None => None,
+        };
         let email = crate::vault::members::normalize_email(email)?;
         let card = ContactCard {
             display_name: display_name.to_string(),
             identity_signing_pubkey: identity_signing_pubkey.to_string(),
             identity_wrap_pubkey: identity_wrap_pubkey.to_string(),
             email,
+            identity_hybrid_wrap_pubkey: hybrid,
             created_at,
         };
         let sig = signature::sign(signing_key, &card.payload())?;
@@ -141,6 +183,11 @@ impl SignedContactCard {
     /// Proves the card was signed by the identity it claims — NOT who
     /// controls that identity (that is the trust dial's job).
     pub fn verify(&self) -> Result<(), BaluardError> {
+        if let Some(hybrid) = self.card.identity_hybrid_wrap_pubkey.as_deref()
+            && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(hybrid).is_none()
+        {
+            return Err(VaultError::Corrupt("contact hybrid wrap pubkey invalid".into()).into());
+        }
         let vk_bytes: [u8; 32] = hex::decode(&self.card.identity_signing_pubkey)
             .map_err(|_| VaultError::Corrupt("contact pubkey hex".into()))?
             .try_into()
@@ -448,6 +495,7 @@ mod tests {
             email: None,
             identity_signing_pubkey: hex::encode(vk.as_bytes()),
             identity_wrap_pubkey: hex::encode([9u8; 32]),
+            identity_hybrid_wrap_pubkey: None,
             created_at: ts,
         };
         upsert_contact(
@@ -484,6 +532,7 @@ mod tests {
             email: None,
             identity_signing_pubkey: hex::encode(vk.as_bytes()),
             identity_wrap_pubkey: hex::encode([9u8; 32]),
+            identity_hybrid_wrap_pubkey: None,
             created_at: 1,
         };
 

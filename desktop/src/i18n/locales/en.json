@@ -884,7 +884,17 @@
     "thisDevice": "This device",
     "lastSync": "Last sync",
     "never": "Never",
-    "revoke": "Revoke"
+    "revoke": "Revoke",
+    "needsUpdate": "Update needed",
+    "pqGraceActiveTitle": "Device updates in progress",
+    "pqGraceActiveDesc": "{count} device(s) have not installed the latest app update yet. Update all devices so the security upgrade can finish.",
+    "pqGraceExpiredTitle": "Security upgrade ready to finish",
+    "pqGraceExpiredDesc": "{count} outdated device(s) still have not updated after 14 days. You can remove outdated devices now to lock in stronger protection.",
+    "pqFinishUpgrade": "Remove outdated devices and finish upgrade",
+    "pqFinishUpgradeConfirm": "Remove {count} outdated device(s) and rotate vault keys? Outdated devices must re-update and re-join. Afterwards, consider changing your highest-value passwords first.",
+    "pqUpgradeDoneTitle": "Security upgrade complete",
+    "pqUpgradeDoneDesc": "Your vault is protected on updated devices and keys have been rotated. If you removed outdated devices, consider updating your highest-value passwords (email, banking, primary accounts) first.",
+    "pqUpgradeDoneAck": "Dismiss"
   },
   "generator": {
     "title": "Password Generator",

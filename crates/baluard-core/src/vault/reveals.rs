@@ -269,6 +269,28 @@ pub fn seal_contact_reveal(
     expires_at: u64,
     recipient_wrap_pub: &[u8; 32],
 ) -> Result<Vec<u8>, BaluardError> {
+    seal_contact_reveal_with_hybrid(
+        sender_card,
+        sender_signing_key,
+        item_name,
+        fields,
+        expires_at,
+        recipient_wrap_pub,
+        None,
+    )
+}
+
+/// Seal a contact-key reveal, upgrading to hybrid X25519MLKEM768 when
+/// `recipient_hybrid_wrap_pub` is supplied.
+pub fn seal_contact_reveal_with_hybrid(
+    sender_card: SignedContactCard,
+    sender_signing_key: &ed25519_dalek::SigningKey,
+    item_name: &str,
+    fields: &RevealFields,
+    expires_at: u64,
+    recipient_wrap_pub: &[u8; 32],
+    recipient_hybrid_wrap_pub: Option<&[u8]>,
+) -> Result<Vec<u8>, BaluardError> {
     let payload_created_at = now_unix();
     let payload = RevealPayload {
         sender_card: Some(sender_card),
@@ -298,7 +320,12 @@ pub fn seal_contact_reveal(
     let sealed = sealed_doc(&payload_bytes, expires_at, &content_key)?;
 
     let recipient_pub = x25519_dalek::PublicKey::from(*recipient_wrap_pub);
-    let (eph, ct, tag) = hpke_wrap::wrap_key(&content_key[..], &recipient_pub, REVEAL_CONTEXT)?;
+    let wrapped = hpke_wrap::wrap_for_recipient(
+        &content_key[..],
+        &recipient_pub,
+        recipient_hybrid_wrap_pub,
+        REVEAL_CONTEXT,
+    )?;
     drop(content_key);
 
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -306,10 +333,10 @@ pub fn seal_contact_reveal(
         format: REVEAL_FORMAT,
         expires_at,
         wrap: RevealWrap::Contact {
-            ephemeral_public: b64.encode(eph),
-            encrypted_key: b64.encode(ct),
-            wrap_tag: b64.encode(tag),
-            suite: None,
+            ephemeral_public: b64.encode(&wrapped.ephemeral_public),
+            encrypted_key: b64.encode(&wrapped.encrypted_key),
+            wrap_tag: b64.encode(wrapped.tag),
+            suite: wrapped.suite,
         },
         payload: sealed,
     };
@@ -474,11 +501,13 @@ pub fn open_contact_reveal(
         .try_into()
         .map_err(|_| VaultError::Corrupt("reveal wrap tag length".into()))?;
 
-    let mut content_key = Zeroizing::new(hpke_wrap::unwrap_key(
+    let mut content_key = Zeroizing::new(hpke_wrap::unwrap_for_recipient(
+        *suite,
         &eph,
         &ct,
         &tag,
         recipient.wrapping_secret(),
+        Some(&recipient.hybrid_wrapping_secret_bytes()[..]),
         REVEAL_CONTEXT,
     )?);
     let content_key_arr: [u8; 32] = content_key

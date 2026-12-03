@@ -10,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
-use zeroize::Zeroize;
 
 use crate::error::{BaluardError, VaultError};
 use crate::keys::hierarchy::RootKey;
@@ -155,50 +154,7 @@ fn root_key_from_recovery_str(
 
     let parsed = RecoveryPhrase::from_phrase(phrase)
         .map_err(|e| VaultError::Corrupt(format!("invalid recovery phrase: {e}")))?;
-    let mut recovery_key = parsed.derive_key();
-    let mut secret_bytes: [u8; 32] = recovery_key[..32]
-        .try_into()
-        .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?;
-    let x25519_secret = x25519_dalek::StaticSecret::from(secret_bytes);
-    secret_bytes.zeroize();
-    recovery_key.zeroize();
-
-    let recovery_json: serde_json::Value = serde_json::from_str(recovery_json_str)
-        .map_err(|e| VaultError::Corrupt(format!("parsing recovery.json: {e}")))?;
-    crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
-
-    let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
-        .map_err(|e| VaultError::Corrupt(format!("recovery eph_public hex: {e}")))?;
-    let ct = hex::decode(recovery_json["encrypted_key"].as_str().unwrap_or(""))
-        .map_err(|e| VaultError::Corrupt(format!("recovery encrypted_key hex: {e}")))?;
-    let tag_hex = recovery_json["tag"].as_str().unwrap_or("");
-    let tag_bytes =
-        hex::decode(tag_hex).map_err(|e| VaultError::Corrupt(format!("recovery tag hex: {e}")))?;
-    let mut tag = [0u8; 16];
-    if tag_bytes.len() != 16 {
-        return Err(VaultError::Corrupt("invalid recovery tag length".into()).into());
-    }
-    tag.copy_from_slice(&tag_bytes);
-
-    let mut root_key_bytes = crate::crypto::hpke_wrap::unwrap_key(
-        &eph_pub,
-        &ct,
-        &tag,
-        &x25519_secret,
-        "recovery-keywrap",
-    )?;
-    let rk_arr: [u8; 64] = match root_key_bytes.as_slice().try_into() {
-        Ok(a) => a,
-        Err(_) => {
-            root_key_bytes.zeroize();
-            return Err(VaultError::Corrupt("unwrapped root key not 64 bytes".into()).into());
-        }
-    };
-    root_key_bytes.zeroize();
-    let mut rk_arr = rk_arr;
-    let root_key = RootKey::from_bytes(rk_arr);
-    rk_arr.zeroize();
-    Ok(root_key)
+    crate::vault::keywrap::unwrap_recovery_json(recovery_json_str, &parsed)
 }
 
 /// Extract everything from a vault folder that already sits on disk

@@ -341,6 +341,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

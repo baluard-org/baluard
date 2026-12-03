@@ -884,7 +884,17 @@
     "thisDevice": "Cet appareil",
     "lastSync": "Dernière synchro",
     "never": "Jamais",
-    "revoke": "Révoquer"
+    "revoke": "Révoquer",
+    "needsUpdate": "Mise à jour requise",
+    "pqGraceActiveTitle": "Mises à jour d'appareils en cours",
+    "pqGraceActiveDesc": "{count} appareil(s) n'ont pas encore la dernière mise à jour. Mettez-les à jour pour terminer le renforcement de sécurité.",
+    "pqGraceExpiredTitle": "Mise à niveau prête à finaliser",
+    "pqGraceExpiredDesc": "{count} appareil(s) obsolète(s) n'ont toujours pas été mis à jour après 14 jours. Vous pouvez les retirer maintenant pour verrouiller la protection.",
+    "pqFinishUpgrade": "Retirer les appareils obsolètes et terminer",
+    "pqFinishUpgradeConfirm": "Retirer {count} appareil(s) obsolète(s) et renouveler les clés du coffre ? Ils devront être mis à jour et se reconnecter. Ensuite, pensez à changer d'abord vos mots de passe les plus sensibles.",
+    "pqUpgradeDoneTitle": "Mise à niveau terminée",
+    "pqUpgradeDoneDesc": "Votre coffre est protégé sur les appareils à jour et les clés ont été renouvelées. Si vous avez retiré d'anciens appareils, pensez à changer d'abord vos mots de passe les plus importants (messagerie, banque, comptes principaux).",
+    "pqUpgradeDoneAck": "Fermer"
   },
   "generator": {
     "title": "Générateur de mot de passe",

@@ -84,6 +84,29 @@ impl RecoveryPhrase {
         // it holds plaintext entropy and derived material.
         key
     }
+
+    /// Derive the deterministic X25519MLKEM768 (X-Wing) keypair from this
+    /// 256-bit recovery phrase via domain-separated HKDF.
+    pub fn derive_hybrid_keypair(&self) -> (Zeroizing<[u8; 32]>, Vec<u8>) {
+        use hkdf::Hkdf;
+        use sha2::Sha256;
+        let recovery_key = self.derive_key();
+        let hkdf = Hkdf::<Sha256>::new(None, &*recovery_key);
+        let mut ikm = Zeroizing::new([0u8; 32]);
+        hkdf.expand(b"baluard-recovery-hybrid-v1", &mut *ikm)
+            .expect("32 bytes is valid HKDF output");
+        crate::crypto::hpke_wrap::derive_hybrid_keypair_from_ikm(&ikm)
+    }
+
+    /// Derive the classic X25519 unwrap secret from the first 32 bytes of the
+    /// recovery seed.
+    pub fn derive_classic_x25519_secret(&self) -> x25519_dalek::StaticSecret {
+        let mut seed = self.derive_key();
+        let mut secret_bytes = Zeroizing::new([0u8; 32]);
+        secret_bytes.copy_from_slice(&seed[..32]);
+        seed.zeroize();
+        x25519_dalek::StaticSecret::from(*secret_bytes)
+    }
 }
 
 impl Drop for RecoveryPhrase {

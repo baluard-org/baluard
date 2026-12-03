@@ -113,8 +113,12 @@ pub struct MemberFile {
     /// rows: the SGK-derived wrap covers them until the Team-shape flip.
     #[serde(default)]
     pub identity_wrap_pubkey: Option<String>,
-    /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields such as future
-    /// hybrid public keys when v3.x rewrites a member record.
+    /// PQ-1: the member's X25519MLKEM768 hybrid identity wrapping pubkey
+    /// (1216 bytes, hex). `None` on legacy v3.x rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_hybrid_wrap_pubkey: Option<String>,
+    /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields when
+    /// rewriting a member record.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -604,6 +608,7 @@ pub fn reset_member(
         // The successor re-introduces with a fresh card; approval
         // overwrites this from the card's wrap pubkey.
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     write_member(vault_path, &successor)?;
@@ -963,6 +968,31 @@ pub fn set_member_identity(
     rotated_at: u64,
     identity_wrap_pubkey: Option<&str>,
 ) -> Result<(), BaluardError> {
+    set_member_identity_with_hybrid(
+        vault_path,
+        device_id,
+        identity_signing_pubkey,
+        previous_pubkey,
+        rotation_signature,
+        rotated_at,
+        identity_wrap_pubkey,
+        None,
+    )
+}
+
+/// Record the member's current identity keys (signing + classic wrap + optional
+/// hybrid wrap). Refuses stripping a previously published hybrid key.
+#[allow(clippy::too_many_arguments)]
+pub fn set_member_identity_with_hybrid(
+    vault_path: &Path,
+    device_id: Uuid,
+    identity_signing_pubkey: &str,
+    previous_pubkey: Option<&str>,
+    rotation_signature: &str,
+    rotated_at: u64,
+    identity_wrap_pubkey: Option<&str>,
+    identity_hybrid_wrap_pubkey: Option<&str>,
+) -> Result<(), BaluardError> {
     if let Some((path, mut member)) = member_file_for_device(vault_path, device_id) {
         member.identity_signing_pubkey = Some(identity_signing_pubkey.to_string());
         member.identity_signing_pubkey_previous = previous_pubkey.map(|s| s.to_string());
@@ -977,6 +1007,18 @@ pub fn set_member_identity(
             }
             _ => None,
         };
+        if let Some(hybrid) = identity_hybrid_wrap_pubkey
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(hybrid).is_none() {
+                return Err(VaultError::InvalidOperation(
+                    "hybrid identity wrap key has invalid length or hex".into(),
+                )
+                .into());
+            }
+            member.identity_hybrid_wrap_pubkey = Some(hybrid.to_string());
+        }
         super::write_vault_file(
             &path,
             serde_json::to_string_pretty(&member).unwrap().as_bytes(),
@@ -986,6 +1028,42 @@ pub fn set_member_identity(
         })?;
     }
     Ok(())
+}
+
+/// Lazily attach `identity_hybrid_wrap_pubkey` to an existing member record
+/// on v4 upgrade without altering the Ed25519 identity signing key.
+pub fn set_member_hybrid_wrap_pubkey(
+    vault_path: &Path,
+    device_id: Uuid,
+    identity_hybrid_wrap_pubkey: &str,
+) -> Result<bool, BaluardError> {
+    let trimmed = identity_hybrid_wrap_pubkey.trim();
+    if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(trimmed).is_none() {
+        return Err(VaultError::InvalidOperation(
+            "hybrid identity wrap key has invalid length or hex".into(),
+        )
+        .into());
+    }
+    let Some((path, mut member)) = member_file_for_device(vault_path, device_id) else {
+        return Ok(false);
+    };
+    if member.identity_hybrid_wrap_pubkey.as_deref() == Some(trimmed) {
+        return Ok(false);
+    }
+    if member.identity_hybrid_wrap_pubkey.is_some() {
+        return Err(crate::error::CryptoError::HybridDowngradeRefused.into());
+    }
+    member.identity_hybrid_wrap_pubkey = Some(trimmed.to_string());
+    super::write_vault_file(
+        &path,
+        serde_json::to_string_pretty(&member).unwrap().as_bytes(),
+    )
+    .map_err(|e| {
+        BaluardError::from(VaultError::Metadata(format!(
+            "update member hybrid key: {e}"
+        )))
+    })?;
+    Ok(true)
 }
 
 /// Device-local member unlock material for `device_id`, if this device
@@ -1139,6 +1217,9 @@ pub struct Introduction {
     /// verified identity. Required for elevated-role approvals.
     #[serde(default)]
     pub identity_signature: Option<String>,
+    /// PQ-1: joiner device's X25519MLKEM768 public key (1216 bytes, hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_encryption_public_key: Option<String>,
 }
 
 impl Introduction {
@@ -1152,6 +1233,26 @@ impl Introduction {
         signing_public_key: &str,
         identity_signing_pubkey: &str,
     ) -> Vec<u8> {
+        Self::identity_sign_payload_with_hybrid(
+            invite_id,
+            device_id,
+            encryption_public_key,
+            signing_public_key,
+            None,
+            identity_signing_pubkey,
+        )
+    }
+
+    /// Canonical payload binding classic + optional hybrid device keys to the
+    /// contact card's identity key. Preserves v1 byte layout when `hybrid` is `None`.
+    pub fn identity_sign_payload_with_hybrid(
+        invite_id: Uuid,
+        device_id: Uuid,
+        encryption_public_key: &str,
+        signing_public_key: &str,
+        hybrid_encryption_public_key: Option<&str>,
+        identity_signing_pubkey: &str,
+    ) -> Vec<u8> {
         let mut payload = b"baluard-intro-v1\n".to_vec();
         payload.extend_from_slice(invite_id.as_bytes());
         payload.push(b'\n');
@@ -1162,6 +1263,10 @@ impl Introduction {
         payload.extend_from_slice(signing_public_key.as_bytes());
         payload.push(b'\n');
         payload.extend_from_slice(identity_signing_pubkey.as_bytes());
+        if let Some(hybrid) = hybrid_encryption_public_key {
+            payload.push(b'\n');
+            payload.extend_from_slice(hybrid.as_bytes());
+        }
         payload
     }
 
@@ -1729,9 +1834,11 @@ pub fn create_introduction_with_email(
     // joiner also generates their own identity (S1a-3) — the card signed
     // by it is the trust-dial credential.
     let (x25519_secret, x25519_public) = crate::crypto::hpke_wrap::generate_x25519_keypair();
+    let (hybrid_seed, hybrid_public) = crate::crypto::hpke_wrap::generate_hybrid_keypair();
     let (ed25519_signing, ed25519_verifying) = crate::crypto::signature::generate_ed25519_keypair();
     let identity = crate::vault::identity::IdentityKeys::generate()?;
     let identity_vk_hex = hex::encode(identity.signing_key().verifying_key().as_bytes());
+    let hybrid_pub_hex = hex::encode(&hybrid_public);
     let device_id = Uuid::new_v4();
 
     let mut kdf_params: crate::types::KdfParams = {
@@ -1764,6 +1871,7 @@ pub fn create_introduction_with_email(
         "device_id": device_id.to_string(),
         "x25519_private": hex::encode(x25519_secret.to_bytes()),
         "ed25519_private": hex::encode(ed25519_signing.to_bytes()),
+        "hybrid_private": hex::encode(&*hybrid_seed),
     })
     .to_string();
     crate::vault::device_privkey::seal_file(
@@ -1787,10 +1895,11 @@ pub fn create_introduction_with_email(
     )
     .map_err(|e| BaluardError::from(VaultError::Metadata(format!("write member unlock: {e}"))))?;
 
-    let contact_card = crate::vault::contacts::SignedContactCard::sign(
+    let contact_card = crate::vault::contacts::SignedContactCard::sign_with_hybrid(
         device_name,
         &identity_vk_hex,
         &hex::encode(identity.wrapping_pub_bytes()),
+        Some(&hex::encode(identity.hybrid_wrapping_pub_bytes())),
         email.as_deref(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1813,17 +1922,19 @@ pub fn create_introduction_with_email(
         // elevated roles).
         identity_signature: {
             use ed25519_dalek::Signer;
-            let payload = crate::vault::members::Introduction::identity_sign_payload(
+            let payload = crate::vault::members::Introduction::identity_sign_payload_with_hybrid(
                 invite.invite_id,
                 device_id,
                 &hex::encode(x25519_public.as_bytes()),
                 &hex::encode(ed25519_verifying.as_bytes()),
+                Some(&hybrid_pub_hex),
                 &identity_vk_hex,
             );
             Some(hex::encode(
                 identity.signing_key().sign(&payload).to_bytes(),
             ))
         },
+        hybrid_encryption_public_key: Some(hybrid_pub_hex),
     };
     Ok(b64_encode(
         serde_json::to_string(&intro).unwrap().as_bytes(),
@@ -2284,6 +2395,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         write_member(vault, &owner).unwrap();
@@ -2321,6 +2433,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         // Simulate the approval that binds the second member.
@@ -2367,6 +2480,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         let partner = MemberFile {
@@ -2384,6 +2498,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         write_member(vault, &owner).unwrap();

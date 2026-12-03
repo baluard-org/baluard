@@ -820,6 +820,8 @@ pub fn enroll_device_pre_unlock(
     let (x25519_secret, x25519_public) = baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
     let (ed25519_signing, ed25519_verifying) =
         baluard_core::crypto::signature::generate_ed25519_keypair();
+    let (hybrid_seed, hybrid_public) =
+        baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
 
     let mut nonce_bytes = [0u8; 32];
     getrandom::fill(&mut nonce_bytes).expect("os entropy");
@@ -843,6 +845,7 @@ pub fn enroll_device_pre_unlock(
         vault_id: None,
         epoch: None,
         registry_version: None,
+        hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
     };
 
     // Prove the master password BEFORE any enrollment write: a mistyped
@@ -875,7 +878,9 @@ pub fn enroll_device_pre_unlock(
         "device_id": result.device_id.to_string(),
         "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
         "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
+        "hybrid_private": hex::encode(&*hybrid_seed),
     });
+    drop(hybrid_seed);
     let privkey_path = vault_path.join("meta/device-privkey.json");
     let mut privkey_json_str = serde_json::to_string_pretty(&privkey_data)
         .map_err(|e| VaultError::Corrupt(format!("privkey json: {e}")))?;
@@ -891,6 +896,9 @@ pub fn enroll_device_pre_unlock(
             hex.zeroize();
         }
         if let Some(serde_json::Value::String(mut hex)) = obj.remove("ed25519_private") {
+            hex.zeroize();
+        }
+        if let Some(serde_json::Value::String(mut hex)) = obj.remove("hybrid_private") {
             hex.zeroize();
         }
     }

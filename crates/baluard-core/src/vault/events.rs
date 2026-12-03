@@ -122,11 +122,32 @@ pub(crate) fn save(
     epoch: u64,
     events: &[ShareEvent],
 ) -> Result<(), BaluardError> {
+    save_with_version(
+        crate::BALUARD_VERSION,
+        vault_path,
+        vault_id,
+        root_key,
+        epoch,
+        events,
+    )
+}
+
+/// Write `meta/share-events.enc` with an explicit envelope version (e.g.
+/// `BALUARD_VERSION_LEGACY_V3` during mixed-fleet coexistence).
+pub(crate) fn save_with_version(
+    version: u8,
+    vault_path: &Path,
+    vault_id: Uuid,
+    root_key: &[u8; 64],
+    epoch: u64,
+    events: &[ShareEvent],
+) -> Result<(), BaluardError> {
     let key = derive_events_key(root_key)?;
     let json = serde_json::to_vec(events)
         .map_err(|e| BaluardError::from(VaultError::Metadata(format!("events serialize: {e}"))))?;
     let nonce = crate::crypto::aead::build_random_nonce();
-    let aad = crate::crypto::aead::build_aad(
+    let aad = crate::crypto::aead::build_aad_for_version(
+        version,
         vault_id,
         crate::types::ObjectType::Meta,
         Uuid::nil(),
@@ -136,7 +157,7 @@ pub(crate) fn save(
         1,
     );
     let header = crate::types::EnvelopeHeader {
-        version: crate::BALUARD_VERSION,
+        version,
         alg_id: crate::ALG_AES_256_GCM,
         key_epoch: epoch,
         update_seq: 1,

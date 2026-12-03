@@ -526,6 +526,7 @@ mod tests {
                 enrolled_at: 1_700_000_000,
                 enrolled_by: None,
                 last_seen_epoch: 1,
+                hybrid_encryption_public_key: None,
                 extra: serde_json::Map::new(),
             },
         );

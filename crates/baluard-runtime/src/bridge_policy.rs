@@ -832,6 +832,7 @@ pub const COVER_MUTATION_ACTIONS: &[&str] = &[
     // members.leave_list is a read query: no cover commit, no nudge.
     "members.leave_approve",
     "members.contest_cancel",
+    "vault.pq_rotate_epoch",
 ];
 
 /// Local device id for autosync nudges (thin wrapper over the core reader).

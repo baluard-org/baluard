@@ -5111,6 +5111,7 @@ impl SyncEngine {
 
             // P8b: verify + apply revocations arriving in the pulled batch.
             let _ = self.apply_revocations(repo, &new_oids)?;
+            self.record_pq_ratchet_from_disk()?;
 
             self.transition_state(SyncState::Idle)?;
             return Ok(PullResult::FastForward);
@@ -5419,6 +5420,7 @@ impl SyncEngine {
 
         repo.cleanup_state()
             .map_err(|e| SyncError::Git(format!("cleanup after merge: {e}")))?;
+        self.record_pq_ratchet_from_disk()?;
         self.transition_state(SyncState::Idle)?;
         Ok(PullResult::Merged)
     }
@@ -5499,16 +5501,50 @@ impl SyncEngine {
                                 _ => {}
                             }
                         }
+                        // PQ-1 monotonic merge for hybrid encryption pubkeys:
+                        // never allow a side to strip `Some -> None`, and
+                        // adopt a newly published valid key from either side.
+                        let b_h = in_base.and_then(|b| b.hybrid_encryption_public_key.as_ref());
+                        let o_h = o.hybrid_encryption_public_key.as_ref();
+                        let t_h = t.hybrid_encryption_public_key.as_ref();
+                        c.hybrid_encryption_public_key = match (b_h, o_h, t_h) {
+                            (Some(_), None, _) | (Some(_), _, None) => return None,
+                            (None, Some(oh), None) => Some(oh.clone()),
+                            (None, None, Some(th)) => Some(th.clone()),
+                            (None, Some(oh), Some(th)) => {
+                                if oh == th {
+                                    Some(oh.clone())
+                                } else {
+                                    return None;
+                                }
+                            }
+                            (Some(bh), Some(oh), Some(th)) => {
+                                if oh == th || th == bh {
+                                    Some(oh.clone())
+                                } else if oh == bh {
+                                    Some(th.clone())
+                                } else {
+                                    return None;
+                                }
+                            }
+                            (None, None, None) => None,
+                        };
                         c
                     } else {
                         let b = in_base?;
-                        if same_identity(o, b) && !same_identity(t, b) {
+                        let chosen_alt = if same_identity(o, b) && !same_identity(t, b) {
                             t.clone()
                         } else if same_identity(t, b) && !same_identity(o, b) {
                             o.clone()
                         } else {
                             return None;
+                        };
+                        if b.hybrid_encryption_public_key.is_some()
+                            && chosen_alt.hybrid_encryption_public_key.is_none()
+                        {
+                            return None;
                         }
+                        chosen_alt
                     };
                     chosen.last_seen_epoch = o.last_seen_epoch.max(t.last_seen_epoch);
                     merged.insert(id, chosen);
@@ -7489,6 +7525,7 @@ impl SyncEngine {
                 &mut roster_cache,
                 &mut tree_cache,
             )?;
+            self.check_pq_ratchet_in_commit(repo, &commit)?;
         }
 
         Ok(ordered.len())
@@ -9738,6 +9775,36 @@ impl SyncEngine {
                 }
             }
         }
+        // PQ-1 sticky ratchet: never strip a published hybrid wrap key
+        // (`Some -> None`), and validate any new value as 1216-byte X-Wing hex.
+        match (
+            old_member.identity_hybrid_wrap_pubkey.as_deref(),
+            new_member.identity_hybrid_wrap_pubkey.as_deref(),
+        ) {
+            (None, None) => {}
+            (Some(old_h), Some(new_h)) if old_h == new_h => {}
+            (Some(_), None) => return Err(deny()),
+            (_, Some(new_h)) => {
+                if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(new_h).is_none() {
+                    return Err(deny());
+                }
+            }
+        }
+        // Lazy v4 upgrade: adding `identity_hybrid_wrap_pubkey` without
+        // rotating the Ed25519 identity signing key requires no new rotation
+        // signature when every other field stays identical.
+        if old_member.identity_signing_pubkey == new_member.identity_signing_pubkey
+            && old_member.identity_signing_pubkey_previous
+                == new_member.identity_signing_pubkey_previous
+            && old_member.identity_rotation_signature == new_member.identity_rotation_signature
+            && old_member.identity_rotated_at == new_member.identity_rotated_at
+            && old_member.identity_wrap_pubkey == new_member.identity_wrap_pubkey
+            && old_member.transport_username == new_member.transport_username
+            && old_member.identity_hybrid_wrap_pubkey.is_none()
+            && new_member.identity_hybrid_wrap_pubkey.is_some()
+        {
+            return Ok(());
+        }
         // S1a-4 review: proof of possession of the NEW identity key plus
         // previous-key linkage. Without these, a member could claim an
         // arbitrary (or another member's rotated-out) pubkey and suppress
@@ -9815,11 +9882,122 @@ impl SyncEngine {
             {
                 return false;
             }
-            if *id != signer_id && old_entry.last_seen_epoch != new_entry.last_seen_epoch {
-                return false;
+            if *id != signer_id {
+                if old_entry.last_seen_epoch != new_entry.last_seen_epoch
+                    || old_entry.hybrid_encryption_public_key != new_entry.hybrid_encryption_public_key
+                {
+                    return false;
+                }
+            } else {
+                // Own device may publish a hybrid key (`None -> Some(valid)`),
+                // never strip one (`Some -> None`).
+                match (
+                    old_entry.hybrid_encryption_public_key.as_deref(),
+                    new_entry.hybrid_encryption_public_key.as_deref(),
+                ) {
+                    (Some(_), None) => return false,
+                    (_, Some(h))
+                        if crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_none() =>
+                    {
+                        return false;
+                    }
+                    _ => {}
+                }
             }
         }
         new_reg.devices.contains_key(&signer_id)
+    }
+
+    fn check_pq_ratchet_in_commit(
+        &self,
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+    ) -> Result<(), BaluardError> {
+        let ratchet = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+        if !ratchet.has_hybrid
+            && ratchet.hybrid_devices.is_empty()
+            && ratchet.hybrid_members.is_empty()
+        {
+            return Ok(());
+        }
+        let tree = commit
+            .tree()
+            .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+        if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
+            && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
+        {
+            for (dev_id, entry) in &reg.devices {
+                let h = entry
+                    .hybrid_encryption_public_key
+                    .as_deref()
+                    .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
+                ratchet.ensure_device_not_downgraded(dev_id, h.as_deref())?;
+            }
+        }
+        if let Ok(members_te) = tree.get_path(std::path::Path::new(crate::vault::members::MEMBERS_DIR))
+            && members_te.kind() == Some(git2::ObjectType::Tree)
+            && let Ok(members_tree) = repo.find_tree(members_te.id())
+        {
+            for i in 0..members_tree.len() {
+                let Some(entry) = members_tree.get(i) else { continue };
+                let Ok(name) = entry.name() else { continue };
+                if !name.ends_with(".json") || entry.kind() != Some(git2::ObjectType::Blob) {
+                    continue;
+                }
+                let Ok(blob) = repo.find_blob(entry.id()) else { continue };
+                let Ok(member) = serde_json::from_slice::<crate::vault::members::MemberFile>(blob.content()) else {
+                    continue;
+                };
+                if member.removed.is_none() && member.reset.is_none() {
+                    let h = member
+                        .identity_hybrid_wrap_pubkey
+                        .as_deref()
+                        .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
+                    ratchet.ensure_member_not_downgraded(&member.id, h.as_deref())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn record_pq_ratchet_from_disk(&self) -> Result<(), BaluardError> {
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+        let mut changed = false;
+        let reg_path = self.vault_path.join("meta/devices.json");
+        if reg_path.exists()
+            && let Ok(raw) = std::fs::read_to_string(&reg_path)
+            && let Ok(reg) = serde_json::from_str::<crate::devices::DeviceRegistry>(&raw)
+        {
+            for (dev_id, entry) in &reg.devices {
+                if let Some(ref h) = entry.hybrid_encryption_public_key
+                    && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
+                {
+                    changed |= ratchet.mark_has_hybrid();
+                    changed |= ratchet.record_hybrid_device(*dev_id);
+                }
+            }
+        }
+        let members_dir = self.vault_path.join(crate::vault::members::MEMBERS_DIR);
+        if members_dir.is_dir() {
+            for row in crate::vault::members::list_members(&self.vault_path)
+                .into_iter()
+                .flatten()
+            {
+                if row.removed.is_none()
+                    && row.reset.is_none()
+                    && let Some(ref h) = row.identity_hybrid_wrap_pubkey
+                    && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
+                {
+                    changed |= ratchet.mark_has_hybrid();
+                    changed |= ratchet.record_hybrid_member(row.id);
+                }
+            }
+        }
+        if changed {
+            ratchet.save(&self.vault_path)?;
+        }
+        Ok(())
     }
 
     /// Static variant used by the clone path (no engine instance needed —
@@ -12293,6 +12471,7 @@ mod tests {
                 enrolled_by: Some(id_a),
                 enrolled_at: 1,
                 last_seen_epoch: 8,
+                hybrid_encryption_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12359,6 +12538,7 @@ mod tests {
                 enrolled_at: 1,
                 enrolled_by: None,
                 last_seen_epoch: 0,
+                hybrid_encryption_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12451,6 +12631,7 @@ mod tests {
                 enrolled_at: 1,
                 enrolled_by: None,
                 last_seen_epoch: 0,
+                hybrid_encryption_public_key: None,
                 extra: Default::default(),
             },
         );
@@ -12510,6 +12691,7 @@ mod tests {
                     enrolled_at: 1,
                     enrolled_by: Some(id_a),
                     last_seen_epoch: 0,
+                    hybrid_encryption_public_key: None,
                     extra: Default::default(),
                 },
             );
@@ -12755,6 +12937,7 @@ mod tests {
                     enrolled_at: 1,
                     enrolled_by: None,
                     last_seen_epoch: 0,
+                    hybrid_encryption_public_key: None,
                     extra: Default::default(),
                 },
             );
@@ -18373,6 +18556,7 @@ mod tests {
             enrolled_at: 100,
             enrolled_by: None,
             last_seen_epoch: epoch,
+            hybrid_encryption_public_key: None,
             extra: Default::default(),
         };
 

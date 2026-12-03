@@ -23,12 +23,14 @@ use crate::types::{CipherEnvelope, EnvelopeHeader};
 // = 20 bytes.
 const HEADER_SIZE: usize = 20;
 
-/// Version policy for persisted envelopes: accepts current v3 plus legacy
-/// v1 and v2 so existing vaults remain readable and can migrate transparently.
+/// Version policy for persisted envelopes: accepts current v4 plus legacy
+/// v1, v2, and v3 so existing and mixed-fleet vaults remain readable.
 fn accepts_version(v: u8) -> bool {
     matches!(
         v,
-        1 | crate::BALUARD_VERSION_LEGACY_V2 | crate::BALUARD_VERSION
+        1 | crate::BALUARD_VERSION_LEGACY_V2
+            | crate::BALUARD_VERSION_LEGACY_V3
+            | crate::BALUARD_VERSION
     )
 }
 const NONCE_SIZE: usize = 12;
@@ -219,7 +221,7 @@ mod tests {
     fn layout_pin_header_20_bytes_fixed_offsets() {
         // Frozen wire format: a deliberate version bump must update this
         // literal consciously, not ride the constant.
-        assert_eq!(BALUARD_VERSION, 3);
+        assert_eq!(BALUARD_VERSION, 4);
         let envelope = test_envelope();
         let bytes = serialize(&envelope).unwrap();
         // 20 header + 12 nonce + 2 aad_len + 4 aad + 16 tag + 100 ciphertext
@@ -257,7 +259,11 @@ mod tests {
 
     #[test]
     fn legacy_v1_and_v2_envelopes_deserialize() {
-        for v in [1u8, crate::BALUARD_VERSION_LEGACY_V2] {
+        for v in [
+            1u8,
+            crate::BALUARD_VERSION_LEGACY_V2,
+            crate::BALUARD_VERSION_LEGACY_V3,
+        ] {
             let mut envelope = test_envelope();
             envelope.header.version = v;
             let bytes = serialize(&envelope).unwrap();

@@ -417,12 +417,11 @@ impl<'a> VaultCreator<'a> {
                     x25519_dalek::StaticSecret::random_from_rng(&mut adapter);
                 let device_x25519_public = x25519_dalek::PublicKey::from(&device_x25519_secret);
                 let device_ed25519_signing = ed25519_dalek::SigningKey::generate(&mut adapter);
-
-                let wrapped_root_key = hpke_wrap::wrap_key(
-                    root_key.as_bytes(),
-                    &device_x25519_public,
-                    "root-key-keywrap",
-                )?;
+                let mut device_hybrid_seed_raw = [0u8; 32];
+                rand::rand_core::Rng::fill_bytes(&mut adapter, &mut device_hybrid_seed_raw);
+                let device_hybrid_seed = zeroize::Zeroizing::new(device_hybrid_seed_raw);
+                device_hybrid_seed_raw.zeroize();
+                let device_hybrid_pub = hpke_wrap::hybrid_public_from_seed(&device_hybrid_seed)?;
 
                 let session_key = hkdf_derive::derive_session_key(&kek)?;
                 let sync_key = hkdf_derive::derive_sync_key(&kek)?;
@@ -432,15 +431,13 @@ impl<'a> VaultCreator<'a> {
                 let recovery_phrase = RecoveryPhrase::generate_with_entropy(&mut |buf| {
                     rand::rand_core::Rng::fill_bytes(&mut adapter, buf)
                 })?;
-                let mut recovery_key = recovery_phrase.derive_key();
-                let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-                    <[u8; 32]>::try_from(&recovery_key[..32]).unwrap(),
-                );
-                recovery_key.zeroize();
+                let recovery_x25519_secret = recovery_phrase.derive_classic_x25519_secret();
                 let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
-                let wrapped_recovery_key = hpke_wrap::wrap_key(
+                let (_rec_hybrid_sk, rec_hybrid_pub) = recovery_phrase.derive_hybrid_keypair();
+                let wrapped_recovery_key = hpke_wrap::wrap_for_recipient(
                     root_key.as_bytes(),
                     &recovery_x25519_public,
+                    Some(&rec_hybrid_pub),
                     "recovery-keywrap",
                 )?;
 
@@ -455,11 +452,12 @@ impl<'a> VaultCreator<'a> {
                 let mut registry = crate::devices::DeviceRegistry::new();
                 let pub_enc = device_x25519_public;
                 let verifying = device_ed25519_signing.verifying_key();
-                registry.enroll_with_id(
+                registry.enroll_with_hybrid_id(
                     device_id,
                     self.device_name.clone(),
                     pub_enc.to_bytes(),
                     verifying.to_bytes(),
+                    Some(&device_hybrid_pub),
                     None, // First device: no approver
                 )?;
 
@@ -490,6 +488,7 @@ impl<'a> VaultCreator<'a> {
                     removed_reason: None,
                     transport_username: None,
                     identity_wrap_pubkey: None,
+                    identity_hybrid_wrap_pubkey: None,
                     extra: Default::default(),
                 };
                 crate::vault::members::write_member(&path, &owner_member)?;
@@ -509,25 +508,22 @@ impl<'a> VaultCreator<'a> {
                         .as_bytes(),
                 )?;
 
-                let keywrap_data = serde_json::json!({
-                    "device_id": device_id.to_string(),
-                    "ephemeral_public": hex::encode(wrapped_root_key.0),
-                    "encrypted_key": hex::encode(wrapped_root_key.1),
-                    "tag": hex::encode(wrapped_root_key.2),
-                });
-                super::write_vault_file(
-                    &path.join(format!("meta/keywrap/{device_id}.json")),
-                    serde_json::to_string_pretty(&keywrap_data)
-                        .unwrap()
-                        .as_bytes(),
+                super::keywrap::write_device_keywrap(
+                    &path,
+                    device_id,
+                    &root_key,
+                    &device_x25519_public,
+                    Some(&device_hybrid_pub),
                 )?;
 
                 let recovery_data = serde_json::json!({
-                    "ephemeral_public": hex::encode(wrapped_recovery_key.0),
-                    "encrypted_key": hex::encode(wrapped_recovery_key.1),
-                    "tag": hex::encode(wrapped_recovery_key.2),
-                    // H4 fix: store recovery X25519 public key for re-wrapping on rotation
+                    "ephemeral_public": hex::encode(&wrapped_recovery_key.ephemeral_public),
+                    "encrypted_key": hex::encode(&wrapped_recovery_key.encrypted_key),
+                    "tag": hex::encode(wrapped_recovery_key.tag),
+                    "suite": wrapped_recovery_key.suite_name(),
+                    // H4 fix: store recovery public keys for re-wrapping on rotation
                     "recovery_x25519_pubkey": hex::encode(recovery_x25519_public.as_bytes()),
+                    "recovery_hybrid_pubkey": hex::encode(&rec_hybrid_pub),
                 });
                 super::write_vault_file(
                     &path.join("meta/recovery.json"),
@@ -537,25 +533,35 @@ impl<'a> VaultCreator<'a> {
                 )?;
 
                 if let Some(keystore) = self.keystore {
+                    let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
+                    let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
+                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
                     let privkey_json = serde_json::json!({
-                        "x25519_private": hex::encode(device_x25519_secret.to_bytes()),
-                        "ed25519_private": hex::encode(device_ed25519_signing.to_bytes()),
+                        "x25519_private": x25519_hex,
+                        "ed25519_private": ed25519_hex,
+                        "hybrid_private": hybrid_hex,
                     });
-                    let json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
+                    x25519_hex.zeroize();
+                    ed25519_hex.zeroize();
+                    hybrid_hex.zeroize();
+                    let mut json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
                     keystore.store_secret(&device_id.to_string(), &json_bytes)?;
                     keystore.store_secret(&format!("device:{device_id}"), &json_bytes)?;
+                    json_bytes.zeroize();
                     keystore
                         .store_secret("device_x25519_secret", &device_x25519_secret.to_bytes())?;
                     keystore.store_secret(
                         "device_ed25519_signing",
                         &device_ed25519_signing.to_bytes(),
                     )?;
+                    keystore.store_secret("device_hybrid_seed", &*device_hybrid_seed)?;
                 } else {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
+                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
                     let mut json_str = format!(
-                        "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\"\n}}",
-                        device_id, x25519_hex, ed25519_hex
+                        "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\",\n  \"hybrid_private\": \"{}\"\n}}",
+                        device_id, x25519_hex, ed25519_hex, hybrid_hex
                     );
                     // C1: seal under the KEK-derived subkey; raw hex keys
                     // never touch disk in new vaults.
@@ -568,6 +574,7 @@ impl<'a> VaultCreator<'a> {
                     let _ = super::device_privkey::write_device_id(&path, device_id);
                     x25519_hex.zeroize();
                     ed25519_hex.zeroize();
+                    hybrid_hex.zeroize();
                     json_str.zeroize();
                 }
 
@@ -623,15 +630,17 @@ impl<'a> VaultCreator<'a> {
                 let identity_sealed =
                     crate::vault::identity::seal_identity(&identity_wrap_key, &identity_keys)?;
                 super::write_vault_file(&path.join("meta/identity.enc"), &identity_sealed)?;
-                let (escrow_eph, escrow_ct, escrow_tag) = crate::crypto::hpke_wrap::wrap_key(
+                let escrow_wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
                     &identity_keys.seed(),
                     &recovery_x25519_public,
+                    Some(&rec_hybrid_pub),
                     "identity-escrow",
                 )?;
                 let identity_escrow = serde_json::json!({
-                    "ephemeral_public": hex::encode(escrow_eph),
-                    "encrypted_key": hex::encode(escrow_ct),
-                    "tag": hex::encode(escrow_tag),
+                    "ephemeral_public": hex::encode(&escrow_wrapped.ephemeral_public),
+                    "encrypted_key": hex::encode(&escrow_wrapped.encrypted_key),
+                    "tag": hex::encode(escrow_wrapped.tag),
+                    "suite": escrow_wrapped.suite_name(),
                 });
                 super::write_vault_file(
                     &path.join("meta/identity-escrow.json"),
@@ -648,6 +657,7 @@ impl<'a> VaultCreator<'a> {
                     "parallelism": 1,
                     "keystore_key": format!("identity:{vault_id}"),
                     "recovery_pubkey_hex": hex::encode(recovery_x25519_public.as_bytes()),
+                    "recovery_hybrid_pubkey_hex": hex::encode(&rec_hybrid_pub),
                 });
                 super::write_vault_file(
                     &path.join("meta/identity-meta.json"),
@@ -680,7 +690,23 @@ impl<'a> VaultCreator<'a> {
                 // grants to the owner mint per-member wraps immediately.
                 owner_member.identity_wrap_pubkey =
                     Some(hex::encode(identity_keys.wrapping_pub_bytes()));
+                owner_member.identity_hybrid_wrap_pubkey =
+                    Some(hex::encode(identity_keys.hybrid_wrapping_pub_bytes()));
                 crate::vault::members::write_member(&path, &owner_member)?;
+
+                // Record local sticky PQ ratchet and stamp signed v4 floor
+                // before the initial commit.
+                let mut ratchet = super::pq_ratchet::PqRatchetState::load_or_default(&path)?;
+                ratchet.mark_has_hybrid();
+                ratchet.record_hybrid_device(device_id);
+                ratchet.record_hybrid_member(owner_member.id);
+                ratchet.save(&path)?;
+                super::min_version::stamp_min_version(
+                    &path,
+                    super::min_version::PQ_V4_MIN_CLIENT_VERSION,
+                    device_id,
+                    &device_ed25519_signing,
+                )?;
 
                 // Write .baluard marker file (vault detection, not secret).
                 // Required for discover_orphans / vaults.detach / registry
@@ -820,30 +846,15 @@ impl<'a> VaultCreator<'a> {
                             "reading recovery wrapped key: {e}"
                         )))
                     })?;
-                let kw = super::keywrap::parse_keywrap_json(&recovery_json_str)?;
-
                 let recovery_phrase_obj = RecoveryPhrase::from_phrase(phrase_str)?;
-                let mut recovery_key_bytes = recovery_phrase_obj.derive_key();
-                let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-                    <[u8; 32]>::try_from(&recovery_key_bytes[..32]).unwrap(),
-                );
-                recovery_key_bytes.zeroize();
+                let recovery_x25519_secret = recovery_phrase_obj.derive_classic_x25519_secret();
                 let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
+                let (_rec_hybrid_sk, rec_hybrid_pub) = recovery_phrase_obj.derive_hybrid_keypair();
 
-                let root_key_bytes = hpke_wrap::unwrap_key(
-                    &kw.ephemeral_public,
-                    &kw.encrypted_key,
-                    &kw.tag,
-                    &recovery_x25519_secret,
-                    "recovery-keywrap",
+                let root_key = super::keywrap::unwrap_recovery_json(
+                    &recovery_json_str,
+                    &recovery_phrase_obj,
                 )?;
-                let root_key_arr: [u8; 64] =
-                    root_key_bytes.as_slice().try_into().map_err(|_| {
-                        BaluardError::from(VaultError::Corrupt(
-                            "unwrapped root key not 64 bytes".into(),
-                        ))
-                    })?;
-                let root_key = RootKey::from_bytes(root_key_arr);
 
                 let rk_canary_path = path.join("meta/rk-canary.enc");
                 if !rk_canary_path.exists() {
@@ -872,12 +883,18 @@ impl<'a> VaultCreator<'a> {
                     x25519_dalek::StaticSecret::random_from_rng(&mut adapter);
                 let device_x25519_public = x25519_dalek::PublicKey::from(&device_x25519_secret);
                 let device_ed25519_signing = ed25519_dalek::SigningKey::generate(&mut adapter);
+                let mut device_hybrid_seed_raw = [0u8; 32];
+                rand::rand_core::Rng::fill_bytes(&mut adapter, &mut device_hybrid_seed_raw);
+                let device_hybrid_seed = zeroize::Zeroizing::new(device_hybrid_seed_raw);
+                device_hybrid_seed_raw.zeroize();
+                let device_hybrid_pub = hpke_wrap::hybrid_public_from_seed(&device_hybrid_seed)?;
 
-                let _entry = registry.enroll_with_id(
+                let _entry = registry.enroll_with_hybrid_id(
                     device_id,
                     self.device_name.clone(),
                     device_x25519_public.to_bytes(),
                     device_ed25519_signing.verifying_key().to_bytes(),
+                    Some(&device_hybrid_pub),
                     None, // First device: no approver
                 )?;
 
@@ -891,37 +908,44 @@ impl<'a> VaultCreator<'a> {
                 // without a member directory).
                 crate::vault::members::bind_to_owner(&path, device_id)?;
 
-                let wrapped_root_key = hpke_wrap::wrap_key(
-                    root_key.as_bytes(),
+                super::keywrap::write_device_keywrap(
+                    &path,
+                    device_id,
+                    &root_key,
                     &device_x25519_public,
-                    "root-key-keywrap",
-                )?;
-                let keywrap_data = serde_json::json!({
-                    "device_id": device_id.to_string(),
-                    "ephemeral_public": hex::encode(wrapped_root_key.0),
-                    "encrypted_key": hex::encode(wrapped_root_key.1),
-                    "tag": hex::encode(wrapped_root_key.2),
-                });
-                super::write_vault_file(
-                    &path.join(format!("meta/keywrap/{device_id}.json")),
-                    serde_json::to_string_pretty(&keywrap_data)
-                        .unwrap()
-                        .as_bytes(),
+                    Some(&device_hybrid_pub),
                 )?;
 
                 if let Some(keystore) = self.keystore {
+                    let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
+                    let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
+                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
+                    let privkey_json = serde_json::json!({
+                        "x25519_private": x25519_hex,
+                        "ed25519_private": ed25519_hex,
+                        "hybrid_private": hybrid_hex,
+                    });
+                    x25519_hex.zeroize();
+                    ed25519_hex.zeroize();
+                    hybrid_hex.zeroize();
+                    let mut json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
+                    keystore.store_secret(&device_id.to_string(), &json_bytes)?;
+                    keystore.store_secret(&format!("device:{device_id}"), &json_bytes)?;
+                    json_bytes.zeroize();
                     keystore
                         .store_secret("device_x25519_secret", &device_x25519_secret.to_bytes())?;
                     keystore.store_secret(
                         "device_ed25519_signing",
                         &device_ed25519_signing.to_bytes(),
                     )?;
+                    keystore.store_secret("device_hybrid_seed", &*device_hybrid_seed)?;
                 } else {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
+                    let mut hybrid_hex = hex::encode(&*device_hybrid_seed);
                     let mut json_str = format!(
-                        "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\"\n}}",
-                        device_id, x25519_hex, ed25519_hex
+                        "{{\n  \"device_id\": \"{}\",\n  \"x25519_private\": \"{}\",\n  \"ed25519_private\": \"{}\",\n  \"hybrid_private\": \"{}\"\n}}",
+                        device_id, x25519_hex, ed25519_hex, hybrid_hex
                     );
                     // C1: seal under the KEK-derived subkey; raw hex keys
                     // never touch disk in new vaults.
@@ -934,6 +958,7 @@ impl<'a> VaultCreator<'a> {
                     let _ = super::device_privkey::write_device_id(&path, device_id);
                     x25519_hex.zeroize();
                     ed25519_hex.zeroize();
+                    hybrid_hex.zeroize();
                     json_str.zeroize();
                 }
 
@@ -973,15 +998,17 @@ impl<'a> VaultCreator<'a> {
                 let identity_sealed =
                     crate::vault::identity::seal_identity(&identity_wrap_key, &identity_keys)?;
                 super::write_vault_file(&path.join("meta/identity.enc"), &identity_sealed)?;
-                let (escrow_eph, escrow_ct, escrow_tag) = crate::crypto::hpke_wrap::wrap_key(
+                let escrow_wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
                     &identity_keys.seed(),
                     &recovery_x25519_public,
+                    Some(&rec_hybrid_pub),
                     "identity-escrow",
                 )?;
                 let identity_escrow = serde_json::json!({
-                    "ephemeral_public": hex::encode(escrow_eph),
-                    "encrypted_key": hex::encode(escrow_ct),
-                    "tag": hex::encode(escrow_tag),
+                    "ephemeral_public": hex::encode(&escrow_wrapped.ephemeral_public),
+                    "encrypted_key": hex::encode(&escrow_wrapped.encrypted_key),
+                    "tag": hex::encode(escrow_wrapped.tag),
+                    "suite": escrow_wrapped.suite_name(),
                 });
                 super::write_vault_file(
                     &path.join("meta/identity-escrow.json"),
@@ -1001,6 +1028,7 @@ impl<'a> VaultCreator<'a> {
                     "parallelism": 1,
                     "keystore_key": format!("identity:{vault_id}"),
                     "recovery_pubkey_hex": hex::encode(recovery_x25519_public.as_bytes()),
+                    "recovery_hybrid_pubkey_hex": hex::encode(&rec_hybrid_pub),
                 });
                 super::write_vault_file(
                     &path.join("meta/identity-meta.json"),

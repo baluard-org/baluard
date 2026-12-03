@@ -51,6 +51,8 @@ pub struct RecoveryKitFile {
     /// X25519 public key derived from the phrase. Stored so root
     /// rotation can rewrap without the phrase.
     pub recipient_pub: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_recipient_pub: Option<String>,
     pub ephemeral_pub: String,
     pub encrypted_key: String,
     pub tag: String,
@@ -132,18 +134,29 @@ fn seal_root_check(
     root_key: &RootKey,
     vault_id: &str,
     recipient_pub: &str,
+    hybrid_recipient_pub: Option<&str>,
     verifier_pub: Option<&str>,
     created_at: u64,
 ) -> Result<String, BaluardError> {
     let key = crate::crypto::hkdf_derive::derive_kit_check_key(root_key.as_bytes())
         .map_err(|e| VaultError::Crypto(format!("kit check key: {e}")))?;
-    let payload = format!(
-        "{}|{}|{}|{}",
-        vault_id,
-        recipient_pub,
-        verifier_pub.unwrap_or(""),
-        created_at
-    );
+    let payload = match hybrid_recipient_pub {
+        Some(h) => format!(
+            "{}|{}|{}|{}|{}",
+            vault_id,
+            recipient_pub,
+            verifier_pub.unwrap_or(""),
+            created_at,
+            h
+        ),
+        None => format!(
+            "{}|{}|{}|{}",
+            vault_id,
+            recipient_pub,
+            verifier_pub.unwrap_or(""),
+            created_at
+        ),
+    };
     let envelope = crate::crypto::aead::encrypt(
         &key,
         payload.as_bytes(),
@@ -210,13 +223,23 @@ pub fn verify_root_check(root_key: &RootKey, kit: &RecoveryKitFile) -> Result<()
             "recovery kit does not match this vault's root key; re-enable the kit".into(),
         )
     })?;
-    let expected = format!(
-        "{}|{}|{}|{}",
-        kit.vault_id,
-        kit.recipient_pub,
-        kit.verifier_pub.as_deref().unwrap_or(""),
-        kit.created_at
-    );
+    let expected = match kit.hybrid_recipient_pub.as_deref() {
+        Some(h) => format!(
+            "{}|{}|{}|{}|{}",
+            kit.vault_id,
+            kit.recipient_pub,
+            kit.verifier_pub.as_deref().unwrap_or(""),
+            kit.created_at,
+            h
+        ),
+        None => format!(
+            "{}|{}|{}|{}",
+            kit.vault_id,
+            kit.recipient_pub,
+            kit.verifier_pub.as_deref().unwrap_or(""),
+            kit.created_at
+        ),
+    };
     if plaintext.as_slice() != expected.as_bytes() {
         return Err(VaultError::Corrupt(
             "recovery kit fields were modified after minting; re-enable the kit".into(),
@@ -270,11 +293,17 @@ fn mint_kit(
     vault_id: Uuid,
     phrase: &RecoveryPhrase,
 ) -> Result<(), BaluardError> {
-    let secret = phrase_to_secret(phrase);
+    let secret = phrase.derive_classic_x25519_secret();
     let recipient = x25519_dalek::PublicKey::from(&secret);
+    let (_hybrid_sk, hybrid_pub) = phrase.derive_hybrid_keypair();
+    let hybrid_pub_hex = hex::encode(&hybrid_pub);
 
-    let (ephemeral_pub, ciphertext, tag) =
-        hpke_wrap::wrap_key(root_key.as_bytes(), &recipient, KIT_CONTEXT)?;
+    let wrapped = hpke_wrap::wrap_for_recipient(
+        root_key.as_bytes(),
+        &recipient,
+        Some(&hybrid_pub),
+        KIT_CONTEXT,
+    )?;
 
     let verifier_pub = kit_signing_key(phrase).verifying_key();
     let recipient_hex = hex::encode(recipient.as_bytes());
@@ -285,16 +314,18 @@ fn mint_kit(
         format: KIT_FORMAT,
         vault_id: vault_id.to_string(),
         recipient_pub: recipient_hex.clone(),
-        ephemeral_pub: hex::encode(&ephemeral_pub),
-        encrypted_key: hex::encode(&ciphertext),
-        tag: hex::encode(tag),
-        suite: None,
+        hybrid_recipient_pub: Some(hybrid_pub_hex.clone()),
+        ephemeral_pub: hex::encode(&wrapped.ephemeral_public),
+        encrypted_key: hex::encode(&wrapped.encrypted_key),
+        tag: hex::encode(wrapped.tag),
+        suite: wrapped.suite,
         verifier_pub: Some(verifier_hex.clone()),
         created_at: kit_created_at,
         root_check: seal_root_check(
             root_key,
             &vault_id.to_string(),
             &recipient_hex,
+            Some(&hybrid_pub_hex),
             Some(&verifier_hex),
             kit_created_at,
         )?,
@@ -357,16 +388,38 @@ pub fn rewrap_kit(
         .try_into()
         .map_err(|_| VaultError::Corrupt("invalid recovery kit recipient length".into()))?;
     let recipient = x25519_dalek::PublicKey::from(recipient_bytes);
+    let hybrid_pub = match kit
+        .hybrid_recipient_pub
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(h) => Some(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+            VaultError::Corrupt("invalid recovery kit hybrid recipient pubkey".into())
+        })?),
+        None => {
+            if matches!(kit.suite, Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)) {
+                return Err(crate::error::CryptoError::HybridDowngradeRefused.into());
+            }
+            None
+        }
+    };
 
-    let (ephemeral_pub, ciphertext, tag) =
-        hpke_wrap::wrap_key(new_root_key.as_bytes(), &recipient, KIT_CONTEXT)?;
-    kit.ephemeral_pub = hex::encode(&ephemeral_pub);
-    kit.encrypted_key = hex::encode(&ciphertext);
-    kit.tag = hex::encode(tag);
+    let wrapped = hpke_wrap::wrap_for_recipient(
+        new_root_key.as_bytes(),
+        &recipient,
+        hybrid_pub.as_deref(),
+        KIT_CONTEXT,
+    )?;
+    kit.ephemeral_pub = hex::encode(&wrapped.ephemeral_public);
+    kit.encrypted_key = hex::encode(&wrapped.encrypted_key);
+    kit.tag = hex::encode(wrapped.tag);
+    kit.suite = wrapped.suite;
     kit.root_check = seal_root_check(
         new_root_key,
         &kit.vault_id,
         &kit.recipient_pub,
+        kit.hybrid_recipient_pub.as_deref(),
         kit.verifier_pub.as_deref(),
         kit.created_at,
     )?;
@@ -394,10 +447,10 @@ pub fn recover_root_from_kit(
         );
     }
 
-    let secret = match RecoveryPhrase::from_phrase(phrase) {
-        Ok(parsed) => phrase_to_secret(&parsed),
-        Err(e) => return Err(VaultError::Metadata(format!("invalid recovery phrase: {e}")).into()),
-    };
+    let parsed = RecoveryPhrase::from_phrase(phrase)
+        .map_err(|e| VaultError::Metadata(format!("invalid recovery phrase: {e}")))?;
+    let secret = phrase_to_secret(&parsed);
+    let (hybrid_seed, _) = parsed.derive_hybrid_keypair();
     let eph_pub = hex::decode(&kit.ephemeral_pub)
         .map_err(|e| VaultError::Corrupt(format!("recovery kit ephemeral hex: {e}")))?;
     let ct = hex::decode(&kit.encrypted_key)
@@ -410,7 +463,15 @@ pub fn recover_root_from_kit(
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&tag_bytes);
 
-    let mut decrypted = hpke_wrap::unwrap_key(&eph_pub, &ct, &tag, &secret, KIT_CONTEXT)?;
+    let mut decrypted = hpke_wrap::unwrap_for_recipient(
+        kit.suite,
+        &eph_pub,
+        &ct,
+        &tag,
+        &secret,
+        Some(&hybrid_seed[..]),
+        KIT_CONTEXT,
+    )?;
     let root_bytes: Zeroizing<[u8; 64]> = Zeroizing::new(
         decrypted
             .as_slice()
@@ -437,42 +498,20 @@ pub fn recover_root_from_kit(
 pub fn verify_recovery_phrase(vault_path: &Path, phrase: &str) -> Result<(), BaluardError> {
     let parsed = RecoveryPhrase::from_phrase(phrase)
         .map_err(|e| VaultError::Metadata(format!("invalid recovery phrase: {e}")))?;
-    let secret = phrase_to_secret(&parsed);
 
     let recovery_json_path = vault_path.join("meta/recovery.json");
     let root = if recovery_json_path.exists() {
-        let json: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(&recovery_json_path)
-                .map_err(|e| VaultError::Metadata(format!("reading recovery.json: {e}")))?,
-        )
-        .map_err(|e| VaultError::Metadata(format!("parsing recovery.json: {e}")))?;
-        hpke_wrap::validate_suite_json_value(json.get("suite"))?;
-        let eph_pub = hex::decode(json["ephemeral_public"].as_str().unwrap_or(""))
-            .map_err(|e| VaultError::Corrupt(format!("recovery eph_public hex: {e}")))?;
-        let ct = hex::decode(json["encrypted_key"].as_str().unwrap_or(""))
-            .map_err(|e| VaultError::Corrupt(format!("recovery encrypted_key hex: {e}")))?;
-        let tag_bytes = hex::decode(json["tag"].as_str().unwrap_or(""))
-            .map_err(|e| VaultError::Corrupt(format!("recovery tag hex: {e}")))?;
-        if tag_bytes.len() != 16 {
-            return Err(VaultError::Corrupt("invalid recovery tag length".into()).into());
-        }
-        let mut tag = [0u8; 16];
-        tag.copy_from_slice(&tag_bytes);
-
-        let mut unwrapped = hpke_wrap::unwrap_key(&eph_pub, &ct, &tag, &secret, "recovery-keywrap")
-            .map_err(|_| {
-                BaluardError::from(VaultError::InvalidOperation(
-                    "recovery phrase does not match this vault".into(),
-                ))
-            })?;
-        let root_bytes: Zeroizing<[u8; 64]> = Zeroizing::new(
-            unwrapped
-                .as_slice()
-                .try_into()
-                .map_err(|_| VaultError::Corrupt("recovered root key is invalid length".into()))?,
-        );
-        zeroize::Zeroize::zeroize(&mut unwrapped);
-        RootKey::from_bytes(*root_bytes)
+        let raw = std::fs::read_to_string(&recovery_json_path)
+            .map_err(|e| VaultError::Metadata(format!("reading recovery.json: {e}")))?;
+        crate::vault::keywrap::unwrap_recovery_json(&raw, &parsed).map_err(|e| match e {
+            BaluardError::Crypto(
+                crate::error::CryptoError::HybridWrapRequiresUpdate
+                | crate::error::CryptoError::HybridDowngradeRefused,
+            ) => e,
+            _ => BaluardError::from(VaultError::InvalidOperation(
+                "recovery phrase does not match this vault".into(),
+            )),
+        })?
     } else {
         let vault_id = crate::vault::handle::VaultHandle::vault_id_for_path(vault_path)?;
         recover_root_from_kit(vault_path, vault_id, phrase)?

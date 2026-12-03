@@ -6142,6 +6142,28 @@ async fn route_request_inner(
             Err(e) => err_response(e),
         },
 
+        // ── Post-quantum security rollout status (token required) ──
+        "vault.pq_status" => match state.pq_status().await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        // ── Complete v4 upgrade & rotate epoch (token required) ──
+        "vault.pq_rotate_epoch" => {
+            let exclude_classic = if req.payload.trim().is_empty() {
+                false
+            } else {
+                serde_json::from_str::<serde_json::Value>(&req.payload)
+                    .ok()
+                    .and_then(|v| v["exclude_classic_devices"].as_bool())
+                    .unwrap_or(false)
+            };
+            match state.pq_rotate_epoch(exclude_classic).await {
+                Ok(json) => ok_resp(json, token_str),
+                Err(e) => err_response(e),
+            }
+        }
+
         // ── Enroll this device into an existing vault via recovery phrase ──
         // Non-destructive: existing devices remain in the registry.
         // Requires the vault's `enrollment_policy` to be `Personal`.
@@ -8202,6 +8224,8 @@ mod tests {
             "passkey.list",
             "passkey.delete",
             "device.revoke",
+            "vault.pq_status",
+            "vault.pq_rotate_epoch",
             "cipher.totp_code",
             "packages.export",
             "packages.import",

@@ -337,6 +337,99 @@ pub fn reseal_if_legacy(
     Ok(true)
 }
 
+/// Add a `hybrid_private` 32-byte X-Wing seed to a `Sealed` or legacy
+/// `meta/device-privkey.json`, retaining the old sealed file on `.bak` and
+/// rolling back automatically unless the newly sealed file re-opens and
+/// verifies cleanly. Returns `Ok(false)` when `hybrid_private` is already
+/// present or when the file is hardware-sealed / missing.
+pub fn upgrade_privkey_with_hybrid(
+    path: &Path,
+    seal_key: &[u8; 32],
+    device_id: Uuid,
+    hybrid_seed: &[u8; 32],
+) -> Result<bool, BaluardError> {
+    upgrade_privkey_with_hybrid_with_verifier(path, seal_key, device_id, hybrid_seed, |opened| {
+        if opened["hybrid_private"].as_str().is_none() {
+            return Err(VaultError::Corrupt("upgraded privkey missing hybrid_private".into()).into());
+        }
+        Ok(())
+    })
+}
+
+fn upgrade_privkey_with_hybrid_with_verifier<F>(
+    path: &Path,
+    seal_key: &[u8; 32],
+    device_id: Uuid,
+    hybrid_seed: &[u8; 32],
+    verify: F,
+) -> Result<bool, BaluardError>
+where
+    F: FnOnce(&serde_json::Value) -> Result<(), BaluardError>,
+{
+    let kind = file_kind(path);
+    if !matches!(
+        kind,
+        PrivkeyFileKind::Sealed | PrivkeyFileKind::LegacyPlaintext
+    ) {
+        return Ok(false);
+    }
+    let old_file_bytes = std::fs::read(path)
+        .map_err(|e| VaultError::Metadata(format!("reading old privkey for backup: {e}")))?;
+    let (inner_json, _) = read_privkey_file_with_ck(path, Some(seal_key))?;
+    let mut doc: serde_json::Value = serde_json::from_str(&inner_json)
+        .map_err(|e| VaultError::Corrupt(format!("parse privkey inner json: {e}")))?;
+    if doc["hybrid_private"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Ok(false);
+    }
+
+    let hybrid_hex = zeroize::Zeroizing::new(hex::encode(hybrid_seed));
+    doc["hybrid_private"] = serde_json::Value::String(hybrid_hex.as_str().to_string());
+    if doc["device_id"].as_str().is_none() {
+        doc["device_id"] = serde_json::Value::String(device_id.to_string());
+    }
+    let updated_inner = zeroize::Zeroizing::new(
+        serde_json::to_string_pretty(&doc)
+            .map_err(|e| VaultError::Metadata(format!("serialize upgraded privkey: {e}")))?,
+    );
+    doc["hybrid_private"] = serde_json::Value::Null;
+    doc["x25519_private"] = serde_json::Value::Null;
+    doc["ed25519_private"] = serde_json::Value::Null;
+    drop(hybrid_hex);
+
+    let backup_path = path.with_extension("json.bak");
+    super::write_vault_file(&backup_path, &old_file_bytes).map_err(|e| {
+        BaluardError::from(VaultError::Metadata(format!(
+            "write privkey backup: {e}"
+        )))
+    })?;
+
+    let seal_res = (|| -> Result<(), BaluardError> {
+        seal_file(path, &updated_inner, seal_key, Some(device_id))?;
+        let (reopened, _) = read_privkey_file_with_ck(path, Some(seal_key))?;
+        let parsed: serde_json::Value = serde_json::from_str(&reopened)
+            .map_err(|e| VaultError::Corrupt(format!("verify upgraded privkey json: {e}")))?;
+        verify(&parsed)?;
+        Ok(())
+    })();
+
+    match seal_res {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&backup_path);
+            Ok(true)
+        }
+        Err(err) => {
+            if let Ok(backup_bytes) = std::fs::read(&backup_path) {
+                let _ = super::write_vault_file(path, &backup_bytes);
+            }
+            let _ = std::fs::remove_file(&backup_path);
+            Err(err)
+        }
+    }
+}
+
 /// Re-key the seal: open with `old`, rewrite sealed under `new`. Also
 /// converts legacy files. Returns whether the file changed. Used by master
 /// password change (KEK rotates, so the seal subkey rotates with it).
@@ -1107,11 +1200,17 @@ fn rotate_and_seal(
     getrandom::fill(&mut seed).expect("os entropy");
     let new_x25519 = x25519_dalek::StaticSecret::from(seed);
     let new_signing = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+    let mut new_hybrid_raw = [0u8; 32];
+    getrandom::fill(&mut new_hybrid_raw).expect("os entropy");
+    let new_hybrid_seed = zeroize::Zeroizing::new(new_hybrid_raw);
+    new_hybrid_raw.zeroize();
+    let new_hybrid_pub = crate::crypto::hpke_wrap::hybrid_public_from_seed(&new_hybrid_seed)?;
     let inner = zeroize::Zeroizing::new(
         serde_json::json!({
             "device_id": device_id.to_string(),
             "x25519_private": hex::encode(new_x25519.to_bytes()),
             "ed25519_private": hex::encode(new_signing.to_bytes()),
+            "hybrid_private": hex::encode(&*new_hybrid_seed),
         })
         .to_string(),
     );
@@ -1141,17 +1240,13 @@ fn rotate_and_seal(
     std::fs::write(&staged_privkey, &out.bytes)
         .map_err(|e| VaultError::Metadata(format!("stage privkey: {e}")))?;
     let new_x25519_public = x25519_dalek::PublicKey::from(&new_x25519);
-    let wrapped = crate::crypto::hpke_wrap::wrap_key(
-        root_key.as_bytes(),
+    let keywrap_json = crate::vault::keywrap::build_device_keywrap_json(
+        None,
+        device_id,
+        root_key,
         &new_x25519_public,
-        "root-key-keywrap",
-    )?;
-    let keywrap_json = serde_json::json!({
-        "device_id": device_id.to_string(),
-        "ephemeral_public": hex::encode(wrapped.0),
-        "encrypted_key": hex::encode(wrapped.1),
-        "tag": hex::encode(wrapped.2),
-    })
+        Some(&new_hybrid_pub),
+    )?
     .to_string();
     std::fs::write(&staged_keywrap, &keywrap_json)
         .map_err(|e| VaultError::Metadata(format!("stage keywrap: {e}")))?;
@@ -1181,6 +1276,7 @@ fn rotate_and_seal(
             .ok_or_else(|| VaultError::Corrupt("this device is not in the roster".into()))?;
         entry.encryption_public_key = hex::encode(new_x25519_public.to_bytes());
         entry.signing_public_key = hex::encode(new_signing.verifying_key().to_bytes());
+        entry.hybrid_encryption_public_key = Some(hex::encode(new_hybrid_pub));
     }
     crate::vault::write_vault_file(
         &roster_path,
@@ -1190,6 +1286,9 @@ fn rotate_and_seal(
             .as_bytes(),
     )
     .map_err(|e| VaultError::Metadata(format!("write roster: {e}")))?;
+    let min_ver_path = vault.join(crate::vault::min_version::MIN_CLIENT_VERSION_FILE);
+    let old_min_ver = std::fs::read(&min_ver_path).ok();
+    crate::vault::min_version::resign_if_signed_by(vault, device_id, device_id, &new_signing)?;
     if vault.join(".git").exists() {
         #[cfg(feature = "git-sync")]
         {
@@ -1215,6 +1314,9 @@ fn rotate_and_seal(
                 }
                 crate::vault::write_vault_file(&roster_path, old_roster.as_bytes())
                     .map_err(|we| VaultError::Metadata(format!("restore roster: {we}")))?;
+                if let Some(old_mv) = old_min_ver {
+                    let _ = crate::vault::write_vault_file(&min_ver_path, &old_mv);
+                }
                 let _ = std::fs::remove_file(&staged_privkey);
                 let _ = std::fs::remove_file(&staged_keywrap);
                 let _ = std::fs::remove_file(sibling_rotation_marker(vault));
@@ -1242,6 +1344,7 @@ fn rotate_and_seal(
     let new_keys = crate::vault::handle::DevicePrivKeys {
         x25519: new_x25519,
         ed25519: new_signing,
+        hybrid: Some(new_hybrid_seed),
     };
     crate::vault::handle::cache_device_signing_key(vault, device_id, &new_keys);
     Ok(true)
@@ -3154,24 +3257,28 @@ mod tests {
         let new_x = x25519_of(&new_inner);
 
         // The keywrap re-wrapped the root to the new key.
-        let kw: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(
-                handle
-                    .path
-                    .join(format!("meta/keywrap/{}.json", handle.device_id)),
-            )
-            .unwrap(),
+        let kw_raw = std::fs::read_to_string(
+            handle
+                .path
+                .join(format!("meta/keywrap/{}.json", handle.device_id)),
         )
         .unwrap();
-        let eph = hex::decode(kw["ephemeral_public"].as_str().unwrap()).unwrap();
-        let ct = hex::decode(kw["encrypted_key"].as_str().unwrap()).unwrap();
-        let tag: [u8; 16] = hex::decode(kw["tag"].as_str().unwrap())
+        let parsed_kw = crate::vault::keywrap::parse_keywrap_json(&kw_raw).unwrap();
+        let new_inner_v: serde_json::Value = serde_json::from_str(&new_inner).unwrap();
+        let hybrid_seed: [u8; 32] = hex::decode(new_inner_v["hybrid_private"].as_str().unwrap())
             .unwrap()
             .try_into()
             .unwrap();
-        let unwrapped =
-            crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, &new_x, "root-key-keywrap")
-                .unwrap();
+        let unwrapped = crate::crypto::hpke_wrap::unwrap_for_recipient(
+            parsed_kw.suite,
+            &parsed_kw.ephemeral_public,
+            &parsed_kw.encrypted_key,
+            &parsed_kw.tag,
+            &new_x,
+            Some(&hybrid_seed),
+            "root-key-keywrap",
+        )
+        .unwrap();
         assert_eq!(unwrapped.as_slice(), root_bytes.as_slice());
 
         // No staging left behind.
@@ -3235,22 +3342,8 @@ mod tests {
         phrase: &str,
     ) -> crate::keys::hierarchy::RootKey {
         let parsed = crate::recovery::RecoveryPhrase::from_phrase(phrase).unwrap();
-        let seed = parsed.derive_key();
-        let secret = x25519_dalek::StaticSecret::from(<[u8; 32]>::try_from(&seed[..32]).unwrap());
-        let json: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(vault_path.join("meta/recovery.json")).unwrap(),
-        )
-        .unwrap();
-        let eph = hex::decode(json["ephemeral_public"].as_str().unwrap()).unwrap();
-        let ct = hex::decode(json["encrypted_key"].as_str().unwrap()).unwrap();
-        let tag: [u8; 16] = hex::decode(json["tag"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let root =
-            crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, &secret, "recovery-keywrap")
-                .unwrap();
-        crate::keys::hierarchy::RootKey::from_bytes(root.as_slice().try_into().unwrap())
+        let raw = std::fs::read_to_string(vault_path.join("meta/recovery.json")).unwrap();
+        crate::vault::keywrap::unwrap_recovery_json(&raw, &parsed).unwrap()
     }
 
     /// The seal binds EVERY unlock tail: with the token gone, both the
@@ -3704,6 +3797,7 @@ mod tests {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: None,
         };
         let mut dm = DeviceManager::load_from_vault(dir.path()).unwrap();
         let enrolled = dm
@@ -4033,6 +4127,44 @@ mod tests {
 
         crate::hwkey::uninstall();
         hw_env_restore(_old_env);
+    }
+
+    #[test]
+    fn upgrade_privkey_rolls_back_to_old_sealed_file_when_verify_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().join("meta");
+        std::fs::create_dir_all(&meta).unwrap();
+        let path = meta.join("device-privkey.json");
+        let dev_id = Uuid::new_v4();
+        let seal_key = [0x33u8; 32];
+        let old_inner = serde_json::json!({
+            "device_id": dev_id.to_string(),
+            "x25519_private": hex::encode([0x11u8; 32]),
+            "ed25519_private": hex::encode([0x22u8; 32]),
+        })
+        .to_string();
+        seal_file(&path, &old_inner, &seal_key, Some(dev_id)).unwrap();
+        let old_sealed_bytes = std::fs::read(&path).unwrap();
+
+        let hybrid_seed = [0x44u8; 32];
+        let err = upgrade_privkey_with_hybrid_with_verifier(
+            &path,
+            &seal_key,
+            dev_id,
+            &hybrid_seed,
+            |_opened| Err(VaultError::Corrupt("injected verify failure".into()).into()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("injected verify failure"));
+        assert_eq!(std::fs::read(&path).unwrap(), old_sealed_bytes);
+        assert!(!path.with_extension("json.bak").exists());
+
+        // Succeeding path adds hybrid_private cleanly and cleans backup.
+        assert!(upgrade_privkey_with_hybrid(&path, &seal_key, dev_id, &hybrid_seed).unwrap());
+        let (reopened, _) = read_privkey_file_with_ck(&path, Some(&seal_key)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&reopened).unwrap();
+        assert_eq!(v["hybrid_private"].as_str().unwrap(), hex::encode(hybrid_seed));
+        assert!(!path.with_extension("json.bak").exists());
     }
 
     /// Open the device file (mock chip installed) and derive its identity

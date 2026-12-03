@@ -20,6 +20,9 @@ use crate::vault::members::{MEMBERS_DIR, MemberRole, member_role_for_device};
 /// Relative path of the git-tracked minimum client version marker.
 pub const MIN_CLIENT_VERSION_FILE: &str = "meta/min-client-version.json";
 
+/// Minimum client version stamped for PQ-1 (vault format v4).
+pub const PQ_V4_MIN_CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Current schema version for [`MinClientVersionMarker`].
 pub const MIN_CLIENT_VERSION_FORMAT: u32 = 1;
 
@@ -178,6 +181,91 @@ pub fn roster_keys_from_registry(reg: &DeviceRegistry) -> HashMap<Uuid, [u8; 32]
 /// Check the vault's `meta/min-client-version.json` on disk against this build's version.
 pub fn check_vault(vault_path: &Path) -> Result<(), BaluardError> {
     check_vault_for_version(vault_path, env!("CARGO_PKG_VERSION"))
+}
+
+/// Sign and write `meta/min-client-version.json` monotonically (never lowers
+/// an already-higher valid marker on disk).
+pub fn stamp_min_version(
+    vault_path: &Path,
+    min_client_version: &str,
+    signer_device_id: Uuid,
+    signing_key: &SigningKey,
+) -> Result<(), BaluardError> {
+    let target = semver::Version::parse(min_client_version).map_err(|e| {
+        VaultError::InvalidOperation(format!("invalid min_client_version semver: {e}"))
+    })?;
+    let marker_path = vault_path.join(MIN_CLIENT_VERSION_FILE);
+    if marker_path.exists()
+        && let Ok(raw) = std::fs::read_to_string(&marker_path)
+        && let Ok(existing) = serde_json::from_str::<MinClientVersionMarker>(&raw)
+        && let Ok(existing_ver) = semver::Version::parse(&existing.min_client_version)
+        && existing_ver >= target
+    {
+        return Ok(());
+    }
+    let marker = MinClientVersionMarker::sign(min_client_version, signer_device_id, signing_key)?;
+    marker.write_to_vault(vault_path)
+}
+
+/// Re-sign `meta/min-client-version.json` when the current signer device's key
+/// rotates or is revoked, preserving its existing `min_client_version` floor.
+pub fn resign_if_signed_by(
+    vault_path: &Path,
+    previous_signer_device_id: Uuid,
+    new_signer_device_id: Uuid,
+    signing_key: &SigningKey,
+) -> Result<(), BaluardError> {
+    let marker_path = vault_path.join(MIN_CLIENT_VERSION_FILE);
+    if !marker_path.exists() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(&marker_path)
+        .map_err(|e| VaultError::Metadata(format!("read min_client_version marker: {e}")))?;
+    let existing: MinClientVersionMarker = serde_json::from_str(&raw)
+        .map_err(|e| VaultError::Corrupt(format!("parse min-client-version marker: {e}")))?;
+    if existing.signer_device_id != previous_signer_device_id {
+        return Ok(());
+    }
+    let marker =
+        MinClientVersionMarker::sign(&existing.min_client_version, new_signer_device_id, signing_key)?;
+    marker.write_to_vault(vault_path)
+}
+
+/// Re-sign `meta/min-client-version.json` when the current signer device is no
+/// longer a live admin (e.g., removed, demoted, or tombstoned during recovery).
+pub fn resign_if_signer_not_live_admin(
+    vault_path: &Path,
+    new_signer_device_id: Uuid,
+    signing_key: &SigningKey,
+) -> Result<(), BaluardError> {
+    let marker_path = vault_path.join(MIN_CLIENT_VERSION_FILE);
+    if !marker_path.exists() {
+        return Ok(());
+    }
+    let raw = std::fs::read_to_string(&marker_path)
+        .map_err(|e| VaultError::Metadata(format!("read min_client_version marker: {e}")))?;
+    let existing: MinClientVersionMarker = serde_json::from_str(&raw)
+        .map_err(|e| VaultError::Corrupt(format!("parse min-client-version marker: {e}")))?;
+    let reg_raw = std::fs::read_to_string(vault_path.join("meta/devices.json"))
+        .map_err(|e| VaultError::Corrupt(format!("read devices.json for version check: {e}")))?;
+    let reg: DeviceRegistry = serde_json::from_str(&reg_raw)
+        .map_err(|e| VaultError::Corrupt(format!("parse devices.json for version check: {e}")))?;
+    let in_roster = roster_keys_from_registry(&reg).contains_key(&existing.signer_device_id);
+    let strict_members = vault_path.join(MEMBERS_DIR).exists();
+    let is_live_admin = if strict_members {
+        matches!(
+            member_role_for_device(vault_path, existing.signer_device_id),
+            Some(MemberRole::Owner | MemberRole::Admin)
+        )
+    } else {
+        true
+    };
+    if in_roster && is_live_admin {
+        return Ok(());
+    }
+    let marker =
+        MinClientVersionMarker::sign(&existing.min_client_version, new_signer_device_id, signing_key)?;
+    marker.write_to_vault(vault_path)
 }
 
 /// Check the vault's `meta/min-client-version.json` on disk against `current_version`.
@@ -343,6 +431,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )

@@ -332,25 +332,57 @@ pub fn marker_flipped_epoch(vault_path: &Path) -> Option<u64> {
     v["flipped_epoch"].as_u64()
 }
 
-/// Seal the SMK to one member's identity wrap pubkey.
+/// Seal the SMK to one member's identity wrap pubkey (automatically upgrading
+/// to hybrid X-Wing when the member record publishes `identity_hybrid_wrap_pubkey`,
+/// and enforcing the sticky local PQ ratchet).
 pub fn write_space_wrap(
     vault_path: &Path,
     member_id: &Uuid,
     wrap_pub_hex: &str,
     smk: &[u8; 32],
 ) -> Result<(), BaluardError> {
+    let hybrid_hex = super::members::member_file_by_id(vault_path, *member_id)
+        .and_then(|row| row.identity_hybrid_wrap_pubkey);
+    write_space_wrap_with_hybrid(vault_path, member_id, wrap_pub_hex, hybrid_hex.as_deref(), smk)
+}
+
+/// Seal the SMK using explicit classic + optional hybrid member wrap pubkeys.
+pub fn write_space_wrap_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    wrap_pub_hex: &str,
+    hybrid_wrap_pub_hex: Option<&str>,
+    smk: &[u8; 32],
+) -> Result<(), BaluardError> {
     let pub_bytes: [u8; 32] = hex::decode(wrap_pub_hex.trim())
         .map_err(|_| VaultError::InvalidOperation("That member's share key is invalid.".into()))?
         .try_into()
         .map_err(|_| VaultError::InvalidOperation("That member's share key is invalid.".into()))?;
+    let hybrid_pub = match hybrid_wrap_pub_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+            VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
+        })?),
+        None => None,
+    };
+    let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;
+    ratchet.ensure_member_not_downgraded(member_id, hybrid_pub.as_deref())?;
+
     let recip = x25519_dalek::PublicKey::from(pub_bytes);
-    let (eph, ct, tag) = hpke_wrap::wrap_key(smk, &recip, &space_wrap_context(member_id))?;
-    let doc = serde_json::json!({
+    let wrapped = hpke_wrap::wrap_for_recipient(
+        smk,
+        &recip,
+        hybrid_pub.as_deref(),
+        &space_wrap_context(member_id),
+    )?;
+    let mut doc = serde_json::json!({
         "format": SPACE_WRAP_FORMAT,
-        "ephemeral_public": hex::encode(eph),
-        "encrypted_key": hex::encode(ct),
-        "tag": hex::encode(tag),
+        "ephemeral_public": hex::encode(&wrapped.ephemeral_public),
+        "encrypted_key": hex::encode(&wrapped.encrypted_key),
+        "tag": hex::encode(wrapped.tag),
     });
+    if let Some(suite_name) = wrapped.suite_name() {
+        doc["suite"] = serde_json::Value::String(suite_name.to_string());
+    }
     write_vault_file(
         &space_wrap_path(vault_path, member_id),
         serde_json::to_string_pretty(&doc)
@@ -367,6 +399,16 @@ pub fn open_space_wrap(
     member_id: &Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
 ) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
+    open_space_wrap_with_hybrid(vault_path, member_id, wrapping_secret, None)
+}
+
+/// Open one member's wrap with classic + optional hybrid wrapping secrets.
+pub fn open_space_wrap_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
     let bytes = std::fs::read(space_wrap_path(vault_path, member_id))
         .map_err(|_| VaultError::NotFound("This member has no space meta key wrap.".into()))?;
     if bytes.len() > MAX_SPACE_FILE_BYTES {
@@ -374,7 +416,7 @@ pub fn open_space_wrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::Corrupt("space wrap damaged".into()))?;
-    hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
+    let suite = hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(SPACE_WRAP_FORMAT) {
         return Err(VaultError::Corrupt("unsupported space wrap format".into()).into());
     }
@@ -392,14 +434,22 @@ pub fn open_space_wrap(
         .map_err(|_| VaultError::Corrupt("space wrap damaged".into()))?
         .try_into()
         .map_err(|_| VaultError::Corrupt("space wrap damaged".into()))?;
-    let pt = hpke_wrap::unwrap_key(
+    let pt = hpke_wrap::unwrap_for_recipient(
+        suite,
         &eph,
         &ct,
         &tag,
         wrapping_secret,
+        hybrid_wrapping_secret,
         &space_wrap_context(member_id),
     )
-    .map_err(|_| VaultError::InvalidOperation("This space key wrap cannot be read.".into()))?;
+    .map_err(|e| match e {
+        crate::error::CryptoError::HybridWrapRequiresUpdate
+        | crate::error::CryptoError::HybridDowngradeRefused => BaluardError::from(e),
+        _ => BaluardError::from(VaultError::InvalidOperation(
+            "This space key wrap cannot be read.".into(),
+        )),
+    })?;
     let smk: [u8; 32] = pt
         .as_slice()
         .try_into()
@@ -432,11 +482,36 @@ pub fn rewrap_own_space_wrap(
     old_secret: &x25519_dalek::StaticSecret,
     new_wrap_pub_hex: &str,
 ) -> Result<usize, BaluardError> {
+    rewrap_own_space_wrap_with_hybrid(
+        vault_path,
+        member_id,
+        old_secret,
+        None,
+        new_wrap_pub_hex,
+        None,
+    )
+}
+
+/// Hybrid-aware identity-rotation self-heal for a member's space wrap.
+pub fn rewrap_own_space_wrap_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    old_secret: &x25519_dalek::StaticSecret,
+    old_hybrid_secret: Option<&[u8]>,
+    new_wrap_pub_hex: &str,
+    new_hybrid_wrap_pub_hex: Option<&str>,
+) -> Result<usize, BaluardError> {
     if !has_space_wrap(vault_path, member_id) {
         return Ok(0);
     }
-    let smk = open_space_wrap(vault_path, member_id, old_secret)?;
-    write_space_wrap(vault_path, member_id, new_wrap_pub_hex, &smk)?;
+    let smk = open_space_wrap_with_hybrid(vault_path, member_id, old_secret, old_hybrid_secret)?;
+    write_space_wrap_with_hybrid(
+        vault_path,
+        member_id,
+        new_wrap_pub_hex,
+        new_hybrid_wrap_pub_hex,
+        &smk,
+    )?;
     Ok(1)
 }
 
@@ -559,6 +634,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

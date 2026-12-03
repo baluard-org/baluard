@@ -83,9 +83,40 @@ impl DeviceRegistry {
         signing_public_key: [u8; 32],
         enrolled_by: Option<Uuid>,
     ) -> Result<DeviceEntry, DeviceError> {
+        self.enroll_with_hybrid_id(
+            device_id,
+            name,
+            encryption_public_key,
+            signing_public_key,
+            None,
+            enrolled_by,
+        )
+    }
+
+    /// Enroll a new device with a specific device ID and optional hybrid public key.
+    pub fn enroll_with_hybrid_id(
+        &mut self,
+        device_id: Uuid,
+        name: String,
+        encryption_public_key: [u8; 32],
+        signing_public_key: [u8; 32],
+        hybrid_encryption_public_key: Option<&[u8]>,
+        enrolled_by: Option<Uuid>,
+    ) -> Result<DeviceEntry, DeviceError> {
         if self.devices.contains_key(&device_id) {
             return Err(DeviceError::AlreadyEnrolled(device_id.to_string()));
         }
+        let hybrid_hex = match hybrid_encryption_public_key {
+            Some(bytes) => {
+                if bytes.len() != crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN {
+                    return Err(DeviceError::EnrollmentRejected(
+                        "invalid hybrid encryption public key length".into(),
+                    ));
+                }
+                Some(hex::encode(bytes))
+            }
+            None => None,
+        };
         let entry = DeviceEntry {
             device_id,
             name,
@@ -97,11 +128,42 @@ impl DeviceRegistry {
                 .as_secs(),
             enrolled_by,
             last_seen_epoch: 0,
+            hybrid_encryption_public_key: hybrid_hex,
             extra: serde_json::Map::new(),
         };
 
         self.devices.insert(device_id, entry.clone());
         Ok(entry)
+    }
+
+    /// Publish or verify a device's hybrid X25519MLKEM768 public key.
+    /// Returns `Ok(true)` if newly added, `Ok(false)` if already identical.
+    /// Refuses changing an already-published hybrid key in place.
+    pub fn set_device_hybrid_key(
+        &mut self,
+        device_id: Uuid,
+        hybrid_pub: &[u8],
+    ) -> Result<bool, DeviceError> {
+        if hybrid_pub.len() != crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN {
+            return Err(DeviceError::EnrollmentRejected(
+                "invalid hybrid encryption public key length".into(),
+            ));
+        }
+        let entry = self
+            .devices
+            .get_mut(&device_id)
+            .ok_or_else(|| DeviceError::NotEnrolled(device_id.to_string()))?;
+        let encoded = hex::encode(hybrid_pub);
+        match entry.hybrid_encryption_public_key.as_deref() {
+            Some(existing) if existing == encoded => Ok(false),
+            Some(_) => Err(DeviceError::EnrollmentRejected(
+                "device already published a different hybrid public key".into(),
+            )),
+            None => {
+                entry.hybrid_encryption_public_key = Some(encoded);
+                Ok(true)
+            }
+        }
     }
 
     /// Revoke a device. Returns the removed device entry.
@@ -162,6 +224,43 @@ impl DeviceRegistry {
             }
         }
         keys
+    }
+
+    /// Return decoded hybrid encryption public key bytes for one device, if published.
+    pub fn hybrid_encryption_key_bytes(&self, device_id: &Uuid) -> Option<Vec<u8>> {
+        self.devices
+            .get(device_id)
+            .and_then(|e| e.hybrid_encryption_public_key.as_deref())
+            .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+    }
+
+    /// All enrolled devices with their classic X25519 key and optional hybrid X-Wing key.
+    pub fn device_recipient_keys(&self) -> Vec<(Uuid, [u8; 32], Option<Vec<u8>>)> {
+        let mut keys = Vec::with_capacity(self.devices.len());
+        for (id, entry) in &self.devices {
+            if let Ok(bytes) = hex::decode(&entry.encryption_public_key)
+                && bytes.len() == 32
+            {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                let hybrid = entry
+                    .hybrid_encryption_public_key
+                    .as_deref()
+                    .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
+                keys.push((*id, arr, hybrid));
+            }
+        }
+        keys
+    }
+
+    /// True if any enrolled device still lacks a valid hybrid public key.
+    pub fn has_classic_only_device(&self) -> bool {
+        self.devices.values().any(|e| {
+            e.hybrid_encryption_public_key
+                .as_deref()
+                .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                .is_none()
+        })
     }
 
     /// Build the plaintext device public keys file (meta/device-pks).

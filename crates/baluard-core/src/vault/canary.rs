@@ -40,12 +40,22 @@ pub fn create_rk_canary(
     vault_id: Uuid,
     epoch: u64,
 ) -> Result<Vec<u8>, BaluardError> {
+    create_rk_canary_with_version(BALUARD_VERSION, root_key, vault_id, epoch)
+}
+
+/// Create an encrypted RK canary envelope with an explicit format version.
+pub fn create_rk_canary_with_version(
+    version: u8,
+    root_key: &RootKey,
+    vault_id: Uuid,
+    epoch: u64,
+) -> Result<Vec<u8>, BaluardError> {
     let _ = vault_id;
     let canary_key = derive_rk_canary_key(root_key);
 
     let nonce = crate::crypto::aead::build_random_nonce();
     let header = EnvelopeHeader {
-        version: BALUARD_VERSION,
+        version,
         alg_id: ALG_AES_256_GCM,
         key_epoch: epoch,
         update_seq: 0,

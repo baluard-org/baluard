@@ -65,24 +65,41 @@ pub fn initiate_epoch_rotation(
     enrolled_device_pubs: &[(Uuid, [u8; 32])],
     initiating_device_id: Uuid,
 ) -> Result<(RootKey, RekeyTransaction), BaluardError> {
+    let recipients: Vec<(Uuid, [u8; 32], Option<Vec<u8>>)> = enrolled_device_pubs
+        .iter()
+        .map(|(id, pk)| (*id, *pk, None))
+        .collect();
+    initiate_epoch_rotation_with_suites(old_epoch, &recipients, initiating_device_id)
+}
+
+/// Initiate a new vault epoch, wrapping the new Root Key hybrid (`X25519MLKEM768`)
+/// for each device that published a hybrid public key and classical X25519 for
+/// not-yet-upgraded devices.
+pub fn initiate_epoch_rotation_with_suites(
+    old_epoch: u64,
+    enrolled_device_pubs: &[(Uuid, [u8; 32], Option<Vec<u8>>)],
+    initiating_device_id: Uuid,
+) -> Result<(RootKey, RekeyTransaction), BaluardError> {
     let new_root = RootKey::generate();
     let new_epoch = old_epoch + 1;
 
     let mut wrapped_keys = Vec::with_capacity(enrolled_device_pubs.len());
+    let context = format!("keywrap:rotation:{new_epoch}");
 
-    for (device_id, pub_bytes) in enrolled_device_pubs {
+    for (device_id, pub_bytes, hybrid_pub) in enrolled_device_pubs {
         let pub_key = x25519_dalek::PublicKey::from(*pub_bytes);
-        let (eph_pub, ct, tag) = hpke_wrap::wrap_key(
+        let wrapped = hpke_wrap::wrap_for_recipient(
             new_root.as_bytes(),
             &pub_key,
-            &format!("keywrap:rotation:{new_epoch}"),
+            hybrid_pub.as_deref(),
+            &context,
         )?;
         wrapped_keys.push(WrappedKeyEntry {
             device_id: *device_id,
-            ephemeral_public: eph_pub,
-            encrypted_key: ct,
-            tag,
-            suite: None,
+            ephemeral_public: wrapped.ephemeral_public,
+            encrypted_key: wrapped.encrypted_key,
+            tag: wrapped.tag,
+            suite: wrapped.suite,
         });
     }
 
@@ -135,35 +152,51 @@ mod tests {
         assert_eq!(unwrapped.as_slice(), root_key.as_bytes());
     }
 
-    /// PQ-0: a hybrid wrap in a rekey transaction must fail at parse time
-    /// with the update-needed error, never as a KEM-length error later.
+    /// PQ-1: hybrid wraps in a rekey transaction parse and unwrap cleanly,
+    /// while unknown future suites still fail at parse time with update-needed.
     #[test]
-    fn hybrid_wrapped_key_entry_refuses_until_pq_builds() {
-        let (ephemeral, encrypted, tag) = (vec![7u8; 1120], vec![1u8; 32], [2u8; 16]);
-        let json = serde_json::json!({
+    fn hybrid_wrapped_key_entry_parses_and_unknown_suite_refuses() {
+        let (hybrid_seed, hybrid_pk) = hpke_wrap::generate_hybrid_keypair();
+        let (classic_sk, classic_pk) = generate_x25519_keypair();
+        let devices = vec![
+            (Uuid::new_v4(), classic_pk.to_bytes(), Some(hybrid_pk)),
+            (Uuid::new_v4(), generate_x25519_keypair().1.to_bytes(), None),
+        ];
+        let (root_key, tx) =
+            initiate_epoch_rotation_with_suites(1, &devices, devices[0].0).unwrap();
+        assert_eq!(
+            tx.wrapped_root_keys[0].suite,
+            Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)
+        );
+        assert_eq!(tx.wrapped_root_keys[1].suite, None);
+
+        let entry = &tx.wrapped_root_keys[0];
+        let unwrapped = hpke_wrap::unwrap_for_recipient(
+            entry.suite,
+            &entry.ephemeral_public,
+            &entry.encrypted_key,
+            &entry.tag,
+            &classic_sk,
+            Some(&*hybrid_seed),
+            "keywrap:rotation:2",
+        )
+        .unwrap();
+        assert_eq!(unwrapped.as_slice(), root_key.as_bytes());
+
+        // Unknown future suite still fails at parse time with update-needed.
+        let future_json = serde_json::json!({
             "device_id": Uuid::new_v4(),
-            "ephemeral_public": ephemeral,
-            "encrypted_key": encrypted,
-            "tag": tag,
-            "suite": "HybridX25519MlKem768",
+            "ephemeral_public": vec![7u8; 2048],
+            "encrypted_key": vec![1u8; 32],
+            "tag": vec![2u8; 16],
+            "suite": "FutureSuite99",
         })
         .to_string();
-        let err = serde_json::from_str::<WrappedKeyEntry>(&json)
-            .expect_err("hybrid entry must refuse while HYBRID_WRAPS_SUPPORTED is false");
+        let err = serde_json::from_str::<WrappedKeyEntry>(&future_json)
+            .expect_err("unknown suite must refuse with update-needed");
         assert!(
             err.to_string().contains("update Baluard"),
             "expected the update-needed wording, got: {err}"
         );
-
-        // Classic baseline entries keep parsing.
-        let classic = serde_json::json!({
-            "device_id": Uuid::new_v4(),
-            "ephemeral_public": vec![7u8; 32],
-            "encrypted_key": vec![1u8; 32],
-            "tag": tag,
-        })
-        .to_string();
-        let entry = serde_json::from_str::<WrappedKeyEntry>(&classic).unwrap();
-        assert_eq!(entry.suite, None);
     }
 }

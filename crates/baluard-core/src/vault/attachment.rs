@@ -57,6 +57,30 @@ pub fn encrypt_attachment(
     key_epoch: u64,
     update_seq: u64,
 ) -> Result<Vec<u8>, VaultError> {
+    encrypt_attachment_with_version(
+        BALUARD_VERSION,
+        vault_id,
+        cipher_id,
+        attachment_id,
+        item_key,
+        plaintext,
+        key_epoch,
+        update_seq,
+    )
+}
+
+/// Encrypt attachment content with an explicit envelope format version.
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_attachment_with_version(
+    version: u8,
+    vault_id: Uuid,
+    cipher_id: Uuid,
+    attachment_id: Uuid,
+    item_key: &[u8; 32],
+    plaintext: &[u8],
+    key_epoch: u64,
+    update_seq: u64,
+) -> Result<Vec<u8>, VaultError> {
     let tier = {
         // The documented cap, checked against the PLAINTEXT length:
         // Tier::fit alone admits up to ~2 MB (XL) which silently
@@ -77,7 +101,8 @@ pub fn encrypt_attachment(
     };
     let padded = padding::pad(plaintext, tier)?;
 
-    let aad = aead::build_attachment_aad(
+    let aad = aead::build_attachment_aad_for_version(
+        version,
         vault_id,
         cipher_id,
         attachment_id,
@@ -88,7 +113,7 @@ pub fn encrypt_attachment(
     );
     let nonce = aead::build_random_nonce();
     let header = EnvelopeHeader {
-        version: BALUARD_VERSION,
+        version,
         alg_id: ALG_AES_256_GCM,
         key_epoch,
         update_seq,

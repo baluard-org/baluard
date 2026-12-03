@@ -71,6 +71,28 @@ pub fn encrypt_cipher(
     key_epoch: u64,
     update_seq: u64,
 ) -> Result<CipherFile, BaluardError> {
+    encrypt_cipher_with_version(
+        BALUARD_VERSION,
+        vault_id,
+        cipher_id,
+        input,
+        item_key,
+        key_epoch,
+        update_seq,
+    )
+}
+
+/// Encrypt a cipher entry with an explicit envelope format version (e.g.
+/// `BALUARD_VERSION_LEGACY_V3` during mixed-fleet coexistence).
+pub fn encrypt_cipher_with_version(
+    version: u8,
+    vault_id: Uuid,
+    cipher_id: CipherId,
+    input: &CipherInput,
+    item_key: &ItemKey,
+    key_epoch: u64,
+    update_seq: u64,
+) -> Result<CipherFile, BaluardError> {
     // Serialize cipher data
     let cipher_data = CipherEnvelopeData::from_input(input);
     let json: Zeroizing<Vec<u8>> = Zeroizing::new(
@@ -90,7 +112,8 @@ pub fn encrypt_cipher(
     let padded = padding::pad(&json, tier)?;
 
     // Build AAD
-    let aad = aead::build_aad(
+    let aad = aead::build_aad_for_version(
+        version,
         vault_id,
         ObjectType::Cipher,
         cipher_id,
@@ -104,7 +127,7 @@ pub fn encrypt_cipher(
     let nonce = aead::build_random_nonce();
 
     let header = EnvelopeHeader {
-        version: BALUARD_VERSION,
+        version,
         alg_id: ALG_AES_256_GCM,
         key_epoch,
         update_seq,
@@ -206,6 +229,29 @@ pub fn encrypt_cipher_raw(
     update_seq: u64,
     tier: Option<Tier>,
 ) -> Result<CipherFile, BaluardError> {
+    encrypt_cipher_raw_with_version(
+        BALUARD_VERSION,
+        vault_id,
+        cipher_id,
+        plaintext,
+        item_key,
+        key_epoch,
+        update_seq,
+        tier,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encrypt_cipher_raw_with_version(
+    version: u8,
+    vault_id: Uuid,
+    cipher_id: CipherId,
+    plaintext: &[u8],
+    item_key: &ItemKey,
+    key_epoch: u64,
+    update_seq: u64,
+    tier: Option<Tier>,
+) -> Result<CipherFile, BaluardError> {
     // A rewrap preserves the source tier: a newer client may have chosen a
     // larger bucket deliberately, and downsizing changes the padding
     // leakage profile the original writer picked.
@@ -218,7 +264,8 @@ pub fn encrypt_cipher_raw(
 
     let padded = padding::pad(plaintext, tier)?;
 
-    let aad = aead::build_aad(
+    let aad = aead::build_aad_for_version(
+        version,
         vault_id,
         ObjectType::Cipher,
         cipher_id,
@@ -231,7 +278,7 @@ pub fn encrypt_cipher_raw(
     let nonce = aead::build_random_nonce();
 
     let header = EnvelopeHeader {
-        version: BALUARD_VERSION,
+        version,
         alg_id: ALG_AES_256_GCM,
         key_epoch,
         update_seq,

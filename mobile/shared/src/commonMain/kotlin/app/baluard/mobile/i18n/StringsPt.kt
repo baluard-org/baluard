@@ -614,6 +614,9 @@ internal val PT: Map<String, String> = mapOf(
     "settings.fleetRevokeBody" to "Revogar \"{0}\"? O acesso termina e todos os dados são criptografados novamente. Isso não pode ser desfeito.",
     "settings.fleetRevoked" to "Dispositivo revogado. Chaves rotacionadas.",
     "settings.fleetFailed" to "Falha ao revogar.",
+    "settings.fleetNeedsUpdate" to "Atualização necessária",
+    "settings.fleetGraceActive" to "{0} dispositivo(s) ainda não instalaram a atualização mais recente.",
+    "settings.fleetGraceExpired" to "{0} dispositivo(s) continuam desatualizados após 14 dias. Revogue os antigos ou conclua a melhoria no Desktop.",
 
     "settings.backupExport" to "Backup criptografado",
 

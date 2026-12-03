@@ -114,6 +114,26 @@ pub fn seal_package(
     recipient_wrap_pub: &[u8; 32],
     sender_signing_key: &ed25519_dalek::SigningKey,
 ) -> Result<Vec<u8>, BaluardError> {
+    seal_package_with_hybrid(
+        sender_card,
+        sent_at,
+        item,
+        recipient_wrap_pub,
+        None,
+        sender_signing_key,
+    )
+}
+
+/// Seal a payload into a package wrapped to the recipient's X25519 and
+/// optional X25519MLKEM768 identity wrap pubkey.
+pub fn seal_package_with_hybrid(
+    sender_card: SignedContactCard,
+    sent_at: u64,
+    item: CipherInput,
+    recipient_wrap_pub: &[u8; 32],
+    recipient_hybrid_wrap_pub: Option<&[u8]>,
+    sender_signing_key: &ed25519_dalek::SigningKey,
+) -> Result<Vec<u8>, BaluardError> {
     let sign_payload = PackagePayload::signing_payload(recipient_wrap_pub, sent_at, &item)?;
     let sig = signature::sign(sender_signing_key, &sign_payload)?;
     let payload = PackagePayload {
@@ -142,17 +162,22 @@ pub fn seal_package(
         PACKAGE_PAYLOAD_PURPOSE,
     )?;
     let recipient_pub = x25519_dalek::PublicKey::from(*recipient_wrap_pub);
-    let (eph, ct, tag) = hpke_wrap::wrap_key(&content_key[..], &recipient_pub, PACKAGE_CONTEXT)?;
+    let wrapped = hpke_wrap::wrap_for_recipient(
+        &content_key[..],
+        &recipient_pub,
+        recipient_hybrid_wrap_pub,
+        PACKAGE_CONTEXT,
+    )?;
     drop(content_key);
 
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD;
     let pkg = SharePackage {
         format: PACKAGE_FORMAT,
-        ephemeral_public: b64.encode(eph),
-        encrypted_key: b64.encode(ct),
-        wrap_tag: b64.encode(tag),
-        suite: None,
+        ephemeral_public: b64.encode(&wrapped.ephemeral_public),
+        encrypted_key: b64.encode(&wrapped.encrypted_key),
+        wrap_tag: b64.encode(wrapped.tag),
+        suite: wrapped.suite,
         payload: serde_json::from_slice(&sealed)
             .map_err(|e| VaultError::Metadata(format!("sealed payload doc: {e}")))?,
     };
@@ -199,11 +224,13 @@ pub fn open_package(
         .try_into()
         .map_err(|_| VaultError::Corrupt("package wrap tag length".into()))?;
 
-    let mut content_key = Zeroizing::new(hpke_wrap::unwrap_key(
+    let mut content_key = Zeroizing::new(hpke_wrap::unwrap_for_recipient(
+        pkg.suite,
         &eph,
         &ct,
         &tag,
         recipient.wrapping_secret(),
+        Some(&recipient.hybrid_wrapping_secret_bytes()[..]),
         PACKAGE_CONTEXT,
     )?);
     let content_key_arr: [u8; 32] = content_key
@@ -342,6 +369,7 @@ mod tests {
             email: None,
             identity_signing_pubkey: card.card.identity_signing_pubkey.clone(),
             identity_wrap_pubkey: card.card.identity_wrap_pubkey.clone(),
+            identity_hybrid_wrap_pubkey: None,
             created_at: card.card.created_at,
         };
         let bytes = seal_package(

@@ -646,7 +646,7 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if has_remote && let Ok(repo) = engine.open_repo() {
             let _ = engine.pull(&repo, "origin");
         }
-        match handle.migrate_vault_to_v3() {
+        match handle.migrate_vault_to_v4() {
             Ok(migrated) if migrated > 0 && has_remote => {
                 if let Ok(repo) = engine.open_repo()
                     && let Err(e) = engine
@@ -658,12 +658,12 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Ok(_) => {}
-            Err(e) => eprintln!("Warning: v3 migration deferred: {e}"),
+            Err(e) => eprintln!("Warning: v4 migration deferred: {e}"),
         }
     }
     #[cfg(not(feature = "git-sync"))]
-    if let Err(e) = handle.migrate_vault_to_v3() {
-        eprintln!("Warning: v3 migration deferred: {e}");
+    if let Err(e) = handle.migrate_vault_to_v4() {
+        eprintln!("Warning: v4 migration deferred: {e}");
     }
 
     println!("Vault unlocked (direct).");
@@ -3455,6 +3455,87 @@ pub fn handle_devices(
     }
 }
 
+pub fn handle_pq_status(
+    mode: ConnectMode,
+    vault_path: &str,
+    socket: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let data: serde_json::Value = match mode {
+        ConnectMode::Daemon => {
+            ensure_unlocked_daemon(socket)?;
+            post(socket, "vault.pq_status", &serde_json::json!({}))?
+        }
+        ConnectMode::Direct => {
+            let handle = unlock_vault_direct(vault_path)?;
+            serde_json::to_value(handle.pq_fleet_status()?)?
+        }
+    };
+    let all_updated = data["all_hybrid"].as_bool().unwrap_or(false);
+    let outdated = data["classic_device_ids"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let updated = data["hybrid_device_ids"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let grace_expired = data["grace_expired"].as_bool().unwrap_or(false);
+    let floor_enforced = data["min_client_version_stamped"].as_bool().unwrap_or(false);
+
+    if all_updated {
+        println!("Security upgrade: complete ({updated} device(s) protected).");
+    } else {
+        println!(
+            "Security upgrade: compatibility mode ({updated} updated, {outdated} outdated)."
+        );
+        if grace_expired {
+            println!(
+                "Outdated devices have exceeded the 14-day grace period. Run `baluard device pq-upgrade --remove-outdated` to finish the upgrade."
+            );
+        }
+    }
+    println!(
+        "Outdated device lockout: {}",
+        if floor_enforced { "enforced" } else { "pending" }
+    );
+    Ok(())
+}
+
+pub fn handle_pq_upgrade(
+    mode: ConnectMode,
+    vault_path: &str,
+    socket: Option<&str>,
+    remove_outdated: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let data: serde_json::Value = match mode {
+        ConnectMode::Daemon => {
+            ensure_unlocked_daemon(socket)?;
+            post(
+                socket,
+                "vault.pq_rotate_epoch",
+                &serde_json::json!({ "exclude_classic_devices": remove_outdated }),
+            )?
+        }
+        ConnectMode::Direct => {
+            let mut handle = unlock_vault_direct(vault_path)?;
+            let report = handle.rotate_pq_epoch(remove_outdated)?;
+            serde_json::to_value(report)?
+        }
+    };
+    let excluded = data["excluded_device_ids"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    println!("Security upgrade completed and vault keys rotated.");
+    if excluded > 0 {
+        println!("Removed {excluded} outdated device(s).");
+    }
+    println!(
+        "Recommendation: update your highest-value passwords (email, banking, primary accounts) first."
+    );
+    Ok(())
+}
+
 pub fn handle_rotation_abort(
     mode: ConnectMode,
     vault_path: &str,
@@ -3742,6 +3823,8 @@ pub fn handle_enroll_with_phrase(
                 baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
             let (ed25519_signing, ed25519_verifying) =
                 baluard_core::crypto::signature::generate_ed25519_keypair();
+            let (hybrid_seed, hybrid_public) =
+                baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
 
             let payload = EnrollmentPayload {
                 device_id: uuid::Uuid::new_v4(),
@@ -3763,6 +3846,7 @@ pub fn handle_enroll_with_phrase(
                 vault_id: None,
                 epoch: None,
                 registry_version: None,
+                hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
             };
 
             // Open DeviceManager and enroll. The policy comes from
@@ -3796,7 +3880,9 @@ pub fn handle_enroll_with_phrase(
                 "device_id": result.device_id.to_string(),
                 "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
                 "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
+                "hybrid_private": hex::encode(&*hybrid_seed),
             });
+            drop(hybrid_seed);
             let privkey_json = serde_json::to_string_pretty(&privkey_data)?;
             let devkey_seal = baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek)?;
             baluard_core::vault::device_privkey::seal_file(

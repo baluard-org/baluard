@@ -214,6 +214,9 @@ pub struct EnrollmentPayload {
     pub vault_id: Option<String>,
     pub epoch: Option<u64>,
     pub registry_version: Option<u64>,
+    /// PQ-1: optional X25519MLKEM768 hybrid public key (1216 bytes, hex-encoded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_encryption_public_key: Option<String>,
 }
 
 /// Approval signature from an existing enrolled device.
@@ -949,15 +952,32 @@ impl DeviceManager {
             }
         }
 
+        // Validate optional hybrid public key length when provided.
+        let hybrid_pk = match payload
+            .hybrid_encryption_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => {
+                let bytes = crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                    DeviceError::EnrollmentRejected("invalid hybrid public key".into())
+                })?;
+                Some(bytes)
+            }
+            None => None,
+        };
+
         // Record nonce
         self.record_nonce(payload.nonce.clone());
 
         // Enroll in registry
-        let entry = self.registry.enroll_with_id(
+        let entry = self.registry.enroll_with_hybrid_id(
             payload.device_id,
             payload.name.clone(),
             enc_arr,
             sig_arr,
+            hybrid_pk.as_deref(),
             approval.map(|a| a.approver_device_id),
         )?;
 
@@ -1004,32 +1024,36 @@ impl DeviceManager {
         // receive Root Key wraps — the committed .txn carries HPKE wraps
         // any listed device can open with its private key, so a member
         // entry would leak the Root Key to a member device offline.
-        let mut device_pubs = self.registry.encryption_public_keys();
-        if let Some(vp) = self.store.as_ref().and_then(|store| store.vault_path())
-            && crate::vault::space_meta::shape_flipped(vp)
-        {
-            // Strict roster read: a directory that cannot be read or a
-            // damaged row must fail the rotation, not default the device
-            // to admin-equivalent.
-            let member_rows = crate::vault::members::list_members_strict(vp)
-                .map_err(|e| DeviceError::Keystore(format!("member roster unreadable: {e}")))?;
-            device_pubs.retain(|(dev_id, _)| {
-                crate::vault::members::member_id_for_device(vp, *dev_id)
-                    .and_then(|m| {
-                        member_rows.iter().find(|r| r.id == m).map(|r| {
-                            r.removed.is_none()
-                                && r.reset.is_none()
-                                && matches!(
-                                    r.role,
-                                    crate::vault::members::MemberRole::Owner
-                                        | crate::vault::members::MemberRole::Admin
-                                )
+        let mut device_pubs = self.registry.device_recipient_keys();
+        if let Some(vp) = self.store.as_ref().and_then(|store| store.vault_path()) {
+            let ratchet = crate::vault::pq_ratchet::PqRatchetState::load_or_default(vp)?;
+            if crate::vault::space_meta::shape_flipped(vp) {
+                // Strict roster read: a directory that cannot be read or a
+                // damaged row must fail the rotation, not default the device
+                // to admin-equivalent.
+                let member_rows = crate::vault::members::list_members_strict(vp)
+                    .map_err(|e| DeviceError::Keystore(format!("member roster unreadable: {e}")))?;
+                device_pubs.retain(|(dev_id, _, _)| {
+                    crate::vault::members::member_id_for_device(vp, *dev_id)
+                        .and_then(|m| {
+                            member_rows.iter().find(|r| r.id == m).map(|r| {
+                                r.removed.is_none()
+                                    && r.reset.is_none()
+                                    && matches!(
+                                        r.role,
+                                        crate::vault::members::MemberRole::Owner
+                                            | crate::vault::members::MemberRole::Admin
+                                    )
+                            })
                         })
-                    })
-                    .unwrap_or(false)
-            });
+                        .unwrap_or(false)
+                });
+            }
+            for (dev_id, _, hybrid_pub) in &device_pubs {
+                ratchet.ensure_device_not_downgraded(dev_id, hybrid_pub.as_deref())?;
+            }
         }
-        let (new_root, tx) = crate::keys::rotation::initiate_epoch_rotation(
+        let (new_root, tx) = crate::keys::rotation::initiate_epoch_rotation_with_suites(
             self.epoch.epoch,
             &device_pubs,
             initiating_device_id,
@@ -1373,17 +1397,7 @@ impl DeviceManager {
             DeviceError::EnrollmentRejected(format!("invalid recovery phrase: {e}"))
         })?;
 
-        // Step 2: Derive recovery key and X25519 secret
-        let mut recovery_key = recovery_phrase.derive_key();
-        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-            <[u8; 32]>::try_from(&recovery_key[..32])
-                .map_err(|_| DeviceError::Keystore("recovery key too short".into()))?,
-        );
-        // Zeroize full 64-byte recovery key (only first 32 bytes were consumed)
-        use zeroize::{Zeroize, Zeroizing};
-        recovery_key.zeroize();
-
-        // Step 3: Load recovery.json from vault
+        // Step 2: Load recovery.json from vault and unwrap Root Key (classic or hybrid)
         let vault_path = self
             .store
             .as_ref()
@@ -1397,39 +1411,8 @@ impl DeviceManager {
 
         let recovery_json_str = std::fs::read_to_string(&recovery_json_path)
             .map_err(|e| DeviceError::Keystore(format!("reading recovery.json: {e}")))?;
-        let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
-            .map_err(|e| DeviceError::Keystore(format!("parsing recovery.json: {e}")))?;
-        crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
-
-        let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
-            .map_err(|e| DeviceError::Keystore(format!("recovery eph_public hex: {e}")))?;
-        let ct = hex::decode(recovery_json["encrypted_key"].as_str().unwrap_or(""))
-            .map_err(|e| DeviceError::Keystore(format!("recovery encrypted_key hex: {e}")))?;
-        let tag_hex = recovery_json["tag"].as_str().unwrap_or("");
-        let tag_bytes = hex::decode(tag_hex)
-            .map_err(|e| DeviceError::Keystore(format!("recovery tag hex: {e}")))?;
-        let mut tag = [0u8; 16];
-        if tag_bytes.len() != 16 {
-            return Err(DeviceError::Keystore("invalid recovery tag length".into()).into());
-        }
-        tag.copy_from_slice(&tag_bytes);
-
-        // Step 4: HPKE-unwrap Root Key (P7: context-bound AAD)
-        let mut root_key_bytes = crate::crypto::hpke_wrap::unwrap_key(
-            &eph_pub,
-            &ct,
-            &tag,
-            &recovery_x25519_secret,
-            "recovery-keywrap",
-        )?;
-        let rk_arr: Zeroizing<[u8; 64]> = Zeroizing::new(
-            root_key_bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| DeviceError::Keystore("unwrapped root key not 64 bytes".into()))?,
-        );
-        let root_key = RootKey::from_bytes(*rk_arr);
-        zeroize::Zeroize::zeroize(&mut root_key_bytes);
+        let root_key =
+            crate::vault::keywrap::unwrap_recovery_json(&recovery_json_str, &recovery_phrase)?;
 
         // Step 5: Determine current epoch from vault data (H7 fix)
         let current_epoch = Self::determine_epoch_from_vault(&vault_path);
@@ -1437,17 +1420,19 @@ impl DeviceManager {
         // Step 6: Reset registry — old devices abandoned
         self.registry = DeviceRegistry::new();
 
-        // Step 7: Generate new device keypair and enroll as sole device
+        // Step 7: Generate new device keypairs (classic + hybrid) and enroll as sole device
         let (x25519_secret, x25519_public) = crate::crypto::hpke_wrap::generate_x25519_keypair();
+        let (hybrid_seed, hybrid_public) = crate::crypto::hpke_wrap::generate_hybrid_keypair();
         let (ed25519_signing, ed25519_verifying) =
             crate::crypto::signature::generate_ed25519_keypair();
         let new_device_id = Uuid::new_v4();
 
-        let entry = self.registry.enroll_with_id(
+        let entry = self.registry.enroll_with_hybrid_id(
             new_device_id,
             new_device_name.to_string(),
             x25519_public.to_bytes(),
             crate::crypto::signature::verifying_key_bytes(&ed25519_verifying),
+            Some(&hybrid_public),
             None, // Recovery: no approver
         )?;
 
@@ -1457,24 +1442,15 @@ impl DeviceManager {
         self.pending_transaction = None;
         self.collected_acks.clear();
 
-        // Step 9: Write keywrap for new device (M5 fix: vault must be usable on next open)
+        // Step 9: Write hybrid keywrap for new device (M5 fix: vault must be usable on next open)
         let x25519_public = x25519_dalek::PublicKey::from(&x25519_secret);
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
-            root_key.as_bytes(),
-            &x25519_public,
-            "root-key-keywrap",
-        )?;
-        let keywrap_data = serde_json::json!({
-            "device_id": new_device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
         let keywrap_dir = vault_path.join("meta/keywrap");
-        let _ = std::fs::create_dir_all(&keywrap_dir);
-        atomic_write(
-            &keywrap_dir.join(format!("{}.json", new_device_id)),
-            &serde_json::to_string_pretty(&keywrap_data).unwrap(),
+        crate::vault::keywrap::write_device_keywrap(
+            &vault_path,
+            new_device_id,
+            &root_key,
+            &x25519_public,
+            Some(&hybrid_public),
         )?;
 
         // S1a: bind the recovered device to the owner member (no-op on
@@ -1492,12 +1468,14 @@ impl DeviceManager {
         }
 
         // Step 11: Seal device-privkey.json under the caller's KEK seal subkey.
+        use zeroize::Zeroize;
         let ed_priv_bytes = ed25519_signing.to_bytes();
         let mut privkey_json = zeroize::Zeroizing::new(
             serde_json::json!({
                 "device_id": new_device_id.to_string(),
                 "x25519_private": hex::encode(x25519_secret.to_bytes()),
                 "ed25519_private": hex::encode(ed_priv_bytes),
+                "hybrid_private": hex::encode(&*hybrid_seed),
             })
             .to_string(),
         );
@@ -1520,6 +1498,7 @@ impl DeviceManager {
             device_id: new_device_id,
             x25519_secret,
             ed25519_signing,
+            hybrid_seed: Some(hybrid_seed),
         })
     }
 
@@ -1563,21 +1542,11 @@ impl DeviceManager {
     ) -> Result<RecoveryResult, BaluardError> {
         use crate::recovery::RecoveryPhrase;
 
-        // Step 1: Parse phrase
+        // Step 1: Parse phrase and unwrap Root Key (classic or hybrid)
         let recovery_phrase = RecoveryPhrase::from_phrase(phrase).map_err(|e| {
             DeviceError::EnrollmentRejected(format!("invalid recovery phrase: {e}"))
         })?;
 
-        // Step 2: Derive recovery key and X25519 secret
-        let mut recovery_key = recovery_phrase.derive_key();
-        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-            <[u8; 32]>::try_from(&recovery_key[..32])
-                .map_err(|_| DeviceError::Keystore("recovery key too short".into()))?,
-        );
-        use zeroize::{Zeroize, Zeroizing};
-        recovery_key.zeroize();
-
-        // Step 3: Load recovery.json from vault
         let vault_path = self
             .store
             .as_ref()
@@ -1591,39 +1560,8 @@ impl DeviceManager {
 
         let recovery_json_str = std::fs::read_to_string(&recovery_json_path)
             .map_err(|e| DeviceError::Keystore(format!("reading recovery.json: {e}")))?;
-        let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
-            .map_err(|e| DeviceError::Keystore(format!("parsing recovery.json: {e}")))?;
-        crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
-
-        let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
-            .map_err(|e| DeviceError::Keystore(format!("recovery eph_public hex: {e}")))?;
-        let ct = hex::decode(recovery_json["encrypted_key"].as_str().unwrap_or(""))
-            .map_err(|e| DeviceError::Keystore(format!("recovery encrypted_key hex: {e}")))?;
-        let tag_hex = recovery_json["tag"].as_str().unwrap_or("");
-        let tag_bytes = hex::decode(tag_hex)
-            .map_err(|e| DeviceError::Keystore(format!("recovery tag hex: {e}")))?;
-        let mut tag = [0u8; 16];
-        if tag_bytes.len() != 16 {
-            return Err(DeviceError::Keystore("invalid recovery tag length".into()).into());
-        }
-        tag.copy_from_slice(&tag_bytes);
-
-        // Step 4: HPKE-unwrap Root Key (P7: context-bound AAD)
-        let mut root_key_bytes = crate::crypto::hpke_wrap::unwrap_key(
-            &eph_pub,
-            &ct,
-            &tag,
-            &recovery_x25519_secret,
-            "recovery-keywrap",
-        )?;
-        let rk_arr: Zeroizing<[u8; 64]> = Zeroizing::new(
-            root_key_bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| DeviceError::Keystore("unwrapped root key not 64 bytes".into()))?,
-        );
-        let root_key = RootKey::from_bytes(*rk_arr);
-        zeroize::Zeroize::zeroize(&mut root_key_bytes);
+        let root_key =
+            crate::vault::keywrap::unwrap_recovery_json(&recovery_json_str, &recovery_phrase)?;
 
         // Step 4b: Read the REAL enrollment policy, decrypted with the
         // phrase-recovered Root Key. Callers may enroll a fresh clone that
@@ -1677,6 +1615,20 @@ impl DeviceManager {
         enc_arr.copy_from_slice(&enc_pk);
         sig_arr.copy_from_slice(&sig_pk);
 
+        let hybrid_pk = match payload
+            .hybrid_encryption_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => Some(
+                crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                    DeviceError::EnrollmentRejected("invalid hybrid public key".into())
+                })?,
+            ),
+            None => None,
+        };
+
         // Step 6: Reject if this device is already enrolled
         if self.registry.is_enrolled(&payload.device_id) {
             return Err(DeviceError::AlreadyEnrolled(payload.device_id.to_string()).into());
@@ -1705,37 +1657,31 @@ impl DeviceManager {
         }
 
         // Step 7: Enroll into EXISTING registry (non-destructive — old devices stay)
-        let entry = self.registry.enroll_with_id(
+        let entry = self.registry.enroll_with_hybrid_id(
             payload.device_id,
             payload.name.clone(),
             enc_arr,
             sig_arr,
+            hybrid_pk.as_deref(),
             None, // No approver — recovery phrase is the authority
         )?;
+        if hybrid_pk.is_some()
+            && let Ok(mut ratchet) =
+                crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault_path)
+        {
+            ratchet.mark_has_hybrid();
+            ratchet.record_hybrid_device(payload.device_id);
+            let _ = ratchet.save(&vault_path);
+        }
 
-        // Step 8: Write keywrap for new device using the CALLER's X25519 key.
-        // Peer review fix: was generating a fresh keypair here, which made
-        // the keywrap unopenable by the new device (whose privkey was
-        // generated separately by the CLI/daemon). Now we use the same
-        // secret the caller passed, whose public half is enrolled in the
-        // registry — guaranteeing registry/keywrap/privkey consistency.
+        // Step 8: Write keywrap for new device using the CALLER's X25519/hybrid keys.
         let x25519_public = x25519_dalek::PublicKey::from(&x25519_secret);
-        let (eph_pub, ct, tag_out) = crate::crypto::hpke_wrap::wrap_key(
-            root_key.as_bytes(),
+        crate::vault::keywrap::write_device_keywrap(
+            &vault_path,
+            payload.device_id,
+            &root_key,
             &x25519_public,
-            "root-key-keywrap",
-        )?;
-        let keywrap_data = serde_json::json!({
-            "device_id": payload.device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag_out),
-        });
-        let keywrap_dir = vault_path.join("meta/keywrap");
-        let _ = std::fs::create_dir_all(&keywrap_dir);
-        atomic_write(
-            &keywrap_dir.join(format!("{}.json", payload.device_id)),
-            &serde_json::to_string_pretty(&keywrap_data).unwrap(),
+            hybrid_pk.as_deref(),
         )?;
 
         // S1a: bind the phrase-enrolled device to the owner member (no-op
@@ -1766,6 +1712,7 @@ impl DeviceManager {
             device_id: payload.device_id,
             x25519_secret,
             ed25519_signing,
+            hybrid_seed: None,
         })
     }
 
@@ -1985,6 +1932,8 @@ pub struct RecoveryResult {
     pub x25519_secret: x25519_dalek::StaticSecret,
     /// Ed25519 signing key for ack signatures.
     pub ed25519_signing: ed25519_dalek::SigningKey,
+    /// X25519MLKEM768 (X-Wing) 32-byte private seed when generated on recovery.
+    pub hybrid_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 /// Load seen nonces from vault directory. A corrupt file fails closed:
@@ -2073,6 +2022,7 @@ mod tests {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: None,
         }
     }
 
@@ -2102,6 +2052,7 @@ mod tests {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: None,
         };
         (payload, x_sk, e_sk)
     }
@@ -2158,6 +2109,7 @@ mod tests {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: None,
         };
         let approver_id = p1.device_id;
         mgr.enroll(&p1, None).unwrap();

@@ -298,6 +298,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&handle.path, &guard).unwrap();
@@ -461,6 +462,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -489,6 +491,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         let minor_id = uuid::Uuid::new_v4();
@@ -544,6 +547,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
@@ -676,6 +680,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
@@ -752,6 +757,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
@@ -845,6 +851,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &mk_row(MemberRole::Editor)).unwrap();
@@ -1111,6 +1118,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

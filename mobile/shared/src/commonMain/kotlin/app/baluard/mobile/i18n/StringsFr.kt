@@ -643,6 +643,9 @@ internal val FR: Map<String, String> = mapOf(
     "settings.fleetRevokeBody" to "Révoquer « {0} » ? Son accès prendra fin et toutes les données du coffre seront rechiffrées. Cette action est irréversible.",
     "settings.fleetRevoked" to "Appareil révoqué. Clés renouvelées.",
     "settings.fleetFailed" to "Échec de la révocation.",
+    "settings.fleetNeedsUpdate" to "Mise à jour requise",
+    "settings.fleetGraceActive" to "{0} appareil(s) n'ont pas encore installé la dernière mise à jour.",
+    "settings.fleetGraceExpired" to "{0} appareil(s) n'ont pas été mis à jour après 14 jours. Révoquez les anciens appareils ou terminez sur ordinateur.",
 
     "settings.backupExport" to "Sauvegarde chiffrée",
 

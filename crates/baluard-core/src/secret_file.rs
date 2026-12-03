@@ -125,11 +125,22 @@ pub fn seal_secret_blob(
     plaintext: &[u8],
     purpose: &str,
 ) -> Result<Vec<u8>, crate::error::BaluardError> {
+    seal_secret_blob_with_version(crate::BALUARD_VERSION, key, plaintext, purpose)
+}
+
+/// Seal `plaintext` into the envelope file format for `purpose` using an
+/// explicit envelope version (e.g. `BALUARD_VERSION_LEGACY_V3` in mixed-fleet vaults).
+pub fn seal_secret_blob_with_version(
+    version: u8,
+    key: &[u8; 32],
+    plaintext: &[u8],
+    purpose: &str,
+) -> Result<Vec<u8>, crate::error::BaluardError> {
     use crate::types::EnvelopeHeader;
     let marker = format!("{SECRET_BLOB_PREFIX}{purpose}");
     let nonce = crate::crypto::aead::build_random_nonce();
     let header = EnvelopeHeader {
-        version: crate::BALUARD_VERSION,
+        version,
         alg_id: crate::ALG_AES_256_GCM,
         key_epoch: 0,
         update_seq: 0,

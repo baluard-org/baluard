@@ -96,6 +96,9 @@ pub struct OwnerOutbox {
     /// Hex X25519 wrap pubkey of the single recipient (re-wrapped when
     /// the recipient rotates their identity).
     pub recipient_wrap_pub: String,
+    /// Hex X25519MLKEM768 hybrid wrap pubkey of the recipient, if published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_hybrid_wrap_pub: Option<String>,
     /// Hex content key (inside the sealed registry blob).
     pub content_key_hex: String,
     pub published: Vec<PublishedRef>,
@@ -469,6 +472,34 @@ pub fn publish_entry(
     recipient_signing_pub_hex: &str,
     recipient_wrap_pub_hex: &str,
 ) -> Result<OutboxReport, BaluardError> {
+    publish_entry_with_hybrid(
+        vault_path,
+        outbox_path,
+        owner_card,
+        owner_signing,
+        registry_key,
+        cipher_id,
+        item,
+        recipient_signing_pub_hex,
+        recipient_wrap_pub_hex,
+        None,
+    )
+}
+
+/// Hybrid-aware outbox publish (uses `recipient_hybrid_wrap_pub_hex` when present).
+#[allow(clippy::too_many_arguments)]
+pub fn publish_entry_with_hybrid(
+    vault_path: &Path,
+    outbox_path: &Path,
+    owner_card: &SignedContactCard,
+    owner_signing: &ed25519_dalek::SigningKey,
+    registry_key: &[u8; 32],
+    cipher_id: Uuid,
+    item: &CipherInput,
+    recipient_signing_pub_hex: &str,
+    recipient_wrap_pub_hex: &str,
+    recipient_hybrid_wrap_pub_hex: Option<&str>,
+) -> Result<OutboxReport, BaluardError> {
     // The outbox repo must live outside the vault: an outbox at or
     // inside the vault folder would commit vault files into the mirror
     // (and vice versa), corrupting both histories.
@@ -496,6 +527,20 @@ pub fn publish_entry(
         .try_into()
         .map_err(|_| deny("invalid contact sharing key"))?;
     let recipient_pub = x25519_dalek::PublicKey::from(wrap_arr);
+    let recipient_hybrid_pub = match recipient_hybrid_wrap_pub_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(h) => Some(
+            crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h)
+                .ok_or_else(|| deny("invalid contact hybrid sharing key"))?,
+        ),
+        None => None,
+    };
+    let clean_hybrid_hex = recipient_hybrid_wrap_pub_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
 
     std::fs::create_dir_all(outbox_path.join("share"))
         .map_err(|e| deny(&format!("outbox dir: {e}")))?;
@@ -549,6 +594,7 @@ pub fn publish_entry(
             path: path_str.clone(),
             recipient_signing_pub: recipient_signing_pub_hex.to_string(),
             recipient_wrap_pub: wrap_hex.to_string(),
+            recipient_hybrid_wrap_pub: clean_hybrid_hex.clone(),
             content_key_hex: hex::encode(&content_key[..]),
             published: Vec::new(),
         });
@@ -578,22 +624,37 @@ pub fn publish_entry(
     let keywrap_path = outbox_path.join(KEYWRAP_FILE);
     let wrap_rotated = existing
         .as_ref()
-        .map(|o| o.recipient_wrap_pub != wrap_hex)
+        .map(|o| {
+            o.recipient_wrap_pub != wrap_hex
+                || (clean_hybrid_hex.is_some()
+                    && o.recipient_hybrid_wrap_pub.as_deref() != clean_hybrid_hex.as_deref())
+        })
         .unwrap_or(false);
     if !keywrap_path.exists() || wrap_rotated {
         if wrap_rotated {
             let _ = std::fs::remove_file(&keywrap_path);
+            if let Some(o) = outboxes.iter_mut().find(|o| o.outbox_id == outbox_id) {
+                o.recipient_wrap_pub = wrap_hex.to_string();
+                if clean_hybrid_hex.is_some() {
+                    o.recipient_hybrid_wrap_pub = clean_hybrid_hex.clone();
+                }
+                save_owner_registry(vault_path, registry_key, &outboxes)?;
+            }
         }
-        let (eph, ct, tag) =
-            hpke_wrap::wrap_key(&content_key[..], &recipient_pub, OUTBOX_KEYWRAP_CONTEXT)?;
+        let wrapped = hpke_wrap::wrap_for_recipient(
+            &content_key[..],
+            &recipient_pub,
+            recipient_hybrid_pub.as_deref(),
+            OUTBOX_KEYWRAP_CONTEXT,
+        )?;
         // The signature binds the WRAP BYTES too (sha256 over eph|ct|tag):
         // it only covers recipient + outbox id, a repo writer could swap
         // the ciphertext under the still-valid signature and break the
         // recipient's link.
         let mut wrap_hasher = Sha256::new();
-        wrap_hasher.update(&eph);
-        wrap_hasher.update(&ct);
-        wrap_hasher.update(tag);
+        wrap_hasher.update(&wrapped.ephemeral_public);
+        wrap_hasher.update(&wrapped.encrypted_key);
+        wrap_hasher.update(wrapped.tag);
         let mut input = KEYWRAP_SIGNATURE_DOMAIN.as_bytes().to_vec();
         input.extend_from_slice(recipient_pub.as_bytes());
         input.push(b'\n');
@@ -605,11 +666,11 @@ pub fn publish_entry(
         let b64 = base64::engine::general_purpose::STANDARD;
         let kw = OutboxKeywrap {
             format: 1,
-            ephemeral_public: b64.encode(eph),
-            encrypted_key: b64.encode(ct),
-            wrap_tag: b64.encode(tag),
+            ephemeral_public: b64.encode(&wrapped.ephemeral_public),
+            encrypted_key: b64.encode(&wrapped.encrypted_key),
+            wrap_tag: b64.encode(wrapped.tag),
             signature: hex::encode(sig.to_bytes()),
-            suite: None,
+            suite: wrapped.suite,
         };
         std::fs::write(
             &keywrap_path,
@@ -862,11 +923,13 @@ pub fn link_outbox(
         .try_into()
         .map_err(|_| deny("outbox keywrap is damaged"))?;
 
-    let content_key = Zeroizing::new(hpke_wrap::unwrap_key(
+    let content_key = Zeroizing::new(hpke_wrap::unwrap_for_recipient(
+        kw.suite,
         &eph,
         &ct,
         &tag,
         identity.wrapping_secret(),
+        Some(&identity.hybrid_wrapping_secret_bytes()[..]),
         OUTBOX_KEYWRAP_CONTEXT,
     )?);
     if content_key.len() != 32 {
@@ -1027,6 +1090,7 @@ mod tests {
                 recipient.signing_key().verifying_key().as_bytes(),
             ),
             identity_wrap_pubkey: hex::encode(recipient.wrapping_pub_bytes()),
+            identity_hybrid_wrap_pubkey: None,
             created_at: 1_700_000_000,
         }
     }

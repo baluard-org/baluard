@@ -234,6 +234,16 @@ pub fn list_member_collections(
     member_id: &Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
 ) -> Vec<MemberCollectionRow> {
+    list_member_collections_with_hybrid(vault_path, member_id, wrapping_secret, None)
+}
+
+/// Hybrid-aware member collection listing.
+pub fn list_member_collections_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+) -> Vec<MemberCollectionRow> {
     let memberships = load_group_memberships(vault_path);
     let lookup = |gid: Uuid| -> Option<Vec<Uuid>> {
         memberships
@@ -263,19 +273,27 @@ pub fn list_member_collections(
             .iter()
             .any(|g| g.target.member_id() == Some(*member_id) && !is_grant_expired(g, now));
         let ck = if has_direct {
-            open_grant_wrap(vault_path, &id, member_id, wrapping_secret).ok()
+            open_grant_wrap_with_hybrid(
+                vault_path,
+                &id,
+                member_id,
+                wrapping_secret,
+                hybrid_wrapping_secret,
+            )
+            .ok()
         } else {
             None
         }
         .or_else(|| {
             file.grants.iter().find_map(|g| {
                 let gid = g.target.group_id()?;
-                crate::vault::groups::open_ck_through_group(
+                crate::vault::groups::open_ck_through_group_with_hybrid(
                     vault_path,
                     &gid,
                     &id,
                     member_id,
                     wrapping_secret,
+                    hybrid_wrapping_secret,
                 )
                 .ok()
             })
@@ -676,15 +694,51 @@ fn write_grant_wrap(
     wrap_pub_hex: &str,
     ck: &[u8; 32],
 ) -> Result<(), BaluardError> {
+    let hybrid_hex = super::members::member_file_by_id(vault_path, *member_id)
+        .and_then(|row| row.identity_hybrid_wrap_pubkey);
+    write_grant_wrap_with_hybrid(
+        vault_path,
+        id,
+        member_id,
+        wrap_pub_hex,
+        hybrid_hex.as_deref(),
+        ck,
+    )
+}
+
+fn write_grant_wrap_with_hybrid(
+    vault_path: &Path,
+    id: &Uuid,
+    member_id: &Uuid,
+    wrap_pub_hex: &str,
+    hybrid_wrap_pub_hex: Option<&str>,
+    ck: &[u8; 32],
+) -> Result<(), BaluardError> {
+    let hybrid_pub = match hybrid_wrap_pub_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+            VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
+        })?),
+        None => None,
+    };
+    let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;
+    ratchet.ensure_member_not_downgraded(member_id, hybrid_pub.as_deref())?;
+
     let recip = x25519_dalek::PublicKey::from(wrap_pubkey_bytes(wrap_pub_hex)?);
-    let (eph, ct, tag) =
-        crate::crypto::hpke_wrap::wrap_key(ck, &recip, &grant_wrap_context(id, member_id))?;
-    let doc = serde_json::json!({
+    let wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
+        ck,
+        &recip,
+        hybrid_pub.as_deref(),
+        &grant_wrap_context(id, member_id),
+    )?;
+    let mut doc = serde_json::json!({
         "format": GRANT_WRAP_FORMAT,
-        "ephemeral_public": hex::encode(eph),
-        "encrypted_key": hex::encode(ct),
-        "tag": hex::encode(tag),
+        "ephemeral_public": hex::encode(&wrapped.ephemeral_public),
+        "encrypted_key": hex::encode(&wrapped.encrypted_key),
+        "tag": hex::encode(wrapped.tag),
     });
+    if let Some(suite_name) = wrapped.suite_name() {
+        doc["suite"] = serde_json::Value::String(suite_name.to_string());
+    }
     write_vault_file(
         &grant_wrap_path(vault_path, id, member_id),
         serde_json::to_string_pretty(&doc)
@@ -702,6 +756,17 @@ pub fn open_grant_wrap(
     member_id: &Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
 ) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
+    open_grant_wrap_with_hybrid(vault_path, id, member_id, wrapping_secret, None)
+}
+
+/// Hybrid-aware grant wrap opener.
+pub fn open_grant_wrap_with_hybrid(
+    vault_path: &Path,
+    id: &Uuid,
+    member_id: &Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
     let bytes = std::fs::read(grant_wrap_path(vault_path, id, member_id)).map_err(|_| {
         VaultError::InvalidOperation("That collection key wrap does not exist.".into())
     })?;
@@ -713,7 +778,7 @@ pub fn open_grant_wrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::InvalidOperation("That collection key wrap is damaged.".into()))?;
-    crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
+    let suite = crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(GRANT_WRAP_FORMAT as u64) {
         return Err(VaultError::InvalidOperation("Unsupported wrap format.".into()).into());
     }
@@ -732,14 +797,22 @@ pub fn open_grant_wrap(
         .map_err(|_| VaultError::InvalidOperation("That collection key wrap is damaged.".into()))?
         .try_into()
         .map_err(|_| VaultError::InvalidOperation("That collection key wrap is damaged.".into()))?;
-    let pt = crate::crypto::hpke_wrap::unwrap_key(
+    let pt = crate::crypto::hpke_wrap::unwrap_for_recipient(
+        suite,
         &eph,
         &ct,
         &tag,
         wrapping_secret,
+        hybrid_wrapping_secret,
         &grant_wrap_context(id, member_id),
     )
-    .map_err(|_| VaultError::InvalidOperation("That collection key wrap cannot be read.".into()))?;
+    .map_err(|e| match e {
+        crate::error::CryptoError::HybridWrapRequiresUpdate
+        | crate::error::CryptoError::HybridDowngradeRefused => BaluardError::from(e),
+        _ => BaluardError::from(VaultError::InvalidOperation(
+            "That collection key wrap cannot be read.".into(),
+        )),
+    })?;
     let ck: [u8; 32] = pt.as_slice().try_into().map_err(|_| {
         VaultError::InvalidOperation("That collection key has the wrong length.".into())
     })?;
@@ -841,6 +914,25 @@ pub fn rewrap_own_grant_wraps(
     old_secret: &x25519_dalek::StaticSecret,
     new_wrap_pub_hex: &str,
 ) -> Result<usize, BaluardError> {
+    rewrap_own_grant_wraps_with_hybrid(
+        vault_path,
+        member_id,
+        old_secret,
+        None,
+        new_wrap_pub_hex,
+        None,
+    )
+}
+
+/// Hybrid-aware identity-rotation self-heal for per-member collection wraps.
+pub fn rewrap_own_grant_wraps_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    old_secret: &x25519_dalek::StaticSecret,
+    old_hybrid_secret: Option<&[u8]>,
+    new_wrap_pub_hex: &str,
+    new_hybrid_wrap_pub_hex: Option<&str>,
+) -> Result<usize, BaluardError> {
     // Two-phase: unwrap EVERYTHING first, write only after every unwrap
     // succeeded. A hostile/corrupt wrap aborts the rotation before any
     // wrap file changed hands; combined with the identity-swap reorder,
@@ -864,11 +956,24 @@ pub fn rewrap_own_grant_wraps(
         if !grant_wrap_path(vault_path, &id, member_id).exists() {
             continue;
         }
-        let ck = open_grant_wrap(vault_path, &id, member_id, old_secret)?;
+        let ck = open_grant_wrap_with_hybrid(
+            vault_path,
+            &id,
+            member_id,
+            old_secret,
+            old_hybrid_secret,
+        )?;
         collected.push((id, ck));
     }
     for (id, ck) in &collected {
-        if let Err(e) = write_grant_wrap(vault_path, id, member_id, new_wrap_pub_hex, ck) {
+        if let Err(e) = write_grant_wrap_with_hybrid(
+            vault_path,
+            id,
+            member_id,
+            new_wrap_pub_hex,
+            new_hybrid_wrap_pub_hex,
+            ck,
+        ) {
             // Roll already-flipped wraps back under the old secret so a
             // retry stays possible; a wrap we cannot restore is removed
             // (fail-safe: the member loses that grant rather than holding
@@ -1424,6 +1529,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

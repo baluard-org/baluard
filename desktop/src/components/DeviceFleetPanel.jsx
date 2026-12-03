@@ -16,6 +16,7 @@ export default function DeviceFleetPanel() {
   });
 
   const fleet = () => vault.deviceFleet() || [];
+  const pqFleet = () => vault.pqFleet?.() || null;
 
   function getStatusBadge(lastPush) {
     if (!lastPush) return { label: t("devices.statusUnknown"), color: "bg-slate-700", textColor: "text-slate-200" };
@@ -28,6 +29,30 @@ export default function DeviceFleetPanel() {
   }
 
   const [revokeAsk, setRevokeAsk] = createSignal(null);
+  const [upgradeAsk, setUpgradeAsk] = createSignal(false);
+  const [upgradeBusy, setUpgradeBusy] = createSignal(false);
+  const [upgradeDoneNotice, setUpgradeDoneNotice] = createSignal(null);
+
+  async function completePqUpgrade() {
+    if (upgradeBusy()) return;
+    setUpgradeAsk(false);
+    setUpgradeBusy(true);
+    try {
+      const raw = await daemon(
+        "vault.pq_rotate_epoch",
+        JSON.stringify({ exclude_classic_devices: true })
+      );
+      const report = JSON.parse(raw || "{}");
+      setUpgradeDoneNotice({
+        excluded: Array.isArray(report.excluded_device_ids) ? report.excluded_device_ids.length : 0,
+      });
+      await vault.refreshDeviceFleet?.();
+    } catch (e) {
+      toastError(sanitizeError(e, t));
+    } finally {
+      setUpgradeBusy(false);
+    }
+  }
 
   async function revokeDevice() {
     const ask = revokeAsk();
@@ -48,6 +73,41 @@ export default function DeviceFleetPanel() {
     <div class="flex-1 overflow-y-auto p-8 space-y-6">
       <h2 class="text-xl font-extrabold text-[var(--color-text)]">{t("devices.title")}</h2>
       <p class="text-xs text-[var(--color-muted)]">{t("devices.subtitle")}</p>
+
+      <Show when={upgradeDoneNotice()}>
+        <div class="p-4 rounded-xl bg-emerald-950/30 border border-emerald-900/40 space-y-2">
+          <h4 class="text-xs font-bold text-emerald-300 uppercase tracking-wider">{t("devices.pqUpgradeDoneTitle")}</h4>
+          <p class="text-xs text-emerald-200 leading-relaxed">{t("devices.pqUpgradeDoneDesc")}</p>
+          <button
+            onClick={() => setUpgradeDoneNotice(null)}
+            class="text-xs font-bold text-emerald-300 underline cursor-pointer"
+          >
+            {t("devices.pqUpgradeDoneAck")}
+          </button>
+        </div>
+      </Show>
+
+      <Show when={pqFleet() && !pqFleet().all_hybrid}>
+        <div class={`p-4 rounded-xl border space-y-2 ${pqFleet().grace_expired ? "bg-amber-950/30 border-amber-800/40" : "bg-[var(--color-card)] border-[var(--color-border)]"}`}>
+          <h4 class={`text-xs font-bold uppercase tracking-wider ${pqFleet().grace_expired ? "text-amber-300" : "text-[var(--color-text)]"}`}>
+            {pqFleet().grace_expired ? t("devices.pqGraceExpiredTitle") : t("devices.pqGraceActiveTitle")}
+          </h4>
+          <p class="text-xs text-[var(--color-muted)] leading-relaxed">
+            {pqFleet().grace_expired
+              ? t("devices.pqGraceExpiredDesc", { count: String((pqFleet().classic_device_ids || []).length) })
+              : t("devices.pqGraceActiveDesc", { count: String((pqFleet().classic_device_ids || []).length) })}
+          </p>
+          <Show when={vault.canCompletePqUpgrade?.() && !fleet().find((d) => d.id === vault.selfDeviceId() && d.needs_pq_update)}>
+            <button
+              disabled={upgradeBusy()}
+              onClick={() => setUpgradeAsk(true)}
+              class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 text-white hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
+            >
+              {t("devices.pqFinishUpgrade")}
+            </button>
+          </Show>
+        </div>
+      </Show>
 
       <Show when={vault.revokeWarning()}>
         <div class="p-4 rounded-xl bg-red-950/30 border border-red-900/30 space-y-3">
@@ -90,7 +150,12 @@ export default function DeviceFleetPanel() {
                       <p class="text-xs text-[var(--color-muted)] font-mono">{device.id?.substring(0, 8)}...</p>
                     </div>
                   </div>
-                  <span class={`px-2 py-1 rounded-lg text-xs font-bold ${badge.color} ${badge.textColor}`}>{badge.label}</span>
+                  <div class="flex items-center gap-2">
+                    <Show when={device.needs_pq_update}>
+                      <span class="px-2 py-1 rounded-lg text-xs font-bold bg-amber-900 text-amber-200">{t("devices.needsUpdate")}</span>
+                    </Show>
+                    <span class={`px-2 py-1 rounded-lg text-xs font-bold ${badge.color} ${badge.textColor}`}>{badge.label}</span>
+                  </div>
                 </div>
                 <div class="grid grid-cols-3 gap-3 text-xs">
                   <div>
@@ -124,6 +189,16 @@ export default function DeviceFleetPanel() {
         confirmClass="bg-red-600 text-white hover:opacity-90"
         onConfirm={() => void revokeDevice()}
         onClose={() => setRevokeAsk(null)}
+      />
+      <ConfirmModal
+        show={upgradeAsk()}
+        idPrefix="pq-upgrade"
+        title={t("devices.pqFinishUpgrade")}
+        body={t("devices.pqFinishUpgradeConfirm", { count: String((pqFleet()?.classic_device_ids || []).length) })}
+        confirmLabel={t("devices.pqFinishUpgrade")}
+        confirmClass="bg-amber-600 text-white hover:opacity-90"
+        onConfirm={() => void completePqUpgrade()}
+        onClose={() => setUpgradeAsk(false)}
       />
 </div>
   );

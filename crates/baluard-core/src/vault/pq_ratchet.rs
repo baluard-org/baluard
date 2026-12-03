@@ -36,6 +36,9 @@ pub struct PqRatchetState {
     /// Sticky floor for PQ signing generations (inert until Wave PQ-2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_pq_sig_generation: Option<u64>,
+    /// Unix timestamp when mixed-fleet grace tracking started (first hybrid key observed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_started_at: Option<u64>,
     /// Forward-compat preservation of future ratchet fields.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -53,6 +56,7 @@ impl Default for PqRatchetState {
             hybrid_devices: BTreeSet::new(),
             hybrid_members: BTreeSet::new(),
             min_pq_sig_generation: None,
+            hybrid_started_at: None,
             extra: serde_json::Map::new(),
         }
     }
@@ -83,11 +87,25 @@ impl PqRatchetState {
 
     /// Ratchet `has_hybrid` to true. Returns true if state changed.
     pub fn mark_has_hybrid(&mut self) -> bool {
-        if self.has_hybrid {
-            return false;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.mark_has_hybrid_at(now)
+    }
+
+    /// Ratchet `has_hybrid` to true and latch `hybrid_started_at` once.
+    pub fn mark_has_hybrid_at(&mut self, now_secs: u64) -> bool {
+        let mut changed = false;
+        if !self.has_hybrid {
+            self.has_hybrid = true;
+            changed = true;
         }
-        self.has_hybrid = true;
-        true
+        if self.hybrid_started_at.is_none() {
+            self.hybrid_started_at = Some(now_secs);
+            changed = true;
+        }
+        changed
     }
 
     /// Record a device as hybrid-capable (monotonic). Returns true if newly added.
@@ -118,6 +136,38 @@ impl PqRatchetState {
     pub fn is_member_ratcheted(&self, member_id: &Uuid) -> bool {
         self.hybrid_members.contains(member_id)
     }
+
+    /// Verify that a device known to be hybrid-capable has not been stripped
+    /// back to classical-only by a hostile or stale writer.
+    pub fn ensure_device_not_downgraded(
+        &self,
+        device_id: &Uuid,
+        hybrid_pub: Option<&[u8]>,
+    ) -> Result<(), BaluardError> {
+        if self.is_device_ratcheted(device_id) && hybrid_pub.is_none() {
+            return Err(crate::error::CryptoError::HybridDowngradeRefused.into());
+        }
+        Ok(())
+    }
+
+    /// Verify that a member known to be hybrid-capable has not been stripped
+    /// back to classical-only by a hostile or stale writer.
+    pub fn ensure_member_not_downgraded(
+        &self,
+        member_id: &Uuid,
+        hybrid_pub: Option<&[u8]>,
+    ) -> Result<(), BaluardError> {
+        if self.is_member_ratcheted(member_id) && hybrid_pub.is_none() {
+            return Err(crate::error::CryptoError::HybridDowngradeRefused.into());
+        }
+        Ok(())
+    }
+}
+
+/// Decode and validate a hex-encoded X25519MLKEM768 public key (1216 bytes).
+pub fn decode_hybrid_pubkey_hex(hex_str: &str) -> Option<Vec<u8>> {
+    let bytes = hex::decode(hex_str.trim()).ok()?;
+    (bytes.len() == crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN).then_some(bytes)
 }
 
 #[cfg(test)]

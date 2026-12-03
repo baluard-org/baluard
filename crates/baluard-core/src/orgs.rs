@@ -35,12 +35,22 @@ pub fn wrap_to_bundle(
     recipient: &PublicKey,
     context: &str,
 ) -> Result<WrappedKeyBundle, crate::error::BaluardError> {
-    let (eph_pub, ct, tag) = hpke_wrap::wrap_key(key, recipient, context)?;
+    wrap_to_bundle_with_hybrid(key, recipient, None, context)
+}
+
+/// Wrap `key` using hybrid X25519MLKEM768 when `hybrid_recipient` is supplied.
+pub fn wrap_to_bundle_with_hybrid(
+    key: &[u8],
+    recipient: &PublicKey,
+    hybrid_recipient: Option<&[u8]>,
+    context: &str,
+) -> Result<WrappedKeyBundle, crate::error::BaluardError> {
+    let wrapped = hpke_wrap::wrap_for_recipient(key, recipient, hybrid_recipient, context)?;
     Ok(WrappedKeyBundle {
-        ephemeral_pub: hex::encode(eph_pub),
-        ciphertext: hex::encode(ct),
-        tag: hex::encode(tag),
-        suite: None,
+        ephemeral_pub: hex::encode(wrapped.ephemeral_public),
+        ciphertext: hex::encode(wrapped.encrypted_key),
+        tag: hex::encode(wrapped.tag),
+        suite: wrapped.suite,
     })
 }
 

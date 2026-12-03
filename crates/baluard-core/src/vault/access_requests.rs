@@ -166,8 +166,16 @@ fn catalog_path(vault_path: &Path) -> PathBuf {
 /// The approver set: live (non-tombstoned) Owner/Admin rows carrying a
 /// non-empty identity wrap pubkey, sorted by member id for determinism.
 pub fn approver_set(vault_path: &Path) -> Result<Vec<(Uuid, String)>, BaluardError> {
+    approver_set_with_hybrid(vault_path)
+        .map(|v| v.into_iter().map(|(id, w, _)| (id, w)).collect())
+}
+
+/// Approver set with optional hybrid wrap pubkeys (enforcing local PQ ratchet).
+pub fn approver_set_with_hybrid(
+    vault_path: &Path,
+) -> Result<Vec<(Uuid, String, Option<String>)>, BaluardError> {
     // Strict roster: a damaged admin row must shrink no quorum.
-    let mut out: Vec<(Uuid, String)> = members::list_members_strict(vault_path)?
+    let mut out: Vec<(Uuid, String, Option<String>)> = members::list_members_strict(vault_path)?
         .into_iter()
         .filter(|row| {
             row.removed.is_none()
@@ -178,12 +186,13 @@ pub fn approver_set(vault_path: &Path) -> Result<Vec<(Uuid, String)>, BaluardErr
                 )
         })
         .filter_map(|row| {
+            let hybrid = row.identity_hybrid_wrap_pubkey;
             row.identity_wrap_pubkey
                 .filter(|w| !w.is_empty())
-                .map(|w| (row.id, w))
+                .map(|w| (row.id, w, hybrid))
         })
         .collect();
-    out.sort_by_key(|(id, _)| *id);
+    out.sort_by_key(|(id, _, _)| *id);
     Ok(out)
 }
 
@@ -274,12 +283,13 @@ pub fn submit_request(
             "You already have a pending request for this collection.",
         ));
     }
-    let approvers = approver_set(vault_path)?;
+    let approvers = approver_set_with_hybrid(vault_path)?;
     if approvers.is_empty() {
         return Err(deny(
             "No administrator on this vault can receive access requests.",
         ));
     }
+    let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;
     let mut payload_key = Zeroizing::new([0u8; 32]);
     getrandom::fill(payload_key.as_mut()).expect("os entropy");
     let payload = serde_json::json!({
@@ -298,21 +308,29 @@ pub fn submit_request(
     let payload_enc: serde_json::Value = serde_json::from_slice(&sealed)
         .map_err(|e| VaultError::Metadata(format!("request envelope: {e}")))?;
     let mut seals = Vec::with_capacity(approvers.len());
-    for (approver_id, wrap_pub_hex) in &approvers {
+    for (approver_id, wrap_pub_hex, hybrid_hex) in &approvers {
         let recip = x25519_dalek::PublicKey::from(crate::vault::collections::wrap_pubkey_bytes(
             wrap_pub_hex,
         )?);
-        let (eph, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
+        let hybrid_pub = match hybrid_hex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::InvalidOperation("Approver hybrid wrap key invalid.".into())
+            })?),
+            None => None,
+        };
+        ratchet.ensure_member_not_downgraded(approver_id, hybrid_pub.as_deref())?;
+        let wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
             payload_key.as_slice(),
             &recip,
+            hybrid_pub.as_deref(),
             &request_wrap_context(&request_id, &requester, approver_id),
         )?;
         seals.push(RequestSeal {
             member_id: *approver_id,
-            ephemeral_public: hex::encode(eph),
-            encrypted_key: hex::encode(ct),
-            tag: hex::encode(tag),
-            suite: None,
+            ephemeral_public: hex::encode(&wrapped.ephemeral_public),
+            encrypted_key: hex::encode(&wrapped.encrypted_key),
+            tag: hex::encode(wrapped.tag),
+            suite: wrapped.suite,
         });
     }
     let file = AccessRequestFile {
@@ -407,6 +425,7 @@ fn open_request(
     requester: Uuid,
     approver: Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
 ) -> Result<(CollectionAccess, String), BaluardError> {
     // Manage is never askable (refused at submit), so a crafted file that
     // claims manage is tampering: refuse before any crypto runs. Approval
@@ -427,14 +446,20 @@ fn open_request(
     let tag: [u8; 16] = hex_field(&seal.tag, "seal")?
         .try_into()
         .map_err(|_| deny("That request is damaged (seal)."))?;
-    let key: [u8; 32] = crate::crypto::hpke_wrap::unwrap_key(
+    let key: [u8; 32] = crate::crypto::hpke_wrap::unwrap_for_recipient(
+        seal.suite,
         &eph,
         &ct,
         &tag,
         wrapping_secret,
+        hybrid_wrapping_secret,
         &request_wrap_context(&file.id, &requester, &approver),
     )
-    .map_err(|_| deny("That request cannot be read."))?
+    .map_err(|e| match e {
+        crate::error::CryptoError::HybridWrapRequiresUpdate
+        | crate::error::CryptoError::HybridDowngradeRefused => BaluardError::from(e),
+        _ => deny("That request cannot be read."),
+    })?
     .as_slice()
     .try_into()
     .map_err(|_| deny("That request cannot be read."))?;
@@ -476,6 +501,17 @@ pub fn list_inbox(
     vault_path: &Path,
     approver: Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
+    sgk: &SpaceGroupKey,
+) -> Result<(Vec<AccessRequestRow>, usize), BaluardError> {
+    list_inbox_with_hybrid(vault_path, approver, wrapping_secret, None, sgk)
+}
+
+/// Hybrid-aware approver inbox reader.
+pub fn list_inbox_with_hybrid(
+    vault_path: &Path,
+    approver: Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
     sgk: &SpaceGroupKey,
 ) -> Result<(Vec<AccessRequestRow>, usize), BaluardError> {
     let members_dir = vault_path.join(members::MEMBERS_DIR);
@@ -535,7 +571,13 @@ pub fn list_inbox(
                     continue;
                 }
             };
-            let (access, note) = match open_request(&file, requester, approver, wrapping_secret) {
+            let (access, note) = match open_request(
+                &file,
+                requester,
+                approver,
+                wrapping_secret,
+                hybrid_wrapping_secret,
+            ) {
                 Ok(ok) => ok,
                 Err(_) => {
                     malformed += 1;
@@ -579,11 +621,38 @@ pub fn open_inbox_row(
     wrapping_secret: &x25519_dalek::StaticSecret,
     sgk: &SpaceGroupKey,
 ) -> Result<AccessRequestRow, BaluardError> {
+    open_inbox_row_with_hybrid(
+        vault_path,
+        requester,
+        request_id,
+        approver,
+        wrapping_secret,
+        None,
+        sgk,
+    )
+}
+
+/// Hybrid-aware approver single-row opener.
+pub fn open_inbox_row_with_hybrid(
+    vault_path: &Path,
+    requester: Uuid,
+    request_id: Uuid,
+    approver: Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+    sgk: &SpaceGroupKey,
+) -> Result<AccessRequestRow, BaluardError> {
     let file = read_request_file(&request_path(vault_path, &requester, &request_id))?;
     if file.id != request_id {
         return Err(deny("That request file is damaged."));
     }
-    let (access, note) = open_request(&file, requester, approver, wrapping_secret)?;
+    let (access, note) = open_request(
+        &file,
+        requester,
+        approver,
+        wrapping_secret,
+        hybrid_wrapping_secret,
+    )?;
     let requester_name = members::member_file_by_id(vault_path, requester)
         .map(|m| m.display_name)
         .unwrap_or_else(|| "unknown".into());
@@ -748,6 +817,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

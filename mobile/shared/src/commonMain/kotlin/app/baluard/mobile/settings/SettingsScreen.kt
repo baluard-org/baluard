@@ -1017,6 +1017,7 @@ fun SettingsScreen(
             // G5: device fleet. Lost-phone response without a desktop.
             SectionCard(title = t("settings.fleetSection")) {
                 var fleet by remember(vault) { mutableStateOf<List<JsonObject>>(emptyList()) }
+                var pqFleet by remember(vault) { mutableStateOf<JsonObject?>(null) }
                 var thisDevice by remember(vault) { mutableStateOf("") }
                 var revokeTarget by remember { mutableStateOf<JsonObject?>(null) }
                 var fleetBusy by remember { mutableStateOf(false) }
@@ -1024,10 +1025,28 @@ fun SettingsScreen(
                     thisDevice = vault.deviceId()
                     runCatching {
                         val json = repo.devicesList(vault)
-                        fleet = ((Json.parseToJsonElement(json) as? JsonObject)
-                            ?.get("devices") as? JsonArray)
+                        val root = Json.parseToJsonElement(json) as? JsonObject
+                        fleet = (root?.get("devices") as? JsonArray)
                             ?.mapNotNull { it as? JsonObject }
                             .orEmpty()
+                        pqFleet = root?.get("pq_fleet") as? JsonObject
+                    }
+                }
+                val pqAllHybrid = pqFleet?.get("all_hybrid")?.jsonPrimitive?.content == "true"
+                val pqGraceExpired = pqFleet?.get("grace_expired")?.jsonPrimitive?.content == "true"
+                if (pqFleet != null && !pqAllHybrid) {
+                    val outdatedCount = (pqFleet?.get("classic_device_ids") as? JsonArray)?.size ?: 0
+                    if (outdatedCount > 0) {
+                        Text(
+                            text = if (pqGraceExpired) {
+                                t("settings.fleetGraceExpired", outdatedCount.toString())
+                            } else {
+                                t("settings.fleetGraceActive", outdatedCount.toString())
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (pqGraceExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
                     }
                 }
                 if (fleet.isEmpty()) {
@@ -1041,6 +1060,7 @@ fun SettingsScreen(
                     val id = d.get("device_id")?.jsonPrimitive?.content.orEmpty()
                     val name = d.get("name")?.jsonPrimitive?.content.orEmpty()
                     val enrolled = d.get("enrolled_at")?.jsonPrimitive?.content?.toLongOrNull()
+                    val needsUpdate = d.get("needs_pq_update")?.jsonPrimitive?.content == "true"
                     val isThis = id == thisDevice
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1052,6 +1072,13 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            if (needsUpdate) {
+                                Text(
+                                    text = t("settings.fleetNeedsUpdate"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                             enrolled?.let {
                                 Text(
                                     text = t("settings.fleetEnrolled", formatEpochDate(it)),

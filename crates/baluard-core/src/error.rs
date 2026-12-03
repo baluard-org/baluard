@@ -69,6 +69,9 @@ pub enum CryptoError {
     #[error("vault carries a post-quantum key wrap this app version cannot open; update Baluard")]
     HybridWrapRequiresUpdate,
 
+    #[error("post-quantum recipient key was stripped or downgraded; refusing classical wrap")]
+    HybridDowngradeRefused,
+
     #[error("signature verification failed")]
     SignatureInvalid,
 

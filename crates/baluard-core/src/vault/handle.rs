@@ -283,6 +283,35 @@ pub(crate) struct QuorumGrant {
 /// seal key, both 32-byte secrets.
 pub type MasterDerivationPair = (zeroize::Zeroizing<[u8; 32]>, zeroize::Zeroizing<[u8; 32]>);
 
+/// Stated mixed-fleet grace period (14 days) before prompting an epoch rotation
+/// to exclude stale classical-only devices (ADR 0117 Wave PQ-1).
+pub const PQ_MIXED_FLEET_GRACE_SECS: u64 = 14 * 86_400;
+
+/// Fleet post-quantum upgrade status reported by [`VaultHandle::pq_fleet_status`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PqFleetStatus {
+    pub all_hybrid: bool,
+    pub vault_format_version: u8,
+    pub classic_device_ids: Vec<Uuid>,
+    pub hybrid_device_ids: Vec<Uuid>,
+    pub grace_started_at: Option<u64>,
+    pub grace_period_secs: u64,
+    pub grace_elapsed_secs: u64,
+    pub grace_expired: bool,
+    pub min_client_version_stamped: bool,
+}
+
+/// Outcome of [`VaultHandle::rotate_pq_epoch`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PqEpochRotationReport {
+    pub new_epoch: u64,
+    pub vault_format_version: u8,
+    pub excluded_device_ids: Vec<Uuid>,
+    pub migrated_files: usize,
+    pub min_client_version_stamped: bool,
+    pub recommended_actions: String,
+}
+
 impl VaultHandle {
     /// Open a vault from disk (locked state).
     /// Reads metadata files but does NOT decrypt anything.
@@ -871,24 +900,24 @@ impl VaultHandle {
         let old = std::fs::read(&recovery_json_path)?;
         let parsed = crate::recovery::RecoveryPhrase::from_phrase(phrase)
             .map_err(|e| VaultError::Metadata(format!("invalid recovery phrase: {e}")))?;
-        let seed = parsed.derive_key();
-        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-            <[u8; 32]>::try_from(&seed[..32])
-                .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?,
-        );
+        let recovery_x25519_secret = parsed.derive_classic_x25519_secret();
         // PublicKey::from resolves a trait bound on &StaticSecret (same
         // shape as rotate_recovery_phrase).
         let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
+        let (_rec_hybrid_sk, rec_hybrid_pub) = parsed.derive_hybrid_keypair();
+        let wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
             root_key.as_bytes(),
             &recovery_x25519_public,
+            Some(&rec_hybrid_pub),
             "recovery-keywrap",
         )?;
         let recovery_data = serde_json::json!({
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
+            "ephemeral_public": hex::encode(&wrapped.ephemeral_public),
+            "encrypted_key": hex::encode(&wrapped.encrypted_key),
+            "tag": hex::encode(wrapped.tag),
+            "suite": wrapped.suite_name(),
             "recovery_x25519_pubkey": hex::encode(recovery_x25519_public.as_bytes()),
+            "recovery_hybrid_pubkey": hex::encode(&rec_hybrid_pub),
             "rotated_at": crate::vault::collections::now_secs_pub(),
         });
         if let Err(e) = super::write_vault_file(
@@ -1100,41 +1129,54 @@ impl VaultHandle {
                 keywraps = self.strip_member_keywraps();
             } else if new_role == MemberRole::Admin {
                 let root = self.unlocked().root()?.clone();
-                let reg = self.device_manager.registry.clone();
+                let recipient_keys: std::collections::HashMap<Uuid, ([u8; 32], Option<Vec<u8>>)> =
+                    self.device_manager
+                        .registry
+                        .device_recipient_keys()
+                        .into_iter()
+                        .map(|(id, c, h)| (id, (c, h)))
+                        .collect();
+                let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(&self.path)?;
                 for binding in crate::vault::members::list_device_bindings(&self.path, member_id) {
-                    let Some(entry) = reg.devices.get(&binding.device_id) else {
-                        skipped_devices += 1;
-                        continue;
-                    };
-                    let Ok(enc) = hex::decode(&entry.encryption_public_key) else {
-                        skipped_devices += 1;
-                        continue;
-                    };
-                    let Ok(enc32) = <[u8; 32]>::try_from(enc.as_slice()) else {
-                        skipped_devices += 1;
-                        continue;
-                    };
-                    let recipient = x25519_dalek::PublicKey::from(enc32);
-                    let Ok((eph, ct, tag)) =
-                        hpke_wrap::wrap_key(root.as_bytes(), &recipient, "root-key-keywrap")
+                    let Some((classic_arr, hybrid_pk)) = recipient_keys.get(&binding.device_id)
                     else {
                         skipped_devices += 1;
                         continue;
                     };
-                    let keywrap = serde_json::json!({
-                        "device_id": binding.device_id.to_string(),
-                        "ephemeral_public": hex::encode(eph),
-                        "encrypted_key": hex::encode(ct),
-                        "tag": hex::encode(tag),
-                    });
-                    super::write_vault_file(
-                        &self
-                            .path
-                            .join(format!("meta/keywrap/{}.json", binding.device_id)),
-                        serde_json::to_string_pretty(&keywrap).unwrap().as_bytes(),
-                    )?;
+                    if ratchet
+                        .ensure_device_not_downgraded(&binding.device_id, hybrid_pk.as_deref())
+                        .is_err()
+                    {
+                        skipped_devices += 1;
+                        continue;
+                    }
+                    let classic_pk = x25519_dalek::PublicKey::from(*classic_arr);
+                    if super::keywrap::write_device_keywrap(
+                        &self.path,
+                        binding.device_id,
+                        &root,
+                        &classic_pk,
+                        hybrid_pk.as_deref(),
+                    )
+                    .is_err()
+                    {
+                        skipped_devices += 1;
+                        continue;
+                    }
                     keywraps += 1;
                 }
+            }
+        }
+        if matches!(old_role, MemberRole::Admin) && !matches!(new_role, MemberRole::Admin) {
+            let seal_key = self.devkey_seal();
+            if let Ok(privkeys) =
+                load_device_privkeys(&self.path, self.device_id, seal_key.as_deref())
+            {
+                super::min_version::resign_if_signer_not_live_admin(
+                    &self.path,
+                    self.device_id,
+                    &privkeys.ed25519,
+                )?;
             }
         }
         self.emit_share_event(
@@ -1313,6 +1355,7 @@ impl VaultHandle {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
 
@@ -1323,6 +1366,12 @@ impl VaultHandle {
         let (x25519_secret, x25519_public) = crate::crypto::hpke_wrap::generate_x25519_keypair();
         let (ed25519_signing, ed25519_verifying) =
             crate::crypto::signature::generate_ed25519_keypair();
+        let mut hybrid_raw = [0u8; 32];
+        getrandom::fill(&mut hybrid_raw)
+            .map_err(|e| VaultError::Metadata(format!("OS RNG unavailable: {e}")))?;
+        let hybrid_seed = zeroize::Zeroizing::new(hybrid_raw);
+        hybrid_raw.zeroize();
+        let hybrid_public = crate::crypto::hpke_wrap::hybrid_public_from_seed(&hybrid_seed)?;
         let device_id = Uuid::new_v4();
         let devkey_seal = Zeroizing::new(crate::crypto::hkdf_derive::derive_devkey_seal_key(&kek)?);
 
@@ -1330,6 +1379,7 @@ impl VaultHandle {
             "device_id": device_id.to_string(),
             "x25519_private": hex::encode(x25519_secret.to_bytes()),
             "ed25519_private": hex::encode(ed25519_signing.to_bytes()),
+            "hybrid_private": hex::encode(&*hybrid_seed),
         })
         .to_string();
 
@@ -1357,7 +1407,7 @@ impl VaultHandle {
             let escrow_raw =
                 std::fs::read_to_string(vault_path.join("meta/identity-escrow.json")).ok()?;
             let escrow: serde_json::Value = serde_json::from_str(&escrow_raw).ok()?;
-            hpke_wrap::validate_suite_json_value(escrow.get("suite")).ok()?;
+            let suite = hpke_wrap::validate_suite_json_value(escrow.get("suite")).ok()?;
             let eph = hex::decode(escrow["ephemeral_public"].as_str()?).ok()?;
             let ct = hex::decode(escrow["encrypted_key"].as_str()?).ok()?;
             let tag_hex = hex::decode(escrow["tag"].as_str()?).ok()?;
@@ -1366,11 +1416,18 @@ impl VaultHandle {
             }
             let mut tag = [0u8; 16];
             tag.copy_from_slice(&tag_hex);
-            let recovery_key = kit_phrase.derive_key();
-            let seed32 = <[u8; 32]>::try_from(&recovery_key[..32]).ok()?;
-            let rec_secret = x25519_dalek::StaticSecret::from(seed32);
-            let seed =
-                hpke_wrap::unwrap_key(&eph, &ct, &tag, &rec_secret, "identity-escrow").ok()?;
+            let rec_secret = kit_phrase.derive_classic_x25519_secret();
+            let (rec_hybrid_sk, _) = kit_phrase.derive_hybrid_keypair();
+            let seed = hpke_wrap::unwrap_for_recipient(
+                suite,
+                &eph,
+                &ct,
+                &tag,
+                &rec_secret,
+                Some(&rec_hybrid_sk[..]),
+                "identity-escrow",
+            )
+            .ok()?;
             if seed.len() != 32 {
                 return None;
             }
@@ -1392,24 +1449,30 @@ impl VaultHandle {
         // Keywrap carrying the recovered Root Key (the same shape the
         // rotation staging and approve_join write; the admin unlock tail
         // unwraps it under root-key-keywrap).
-        let (eph, ct, tag) =
-            hpke_wrap::wrap_key(root.as_bytes(), &x25519_public, "root-key-keywrap")?;
-        let keywrap = serde_json::json!({
-            "device_id": device_id.to_string(),
-            "ephemeral_public": hex::encode(eph),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
+        let keywrap = crate::vault::keywrap::build_device_keywrap_json(
+            None,
+            device_id,
+            &root,
+            &x25519_public,
+            Some(&hybrid_public),
+        )?;
 
         // Registry entry so the device's commits verify against the roster.
         let mut dm = crate::device_manager::DeviceManager::load_from_vault(vault_path)?;
-        dm.registry.enroll_with_id(
+        dm.registry.enroll_with_hybrid_id(
             device_id,
             device_name.to_string(),
             *x25519_public.as_bytes(),
             crate::crypto::signature::verifying_key_bytes(&ed25519_verifying),
+            Some(&hybrid_public),
             None,
         )?;
+        if let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(vault_path)
+        {
+            ratchet.mark_has_hybrid();
+            ratchet.record_hybrid_device(device_id);
+            let _ = ratchet.save(vault_path);
+        }
 
         let unlock = crate::vault::members::MemberUnlock {
             device_id,
@@ -1540,6 +1603,16 @@ impl VaultHandle {
                 rollback(&created, &overwrites, &renamed);
                 return Err(e);
             }
+        }
+        let min_ver_path = vault_path.join(super::min_version::MIN_CLIENT_VERSION_FILE);
+        journal_overwrite(&mut overwrites, &min_ver_path);
+        if let Err(e) = super::min_version::resign_if_signer_not_live_admin(
+            vault_path,
+            device_id,
+            &ed25519_signing,
+        ) {
+            rollback(&created, &overwrites, &renamed);
+            return Err(e);
         }
 
         // Mirror creation's OS-keystore entries so keystore-mode hosts
@@ -2148,12 +2221,26 @@ impl VaultHandle {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
+        let recipient_hybrid_wrap = match contact
+            .identity_hybrid_wrap_pubkey
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::InvalidOperation(
+                    "this contact's card has an invalid post-quantum sharing key".into(),
+                )
+            })?),
+            None => None,
+        };
         let sender_card = self.contact_card_signed()?;
-        crate::vault::packages::seal_package(
+        crate::vault::packages::seal_package_with_hybrid(
             sender_card,
             now,
             item,
             &recipient_wrap,
+            recipient_hybrid_wrap.as_deref(),
             identity.signing_key(),
         )
     }
@@ -2260,15 +2347,29 @@ impl VaultHandle {
                 return Err(VaultError::Locked.into());
             }
         };
+        let recipient_hybrid_wrap = match contact
+            .identity_hybrid_wrap_pubkey
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::InvalidOperation(
+                    "this contact's card has an invalid post-quantum sharing key".into(),
+                )
+            })?),
+            None => None,
+        };
         let fields = Self::reveal_fields_from_cipher(&cipher, include_totp)?;
         let sender_card = self.contact_card_signed()?;
-        crate::vault::reveals::seal_contact_reveal(
+        crate::vault::reveals::seal_contact_reveal_with_hybrid(
             sender_card,
             identity.signing_key(),
             &cipher.name,
             &fields,
             expires_at,
             &recipient_wrap,
+            recipient_hybrid_wrap.as_deref(),
         )
     }
 
@@ -2512,7 +2613,7 @@ impl VaultHandle {
         // View-only mirror: no passkey material travels (the embedded
         // encrypted blobs are useless to the recipient and private).
         Self::strip_fido2(&mut item);
-        let report = crate::vault::outbox::publish_entry(
+        let report = crate::vault::outbox::publish_entry_with_hybrid(
             &self.path,
             outbox_path,
             &card,
@@ -2522,6 +2623,7 @@ impl VaultHandle {
             &item,
             &contact.identity_signing_pubkey,
             &contact.identity_wrap_pubkey,
+            contact.identity_hybrid_wrap_pubkey.as_deref(),
         )?;
         Ok(report)
     }
@@ -2598,7 +2700,7 @@ impl VaultHandle {
                 item.attachments.clear();
                 item.password_history.clear();
                 Self::strip_fido2(&mut item);
-                let report = match crate::vault::outbox::publish_entry(
+                let report = match crate::vault::outbox::publish_entry_with_hybrid(
                     &self.path,
                     path,
                     &card,
@@ -2608,6 +2710,7 @@ impl VaultHandle {
                     &item,
                     &record.recipient_signing_pub,
                     &record.recipient_wrap_pub,
+                    record.recipient_hybrid_wrap_pub.as_deref(),
                 ) {
                     Ok(report) => report,
                     // One broken outbox (unmounted drive, stale lock)
@@ -2814,10 +2917,11 @@ impl VaultHandle {
                     "This device is not a member of this space yet.".into(),
                 ))
             })?;
-        Ok(crate::vault::collections::list_member_collections(
+        Ok(crate::vault::collections::list_member_collections_with_hybrid(
             &self.path,
             &member_id,
             identity.wrapping_secret(),
+            Some(&identity.hybrid_wrapping_secret_bytes()[..]),
         ))
     }
 
@@ -3378,7 +3482,9 @@ impl VaultHandle {
                 old_item.as_bytes(),
                 &enc_blob,
             )?;
-            let new_enc = crate::vault::attachment::encrypt_attachment(
+            let env_version = self.write_envelope_version();
+            let new_enc = crate::vault::attachment::encrypt_attachment_with_version(
+                env_version,
                 self.vault_id,
                 cipher_id,
                 attach_uuid,
@@ -3394,7 +3500,9 @@ impl VaultHandle {
             std::fs::write(&attach_tmp, &new_enc)?;
             std::fs::rename(&attach_tmp, &attach_path)?;
         }
-        let new_file = crate::vault::cipher::encrypt_cipher(
+        let env_version = self.write_envelope_version();
+        let new_file = crate::vault::cipher::encrypt_cipher_with_version(
+            env_version,
             self.vault_id,
             cipher_id,
             &input,
@@ -3807,10 +3915,11 @@ impl VaultHandle {
             .ok_or_else(|| {
                 VaultError::InvalidOperation("This device is not a member of this vault.".into())
             })?;
-        crate::vault::access_requests::list_inbox(
+        crate::vault::access_requests::list_inbox_with_hybrid(
             &self.path,
             approver,
             identity.wrapping_secret(),
+            Some(&identity.hybrid_wrapping_secret_bytes()[..]),
             self.unlocked().sgk()?,
         )
     }
@@ -3838,12 +3947,13 @@ impl VaultHandle {
             .ok_or_else(|| {
                 VaultError::InvalidOperation("This device is not a member of this vault.".into())
             })?;
-        let row = crate::vault::access_requests::open_inbox_row(
+        let row = crate::vault::access_requests::open_inbox_row_with_hybrid(
             &self.path,
             requester_member_id,
             request_id,
             approver,
             identity.wrapping_secret(),
+            Some(&identity.hybrid_wrapping_secret_bytes()[..]),
             self.unlocked().sgk()?,
         )?;
         let final_access = access.unwrap_or(row.access);
@@ -4253,6 +4363,18 @@ impl VaultHandle {
         self.save_activity_enc(&activity)?;
         self.sync_registry_from_device_manager();
         self.device_manager.auto_save_result()?;
+        {
+            let seal_key = self.devkey_seal();
+            if let Ok(privkeys) =
+                load_device_privkeys(&self.path, self.device_id, seal_key.as_deref())
+            {
+                super::min_version::resign_if_signer_not_live_admin(
+                    &self.path,
+                    self.device_id,
+                    &privkeys.ed25519,
+                )?;
+            }
+        }
         self.rotate_root_key_internal()?;
         // S3-7a (review F4): the removed member knew the SMK, so retire
         // it under the fresh root. Best-effort in this additive slice
@@ -4899,6 +5021,17 @@ impl VaultHandle {
             .map_err(|_| VaultError::Corrupt("intro encryption key".into()))?
             .try_into()
             .map_err(|_| VaultError::Corrupt("intro encryption key length".into()))?;
+        let hybrid_enc_bytes: Option<Vec<u8>> = match intro
+            .hybrid_encryption_public_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::Corrupt("intro hybrid encryption key invalid".into())
+            })?),
+            None => None,
+        };
         let sig_bytes: [u8; 32] = hex::decode(&intro.signing_public_key)
             .map_err(|_| VaultError::Corrupt("intro signing key".into()))?
             .try_into()
@@ -4924,11 +5057,12 @@ impl VaultHandle {
                 )
                 .into());
             };
-            let payload = crate::vault::members::Introduction::identity_sign_payload(
+            let payload = crate::vault::members::Introduction::identity_sign_payload_with_hybrid(
                 intro.invite_id,
                 intro.device_id,
                 &intro.encryption_public_key,
                 &intro.signing_public_key,
+                intro.hybrid_encryption_public_key.as_deref(),
                 &card.card.identity_signing_pubkey,
             );
             let vk_bytes: [u8; 32] = hex::decode(&card.card.identity_signing_pubkey)
@@ -4971,11 +5105,12 @@ impl VaultHandle {
         // Enroll the joiner's device: the registry gates signatures, the
         // member record gates roles. (Key hex was parsed in the peek
         // phase — S1a-8 review.)
-        self.device_manager.registry.enroll_with_id(
+        self.device_manager.registry.enroll_with_hybrid_id(
             intro.device_id,
             intro.display_name.clone(),
             enc_bytes,
             sig_bytes,
+            hybrid_enc_bytes.as_deref(),
             Some(self.device_id),
         )?;
         self.sync_registry_from_device_manager();
@@ -4995,19 +5130,12 @@ impl VaultHandle {
         if !flipped || elevated {
             let root = self.unlocked().root()?;
             let recipient = x25519_dalek::PublicKey::from(enc_bytes);
-            let (eph, ct, tag) =
-                hpke_wrap::wrap_key(root.as_bytes(), &recipient, "root-key-keywrap")?;
-            let keywrap = serde_json::json!({
-                "device_id": intro.device_id.to_string(),
-                "ephemeral_public": hex::encode(eph),
-                "encrypted_key": hex::encode(ct),
-                "tag": hex::encode(tag),
-            });
-            super::write_vault_file(
-                &self
-                    .path
-                    .join(format!("meta/keywrap/{}.json", intro.device_id)),
-                serde_json::to_string_pretty(&keywrap).unwrap().as_bytes(),
+            super::keywrap::write_device_keywrap(
+                &self.path,
+                intro.device_id,
+                &root,
+                &recipient,
+                hybrid_enc_bytes.as_deref(),
             )?;
         }
 
@@ -5028,21 +5156,48 @@ impl VaultHandle {
         // P1: the X25519 wrap pubkey rides the signed v2 card payload.
         // Verify the card before recording either key — a forged card
         // must not seed the member's wrap identity (fail-closed).
-        let identity_wrap = match intro.contact_card.as_ref() {
+        let (identity_wrap, identity_hybrid_wrap) = match intro.contact_card.as_ref() {
             Some(card) => {
                 card.verify()?;
                 let wrap = card.card.identity_wrap_pubkey.trim();
-                if wrap.is_empty() {
+                let classic_wrap = if wrap.is_empty() {
                     None
                 } else {
                     // A malformed wrap pubkey would brick every later
                     // collection re-key; refuse the card here.
                     crate::vault::collections::wrap_pubkey_bytes(wrap)?;
                     Some(wrap.to_string())
-                }
+                };
+                let hybrid_wrap = match card
+                    .card
+                    .identity_hybrid_wrap_pubkey
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(h) => {
+                        super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                            VaultError::Corrupt("contact hybrid wrap pubkey invalid".into())
+                        })?;
+                        Some(h.to_string())
+                    }
+                    None => None,
+                };
+                (classic_wrap, hybrid_wrap)
             }
-            None => None,
+            None => (None, None),
         };
+        if let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.path)
+        {
+            let mut changed = false;
+            if hybrid_enc_bytes.is_some() {
+                changed |= ratchet.mark_has_hybrid();
+                changed |= ratchet.record_hybrid_device(intro.device_id);
+            }
+            if changed {
+                let _ = ratchet.save(&self.path);
+            }
+        }
         let member = if let Some(target) = invite.target_member {
             // Successor-row health was validated in the peek phase
             // (S1a-8 review) — refusal there leaves the invite
@@ -5061,6 +5216,7 @@ impl VaultHandle {
             row.identity_rotation_signature = None;
             row.identity_rotated_at = None;
             row.identity_wrap_pubkey = identity_wrap;
+            row.identity_hybrid_wrap_pubkey = identity_hybrid_wrap.clone();
             let path = self
                 .path
                 .join(crate::vault::members::MEMBERS_DIR)
@@ -5091,6 +5247,7 @@ impl VaultHandle {
                 // it without asking anyone.
                 transport_username: invite.transport_username.clone(),
                 identity_wrap_pubkey: identity_wrap,
+                identity_hybrid_wrap_pubkey: identity_hybrid_wrap.clone(),
                 extra: Default::default(),
             };
             crate::vault::members::write_member(&self.path, &member)?;
@@ -5395,7 +5552,7 @@ impl VaultHandle {
     /// keys drop (zeroized by their own Drop impls). Compromise-path
     /// rotation (admin re-wrap + Space notice) lands with S1a.
     pub fn rotate_identity(&mut self) -> Result<(), BaluardError> {
-        let (wrap_key, recovery_pub_hex) = {
+        let (wrap_key, recovery_pub_hex, recovery_hybrid_pub_hex) = {
             let meta_path = self.path.join("meta/identity-meta.json");
             let data = std::fs::read_to_string(&meta_path)
                 .map_err(|e| VaultError::Metadata(format!("reading identity meta: {e}")))?;
@@ -5407,6 +5564,10 @@ impl VaultHandle {
                     VaultError::Metadata("identity meta missing recovery pubkey".into())
                 })?
                 .to_string();
+            let recovery_hybrid_pub_hex = meta["recovery_hybrid_pubkey_hex"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             let wrap_key = match &self.state {
                 VaultState::Unlocked(u) => u.identity_wrap_key.clone(),
                 VaultState::Locked => None,
@@ -5416,7 +5577,7 @@ impl VaultHandle {
                     "identity wrap key unavailable; full master-password unlock required".into(),
                 )
             })?;
-            (wrap_key, recovery_pub_hex)
+            (wrap_key, recovery_pub_hex, recovery_hybrid_pub_hex)
         };
 
         // S1a-4: member devices store identity artifacts member-scoped
@@ -5463,31 +5624,39 @@ impl VaultHandle {
         // seed, escrow, and member-unlock material had already been
         // overwritten with the new identity, orphaning every wrap.
         let new_wrap_hex = hex::encode(new_keys.wrapping_pub_bytes());
+        let new_hybrid_wrap_hex = hex::encode(new_keys.hybrid_wrapping_pub_bytes());
         let member_id = crate::vault::members::member_id_for_device(&self.path, self.device_id)
             .ok_or_else(|| VaultError::InvalidOperation("device is not a vault member".into()))?;
         if let VaultState::Unlocked(u) = &self.state {
             match u.identity.as_ref() {
                 Some(old_identity) => {
-                    crate::vault::collections::rewrap_own_grant_wraps(
+                    let old_hybrid = &old_identity.hybrid_wrapping_secret_bytes()[..];
+                    crate::vault::collections::rewrap_own_grant_wraps_with_hybrid(
                         &self.path,
                         &member_id,
                         old_identity.wrapping_secret(),
+                        Some(old_hybrid),
                         &new_wrap_hex,
+                        Some(&new_hybrid_wrap_hex),
                     )?;
                     // S3-7a: the space meta wrap rides the same
                     // identity; same two-phase discipline.
-                    crate::vault::space_meta::rewrap_own_space_wrap(
+                    crate::vault::space_meta::rewrap_own_space_wrap_with_hybrid(
                         &self.path,
                         &member_id,
                         old_identity.wrapping_secret(),
+                        Some(old_hybrid),
                         &new_wrap_hex,
+                        Some(&new_hybrid_wrap_hex),
                     )?;
                     // S4-2: group key wraps ride the same identity too.
-                    crate::vault::groups::rewrap_own_gkwraps(
+                    crate::vault::groups::rewrap_own_gkwraps_with_hybrid(
                         &self.path,
                         &member_id,
                         old_identity.wrapping_secret(),
+                        Some(old_hybrid),
                         &new_wrap_hex,
+                        Some(&new_hybrid_wrap_hex),
                     )?;
                 }
                 None => {
@@ -5514,15 +5683,23 @@ impl VaultHandle {
             .map_err(|e| VaultError::Metadata(format!("recovery pubkey hex: {e}")))?
             .try_into()
             .map_err(|_| VaultError::Metadata("recovery pubkey wrong length".into()))?;
-        let (eph, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
+        let recovery_hybrid_pub = match recovery_hybrid_pub_hex.as_deref() {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::Metadata("recovery hybrid pubkey wrong length".into())
+            })?),
+            None => None,
+        };
+        let escrow_wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
             &new_keys.seed(),
             &x25519_dalek::PublicKey::from(recovery_pub),
+            recovery_hybrid_pub.as_deref(),
             "identity-escrow",
         )?;
         let escrow = serde_json::json!({
-            "ephemeral_public": hex::encode(eph),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
+            "ephemeral_public": hex::encode(&escrow_wrapped.ephemeral_public),
+            "encrypted_key": hex::encode(&escrow_wrapped.encrypted_key),
+            "tag": hex::encode(escrow_wrapped.tag),
+            "suite": escrow_wrapped.suite_name(),
         });
         super::write_vault_file(
             &escrow_path,
@@ -5565,7 +5742,8 @@ impl VaultHandle {
         );
         use ed25519_dalek::Signer;
         let rotation_sig = hex::encode(new_keys.signing_key().sign(&rotation_payload).to_bytes());
-        crate::vault::members::set_member_identity(
+        let new_hybrid_wrap_hex = hex::encode(new_keys.hybrid_wrapping_pub_bytes());
+        crate::vault::members::set_member_identity_with_hybrid(
             &self.path,
             self.device_id,
             &vk_hex,
@@ -5573,7 +5751,15 @@ impl VaultHandle {
             &rotation_sig,
             now,
             Some(&new_wrap_hex),
+            Some(&new_hybrid_wrap_hex),
         )?;
+        if let Ok(mut ratchet) =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.path)
+        {
+            ratchet.mark_has_hybrid();
+            ratchet.record_hybrid_member(member_id);
+            let _ = ratchet.save(&self.path);
+        }
         if let VaultState::Unlocked(u) = &mut self.state {
             u.identity = Some(new_keys);
         }
@@ -5680,10 +5866,11 @@ impl VaultHandle {
                     "this device is not bound to a member record; re-approve this member".into(),
                 )
             })?;
-        let smk = crate::vault::space_meta::open_space_wrap(
+        let smk = crate::vault::space_meta::open_space_wrap_with_hybrid(
             &self.path,
             &member_id,
             keys.wrapping_secret(),
+            Some(&keys.hybrid_wrapping_secret_bytes()[..]),
         )
         .map_err(|e| match e {
             BaluardError::Crypto(CryptoError::HybridWrapRequiresUpdate) => e,
@@ -5726,6 +5913,7 @@ impl VaultHandle {
             let _ = crate::vault::device_privkey::write_device_id(&self.path, self.device_id);
         }
         self.sync_registry_to_device_manager();
+        self.ensure_device_hybrid_keys_on_unlock();
         Ok(())
     }
 
@@ -6132,17 +6320,21 @@ impl VaultHandle {
                 // stale/reinstalled device, not a wrong password: label it
                 // so surfaces can offer re-pairing instead of retrying the
                 // password field.
-                let unwrapped = hpke_wrap::unwrap_key(
+                let unwrapped = hpke_wrap::unwrap_for_recipient(
+                    parsed_kw.suite,
                     &parsed_kw.ephemeral_public,
                     &parsed_kw.encrypted_key,
                     &parsed_kw.tag,
                     &privs.x25519,
+                    privs.hybrid.as_deref().map(|s| &s[..]),
                     "root-key-keywrap",
                 )
-                .map_err(|_| {
-                    VaultError::DeviceUnpaired(format!(
+                .map_err(|e| match e {
+                    CryptoError::HybridWrapRequiresUpdate
+                    | CryptoError::HybridDowngradeRefused => BaluardError::from(e),
+                    _ => BaluardError::from(VaultError::DeviceUnpaired(format!(
                         "the connection key for device {dev_id} does not match this vault"
-                    ))
+                    ))),
                 })?;
                 let rk_bytes: [u8; 64] = unwrapped
                     .as_slice()
@@ -6321,6 +6513,11 @@ impl VaultHandle {
         // Migrate plaintext metadata to encrypted format
         self.migrate_plaintext_metadata();
 
+        // Wave PQ-1: lazily mint hybrid X-Wing device keypair on legacy vaults,
+        // publish public key to devices.json / member record, and upgrade own
+        // root keywrap. Best-effort so legacy read-only test fixtures still unlock.
+        self.ensure_device_hybrid_keys_on_unlock();
+
         Ok(())
     }
 
@@ -6375,21 +6572,19 @@ impl VaultHandle {
 
         // Step 2: fresh phrase, fresh wrap key (creation Step 7 shape).
         let phrase = crate::recovery::RecoveryPhrase::generate()?;
-        let seed = phrase.derive_key();
-        let recovery_x25519_secret = x25519_dalek::StaticSecret::from(
-            <[u8; 32]>::try_from(&seed[..32])
-                .map_err(|_| VaultError::Corrupt("recovery key too short".into()))?,
-        );
+        let recovery_x25519_secret = phrase.derive_classic_x25519_secret();
         let recovery_x25519_public = x25519_dalek::PublicKey::from(&recovery_x25519_secret);
+        let (_rec_hybrid_sk, rec_hybrid_pub) = phrase.derive_hybrid_keypair();
 
         // Step 3: re-wrap the LIVE Root Key for the new phrase.
         let root_key = match &self.state {
             VaultState::Unlocked(u) => u.root()?.clone(),
             VaultState::Locked => return Err(VaultError::Locked.into()),
         };
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
+        let wrapped_recovery = crate::crypto::hpke_wrap::wrap_for_recipient(
             root_key.as_bytes(),
             &recovery_x25519_public,
+            Some(&rec_hybrid_pub),
             "recovery-keywrap",
         )?;
 
@@ -6401,6 +6596,7 @@ impl VaultHandle {
         let snapshot_paths = [
             self.path.join("meta/recovery.json"),
             self.path.join("meta/identity-escrow.json"),
+            self.path.join("meta/identity-meta.json"),
         ];
         let mut snapshots: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
         for p in snapshot_paths {
@@ -6427,10 +6623,12 @@ impl VaultHandle {
                 }
             };
         let recovery_data = serde_json::json!({
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
+            "ephemeral_public": hex::encode(&wrapped_recovery.ephemeral_public),
+            "encrypted_key": hex::encode(&wrapped_recovery.encrypted_key),
+            "tag": hex::encode(wrapped_recovery.tag),
+            "suite": wrapped_recovery.suite_name(),
             "recovery_x25519_pubkey": hex::encode(recovery_x25519_public.as_bytes()),
+            "recovery_hybrid_pubkey": hex::encode(&rec_hybrid_pub),
             "rotated_at": crate::vault::collections::now_secs_pub(),
         });
         if let Err(e) = super::write_vault_file(
@@ -6449,15 +6647,17 @@ impl VaultHandle {
         if let VaultState::Unlocked(u) = &self.state
             && let Some(identity) = &u.identity
         {
-            let (esc_eph, esc_ct, esc_tag) = crate::crypto::hpke_wrap::wrap_key(
+            let esc_wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
                 &identity.seed(),
                 &recovery_x25519_public,
+                Some(&rec_hybrid_pub),
                 "identity-escrow",
             )?;
             let escrow = serde_json::json!({
-                "ephemeral_public": hex::encode(esc_eph),
-                "encrypted_key": hex::encode(esc_ct),
-                "tag": hex::encode(esc_tag),
+                "ephemeral_public": hex::encode(&esc_wrapped.ephemeral_public),
+                "encrypted_key": hex::encode(&esc_wrapped.encrypted_key),
+                "tag": hex::encode(esc_wrapped.tag),
+                "suite": esc_wrapped.suite_name(),
             });
             if let Err(e) = super::write_vault_file(
                 &self.path.join("meta/identity-escrow.json"),
@@ -6465,6 +6665,19 @@ impl VaultHandle {
             ) {
                 restore_snapshots(&snapshots, &kit_snapshot);
                 return Err(e.into());
+            }
+            let meta_path = self.path.join("meta/identity-meta.json");
+            if let Ok(raw_meta) = std::fs::read_to_string(&meta_path)
+                && let Ok(mut meta_doc) = serde_json::from_str::<serde_json::Value>(&raw_meta)
+            {
+                meta_doc["recovery_pubkey_hex"] =
+                    serde_json::Value::String(hex::encode(recovery_x25519_public.as_bytes()));
+                meta_doc["recovery_hybrid_pubkey_hex"] =
+                    serde_json::Value::String(hex::encode(rec_hybrid_pub));
+                let _ = super::write_vault_file(
+                    &meta_path,
+                    serde_json::to_string_pretty(&meta_doc).unwrap().as_bytes(),
+                );
             }
         }
 
@@ -6584,18 +6797,18 @@ impl VaultHandle {
         // Step 4: device private key for the HPKE re-wrap — opened once
         // above (the sealed open IS the pre-check).
         let x25519_public = x25519_dalek::PublicKey::from(&privkeys.x25519);
-
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
-            root_key.as_bytes(),
+        let hybrid_public = privkeys
+            .hybrid
+            .as_deref()
+            .map(hpke_wrap::hybrid_public_from_seed)
+            .transpose()?;
+        let keywrap_data = super::keywrap::build_device_keywrap_json(
+            Some(vault_path),
+            device_id,
+            &root_key,
             &x25519_public,
-            "root-key-keywrap",
+            hybrid_public.as_deref(),
         )?;
-        let keywrap_data = serde_json::json!({
-            "device_id": device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
         let keywrap_path = vault_path.join(format!("meta/keywrap/{}.json", device_id));
         let original_keywrap = std::fs::read(&keywrap_path)?;
         let keywrap_json = serde_json::to_string_pretty(&keywrap_data).unwrap();
@@ -6744,14 +6957,162 @@ impl VaultHandle {
         }
     }
 
-    /// Transparently migrate v1 and v2 envelopes to `BALUARD_VERSION` (v3).
-    ///
-    /// Runs safely without data loss: each file is only replaced after a
-    /// verified decrypt + re-encrypt via atomic `write_vault_file`. Entries
-    /// that cannot be decrypted (e.g. ungranted collections or cross-epoch
-    /// artifacts) are skipped untouched. Returns the number of git-tracked
-    /// files rewritten so callers know whether to commit and push.
+    /// Envelope format version used for git-tracked writes on this vault:
+    /// stays at v3 (`BALUARD_VERSION_LEGACY_V3`) while any enrolled device lacks a
+    /// hybrid key and no v4 minimum client floor is stamped; returns v4 once all
+    /// devices are hybrid-capable.
+    pub fn write_envelope_version(&self) -> u8 {
+        if self
+            .path
+            .join(super::min_version::MIN_CLIENT_VERSION_FILE)
+            .exists()
+        {
+            return crate::BALUARD_VERSION;
+        }
+        if self.device_manager.registry.has_classic_only_device() {
+            crate::BALUARD_VERSION_LEGACY_V3
+        } else {
+            crate::BALUARD_VERSION
+        }
+    }
+
+    /// Inspect the vault's post-quantum rollout state across enrolled devices,
+    /// including mixed-fleet grace period tracking (14 days default).
+    pub fn pq_fleet_status(&self) -> Result<PqFleetStatus, BaluardError> {
+        let mut classic_device_ids = Vec::new();
+        let mut hybrid_device_ids = Vec::new();
+        for (id, entry) in &self.device_manager.registry.devices {
+            if entry
+                .hybrid_encryption_public_key
+                .as_deref()
+                .and_then(super::pq_ratchet::decode_hybrid_pubkey_hex)
+                .is_some()
+            {
+                hybrid_device_ids.push(*id);
+            } else {
+                classic_device_ids.push(*id);
+            }
+        }
+        classic_device_ids.sort();
+        hybrid_device_ids.sort();
+
+        let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(&self.path)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let grace_started_at = ratchet.hybrid_started_at;
+        let grace_elapsed_secs = grace_started_at
+            .map(|start| now.saturating_sub(start))
+            .unwrap_or(0);
+        let all_hybrid = classic_device_ids.is_empty();
+        let grace_expired = !all_hybrid && grace_elapsed_secs >= PQ_MIXED_FLEET_GRACE_SECS;
+        let min_client_version_stamped = self
+            .path
+            .join(super::min_version::MIN_CLIENT_VERSION_FILE)
+            .exists();
+
+        Ok(PqFleetStatus {
+            all_hybrid,
+            vault_format_version: self.write_envelope_version(),
+            classic_device_ids,
+            hybrid_device_ids,
+            grace_started_at,
+            grace_period_secs: PQ_MIXED_FLEET_GRACE_SECS,
+            grace_elapsed_secs,
+            grace_expired,
+            min_client_version_stamped,
+        })
+    }
+
+    /// Complete the post-quantum upgrade by rotating to a fresh hybrid-only Root
+    /// Key epoch and stamping `meta/min-client-version.json`. When
+    /// `exclude_classic_devices` is true, any remaining outdated devices that lack
+    /// hybrid keys are removed first.
+    pub fn rotate_pq_epoch(
+        &mut self,
+        exclude_classic_devices: bool,
+    ) -> Result<PqEpochRotationReport, BaluardError> {
+        if !self.is_unlocked() {
+            return Err(VaultError::Locked.into());
+        }
+        if !self.unlocked().holds_root() {
+            return Err(VaultError::InvalidOperation(
+                "Only an administrator can complete the security upgrade.".into(),
+            )
+            .into());
+        }
+        let status = self.pq_fleet_status()?;
+        if status.classic_device_ids.contains(&self.device_id) {
+            return Err(VaultError::InvalidOperation(
+                "This device must finish updating before ending compatibility mode.".into(),
+            )
+            .into());
+        }
+        if !status.classic_device_ids.is_empty() && !exclude_classic_devices {
+            return Err(VaultError::InvalidOperation(
+                "Update remaining devices first or confirm removing outdated devices to complete the upgrade."
+                    .into(),
+            )
+            .into());
+        }
+
+        let mut excluded_device_ids = Vec::new();
+        for classic_id in &status.classic_device_ids {
+            self.device_manager.registry.revoke(*classic_id)?;
+            let kw_path = self.path.join(format!("meta/keywrap/{classic_id}.json"));
+            let _ = std::fs::remove_file(&kw_path);
+            excluded_device_ids.push(*classic_id);
+        }
+        if !excluded_device_ids.is_empty() {
+            self.sync_registry_from_device_manager();
+            self.device_manager.auto_save_result()?;
+        }
+
+        let seal_key = self.devkey_seal();
+        let privkeys = load_device_privkeys(&self.path, self.device_id, seal_key.as_deref())?;
+        self.rotate_root_key_internal()?;
+
+        super::min_version::stamp_min_version(
+            &self.path,
+            super::min_version::PQ_V4_MIN_CLIENT_VERSION,
+            self.device_id,
+            &privkeys.ed25519,
+        )?;
+        let migrated_files = self.migrate_vault_to_v4()?;
+        if let Ok(mut ratchet) =
+            super::pq_ratchet::PqRatchetState::load_or_default(&self.path)
+        {
+            ratchet.mark_has_hybrid();
+            let _ = ratchet.save(&self.path);
+        }
+
+        Ok(PqEpochRotationReport {
+            new_epoch: self.unlocked().current_epoch,
+            vault_format_version: self.write_envelope_version(),
+            excluded_device_ids,
+            migrated_files,
+            min_client_version_stamped: self
+                .path
+                .join(super::min_version::MIN_CLIENT_VERSION_FILE)
+                .exists(),
+            recommended_actions: "Previously synced history still contains older wraps. Change your most important passwords first (email, banking, and primary accounts)."
+                .to_string(),
+        })
+    }
+
+    /// Backwards-compatible wrapper for [`Self::migrate_vault_to_v4`].
     pub fn migrate_vault_to_v3(&self) -> Result<usize, BaluardError> {
+        self.migrate_vault_to_v4()
+    }
+
+    /// Transparently migrate v1, v2, and v3 envelopes to `BALUARD_VERSION` (v4),
+    /// and stamp `meta/min-client-version.json` once the vault is ready for v4.
+    ///
+    /// When the vault is still in mixed-fleet coexistence (classic-only devices
+    /// remain enrolled and no v4 floor is stamped), git-tracked envelopes stay on
+    /// v3 so older clients continue operating without interruption.
+    pub fn migrate_vault_to_v4(&self) -> Result<usize, BaluardError> {
         let unlocked = match &self.state {
             VaultState::Unlocked(u) => u,
             VaultState::Locked => return Err(VaultError::Locked.into()),
@@ -6779,7 +7140,7 @@ impl VaultHandle {
             );
         }
 
-        // 2. Local index cache (gitignored): invalidate if written under v1/v2 so it rebuilds as v3.
+        // 2. Local index cache (gitignored): invalidate if written under older version so it rebuilds as v4.
         let index_path = self.path.join("meta/index.enc");
         if let Ok(bytes) = std::fs::read(&index_path)
             && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
@@ -6798,6 +7159,11 @@ impl VaultHandle {
             }
         }
 
+        // Hold git-tracked v4 migration while classic-only devices remain enrolled.
+        if self.write_envelope_version() < crate::BALUARD_VERSION {
+            return Ok(0);
+        }
+
         // 3. Git-tracked ciphers across ciphers/ and trash/ (flat + 1-level collection dirs).
         for root_dir in ["ciphers", "trash"] {
             let base = self.path.join(root_dir);
@@ -6812,12 +7178,12 @@ impl VaultHandle {
                 if p.is_dir() {
                     if let Ok(sub_entries) = std::fs::read_dir(&p) {
                         for sub in sub_entries.flatten() {
-                            if self.migrate_cipher_file_to_v3(unlocked, &sub.path()) {
+                            if self.migrate_cipher_file_to_v4(unlocked, &sub.path()) {
                                 git_migrated += 1;
                             }
                         }
                     }
-                } else if self.migrate_cipher_file_to_v3(unlocked, &p) {
+                } else if self.migrate_cipher_file_to_v4(unlocked, &p) {
                     git_migrated += 1;
                 }
             }
@@ -6845,7 +7211,7 @@ impl VaultHandle {
                     continue;
                 };
                 for att in att_entries.flatten() {
-                    if self.migrate_attachment_file_to_v3(unlocked, cipher_id, &att.path()) {
+                    if self.migrate_attachment_file_to_v4(unlocked, cipher_id, &att.path()) {
                         git_migrated += 1;
                     }
                 }
@@ -6860,7 +7226,8 @@ impl VaultHandle {
                     && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
                     && let Ok(env) = crate::vault::envelope::deserialize(&bytes)
                     && crate::vault::canary::verify_rk_canary(root, &bytes).is_ok()
-                    && let Ok(new_bytes) = crate::vault::canary::create_rk_canary(
+                    && let Ok(new_bytes) = crate::vault::canary::create_rk_canary_with_version(
+                        crate::BALUARD_VERSION,
                         root,
                         self.vault_id,
                         env.header.key_epoch,
@@ -6871,12 +7238,12 @@ impl VaultHandle {
                 }
 
                 if let Ok(key) = hkdf_derive::derive_activity_key(root.as_bytes())
-                    && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/activity.enc"), &key)
+                    && Self::rewrap_meta_envelope_to_v4(&self.path.join("meta/activity.enc"), &key)
                 {
                     git_migrated += 1;
                 }
                 if let Ok(key) = hkdf_derive::derive_generator_history_key(root.as_bytes())
-                    && Self::rewrap_meta_envelope_to_v3(
+                    && Self::rewrap_meta_envelope_to_v4(
                         &self.path.join("meta/generator-history.enc"),
                         &key,
                     )
@@ -6887,32 +7254,33 @@ impl VaultHandle {
 
             let meta_ikm = unlocked.meta_ikm();
             if let Ok(key) = hkdf_derive::derive_settings_key(&meta_ikm)
-                && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/settings.enc"), &key)
+                && Self::rewrap_meta_envelope_to_v4(&self.path.join("meta/settings.enc"), &key)
             {
                 git_migrated += 1;
             }
             if let Ok(key) = hkdf_derive::derive_profile_key(&meta_ikm)
-                && Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/profile.enc"), &key)
+                && Self::rewrap_meta_envelope_to_v4(&self.path.join("meta/profile.enc"), &key)
             {
                 git_migrated += 1;
             }
             if let Ok(key) = hkdf_derive::derive_folders_key(&meta_ikm) {
-                if Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/folders.enc"), &key) {
+                if Self::rewrap_meta_envelope_to_v4(&self.path.join("meta/folders.enc"), &key) {
                     git_migrated += 1;
                 }
-                git_migrated += Self::rewrap_meta_dir_to_v3(&self.path.join("meta/folders"), &key);
+                git_migrated += Self::rewrap_meta_dir_to_v4(&self.path.join("meta/folders"), &key);
             }
             if let Ok(key) = hkdf_derive::derive_tags_key(&meta_ikm) {
-                if Self::rewrap_meta_envelope_to_v3(&self.path.join("meta/tags.enc"), &key) {
+                if Self::rewrap_meta_envelope_to_v4(&self.path.join("meta/tags.enc"), &key) {
                     git_migrated += 1;
                 }
-                git_migrated += Self::rewrap_meta_dir_to_v3(&self.path.join("meta/tags"), &key);
+                git_migrated += Self::rewrap_meta_dir_to_v4(&self.path.join("meta/tags"), &key);
             }
             let events_path = self.path.join("meta/share-events.enc");
             if let Ok(bytes) = std::fs::read(&events_path)
                 && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
                 && let Ok(events) = crate::vault::events::load(&self.path, self.vault_id, &meta_ikm)
-                && crate::vault::events::save(
+                && crate::vault::events::save_with_version(
+                    crate::BALUARD_VERSION,
                     &self.path,
                     self.vault_id,
                     &meta_ikm,
@@ -6923,12 +7291,61 @@ impl VaultHandle {
             {
                 git_migrated += 1;
             }
+
+            // Stamp signed minimum client version floor once all devices are hybrid
+            // and this admin device holds its Ed25519 signing key. Prefer the
+            // session's cached signing key so unlocked hardware-key handles never
+            // re-tap the security key when the floor already needs stamping.
+            let min_ver_path = self.path.join(super::min_version::MIN_CLIENT_VERSION_FILE);
+            let had_min_ver = min_ver_path.exists();
+            let needs_min_ver_bump = if !had_min_ver {
+                true
+            } else {
+                let target_ver = semver::Version::parse(super::min_version::PQ_V4_MIN_CLIENT_VERSION)
+                    .ok();
+                std::fs::read_to_string(&min_ver_path)
+                    .ok()
+                    .and_then(|raw| {
+                        serde_json::from_str::<super::min_version::MinClientVersionMarker>(&raw).ok()
+                    })
+                    .and_then(|m| semver::Version::parse(&m.min_client_version).ok())
+                    .zip(target_ver)
+                    .is_some_and(|(cur, tgt)| cur < tgt)
+            };
+            if needs_min_ver_bump
+                && self.device_manager.registry.devices.contains_key(&self.device_id)
+            {
+                let cached_sk = cached_device_signing_key(&self.path, self.device_id);
+                let sk = match cached_sk {
+                    Some(sk) => Some(sk),
+                    None => load_device_privkeys(
+                        &self.path,
+                        self.device_id,
+                        Some(&unlocked.devkey_seal),
+                    )
+                    .ok()
+                    .map(|p| p.ed25519.clone()),
+                };
+                if let Some(sk) = sk
+                    && super::min_version::stamp_min_version(
+                        &self.path,
+                        super::min_version::PQ_V4_MIN_CLIENT_VERSION,
+                        self.device_id,
+                        &sk,
+                    )
+                    .is_ok()
+                    && !had_min_ver
+                    && min_ver_path.exists()
+                {
+                    git_migrated += 1;
+                }
+            }
         }
 
         Ok(git_migrated)
     }
 
-    fn migrate_cipher_file_to_v3(&self, unlocked: &UnlockedState, file_path: &Path) -> bool {
+    fn migrate_cipher_file_to_v4(&self, unlocked: &UnlockedState, file_path: &Path) -> bool {
         let Some(cipher_id) = file_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -6960,7 +7377,8 @@ impl VaultHandle {
         else {
             return false;
         };
-        let Ok(new_file) = crate::vault::cipher::encrypt_cipher_raw(
+        let Ok(new_file) = crate::vault::cipher::encrypt_cipher_raw_with_version(
+            crate::BALUARD_VERSION,
             self.vault_id,
             cipher_id,
             &raw_json,
@@ -6974,7 +7392,7 @@ impl VaultHandle {
         super::write_vault_file(file_path, &new_file.envelope_bytes).is_ok()
     }
 
-    fn migrate_attachment_file_to_v3(
+    fn migrate_attachment_file_to_v4(
         &self,
         unlocked: &UnlockedState,
         cipher_id: Uuid,
@@ -7014,7 +7432,8 @@ impl VaultHandle {
         ) else {
             return false;
         };
-        let Ok(new_bytes) = crate::vault::attachment::encrypt_attachment(
+        let Ok(new_bytes) = crate::vault::attachment::encrypt_attachment_with_version(
+            crate::BALUARD_VERSION,
             self.vault_id,
             cipher_id,
             att_id,
@@ -7048,7 +7467,7 @@ impl VaultHandle {
         None
     }
 
-    fn rewrap_meta_envelope_to_v3(path: &Path, key: &[u8; 32]) -> bool {
+    fn rewrap_meta_envelope_to_v4(path: &Path, key: &[u8; 32]) -> bool {
         let Ok(bytes) = std::fs::read(path) else {
             return false;
         };
@@ -7074,7 +7493,7 @@ impl VaultHandle {
         super::write_vault_file(path, &new_bytes).is_ok()
     }
 
-    fn rewrap_meta_dir_to_v3(dir: &Path, key: &[u8; 32]) -> usize {
+    fn rewrap_meta_dir_to_v4(dir: &Path, key: &[u8; 32]) -> usize {
         if !dir.is_dir() {
             return 0;
         }
@@ -7085,7 +7504,7 @@ impl VaultHandle {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.extension().is_some_and(|e| e == "enc")
-                && Self::rewrap_meta_envelope_to_v3(&p, key)
+                && Self::rewrap_meta_envelope_to_v4(&p, key)
             {
                 count += 1;
             }
@@ -7243,8 +7662,10 @@ impl VaultHandle {
         enc_path: &std::path::Path,
         epoch: u64,
     ) -> Result<(), BaluardError> {
+        let env_version = self.write_envelope_version();
         let nonce = crate::crypto::aead::build_random_nonce();
-        let aad = crate::crypto::aead::build_aad(
+        let aad = crate::crypto::aead::build_aad_for_version(
+            env_version,
             self.vault_id,
             crate::types::ObjectType::Meta,
             Uuid::nil(),
@@ -7254,7 +7675,7 @@ impl VaultHandle {
             1,
         );
         let header = crate::types::EnvelopeHeader {
-            version: crate::BALUARD_VERSION,
+            version: env_version,
             alg_id: crate::ALG_AES_256_GCM,
             key_epoch: epoch,
             update_seq: 1,
@@ -8660,7 +9081,9 @@ impl VaultHandle {
             cipher_id,
             existing_envelope.header.key_epoch,
         )?;
-        let file = cipher::encrypt_cipher(
+        let env_version = self.write_envelope_version();
+        let file = cipher::encrypt_cipher_with_version(
+            env_version,
             self.vault_id,
             cipher_id,
             &input,
@@ -9010,11 +9433,13 @@ impl VaultHandle {
         hpke_wrap::validate_suite_supported(entry.suite)?;
         let (privs, ck) = privs_ck;
         *hw_ck_out = ck.clone();
-        let Ok(unwrapped) = hpke_wrap::unwrap_key(
+        let Ok(unwrapped) = hpke_wrap::unwrap_for_recipient(
+            entry.suite,
             &entry.ephemeral_public,
             &entry.encrypted_key,
             &entry.tag,
             &privs.x25519,
+            privs.hybrid.as_deref().map(|s| &s[..]),
             &format!("keywrap:rotation:{epoch}"),
         ) else {
             return Ok(None);
@@ -9031,22 +9456,16 @@ impl VaultHandle {
         // Re-wrap the root key under "root-key-keywrap" so attempt_unwrap
         // can decrypt it without requiring meta/rekey/<epoch>.txn.
         let pub_x25519 = x25519_dalek::PublicKey::from(&privs.x25519);
-        let Ok((eph_pub, ct, tag)) =
-            hpke_wrap::wrap_key(rk.as_bytes(), &pub_x25519, "root-key-keywrap")
-        else {
-            return Ok(None);
-        };
-        let kw = serde_json::json!({
-            "device_id": self.device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
-        if super::write_vault_file(
-            &self
-                .path
-                .join(format!("meta/keywrap/{}.json", self.device_id)),
-            serde_json::to_string_pretty(&kw).unwrap().as_bytes(),
+        let hybrid_pub = privs
+            .hybrid
+            .as_deref()
+            .and_then(|seed| hpke_wrap::hybrid_public_from_seed(seed).ok());
+        if super::keywrap::write_device_keywrap(
+            &self.path,
+            self.device_id,
+            &rk,
+            &pub_x25519,
+            hybrid_pub.as_deref(),
         )
         .is_err()
         {
@@ -9289,11 +9708,12 @@ impl VaultHandle {
                     "this device is not bound to a Space member".into(),
                 ))
             })?;
-        crate::vault::collections::open_grant_wrap(
+        crate::vault::collections::open_grant_wrap_with_hybrid(
             &self.path,
             collection_id,
             &member_id,
             identity.wrapping_secret(),
+            Some(&identity.hybrid_wrapping_secret_bytes()[..]),
         )
         .or_else(|_| {
             // S4-2: no direct grant wrap — try the group chain (gkwrap →
@@ -9303,21 +9723,23 @@ impl VaultHandle {
                 if !members.contains(&member_id) {
                     continue;
                 }
-                if let Ok(ck) = crate::vault::groups::open_ck_through_group(
+                if let Ok(ck) = crate::vault::groups::open_ck_through_group_with_hybrid(
                     &self.path,
                     &gid,
                     collection_id,
                     &member_id,
                     identity.wrapping_secret(),
+                    Some(&identity.hybrid_wrapping_secret_bytes()[..]),
                 ) {
                     return Ok(ck);
                 }
             }
-            crate::vault::collections::open_grant_wrap(
+            crate::vault::collections::open_grant_wrap_with_hybrid(
                 &self.path,
                 collection_id,
                 &member_id,
                 identity.wrapping_secret(),
+                Some(&identity.hybrid_wrapping_secret_bytes()[..]),
             )
         })
     }
@@ -9485,7 +9907,9 @@ impl VaultHandle {
                     old_item_key.as_bytes(),
                     &enc_blob,
                 )?;
-                let new_enc = crate::vault::attachment::encrypt_attachment(
+                let env_version = self.write_envelope_version();
+                let new_enc = crate::vault::attachment::encrypt_attachment_with_version(
+                    env_version,
                     self.vault_id,
                     file.id,
                     attach_uuid,
@@ -10378,7 +10802,9 @@ impl VaultHandle {
         let item_key =
             self.resolve_item_key(unlocked, &file_path, cipher_id, unlocked.current_epoch)?;
 
-        let file = cipher::encrypt_cipher(
+        let env_version = self.write_envelope_version();
+        let file = cipher::encrypt_cipher_with_version(
+            env_version,
             self.vault_id,
             cipher_id,
             &input,
@@ -10519,7 +10945,9 @@ impl VaultHandle {
 
         let item_key = self.resolve_item_key(unlocked, &file_path, cipher_id, key_epoch)?;
 
-        let file = cipher::encrypt_cipher(
+        let env_version = self.write_envelope_version();
+        let file = cipher::encrypt_cipher_with_version(
+            env_version,
             self.vault_id,
             cipher_id,
             &input_owned,
@@ -11440,7 +11868,9 @@ impl VaultHandle {
                     old_item_key.as_bytes(),
                     &enc_blob,
                 )?;
-                let new_enc = crate::vault::attachment::encrypt_attachment(
+                let env_version = self.write_envelope_version();
+                let new_enc = crate::vault::attachment::encrypt_attachment_with_version(
+                    env_version,
                     self.vault_id,
                     *cipher_id,
                     attach_uuid,
@@ -11479,7 +11909,9 @@ impl VaultHandle {
                 tags: existing.tags.clone(),
             };
 
-            let new_file = cipher::encrypt_cipher(
+            let env_version = self.write_envelope_version();
+            let new_file = cipher::encrypt_cipher_with_version(
+                env_version,
                 self.vault_id,
                 *cipher_id,
                 &input,
@@ -11520,7 +11952,12 @@ impl VaultHandle {
         drop(old_root);
 
         // Phase 2: Update RK canary (staged)
-        let rk_canary = super::canary::create_rk_canary(&new_root_key, self.vault_id, new_epoch)?;
+        let rk_canary = super::canary::create_rk_canary_with_version(
+            self.write_envelope_version(),
+            &new_root_key,
+            self.vault_id,
+            new_epoch,
+        )?;
         let canary_path = self.path.join("meta/rk-canary.enc");
         let canary_tmp = canary_path.with_extension("enc.tmp");
         std::fs::write(&canary_tmp, &rk_canary)?;
@@ -11543,17 +11980,18 @@ impl VaultHandle {
             }
         };
         let x25519_public = x25519_dalek::PublicKey::from(&privkeys.x25519);
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
-            new_root_key.as_bytes(),
+        let self_hybrid_pub = privkeys
+            .hybrid
+            .as_deref()
+            .map(hpke_wrap::hybrid_public_from_seed)
+            .transpose()?;
+        let keywrap_data = super::keywrap::build_device_keywrap_json(
+            Some(&self.path),
+            self.device_id,
+            &new_root_key,
             &x25519_public,
-            "root-key-keywrap",
+            self_hybrid_pub.as_deref(),
         )?;
-        let keywrap_data = serde_json::json!({
-            "device_id": self.device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
         let keywrap_path = self
             .path
             .join(format!("meta/keywrap/{}.json", self.device_id));
@@ -11569,36 +12007,24 @@ impl VaultHandle {
         // revert the flip's core property. Their unlocks ride the SMK
         // wrap, which the rotation does not touch (the SMK is
         // root-rotation-invariant and their wraps are identity-keyed).
-        for (dev_id, dev_pub) in self
-            .device_manager
-            .registry
-            .encryption_public_keys()
-            .into_iter()
-            .filter(|(dev_id, _)| {
-                // S3-7b: pre-flip every device still holds the Root Key, so
-                // rotation must keep refreshing their wraps (the original
-                // P3 brick fix). Post-flip, team members are deliberately
-                // skipped: handing them the Root Key would silently revert
-                // the flip's core property. Their unlocks ride the SMK
-                // wrap, which the rotation does not touch.
-                let flipped = crate::vault::space_meta::shape_flipped(&self.path);
-                *dev_id == self.device_id || !flipped || self.device_maps_to_admin(*dev_id)
-            })
-        {
+        let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(&self.path)?;
+        let flipped = crate::vault::space_meta::shape_flipped(&self.path);
+        let recipient_keys = self.device_manager.registry.device_recipient_keys();
+        for (dev_id, dev_classic, dev_hybrid) in recipient_keys.into_iter().filter(|(dev_id, _, _)| {
+            *dev_id == self.device_id || !flipped || self.device_maps_to_admin(*dev_id)
+        }) {
             if dev_id == self.device_id {
                 continue;
             }
-            let (dev_eph, dev_ct, dev_tag) = crate::crypto::hpke_wrap::wrap_key(
-                new_root_key.as_bytes(),
-                &x25519_dalek::PublicKey::from(dev_pub),
-                "root-key-keywrap",
+            ratchet.ensure_device_not_downgraded(&dev_id, dev_hybrid.as_deref())?;
+            let dev_classic_pk = x25519_dalek::PublicKey::from(dev_classic);
+            let dev_data = super::keywrap::build_device_keywrap_json(
+                Some(&self.path),
+                dev_id,
+                &new_root_key,
+                &dev_classic_pk,
+                dev_hybrid.as_deref(),
             )?;
-            let dev_data = serde_json::json!({
-                "device_id": dev_id.to_string(),
-                "ephemeral_public": hex::encode(dev_eph),
-                "encrypted_key": hex::encode(dev_ct),
-                "tag": hex::encode(dev_tag),
-            });
             let dev_path = self.path.join(format!("meta/keywrap/{dev_id}.json"));
             let dev_tmp = dev_path.with_extension("json.tmp");
             std::fs::write(&dev_tmp, serde_json::to_string_pretty(&dev_data).unwrap())?;
@@ -11955,18 +12381,34 @@ impl VaultHandle {
             .map_err(|e| VaultError::Corrupt(format!("recovery pubkey hex: {e}")))?
             .try_into()
             .map_err(|_| VaultError::Corrupt("recovery pubkey wrong length".into()))?;
+        let hybrid_pub = match json["recovery_hybrid_pubkey"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+                VaultError::Corrupt("recovery hybrid pubkey wrong length".into())
+            })?),
+            None => None,
+        };
 
         let pubkey = x25519_dalek::PublicKey::from(pubkey_bytes);
-        let (eph_pub, ct, tag) = crate::crypto::hpke_wrap::wrap_key(
+        let wrapped = crate::crypto::hpke_wrap::wrap_for_recipient(
             new_root_key.as_bytes(),
             &pubkey,
+            hybrid_pub.as_deref(),
             "recovery-keywrap",
         )?;
 
         // Update the JSON in-place
-        json["ephemeral_public"] = serde_json::Value::String(hex::encode(eph_pub));
-        json["encrypted_key"] = serde_json::Value::String(hex::encode(ct));
-        json["tag"] = serde_json::Value::String(hex::encode(tag));
+        json["ephemeral_public"] = serde_json::Value::String(hex::encode(&wrapped.ephemeral_public));
+        json["encrypted_key"] = serde_json::Value::String(hex::encode(&wrapped.encrypted_key));
+        json["tag"] = serde_json::Value::String(hex::encode(wrapped.tag));
+        if let Some(s) = wrapped.suite_name() {
+            json["suite"] = serde_json::Value::String(s.to_string());
+        } else if let Some(obj) = json.as_object_mut() {
+            obj.remove("suite");
+        }
 
         let tmp = recovery_path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(&json).unwrap())?;
@@ -12150,7 +12592,9 @@ impl VaultHandle {
                     old_item_key.as_bytes(),
                     &enc_blob,
                 )?;
-                let new_enc = crate::vault::attachment::encrypt_attachment(
+                let env_version = self.write_envelope_version();
+                let new_enc = crate::vault::attachment::encrypt_attachment_with_version(
+                    env_version,
                     self.vault_id,
                     *cipher_id,
                     attach_uuid,
@@ -12189,7 +12633,9 @@ impl VaultHandle {
                 tags: existing.tags.clone(),
             };
 
-            let new_file = cipher::encrypt_cipher(
+            let env_version = self.write_envelope_version();
+            let new_file = cipher::encrypt_cipher_with_version(
+                env_version,
                 self.vault_id,
                 *cipher_id,
                 &input,
@@ -12228,21 +12674,30 @@ impl VaultHandle {
         }
 
         // ── Update RK canary (staged) ──
-        let rk_canary = super::canary::create_rk_canary(&new_root_key, self.vault_id, new_epoch)?;
+        let rk_canary = super::canary::create_rk_canary_with_version(
+            self.write_envelope_version(),
+            &new_root_key,
+            self.vault_id,
+            new_epoch,
+        )?;
         let canary_path = self.path.join("meta/rk-canary.enc");
         let canary_tmp = canary_path.with_extension("enc.tmp");
         std::fs::write(&canary_tmp, &rk_canary)?;
 
         // ── Write keywrap for current device (staged) ──
         let x25519_public = x25519_dalek::PublicKey::from(&privkeys.x25519);
-        let (eph_pub, ct, tag) =
-            hpke_wrap::wrap_key(new_root_key.as_bytes(), &x25519_public, "root-key-keywrap")?;
-        let keywrap_data = serde_json::json!({
-            "device_id": self.device_id.to_string(),
-            "ephemeral_public": hex::encode(eph_pub),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
+        let self_hybrid_pub = privkeys
+            .hybrid
+            .as_deref()
+            .map(hpke_wrap::hybrid_public_from_seed)
+            .transpose()?;
+        let keywrap_data = super::keywrap::build_device_keywrap_json(
+            Some(&self.path),
+            self.device_id,
+            &new_root_key,
+            &x25519_public,
+            self_hybrid_pub.as_deref(),
+        )?;
         let keywrap_path = self
             .path
             .join(format!("meta/keywrap/{}.json", self.device_id));
@@ -12264,6 +12719,12 @@ impl VaultHandle {
             .path
             .join(format!("meta/keywrap/{target_device_id}.json"));
         let _ = std::fs::remove_file(&revoked_keywrap);
+        super::min_version::resign_if_signed_by(
+            &self.path,
+            target_device_id,
+            self.device_id,
+            &privkeys.ed25519,
+        )?;
 
         // Read folders/tags/profile/settings/generator history with OLD root
         // key before swap (P4: settings and generator history joined the
@@ -12739,10 +13200,11 @@ pub struct LockedCipherInfo {
 
 // ── Keyring-backed device private key storage ──
 
-/// Device private key material (X25519 + Ed25519).
+/// Device private key material (X25519 + Ed25519 + optional PQ-1 hybrid X-Wing seed).
 pub(crate) struct DevicePrivKeys {
     pub(crate) x25519: x25519_dalek::StaticSecret,
     pub(crate) ed25519: ed25519_dalek::SigningKey,
+    pub(crate) hybrid: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 /// Load device private keys: injected keystore first (mobile), then the
@@ -12776,8 +13238,14 @@ fn load_device_privkeys_with_ck(
             .or_else(|_| keystore.get_secret(&format!("device:{device_id}")))
             .or_else(|_| keystore.get_secret("device_x25519_secret"))
         && let Ok(json) = String::from_utf8(bytes)
-        && let Ok(keys) = parse_privkey_json(&json)
+        && let Ok(mut keys) = parse_privkey_json(&json)
     {
+        if keys.hybrid.is_none()
+            && let Ok(seed_bytes) = keystore.get_secret("device_hybrid_seed")
+            && let Ok(arr) = <[u8; 32]>::try_from(seed_bytes.as_slice())
+        {
+            keys.hybrid = Some(zeroize::Zeroizing::new(arr));
+        }
         cache_device_signing_key(vault_path, device_id, &keys);
         return Ok((keys, None));
     }
@@ -12886,10 +13354,184 @@ fn parse_privkey_json(json: &str) -> Result<DevicePrivKeys, BaluardError> {
         .map_err(|_| VaultError::Corrupt("invalid ed25519 key length".into()))?;
     ed_bytes.zeroize();
 
+    let mut hybrid_arr = None;
+    if let Some(h) = data["hybrid_private"].as_str().filter(|s| !s.trim().is_empty()) {
+        let mut h_bytes =
+            hex::decode(h).map_err(|e| VaultError::Corrupt(format!("hybrid hex: {e}")))?;
+        let arr: [u8; 32] = h_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| VaultError::Corrupt("invalid hybrid key length".into()))?;
+        h_bytes.zeroize();
+        hybrid_arr = Some(zeroize::Zeroizing::new(arr));
+    }
+
     Ok(DevicePrivKeys {
         x25519: x25519_dalek::StaticSecret::from(x_arr),
         ed25519: ed25519_dalek::SigningKey::from_bytes(&ed_arr),
+        hybrid: hybrid_arr,
     })
+}
+
+impl VaultHandle {
+    /// Wave PQ-1 lazy migration on unlock: mint an X-Wing hybrid keypair if
+    /// missing from `device-privkey.json` / keystore, publish its public key to
+    /// `meta/devices.json` and the bound member record, record local sticky
+    /// ratchet state, and upgrade this device's own `meta/keywrap/{id}.json`
+    /// to hybrid wrapping.
+    pub(crate) fn ensure_device_hybrid_keys_on_unlock(&mut self) {
+        let VaultState::Unlocked(unlocked) = &self.state else {
+            return;
+        };
+        let devkey_seal = unlocked.devkey_seal.clone();
+        let root_key = unlocked.root_key.clone();
+        let ident_hybrid_hex: Option<String> = unlocked
+            .identity
+            .as_ref()
+            .map(|id| hex::encode(id.hybrid_wrapping_pub_bytes()));
+
+        if !self.path.join("meta/devices.json").exists() {
+            return;
+        }
+        if !self
+            .device_manager
+            .registry
+            .devices
+            .contains_key(&self.device_id)
+        {
+            return;
+        }
+
+        let privkey_path = self.path.join("meta/device-privkey.json");
+        let mut hybrid_pub_opt: Option<Vec<u8>> = None;
+        let mut classic_pub_opt: Option<x25519_dalek::PublicKey> = None;
+
+        // 1. Keystore path (mobile/injected) if configured.
+        if let Some(keystore) = crate::vault::creation::get_global_keystore()
+            && let Ok(privs) = load_device_privkeys(&self.path, self.device_id, Some(&devkey_seal))
+        {
+            classic_pub_opt = Some(x25519_dalek::PublicKey::from(&privs.x25519));
+            if let Some(seed) = privs.hybrid.as_deref() {
+                hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(seed).ok();
+            } else {
+                let mut raw = [0u8; 32];
+                if getrandom::fill(&mut raw).is_ok() {
+                    let seed = zeroize::Zeroizing::new(raw);
+                    raw.zeroize();
+                    let _ = keystore.store_secret("device_hybrid_seed", &*seed);
+                    hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(&seed).ok();
+                }
+            }
+        }
+
+        // 2. Sealed device-privkey.json path.
+        if hybrid_pub_opt.is_none()
+            && privkey_path.exists()
+            && let Ok(privs) = load_device_privkeys(&self.path, self.device_id, Some(&devkey_seal))
+        {
+            classic_pub_opt = Some(x25519_dalek::PublicKey::from(&privs.x25519));
+            if let Some(seed) = privs.hybrid.as_deref() {
+                hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(seed).ok();
+            } else if !privkey_path.exists()
+                || matches!(
+                    crate::vault::device_privkey::file_kind(&privkey_path),
+                    crate::vault::device_privkey::PrivkeyFileKind::Sealed
+                        | crate::vault::device_privkey::PrivkeyFileKind::LegacyPlaintext
+                )
+            {
+                let mut raw = [0u8; 32];
+                if getrandom::fill(&mut raw).is_ok() {
+                    let seed = zeroize::Zeroizing::new(raw);
+                    raw.zeroize();
+                    if matches!(
+                        crate::vault::device_privkey::upgrade_privkey_with_hybrid(
+                            &privkey_path,
+                            &devkey_seal,
+                            self.device_id,
+                            &seed,
+                        ),
+                        Ok(true)
+                    ) {
+                        hybrid_pub_opt = hpke_wrap::hybrid_public_from_seed(&seed).ok();
+                    }
+                }
+            }
+        }
+
+        let Ok(mut ratchet) =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.path)
+        else {
+            return;
+        };
+        let mut ratchet_changed = false;
+
+        if let Some(hybrid_pub) = hybrid_pub_opt.as_deref() {
+            if self
+                .device_manager
+                .registry
+                .devices
+                .get(&self.device_id)
+                .is_some_and(|e| e.hybrid_encryption_public_key.is_none())
+                && matches!(
+                    self.device_manager
+                        .registry
+                        .set_device_hybrid_key(self.device_id, hybrid_pub),
+                    Ok(true)
+                )
+            {
+                self.sync_registry_from_device_manager();
+                let _ = self.device_manager.auto_save_result();
+            }
+            ratchet_changed |= ratchet.mark_has_hybrid();
+            ratchet_changed |= ratchet.record_hybrid_device(self.device_id);
+
+            // Upgrade own root keywrap if still classic.
+            if let (Some(rk), Some(classic_pk)) = (root_key.as_ref(), classic_pub_opt.as_ref()) {
+                let kw_path = self.path.join(format!("meta/keywrap/{}.json", self.device_id));
+                let needs_kw_upgrade = kw_path.exists()
+                    && std::fs::read_to_string(&kw_path)
+                        .ok()
+                        .and_then(|s| super::keywrap::parse_keywrap_json(&s).ok())
+                        .is_some_and(|kw| {
+                            !matches!(
+                                kw.suite,
+                                Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)
+                            )
+                        });
+                if needs_kw_upgrade {
+                    let _ = super::keywrap::write_device_keywrap(
+                        &self.path,
+                        self.device_id,
+                        rk,
+                        classic_pk,
+                        Some(hybrid_pub),
+                    );
+                }
+            }
+        }
+
+        // Lazily populate MemberFile::identity_hybrid_wrap_pubkey if bound.
+        if let Some(ref hybrid_hex) = ident_hybrid_hex
+            && let Some(member_id) =
+                crate::vault::members::member_id_for_device(&self.path, self.device_id)
+        {
+            if crate::vault::members::member_file_by_id(&self.path, member_id)
+                .is_some_and(|m| m.identity_hybrid_wrap_pubkey.is_none())
+            {
+                let _ = crate::vault::members::set_member_hybrid_wrap_pubkey(
+                    &self.path,
+                    self.device_id,
+                    hybrid_hex,
+                );
+            }
+            ratchet_changed |= ratchet.mark_has_hybrid();
+            ratchet_changed |= ratchet.record_hybrid_member(member_id);
+        }
+
+        if ratchet_changed {
+            let _ = ratchet.save(&self.path);
+        }
+    }
 }
 
 /// Compare on-disk cipher and trash envelopes against the integrity
@@ -13401,19 +14043,23 @@ mod tests {
             Some(card.card.identity_wrap_pubkey.as_str())
         );
         let new_keys = h.unlocked().identity.as_ref().unwrap();
-        crate::vault::collections::open_grant_wrap(
+        let new_hybrid = new_keys.hybrid_wrapping_secret_bytes();
+        crate::vault::collections::open_grant_wrap_with_hybrid(
             dir.path(),
             &file.id,
             &member_id,
             new_keys.wrapping_secret(),
+            Some(&new_hybrid[..]),
         )
         .unwrap();
+        let old_hybrid = old_keys.hybrid_wrapping_secret_bytes();
         assert!(
-            crate::vault::collections::open_grant_wrap(
+            crate::vault::collections::open_grant_wrap_with_hybrid(
                 dir.path(),
                 &file.id,
                 &member_id,
-                old_keys.wrapping_secret()
+                old_keys.wrapping_secret(),
+                Some(&old_hybrid[..]),
             )
             .is_err()
         );
@@ -13453,6 +14099,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(dir.path(), &row).unwrap();
@@ -13686,6 +14333,7 @@ mod tests {
             email: None,
             identity_signing_pubkey: hex::encode([1u8; 32]),
             identity_wrap_pubkey: String::new(),
+            identity_hybrid_wrap_pubkey: None,
             created_at: 1,
         };
         let err = a
@@ -14044,6 +14692,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -14152,6 +14801,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -14213,6 +14863,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -14226,6 +14877,12 @@ mod tests {
             },
         )
         .unwrap();
+        // Synthetic test strips founder's owner role leaving no live admin; drop min-client-version signature check.
+        let _ = std::fs::remove_file(
+            dir_a
+                .path()
+                .join(crate::vault::min_version::MIN_CLIENT_VERSION_FILE),
+        );
         let mut a = VaultHandle::open(dir_a.path()).unwrap();
         a.unlock(&pw_a).unwrap();
         assert!(a.collection_create("Nope").is_err());
@@ -14284,6 +14941,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -14320,6 +14978,12 @@ mod tests {
             },
         )
         .unwrap();
+        // Synthetic test strips founder's owner role leaving no live admin; drop min-client-version signature check.
+        let _ = std::fs::remove_file(
+            dir_a
+                .path()
+                .join(crate::vault::min_version::MIN_CLIENT_VERSION_FILE),
+        );
         let mut m = VaultHandle::open(dir_a.path()).unwrap();
         m.unlock(&pw_a).unwrap();
         let stranger = uuid::Uuid::new_v4();
@@ -14341,6 +15005,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -14694,6 +15359,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(dir.path(), &mk_row(None)).unwrap();
@@ -14770,24 +15436,10 @@ mod tests {
         fn unwrap_root_with(vault_path: &std::path::Path, phrase: &str) -> Result<Vec<u8>, String> {
             let parsed =
                 crate::recovery::RecoveryPhrase::from_phrase(phrase).map_err(|e| format!("{e}"))?;
-            let seed = parsed.derive_key();
-            let secret = x25519_dalek::StaticSecret::from(
-                <[u8; 32]>::try_from(&seed[..32]).map_err(|_| "short seed".to_string())?,
-            );
-            let json: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(vault_path.join("meta/recovery.json"))
-                    .map_err(|e| format!("{e}"))?,
-            )
-            .map_err(|e| format!("{e}"))?;
-            let eph = hex::decode(json["ephemeral_public"].as_str().unwrap_or(""))
+            let raw = std::fs::read_to_string(vault_path.join("meta/recovery.json"))
                 .map_err(|e| format!("{e}"))?;
-            let ct = hex::decode(json["encrypted_key"].as_str().unwrap_or(""))
-                .map_err(|e| format!("{e}"))?;
-            let tag =
-                hex::decode(json["tag"].as_str().unwrap_or("")).map_err(|e| format!("{e}"))?;
-            let tag: [u8; 16] = tag.try_into().map_err(|_| "tag length".to_string())?;
-            crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, &secret, "recovery-keywrap")
-                .map(|k| k.to_vec())
+            crate::vault::keywrap::unwrap_recovery_json(&raw, &parsed)
+                .map(|r| r.as_bytes().to_vec())
                 .map_err(|e| format!("{e}"))
         }
 
@@ -15157,6 +15809,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -15299,6 +15952,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -15510,6 +16164,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -15636,6 +16291,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -17015,6 +17671,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
                 extra: Default::default(),
             },
         )
@@ -20062,6 +20719,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         crate::vault::members::write_member(&owner_path, &m).unwrap();
@@ -20625,11 +21283,14 @@ mod tests {
         }));
         let finance_row = listed.iter().find(|(id, _, _)| *id == finance.id).unwrap();
         assert!(finance_row.2.is_empty());
-        let via_wrap = crate::vault::collections::open_grant_wrap(
+        let joiner_ident = joiner.identity().unwrap();
+        let joiner_hybrid = joiner_ident.hybrid_wrapping_secret_bytes();
+        let via_wrap = crate::vault::collections::open_grant_wrap_with_hybrid(
             &joiner_path,
             &work.id,
             &joiner_member,
-            joiner.identity().unwrap().wrapping_secret(),
+            joiner_ident.wrapping_secret(),
+            Some(&joiner_hybrid[..]),
         )
         .unwrap();
         let cks = crate::vault::collections::collect_content_keys(
@@ -21791,36 +22452,41 @@ mod tests {
         dir: &std::path::Path,
         password: &str,
     ) -> (uuid::Uuid, x25519_dalek::StaticSecret) {
+        use sha2::Digest as _;
         let dev2_id = uuid::Uuid::new_v4();
         let dev2_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let dev2_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev2_x_pub = x25519_dalek::PublicKey::from(&dev2_x);
+        let dev2_hybrid_seed: [u8; 32] = sha2::Sha256::digest(dev2_x.to_bytes()).into();
+        let dev2_hybrid_pub =
+            crate::crypto::hpke_wrap::hybrid_public_from_seed(&dev2_hybrid_seed).unwrap();
         handle
             .device_manager
             .registry
-            .enroll_with_id(
+            .enroll_with_hybrid_id(
                 dev2_id,
                 "device-2".into(),
                 dev2_x_pub.to_bytes(),
                 dev2_ed.verifying_key().to_bytes(),
+                Some(&dev2_hybrid_pub),
                 Some(handle.device_id),
             )
             .unwrap();
+        if let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(dir)
+            && ratchet.has_hybrid
+        {
+            ratchet.record_hybrid_device(dev2_id);
+            let _ = ratchet.save(dir);
+        }
         handle.sync_registry_from_device_manager();
 
         let root = handle.unlocked().root().expect("root in test").clone();
-        let (eph, ct, tag) =
-            crate::crypto::hpke_wrap::wrap_key(root.as_bytes(), &dev2_x_pub, "root-key-keywrap")
-                .unwrap();
-        let kw = serde_json::json!({
-            "device_id": dev2_id.to_string(),
-            "ephemeral_public": hex::encode(eph),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
-        std::fs::write(
-            dir.join(format!("meta/keywrap/{dev2_id}.json")),
-            serde_json::to_string_pretty(&kw).unwrap(),
+        crate::vault::keywrap::write_device_keywrap(
+            dir,
+            dev2_id,
+            &root,
+            &dev2_x_pub,
+            Some(&dev2_hybrid_pub),
         )
         .unwrap();
 
@@ -21829,6 +22495,7 @@ mod tests {
         let inner = serde_json::json!({
             "x25519_private": hex::encode(dev2_x.to_bytes()),
             "ed25519_private": hex::encode(dev2_ed.to_bytes()),
+            "hybrid_private": hex::encode(dev2_hybrid_seed),
         })
         .to_string();
         crate::vault::device_privkey::seal_file(
@@ -21846,35 +22513,40 @@ mod tests {
     /// unlocks in-process; it exists so a revocation leaves a survivor
     /// behind (revoking the second device would leave none).
     fn enroll_third_device(handle: &mut VaultHandle, dir: &std::path::Path) -> uuid::Uuid {
+        use sha2::Digest as _;
         let dev3_id = uuid::Uuid::new_v4();
         let dev3_ed = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let dev3_x = x25519_dalek::StaticSecret::random_from_rng(&mut rand::rng());
         let dev3_x_pub = x25519_dalek::PublicKey::from(&dev3_x);
+        let dev3_hybrid_seed: [u8; 32] = sha2::Sha256::digest(dev3_x.to_bytes()).into();
+        let dev3_hybrid_pub =
+            crate::crypto::hpke_wrap::hybrid_public_from_seed(&dev3_hybrid_seed).unwrap();
         handle
             .device_manager
             .registry
-            .enroll_with_id(
+            .enroll_with_hybrid_id(
                 dev3_id,
                 "device-3".into(),
                 dev3_x_pub.to_bytes(),
                 dev3_ed.verifying_key().to_bytes(),
+                Some(&dev3_hybrid_pub),
                 Some(handle.device_id),
             )
             .unwrap();
+        if let Ok(mut ratchet) = crate::vault::pq_ratchet::PqRatchetState::load_or_default(dir)
+            && ratchet.has_hybrid
+        {
+            ratchet.record_hybrid_device(dev3_id);
+            let _ = ratchet.save(dir);
+        }
         handle.sync_registry_from_device_manager();
         let root = handle.unlocked().root().expect("root in test").clone();
-        let (eph, ct, tag) =
-            crate::crypto::hpke_wrap::wrap_key(root.as_bytes(), &dev3_x_pub, "root-key-keywrap")
-                .unwrap();
-        let kw = serde_json::json!({
-            "device_id": dev3_id.to_string(),
-            "ephemeral_public": hex::encode(eph),
-            "encrypted_key": hex::encode(ct),
-            "tag": hex::encode(tag),
-        });
-        std::fs::write(
-            dir.join(format!("meta/keywrap/{dev3_id}.json")),
-            serde_json::to_string_pretty(&kw).unwrap(),
+        crate::vault::keywrap::write_device_keywrap(
+            dir,
+            dev3_id,
+            &root,
+            &dev3_x_pub,
+            Some(&dev3_hybrid_pub),
         )
         .unwrap();
         dev3_id
@@ -22006,14 +22678,18 @@ mod tests {
             kw_path.exists(),
             "rotation must write a keywrap for every enrolled device"
         );
+        use sha2::Digest as _;
         let parsed =
             crate::vault::keywrap::parse_keywrap_json(&std::fs::read_to_string(&kw_path).unwrap())
                 .unwrap();
-        let unwrapped = crate::crypto::hpke_wrap::unwrap_key(
+        let dev2_hybrid_seed: [u8; 32] = sha2::Sha256::digest(dev2_x.to_bytes()).into();
+        let unwrapped = crate::crypto::hpke_wrap::unwrap_for_recipient(
+            parsed.suite,
             &parsed.ephemeral_public,
             &parsed.encrypted_key,
             &parsed.tag,
             &dev2_x,
+            Some(&dev2_hybrid_seed[..]),
             "root-key-keywrap",
         )
         .unwrap();
@@ -22892,6 +23568,7 @@ mod tests {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: None,
         };
 
         let mut dm = DeviceManager::load_from_vault(path).unwrap();
@@ -23125,11 +23802,20 @@ mod tests {
             .join(format!("{corrupt_id}.enc"));
         std::fs::write(&corrupt_path, b"\x02corrupt-data").unwrap();
 
-        // Re-open, unlock, and migrate.
+        // Re-open, unlock, and migrate (also stamps meta/min-client-version.json).
+        let _ = std::fs::remove_file(
+            dir.path()
+                .join(crate::vault::min_version::MIN_CLIENT_VERSION_FILE),
+        );
         let mut reopened = VaultHandle::open(dir.path()).unwrap();
         reopened.unlock("pw").unwrap();
-        let migrated = reopened.migrate_vault_to_v3().unwrap();
-        assert_eq!(migrated, 2);
+        let migrated = reopened.migrate_vault_to_v4().unwrap();
+        assert_eq!(migrated, 3);
+        assert!(
+            dir.path()
+                .join(crate::vault::min_version::MIN_CLIENT_VERSION_FILE)
+                .exists()
+        );
 
         for cid in [id1, id2] {
             let p = reopened.path.join("ciphers").join(format!("{cid}.enc"));
@@ -23147,7 +23833,7 @@ mod tests {
         assert_eq!(std::fs::read(&corrupt_path).unwrap(), b"\x02corrupt-data");
 
         // Idempotent: second run migrates 0 files.
-        assert_eq!(reopened.migrate_vault_to_v3().unwrap(), 0);
+        assert_eq!(reopened.migrate_vault_to_v4().unwrap(), 0);
     }
 
     #[test]
@@ -23183,20 +23869,32 @@ mod tests {
     }
 
     #[test]
-    fn pq0_unlock_refuses_hybrid_keywrap_without_kem_length_error() {
+    fn pq0_unlock_refuses_unknown_future_suite_and_unlocks_hybrid_keywrap() {
         let (dir, password) = create_test_vault();
-        let handle = VaultHandle::open(dir.path()).unwrap();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
         let dev_id = handle.device_id;
-        drop(handle);
+        // Fresh PQ-1 vault uses HybridX2559MlKem768 right out of creation.
+        let kw_raw =
+            std::fs::read_to_string(dir.path().join(format!("meta/keywrap/{dev_id}.json"))).unwrap();
+        let parsed_kw = crate::vault::keywrap::parse_keywrap_json(&kw_raw).unwrap();
+        assert_eq!(
+            parsed_kw.suite,
+            Some(hpke_wrap::HpkeSuite::HybridX25519MlKem768)
+        );
+        handle.lock();
+
+        // Unknown future suites fail cleanly with HybridWrapRequiresUpdate
+        // without reporting misleading KEM byte-length errors.
         let kw_path = dir.path().join(format!("meta/keywrap/{dev_id}.json"));
-        let hybrid_kw = serde_json::json!({
+        let future_kw = serde_json::json!({
             "device_id": dev_id,
             "ephemeral_public": hex::encode([0xAAu8; 1120]),
             "encrypted_key": hex::encode([0xBBu8; 64]),
             "tag": hex::encode([0xCCu8; 16]),
-            "suite": "HybridX25519MlKem768",
+            "suite": "FutureSuite99",
         });
-        std::fs::write(&kw_path, serde_json::to_string_pretty(&hybrid_kw).unwrap()).unwrap();
+        std::fs::write(&kw_path, serde_json::to_string_pretty(&future_kw).unwrap()).unwrap();
 
         let mut reopened = VaultHandle::open(dir.path()).unwrap();
         let err = reopened.unlock(&password).unwrap_err();

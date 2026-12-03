@@ -392,15 +392,48 @@ fn write_gkwrap(
     wrap_pub_hex: &str,
     gk: &[u8; 32],
 ) -> Result<(), BaluardError> {
+    let hybrid_hex = super::members::member_file_by_id(vault_path, *member_id)
+        .and_then(|row| row.identity_hybrid_wrap_pubkey);
+    write_gkwrap_with_hybrid(
+        vault_path,
+        id,
+        member_id,
+        wrap_pub_hex,
+        hybrid_hex.as_deref(),
+        gk,
+    )
+}
+
+fn write_gkwrap_with_hybrid(
+    vault_path: &Path,
+    id: &Uuid,
+    member_id: &Uuid,
+    wrap_pub_hex: &str,
+    hybrid_wrap_pub_hex: Option<&str>,
+    gk: &[u8; 32],
+) -> Result<(), BaluardError> {
+    let hybrid_pub = match hybrid_wrap_pub_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => Some(super::pq_ratchet::decode_hybrid_pubkey_hex(h).ok_or_else(|| {
+            VaultError::InvalidOperation("That member's hybrid share key is invalid.".into())
+        })?),
+        None => None,
+    };
+    let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(vault_path)?;
+    ratchet.ensure_member_not_downgraded(member_id, hybrid_pub.as_deref())?;
+
     let recip = x25519_dalek::PublicKey::from(collections::wrap_pubkey_bytes(wrap_pub_hex)?);
     let context = format!("{GK_PURPOSE}/{id}/{member_id}");
-    let (eph, ct, tag) = crate::crypto::hpke_wrap::wrap_key(gk, &recip, &context)?;
-    let doc = serde_json::json!({
+    let wrapped =
+        crate::crypto::hpke_wrap::wrap_for_recipient(gk, &recip, hybrid_pub.as_deref(), &context)?;
+    let mut doc = serde_json::json!({
         "format": GK_WRAP_FORMAT,
-        "ephemeral_public": hex::encode(eph),
-        "encrypted_key": hex::encode(ct),
-        "tag": hex::encode(tag),
+        "ephemeral_public": hex::encode(&wrapped.ephemeral_public),
+        "encrypted_key": hex::encode(&wrapped.encrypted_key),
+        "tag": hex::encode(wrapped.tag),
     });
+    if let Some(suite_name) = wrapped.suite_name() {
+        doc["suite"] = serde_json::Value::String(suite_name.to_string());
+    }
     write_vault_file(
         &gkwrap_path(vault_path, id, member_id),
         serde_json::to_string_pretty(&doc)
@@ -418,6 +451,17 @@ pub fn open_gkwrap(
     member_id: &Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
 ) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
+    open_gkwrap_with_hybrid(vault_path, id, member_id, wrapping_secret, None)
+}
+
+/// Hybrid-aware group key wrap opener.
+pub fn open_gkwrap_with_hybrid(
+    vault_path: &Path,
+    id: &Uuid,
+    member_id: &Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
     let bytes = std::fs::read(gkwrap_path(vault_path, id, member_id))
         .map_err(|_| VaultError::InvalidOperation("That group key wrap does not exist.".into()))?;
     if bytes.len() > MAX_GROUP_FILE_BYTES {
@@ -428,7 +472,7 @@ pub fn open_gkwrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::InvalidOperation("That group key wrap is damaged.".into()))?;
-    crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
+    let suite = crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(GK_WRAP_FORMAT as u64) {
         return Err(VaultError::InvalidOperation("Unsupported wrap format.".into()).into());
     }
@@ -448,8 +492,22 @@ pub fn open_gkwrap(
         .try_into()
         .map_err(|_| VaultError::InvalidOperation("That group key wrap is damaged.".into()))?;
     let context = format!("{GK_PURPOSE}/{id}/{member_id}");
-    let pt = crate::crypto::hpke_wrap::unwrap_key(&eph, &ct, &tag, wrapping_secret, &context)
-        .map_err(|_| VaultError::InvalidOperation("That group key wrap cannot be read.".into()))?;
+    let pt = crate::crypto::hpke_wrap::unwrap_for_recipient(
+        suite,
+        &eph,
+        &ct,
+        &tag,
+        wrapping_secret,
+        hybrid_wrapping_secret,
+        &context,
+    )
+    .map_err(|e| match e {
+        crate::error::CryptoError::HybridWrapRequiresUpdate
+        | crate::error::CryptoError::HybridDowngradeRefused => BaluardError::from(e),
+        _ => BaluardError::from(VaultError::InvalidOperation(
+            "That group key wrap cannot be read.".into(),
+        )),
+    })?;
     let gk: [u8; 32] = pt
         .as_slice()
         .try_into()
@@ -529,7 +587,32 @@ pub fn open_ck_through_group(
     member_id: &Uuid,
     wrapping_secret: &x25519_dalek::StaticSecret,
 ) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
-    let gk = open_gkwrap(vault_path, group_id, member_id, wrapping_secret)?;
+    open_ck_through_group_with_hybrid(
+        vault_path,
+        group_id,
+        collection_id,
+        member_id,
+        wrapping_secret,
+        None,
+    )
+}
+
+/// Hybrid-aware group chain collection key opener.
+pub fn open_ck_through_group_with_hybrid(
+    vault_path: &Path,
+    group_id: &Uuid,
+    collection_id: &Uuid,
+    member_id: &Uuid,
+    wrapping_secret: &x25519_dalek::StaticSecret,
+    hybrid_wrapping_secret: Option<&[u8]>,
+) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
+    let gk = open_gkwrap_with_hybrid(
+        vault_path,
+        group_id,
+        member_id,
+        wrapping_secret,
+        hybrid_wrapping_secret,
+    )?;
     let sealed = read_ckwrap_sealed(vault_path, group_id, collection_id)?;
     let ck_raw = open_secret_blob(
         &gk,
@@ -736,6 +819,25 @@ pub fn rewrap_own_gkwraps(
     old_secret: &x25519_dalek::StaticSecret,
     new_wrap_pub_hex: &str,
 ) -> Result<usize, BaluardError> {
+    rewrap_own_gkwraps_with_hybrid(
+        vault_path,
+        member_id,
+        old_secret,
+        None,
+        new_wrap_pub_hex,
+        None,
+    )
+}
+
+/// Hybrid-aware identity-rotation self-heal for group key wraps.
+pub fn rewrap_own_gkwraps_with_hybrid(
+    vault_path: &Path,
+    member_id: &Uuid,
+    old_secret: &x25519_dalek::StaticSecret,
+    old_hybrid_secret: Option<&[u8]>,
+    new_wrap_pub_hex: &str,
+    new_hybrid_wrap_pub_hex: Option<&str>,
+) -> Result<usize, BaluardError> {
     let mut collected: Vec<(Uuid, Zeroizing<[u8; 32]>)> = Vec::new();
     for entry in std::fs::read_dir(groups_dir(vault_path))
         .into_iter()
@@ -755,11 +857,24 @@ pub fn rewrap_own_gkwraps(
         if !gkwrap_path(vault_path, &id, member_id).exists() {
             continue;
         }
-        let gk = open_gkwrap(vault_path, &id, member_id, old_secret)?;
+        let gk = open_gkwrap_with_hybrid(
+            vault_path,
+            &id,
+            member_id,
+            old_secret,
+            old_hybrid_secret,
+        )?;
         collected.push((id, gk));
     }
     for (id, gk) in &collected {
-        write_gkwrap(vault_path, id, member_id, new_wrap_pub_hex, gk)?;
+        write_gkwrap_with_hybrid(
+            vault_path,
+            id,
+            member_id,
+            new_wrap_pub_hex,
+            new_hybrid_wrap_pub_hex,
+            gk,
+        )?;
     }
     Ok(collected.len())
 }
@@ -897,6 +1012,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap_hex.map(String::from),
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         }
     }

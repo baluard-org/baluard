@@ -884,7 +884,17 @@
     "thisDevice": "Este dispositivo",
     "lastSync": "Última sincronização",
     "never": "Nunca",
-    "revoke": "Revogar"
+    "revoke": "Revogar",
+    "needsUpdate": "Atualização necessária",
+    "pqGraceActiveTitle": "Atualizações de dispositivos em andamento",
+    "pqGraceActiveDesc": "{count} dispositivo(s) ainda não têm a atualização mais recente do app. Atualize-os para concluir o reforço de segurança.",
+    "pqGraceExpiredTitle": "Melhoria de segurança pronta para concluir",
+    "pqGraceExpiredDesc": "{count} dispositivo(s) continuam desatualizados após 14 dias. Você pode removê-los agora para garantir proteção mais forte.",
+    "pqFinishUpgrade": "Remover desatualizados e concluir",
+    "pqFinishUpgradeConfirm": "Remover {count} dispositivo(s) desatualizados e rotacionar as chaves do cofre? Eles precisarão atualizar e entrar novamente. Depois, considere trocar primeiro suas senhas mais importantes.",
+    "pqUpgradeDoneTitle": "Melhoria de segurança concluída",
+    "pqUpgradeDoneDesc": "Seu cofre está protegido nos dispositivos atualizados e as chaves foram rotacionadas. Se você removeu dispositivos desatualizados, considere trocar primeiro suas senhas mais importantes (e-mail, banco, contas principais).",
+    "pqUpgradeDoneAck": "Fechar"
   },
   "generator": {
     "title": "Gerador de Senha",

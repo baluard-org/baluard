@@ -301,9 +301,9 @@ mod tests {
         let mut h = Sha256::new();
         h.update(b"baluard-aad-v3");
         h.update((1u64).to_le_bytes());
-        // Literal 3: pins the current version into the recipe; a bump must
+        // Literal 4: pins the current version into the recipe; a bump must
         // consciously touch this test.
-        h.update([3u8]);
+        h.update([4u8]);
         h.update((16u64).to_le_bytes());
         h.update(vault_id.as_bytes());
         h.update((6u64).to_le_bytes());
@@ -413,8 +413,8 @@ mod tests {
             1,
             1,
         );
-        let aad_v3 = build_aad_for_version(
-            3,
+        let aad_v4 = build_aad_for_version(
+            4,
             vault_id,
             ObjectType::Cipher,
             object_id,
@@ -423,9 +423,9 @@ mod tests {
             1,
             1,
         );
-        assert_ne!(aad_v2, aad_v3);
+        assert_ne!(aad_v2, aad_v4);
         assert_eq!(
-            aad_v3,
+            aad_v4,
             build_aad(
                 vault_id,
                 ObjectType::Cipher,

@@ -157,8 +157,12 @@ pub struct DeviceEntry {
     /// Last epoch this device was seen in. 0 = unknown.
     #[serde(default)]
     pub last_seen_epoch: u64,
+    /// Hybrid X25519MLKEM768 (X-Wing) public key (1216 bytes, hex-encoded).
+    /// Present on v4+ devices; `None` on legacy v3.x devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_encryption_public_key: Option<String>,
     /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields such as future
-    /// hybrid public keys when v3.x rewrites a device entry.
+    /// keys when re-writing a device entry.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

@@ -652,6 +652,9 @@ internal val EN: Map<String, String> = mapOf(
     "settings.fleetRevokeBody" to "Revoke \"{0}\"? Its access ends and all vault data is re-encrypted. This cannot be undone.",
     "settings.fleetRevoked" to "Device revoked. Keys rotated.",
     "settings.fleetFailed" to "Revocation failed.",
+    "settings.fleetNeedsUpdate" to "Update needed",
+    "settings.fleetGraceActive" to "{0} device(s) have not installed the latest app update yet.",
+    "settings.fleetGraceExpired" to "{0} outdated device(s) have not updated after 14 days. Revoke outdated devices or complete the upgrade on Desktop.",
 
     "settings.backupExport" to "Encrypted backup",
 

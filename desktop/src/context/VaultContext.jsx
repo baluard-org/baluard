@@ -42,6 +42,8 @@ function VaultProvider(props) {
   // Device fleet
   const [deviceFleet, setDeviceFleet] = createSignal([]);
   const [selfDeviceId, setSelfDeviceId] = createSignal(null);
+  const [pqFleet, setPqFleet] = createSignal(null);
+  const [canCompletePqUpgrade, setCanCompletePqUpgrade] = createSignal(false);
   const [revokeWarning, setRevokeWarning] = createSignal(null);
 
   // Navigation & filters
@@ -219,6 +221,8 @@ function VaultProvider(props) {
       const data = JSON.parse(await daemon("vault.device_activity"));
       setDeviceFleet(data.devices || []);
       if (data.self_device_id) setSelfDeviceId(data.self_device_id);
+      setPqFleet(data.pq_fleet || null);
+      setCanCompletePqUpgrade(Boolean(data.can_complete_upgrade));
     } catch { /* non-critical */ }
   }
 
@@ -445,6 +449,8 @@ function VaultProvider(props) {
     // Device fleet
     deviceFleet, setDeviceFleet,
     selfDeviceId, setSelfDeviceId,
+    pqFleet, setPqFleet,
+    canCompletePqUpgrade, setCanCompletePqUpgrade,
     revokeWarning, setRevokeWarning,
     // Navigation
     selectedCategory, setSelectedCategory,

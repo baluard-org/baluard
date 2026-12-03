@@ -275,6 +275,7 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
             enrolled_at: 1,
             enrolled_by: None,
             last_seen_epoch: 0,
+            hybrid_encryption_public_key: None,
             extra: Default::default(),
         },
     );
@@ -327,6 +328,28 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
         !self_row["last_commit"].is_null(),
         "self derives last commit from git history"
     );
+    assert_eq!(phone["needs_pq_update"], true);
+    assert_eq!(self_row["needs_pq_update"], false);
+    assert_eq!(v["pq_fleet"]["all_hybrid"], false);
+    assert_eq!(v["can_complete_upgrade"], true);
+
+    let pq_json = state.pq_status().await.expect("pq_status");
+    let pq: serde_json::Value = serde_json::from_str(&pq_json).unwrap();
+    assert_eq!(pq["all_hybrid"], false);
+    assert_eq!(pq["classic_device_ids"].as_array().unwrap().len(), 1);
+
+    assert!(
+        state.pq_rotate_epoch(false).await.is_err(),
+        "must refuse completing upgrade while classic device stays unless confirmed"
+    );
+    let rot_json = state.pq_rotate_epoch(true).await.expect("pq_rotate_epoch");
+    let rot: serde_json::Value = serde_json::from_str(&rot_json).unwrap();
+    assert_eq!(rot["excluded_device_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(rot["min_client_version_stamped"], true);
+
+    let pq_after: serde_json::Value =
+        serde_json::from_str(&state.pq_status().await.unwrap()).unwrap();
+    assert_eq!(pq_after["all_hybrid"], true);
 }
 
 // ── vault.empty ──────────────────────────────────────────────────────
@@ -1455,6 +1478,7 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
         email: Some("b@example.com".into()),
         contact_card: None,
         identity_signature: None,
+        hybrid_encryption_public_key: None,
     };
     let intro_code = intro.encode().unwrap();
     // Garbage and foreign-vault replies refuse without staging anything.
@@ -1551,6 +1575,7 @@ async fn unlock_sweeps_expired_grants_and_route_can_invoke() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&path, &row).unwrap();
@@ -1638,6 +1663,7 @@ async fn collections_state_lifecycle_and_locked_rejection() {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         },
     )
@@ -2929,6 +2955,7 @@ async fn family_default_add_collection_sugar() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: Some(wrap_pub),
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
@@ -3130,6 +3157,7 @@ async fn family_claim_arming_surfaces_as_success() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &claimant).unwrap();
@@ -3234,6 +3262,7 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
@@ -3365,6 +3394,7 @@ async fn family_leave_journey_files_lists_and_approves() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &leaver).unwrap();
@@ -3556,6 +3586,7 @@ async fn pair_space_editor_keeps_flat_adds() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &row).unwrap();
@@ -3568,6 +3599,10 @@ async fn pair_space_editor_keeps_flat_adds() {
         },
     )
     .expect("device binding written");
+    // Synthetic test rebinds founder device to an Editor row leaving no live admin signer.
+    let _ = std::fs::remove_file(
+        vault_path.join(baluard_core::vault::min_version::MIN_CLIENT_VERSION_FILE),
+    );
 
     let state = Arc::new(VaultState::new(vault_path.clone()));
     state.open().await.expect("vault open");
@@ -3840,6 +3875,7 @@ async fn space_settings_lifecycle_and_locked_rejection() {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
             extra: Default::default(),
         };
         write_member(&vault_path, &member).unwrap();
@@ -4326,6 +4362,7 @@ fn rebind_device(
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        identity_hybrid_wrap_pubkey: None,
         extra: Default::default(),
     };
     write_member(vault_path, &member).expect("write member row");

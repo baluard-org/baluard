@@ -553,6 +553,14 @@ enum DeviceCommands {
         /// Device UUID to revoke.
         device_id: String,
     },
+    /// Show device update status for the latest vault security protection.
+    PqStatus,
+    /// Complete the security upgrade across devices and enforce the new floor.
+    PqUpgrade {
+        /// Remove enrolled devices that have not updated yet so protection can finish.
+        #[arg(long)]
+        remove_outdated: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2348,6 +2356,12 @@ fn main() {
             }
             DeviceCommands::Revoke { device_id } => {
                 commands::handle_device_revoke(mode, &vault_path, cli.socket.as_deref(), &device_id)
+            }
+            DeviceCommands::PqStatus => {
+                commands::handle_pq_status(mode, &vault_path, cli.socket.as_deref())
+            }
+            DeviceCommands::PqUpgrade { remove_outdated } => {
+                commands::handle_pq_upgrade(mode, &vault_path, cli.socket.as_deref(), remove_outdated)
             }
         },
 

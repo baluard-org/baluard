@@ -667,6 +667,9 @@ internal val ES: Map<String, String> = mapOf(
     "settings.fleetRevokeBody" to "¿Revocar \"{0}\"? Su acceso termina y todos los datos se vuelven a cifrar. No se puede deshacer.",
     "settings.fleetRevoked" to "Dispositivo revocado. Claves rotadas.",
     "settings.fleetFailed" to "Error al revocar.",
+    "settings.fleetNeedsUpdate" to "Actualización pendiente",
+    "settings.fleetGraceActive" to "{0} dispositivo(s) aún no tienen la última actualización de la aplicación.",
+    "settings.fleetGraceExpired" to "{0} dispositivo(s) siguen sin actualizarse tras 14 días. Revoca los antiguos o finaliza la mejora desde Escritorio.",
 
     "settings.backupExport" to "Copia cifrada",
 

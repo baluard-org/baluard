@@ -902,10 +902,10 @@ impl VaultState {
                             // the still-uncommitted record.
                             handle.nudge(device_id.clone()).await;
                         }
-                        let migrated_v3 = state.migrate_vault_to_v3_inner().await;
+                        let migrated_v4 = state.migrate_vault_to_v4_inner().await;
                         let removed = state.sweep_grants_if_admin_inner().await;
                         let (vault_id, seats) = state.sweep_join_approvals_if_admin_inner().await;
-                        if migrated_v3 > 0 || removed > 0 || !seats.is_empty() {
+                        if migrated_v4 > 0 || removed > 0 || !seats.is_empty() {
                             handle.on_mutation(device_id).await;
                         }
                         // P8c seat upgrades run outside the vault lock.
@@ -936,7 +936,7 @@ impl VaultState {
                     });
                 } else {
                     // No remote (or autosync disabled): no pull can race, so migrate and sweep inline.
-                    let _ = self.migrate_vault_to_v3_inner().await;
+                    let _ = self.migrate_vault_to_v4_inner().await;
                     let removed = self.sweep_grants_if_admin_inner().await;
                     let (vault_id, seats) = self.sweep_join_approvals_if_admin_inner().await;
                     if removed > 0 {
@@ -977,7 +977,7 @@ impl VaultState {
     /// admin-only write: the commit would be refused at pull time on
     /// every peer. Best-effort: failures retry at the next unlock.
     /// Returns the number of removed grants.
-    async fn migrate_vault_to_v3_inner(&self) -> usize {
+    async fn migrate_vault_to_v4_inner(&self) -> usize {
         let guard = self.inner.read().await;
         let Some(handle) = guard.as_ref() else {
             return 0;
@@ -985,10 +985,10 @@ impl VaultState {
         if !handle.is_unlocked() {
             return 0;
         }
-        match handle.migrate_vault_to_v3() {
+        match handle.migrate_vault_to_v4() {
             Ok(n) => n,
             Err(e) => {
-                log::warn!("[state] v3 vault migration deferred: {e}");
+                log::warn!("[state] v4 vault migration deferred: {e}");
                 0
             }
         }
@@ -10212,7 +10212,7 @@ impl VaultState {
         // synchronous git IO plus signature verifies and must not pin the
         // read lock or the executor thread (spawn_blocking, matching the
         // sync-path precedent).
-        let (index, registry, names, vault_path, self_device_id) = {
+        let (index, registry, names, vault_path, self_device_id, pq_fleet, can_complete_upgrade) = {
             let guard = self.inner.read().await;
             let handle = guard.as_ref().ok_or("Vault not opened")?;
             if !handle.is_unlocked() {
@@ -10221,13 +10221,24 @@ impl VaultState {
             let index = handle.load_activity_enc().map_err(|e| format!("{e}"))?;
             let registry = handle.device_manager.registry().clone();
             let names = handle.device_display_names();
+            let pq_fleet = handle.pq_fleet_status().ok();
+            let can_complete_upgrade = handle.unlocked().holds_root();
             (
                 index,
                 registry,
                 names,
                 self.vault_path.clone(),
                 handle.device_id.to_string(),
+                pq_fleet,
+                can_complete_upgrade,
             )
+        };
+        let needs_pq_update = |entry: &baluard_core::vault::manifest::DeviceEntry| -> bool {
+            entry
+                .hybrid_encryption_public_key
+                .as_deref()
+                .and_then(baluard_core::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                .is_none()
         };
 
         // C5: device names live in the encrypted settings map after the
@@ -10259,11 +10270,11 @@ impl VaultState {
             if enrolled && !registry.devices.contains_key(&uuid) {
                 continue;
             }
-            let name = registry
+            let (name, device_needs_update) = registry
                 .devices
                 .get(&uuid)
-                .map(|d| resolve_name(uuid_str, &d.name))
-                .unwrap_or_else(|| "Unknown".into());
+                .map(|d| (resolve_name(uuid_str, &d.name), needs_pq_update(d)))
+                .unwrap_or_else(|| ("Unknown".into(), false));
             rows.insert(
                 uuid_str.clone(),
                 serde_json::json!({
@@ -10272,6 +10283,7 @@ impl VaultState {
                     "last_push": entry.last_push,
                     "last_commit": entry.last_commit,
                     "epoch": entry.epoch,
+                    "needs_pq_update": device_needs_update,
                 }),
             );
         }
@@ -10303,6 +10315,7 @@ impl VaultState {
                             "last_push": when,
                             "last_commit": oid.to_string(),
                             "epoch": entry.last_seen_epoch,
+                            "needs_pq_update": needs_pq_update(entry),
                         }),
                     );
                 }
@@ -10320,6 +10333,7 @@ impl VaultState {
                         "last_push": serde_json::Value::Null,
                         "last_commit": serde_json::Value::Null,
                         "epoch": entry.last_seen_epoch,
+                        "needs_pq_update": needs_pq_update(entry),
                     })
                 });
             }
@@ -10327,10 +10341,68 @@ impl VaultState {
 
         let devices: Vec<serde_json::Value> = rows.into_values().collect();
 
-        serde_json::to_string(
-            &serde_json::json!({ "devices": devices, "self_device_id": self_device_id }),
-        )
+        serde_json::to_string(&serde_json::json!({
+            "devices": devices,
+            "self_device_id": self_device_id,
+            "pq_fleet": pq_fleet,
+            "can_complete_upgrade": can_complete_upgrade,
+        }))
         .map_err(|e| format!("{e}"))
+    }
+
+    /// Return post-upgrade compatibility status across all enrolled devices.
+    pub async fn pq_status(&self) -> Result<String, String> {
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
+        if !handle.is_unlocked() {
+            return Err("Vault is locked".into());
+        }
+        let status = handle
+            .pq_fleet_status()
+            .map_err(|e| format!("security status failed: {e}"))?;
+        let mut val = serde_json::to_value(&status).map_err(|e| format!("{e}"))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "can_complete_upgrade".into(),
+                serde_json::Value::Bool(handle.unlocked().holds_root()),
+            );
+        }
+        serde_json::to_string(&val).map_err(|e| format!("{e}"))
+    }
+
+    /// Complete the v4 security upgrade: optionally exclude outdated devices
+    /// that lack hybrid protection, rotate vault keys, and enforce the minimum
+    /// client version floor so unpatched devices cannot rejoin.
+    pub async fn pq_rotate_epoch(&self, exclude_classic_devices: bool) -> Result<String, String> {
+        let mut guard = self.inner.write().await;
+        let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
+        if !handle.is_unlocked() {
+            return Err("Vault is locked".into());
+        }
+        let self_device_id = handle.device_id.to_string();
+        let report = handle
+            .rotate_pq_epoch(exclude_classic_devices)
+            .map_err(|e| format!("{e}"))?;
+        for excluded_id in &report.excluded_device_ids {
+            if let Err(e) = baluard_core::device_manager::DeviceActivityIndex::remove_device(
+                &self.vault_path,
+                excluded_id,
+            ) {
+                log::warn!("failed to clean activity index for {excluded_id}: {e}");
+            }
+        }
+        let enroll_vk = handle.enroll_verify_key();
+        drop(guard);
+        self.autosync.refresh_enroll_vk(enroll_vk).await;
+        #[cfg(feature = "p2p")]
+        {
+            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
+                &self.vault_path,
+            );
+            self.p2p.update_roster_pubkeys(&pubkeys).await;
+        }
+        self.autosync.nudge(self_device_id).await;
+        serde_json::to_string(&report).map_err(|e| format!("{e}"))
     }
 
     /// Revoke a device by UUID. Removes it from the registry and rotates keys.
@@ -10587,12 +10659,18 @@ impl VaultState {
         // migration on unlock); the registry file is the pre-migration
         // fallback for entries not yet folded.
         let names = handle.device_display_names();
+        let pq_fleet = handle.pq_fleet_status().ok();
         let devices: Vec<serde_json::Value> = handle.registry.devices.values().map(|entry| {
             let name = names
                 .get(&entry.device_id.to_string())
                 .cloned()
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| entry.name.clone());
+            let needs_pq_update = entry
+                .hybrid_encryption_public_key
+                .as_deref()
+                .and_then(baluard_core::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                .is_none();
             serde_json::json!({
                 "name": name,
                 "device_id": entry.device_id,
@@ -10603,12 +10681,14 @@ impl VaultState {
                     entry.signing_public_key.get(..8).unwrap_or(&entry.signing_public_key),
                     entry.signing_public_key.get(56..).unwrap_or("")),
                 "enrolled_at": entry.enrolled_at,
+                "needs_pq_update": needs_pq_update,
             })
         }).collect();
 
         let json = serde_json::json!({
             "devices": devices,
             "total": handle.registry.count(),
+            "pq_fleet": pq_fleet,
         });
         Ok(json.to_string())
     }
@@ -10668,6 +10748,8 @@ impl VaultState {
             baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
         let (ed25519_signing, ed25519_verifying) =
             baluard_core::crypto::signature::generate_ed25519_keypair();
+        let (hybrid_seed, hybrid_public) =
+            baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
 
         let mut nonce_bytes = [0u8; 32];
         getrandom::fill(&mut nonce_bytes).expect("os entropy");
@@ -10689,6 +10771,7 @@ impl VaultState {
             vault_id: None,
             epoch: None,
             registry_version: None,
+            hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
         };
 
         // Open DeviceManager and call enroll_with_recovery_phrase.
@@ -10711,7 +10794,9 @@ impl VaultState {
             "device_id": result.device_id.to_string(),
             "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
             "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
+            "hybrid_private": hex::encode(&*hybrid_seed),
         });
+        drop(hybrid_seed);
         let privkey_path = vault_path.join("meta/device-privkey.json");
         let privkey_json =
             serde_json::to_string_pretty(&privkey_data).map_err(|e| format!("{e}"))?;

@@ -21,22 +21,33 @@
 
 use ed25519_dalek::SigningKey;
 use x25519_dalek::StaticSecret;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{BaluardError, VaultError};
 use crate::secret_file;
 
+const IDENTITY_HYBRID_INFO: &[u8] = b"baluard-identity-hybrid-wrap-v1";
+
 /// The per-human identity: Ed25519 for signing (contact cards, status
-/// payloads), X25519 for HPKE key wraps. Both derive from one 32-byte seed,
-/// so serialization and escrow only ever handle the seed.
+/// payloads), X25519 and X25519MLKEM768 for HPKE key wraps. All derive
+/// deterministically from one 32-byte seed, so serialization and escrow
+/// only ever handle the seed.
 pub struct IdentityKeys {
     signing: SigningKey,
     wrapping: StaticSecret,
+    hybrid_seed: Zeroizing<[u8; 32]>,
+    hybrid_pub: Vec<u8>,
+}
+
+impl Drop for IdentityKeys {
+    fn drop(&mut self) {
+        self.hybrid_seed.zeroize();
+    }
 }
 
 impl IdentityKeys {
     /// Generate a fresh identity from the OS CSPRNG.
     pub fn generate() -> Result<Self, BaluardError> {
-        use zeroize::Zeroize;
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).expect("os entropy");
         let keys = Self::from_seed(&seed);
@@ -44,13 +55,12 @@ impl IdentityKeys {
         Ok(keys)
     }
 
-    /// Rebuild from a 32-byte seed. The X25519 wrapping secret is derived
-    /// from the Ed25519 seed via SHA-512 + RFC 7748 clamping (the standard
-    /// Ed25519→X25519 conversion; deterministic, no second secret to
-    /// store).
+    /// Rebuild from a 32-byte seed. Both the X25519 wrapping secret and the
+    /// hybrid X25519MLKEM768 seed derive deterministically from the 32-byte
+    /// identity seed via domain-separated derivations.
     pub fn from_seed(seed: &[u8; 32]) -> Self {
-        use sha2::{Digest, Sha512};
-        use zeroize::Zeroize;
+        use hkdf::Hkdf;
+        use sha2::{Digest, Sha256, Sha512};
         let signing = SigningKey::from_bytes(seed);
         let mut hash = Sha512::digest(seed);
         let mut x25519_bytes = [0u8; 32];
@@ -61,7 +71,20 @@ impl IdentityKeys {
         x25519_bytes[31] |= 64;
         let wrapping = StaticSecret::from(x25519_bytes);
         x25519_bytes.zeroize();
-        Self { signing, wrapping }
+
+        let hkdf = Hkdf::<Sha256>::new(None, seed);
+        let mut hybrid_ikm = Zeroizing::new([0u8; 32]);
+        hkdf.expand(IDENTITY_HYBRID_INFO, &mut *hybrid_ikm)
+            .expect("32 bytes is valid HKDF output");
+        let (hybrid_seed, hybrid_pub) =
+            crate::crypto::hpke_wrap::derive_hybrid_keypair_from_ikm(&hybrid_ikm);
+
+        Self {
+            signing,
+            wrapping,
+            hybrid_seed,
+            hybrid_pub,
+        }
     }
 
     pub fn from_seed_bytes(bytes: &[u8]) -> Result<Self, BaluardError> {
@@ -87,6 +110,14 @@ impl IdentityKeys {
 
     pub fn wrapping_pub_bytes(&self) -> [u8; 32] {
         *x25519_dalek::PublicKey::from(&self.wrapping).as_bytes()
+    }
+
+    pub fn hybrid_wrapping_secret_bytes(&self) -> &[u8; 32] {
+        &self.hybrid_seed
+    }
+
+    pub fn hybrid_wrapping_pub_bytes(&self) -> &[u8] {
+        &self.hybrid_pub
     }
 }
 
