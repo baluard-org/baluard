@@ -10320,6 +10320,63 @@ impl SyncEngine {
         new_reg.devices.contains_key(&signer_id)
     }
 
+    /// True when any parent commit's roster carries a valid hybrid key for
+    /// the device: evidence the key reached remote history, so a tree
+    /// without it is a strip. A key that was only ever published locally
+    /// (own roster bump ahead of a blocked push, approve_join, intro) has
+    /// no parent evidence, which is what lets a fresh PQ upgrade merge
+    /// instead of deadlocking (the 0.14.0 phone deadlock).
+    fn hybrid_key_in_commit_parents(
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+        dev_id: &uuid::Uuid,
+    ) -> Result<bool, BaluardError> {
+        for i in 0..commit.parent_count() {
+            let parent = commit
+                .parent(i)
+                .map_err(|e| SyncError::Git(format!("parent {i}: {e}")))?;
+            let parent_tree = parent
+                .tree()
+                .map_err(|e| SyncError::Git(format!("parent tree: {e}")))?;
+            if let Some(bytes) = Self::tree_blob_bytes(repo, &parent_tree, "meta/devices.json")?
+                && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
+                && let Some(entry) = reg.devices.get(dev_id)
+                && let Some(h) = entry.hybrid_encryption_public_key.as_deref()
+                && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Member variant of [`Self::hybrid_key_in_commit_parents`], reading the
+    /// same member file path from each parent's members tree.
+    fn member_hybrid_key_in_commit_parents(
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+        member_file: &str,
+    ) -> Result<bool, BaluardError> {
+        let path = format!("{}/{member_file}", crate::vault::members::MEMBERS_DIR);
+        for i in 0..commit.parent_count() {
+            let parent = commit
+                .parent(i)
+                .map_err(|e| SyncError::Git(format!("parent {i}: {e}")))?;
+            let parent_tree = parent
+                .tree()
+                .map_err(|e| SyncError::Git(format!("parent tree: {e}")))?;
+            if let Some(bytes) = Self::tree_blob_bytes(repo, &parent_tree, &path)?
+                && let Ok(member) =
+                    serde_json::from_slice::<crate::vault::members::MemberFile>(&bytes)
+                && let Some(h) = member.identity_hybrid_wrap_pubkey.as_deref()
+                && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn check_pq_ratchet_in_commit(
         &self,
         repo: &Repository,
@@ -10327,7 +10384,9 @@ impl SyncEngine {
     ) -> Result<(), BaluardError> {
         // No empty-state early return: the observation pass below must run
         // on fresh clones too, or a cloned vault never starts the grace
-        // clock or records hybrid devices from history (review F4). The
+        // clock from roster history (review F4). Hybrid-device records
+        // themselves are only written by the pull-path observation of
+        // remote trees and by the publishing flows, never here. The
         // downgrade checks are no-ops on empty state, so running them is
         // free.
         let mut ratchet =
@@ -10344,6 +10403,17 @@ impl SyncEngine {
                     .hybrid_encryption_public_key
                     .as_deref()
                     .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
+                if h.is_none()
+                    && ratchet.is_device_ratcheted(dev_id)
+                    && !Self::hybrid_key_in_commit_parents(repo, commit, dev_id)?
+                {
+                    // The key never reached remote history (own roster
+                    // bump still waiting on a blocked push, approve_join,
+                    // intro), so an incoming tree without it is not a
+                    // strip and must not deadlock pulls. The merge
+                    // restores it once the cycle heals.
+                    continue;
+                }
                 ratchet.ensure_device_not_downgraded(dev_id, h.as_deref())?;
                 // PQ-2: the first roster observation of any ML-DSA signing
                 // key starts the 90-day Ed25519-only grace clock, sticky.
@@ -10388,6 +10458,12 @@ impl SyncEngine {
                         .identity_hybrid_wrap_pubkey
                         .as_deref()
                         .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
+                    if h.is_none()
+                        && ratchet.is_member_ratcheted(&member.id)
+                        && !Self::member_hybrid_key_in_commit_parents(repo, commit, name)?
+                    {
+                        continue;
+                    }
                     ratchet.ensure_member_not_downgraded(&member.id, h.as_deref())?;
                 }
             }
@@ -10996,9 +11072,10 @@ mod tests {
 
     #[test]
     fn pq_ratchet_refuses_hybrid_strip_in_incoming_roster() {
-        // A pre-PQ-0 client rewriting devices.json drops the hybrid
-        // key silently; once this install holds sticky ratchet state
-        // for that device the commit must be refused, not accepted.
+        // A true strip is a devices.json that drops a hybrid key its
+        // PARENT carried: the key was in remote history, so dropping it
+        // is exactly what a pre-PQ-0 (or hostile) writer does and the
+        // commit must be refused.
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("vault");
         std::fs::create_dir_all(vault.join("meta")).unwrap();
@@ -11021,8 +11098,93 @@ mod tests {
         ratchet.record_hybrid_device(dev_id);
         ratchet.save(&vault).unwrap();
 
-        // HEAD commit carries a devices.json stripped of the hybrid
-        // field — exactly what a pre-PQ-0 binary writes back.
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let stripped: serde_json::Value = {
+            let mut v: serde_json::Value = serde_json::from_str(&reg_json).unwrap();
+            for entry in v
+                .get_mut("devices")
+                .and_then(|d| d.as_object_mut())
+                .expect("devices map")
+                .values_mut()
+            {
+                entry
+                    .as_object_mut()
+                    .expect("device entry")
+                    .remove("hybrid_encryption_public_key");
+            }
+            v
+        };
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            // git2's treebuilder insert takes the raw libgit2 filemode
+            // int: 0o100644 blob, 0o040000 tree.
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+
+        let parent_id = commit_tree(
+            &repo,
+            &serde_json::from_str::<serde_json::Value>(&reg_json).unwrap(),
+            &[],
+        );
+        let strip_id = commit_tree(&repo, &stripped, &[parent_id]);
+        let commit = repo.find_commit(strip_id).unwrap();
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        let err = engine
+            .check_pq_ratchet_in_commit(&repo, &commit)
+            .expect_err("strip must be refused");
+        let msg = err.to_string();
+        assert!(
+            msg.to_lowercase().contains("downgrade"),
+            "expected downgrade refusal, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn pq_ratchet_allows_own_unpublished_hybrid_key() {
+        // The 0.14.0 phone deadlock: a device publishes its hybrid key
+        // locally (ratchet armed) while the push is still blocked, so
+        // every remote commit lacks the key. That is not a strip - the
+        // key never reached remote history - and must not refuse, or
+        // the pull can never complete to let the merge publish it.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let reg_json = reg.to_deterministic_json().unwrap();
+        std::fs::write(vault.join("meta/devices.json"), &reg_json).unwrap();
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
         let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
         let mut stripped: serde_json::Value = serde_json::from_str(&reg_json).unwrap();
         for entry in stripped
@@ -11038,8 +11200,6 @@ mod tests {
         }
         let blob = repo.blob(&serde_json::to_vec(&stripped).unwrap()).unwrap();
         let mut meta_tb = repo.treebuilder(None).unwrap();
-        // git2's treebuilder insert takes the raw libgit2 filemode int:
-        // 0o100644 blob, 0o040000 tree.
         meta_tb.insert("devices.json", blob, 0o100644).unwrap();
         let meta_id = meta_tb.write().unwrap();
         let mut root_tb = repo.treebuilder(None).unwrap();
@@ -11052,14 +11212,153 @@ mod tests {
         let commit = repo.find_commit(commit_id).unwrap();
 
         let engine = SyncEngine::new(&vault, "other-device", None);
+        engine
+            .check_pq_ratchet_in_commit(&repo, &commit)
+            .expect("a key with no remote history must not refuse pulls");
+    }
+
+    #[test]
+    fn pq_ratchet_refuses_strip_in_second_parent_of_merge() {
+        // A strip arriving in a merge commit is refused when either
+        // parent carries the key: all parents count as evidence.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let reg_json = reg.to_deterministic_json().unwrap();
+        std::fs::write(vault.join("meta/devices.json"), &reg_json).unwrap();
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let full: serde_json::Value = serde_json::from_str(&reg_json).unwrap();
+        let mut stripped = full.clone();
+        for entry in stripped
+            .get_mut("devices")
+            .and_then(|d| d.as_object_mut())
+            .expect("devices map")
+            .values_mut()
+        {
+            entry
+                .as_object_mut()
+                .expect("device entry")
+                .remove("hybrid_encryption_public_key");
+        }
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let base = commit_tree(&repo, &full, &[]);
+        let side_a = commit_tree(&repo, &full, &[base]);
+        let side_b = commit_tree(&repo, &stripped, &[base]);
+        let merge = commit_tree(&repo, &stripped, &[side_a, side_b]);
+        let commit = repo.find_commit(merge).unwrap();
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
         let err = engine
             .check_pq_ratchet_in_commit(&repo, &commit)
-            .expect_err("strip must be refused");
-        let msg = err.to_string();
-        assert!(
-            msg.to_lowercase().contains("downgrade"),
-            "expected downgrade refusal, got: {msg}"
-        );
+            .expect_err("merge-side strip must be refused");
+        assert!(err.to_string().to_lowercase().contains("downgrade"));
+    }
+
+    #[test]
+    fn pq_ratchet_member_rules_follow_parent_evidence() {
+        // Members mirror devices: a member key with no remote history
+        // passes; a strip against a parent that carried it refuses.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let member_id = uuid::Uuid::new_v4();
+        // MemberFile requires display_name, role, and trust beyond the id.
+        let member_json = serde_json::json!({
+            "id": member_id.to_string(),
+            "display_name": "Member",
+            "role": "editor",
+            "trust": "channel",
+            "identity_hybrid_wrap_pubkey": "04".repeat(1216),
+        });
+        let member_stripped = serde_json::json!({
+            "id": member_id.to_string(),
+            "display_name": "Member",
+            "role": "editor",
+            "trust": "channel",
+        });
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_member(member_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let commit_tree = |repo: &git2::Repository,
+                           member: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(member).unwrap()).unwrap();
+            let mut members_tb = repo.treebuilder(None).unwrap();
+            members_tb
+                .insert(format!("{member_id}.json"), blob, 0o100644)
+                .unwrap();
+            let members_id = members_tb.write().unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("members", members_id, 0o040000).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let parent_id = commit_tree(&repo, &member_json, &[]);
+        let strip_id = commit_tree(&repo, &member_stripped, &[parent_id]);
+        let commit = repo.find_commit(strip_id).unwrap();
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        let err = engine
+            .check_pq_ratchet_in_commit(&repo, &commit)
+            .expect_err("member strip must be refused");
+        assert!(err.to_string().to_lowercase().contains("downgrade"));
+
+        // The never-published shape: no parents, so no evidence, no refusal.
+        let root_id = commit_tree(&repo, &member_stripped, &[]);
+        let commit = repo.find_commit(root_id).unwrap();
+        engine
+            .check_pq_ratchet_in_commit(&repo, &commit)
+            .expect("unpublished member key must not refuse");
     }
 
     #[test]
