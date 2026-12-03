@@ -2,7 +2,8 @@
 //!
 //! Shared between vault handle (unlock, rotation) and creation ceremony (Join mode).
 
-use crate::error::VaultError;
+use crate::crypto::hpke_wrap;
+use crate::error::{BaluardError, VaultError};
 
 /// Parsed keywrap data: HPKE ephemeral public key, ciphertext, and auth tag.
 #[derive(Debug)]
@@ -22,9 +23,11 @@ pub struct KeywrapData {
 ///   "tag": "<hex>"
 /// }
 /// ```
-pub fn parse_keywrap_json(json_str: &str) -> Result<KeywrapData, VaultError> {
+pub fn parse_keywrap_json(json_str: &str) -> Result<KeywrapData, BaluardError> {
     let keywrap: serde_json::Value = serde_json::from_str(json_str)
         .map_err(|e| VaultError::Corrupt(format!("keywrap json: {e}")))?;
+
+    hpke_wrap::validate_suite_json_value(keywrap.get("suite"))?;
 
     let eph_pub = hex::decode(keywrap["ephemeral_public"].as_str().unwrap_or(""))
         .map_err(|e| VaultError::Corrupt(format!("ephemeral_public hex: {e}")))?;
@@ -32,23 +35,23 @@ pub fn parse_keywrap_json(json_str: &str) -> Result<KeywrapData, VaultError> {
         return Err(VaultError::Corrupt(format!(
             "ephemeral_public: expected 32 bytes, got {}",
             eph_pub.len()
-        )));
+        ))
+        .into());
     }
 
     let ct = hex::decode(keywrap["encrypted_key"].as_str().unwrap_or(""))
         .map_err(|e| VaultError::Corrupt(format!("encrypted_key hex: {e}")))?;
     if ct.len() < 32 {
-        return Err(VaultError::Corrupt(format!(
-            "encrypted_key: too short ({} bytes)",
-            ct.len()
-        )));
+        return Err(
+            VaultError::Corrupt(format!("encrypted_key: too short ({} bytes)", ct.len())).into(),
+        );
     }
 
     let tag_hex = keywrap["tag"].as_str().unwrap_or("");
     let tag_bytes =
         hex::decode(tag_hex).map_err(|e| VaultError::Corrupt(format!("tag hex: {e}")))?;
     if tag_bytes.len() != 16 {
-        return Err(VaultError::Corrupt("invalid tag length".into()));
+        return Err(VaultError::Corrupt("invalid tag length".into()).into());
     }
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&tag_bytes);
@@ -142,6 +145,22 @@ mod tests {
         assert!(
             err.to_string().contains("keywrap json"),
             "expected json error: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_rejects_hybrid_suite_before_kem_length() {
+        let json = serde_json::json!({
+            "ephemeral_public": hex::encode([0xAAu8; 1120]),
+            "encrypted_key": hex::encode([0xBBu8; 64]),
+            "tag": hex::encode([0xCCu8; 16]),
+            "suite": "HybridX25519MlKem768",
+        })
+        .to_string();
+        let err = parse_keywrap_json(&json).unwrap_err();
+        assert!(
+            err.to_string().contains("update Baluard"),
+            "expected update-needed error instead of KEM length failure: {err}"
         );
     }
 }

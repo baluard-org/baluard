@@ -526,11 +526,13 @@ mod tests {
                 enrolled_at: 1_700_000_000,
                 enrolled_by: None,
                 last_seen_epoch: 1,
+                extra: serde_json::Map::new(),
             },
         );
         let reg = crate::devices::DeviceRegistry {
             version: 1,
             devices,
+            extra: serde_json::Map::new(),
         };
         std::fs::write(
             reg_dir.path().join("meta/devices.json"),

@@ -130,6 +130,12 @@ pub enum RevealWrap {
         encrypted_key: String,
         /// base64 HPKE GCM tag.
         wrap_tag: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "hpke_wrap::deserialize_supported_suite"
+        )]
+        suite: Option<hpke_wrap::HpkeSuite>,
     },
     Passphrase {
         /// Argon2id parameters including the salt.
@@ -303,6 +309,7 @@ pub fn seal_contact_reveal(
             ephemeral_public: b64.encode(eph),
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
+            suite: None,
         },
         payload: sealed,
     };
@@ -444,12 +451,14 @@ pub fn open_contact_reveal(
         ephemeral_public,
         encrypted_key,
         wrap_tag,
+        suite,
     } = &pkg.wrap
     else {
         return Err(BaluardError::from(VaultError::Corrupt(
             "reveal is not a contact reveal".into(),
         )));
     };
+    hpke_wrap::validate_suite_supported(*suite)?;
     check_not_expired(pkg.expires_at, now)?;
 
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -714,6 +723,7 @@ mod tests {
                 ephemeral_public: b64.encode(eph),
                 encrypted_key: b64.encode(ct),
                 wrap_tag: b64.encode(tag),
+                suite: None,
             },
             payload: sealed,
         };
@@ -776,6 +786,7 @@ mod tests {
                 ephemeral_public: b64.encode(eph),
                 encrypted_key: b64.encode(ct),
                 wrap_tag: b64.encode(tag),
+                suite: None,
             },
             payload: sealed,
         };
@@ -910,6 +921,7 @@ mod tests {
                 ephemeral_public: b64.encode(eph),
                 encrypted_key: b64.encode(ct),
                 wrap_tag: b64.encode(tag),
+                suite: None,
             },
             payload: serde_json::json!({}),
         };

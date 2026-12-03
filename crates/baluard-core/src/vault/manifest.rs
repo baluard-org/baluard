@@ -157,6 +157,10 @@ pub struct DeviceEntry {
     /// Last epoch this device was seen in. 0 = unknown.
     #[serde(default)]
     pub last_seen_epoch: u64,
+    /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields such as future
+    /// hybrid public keys when v3.x rewrites a device entry.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Plaintext device public keys (stored in meta/device-pks, quorum-signed).
@@ -164,6 +168,8 @@ pub struct DeviceEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevicePublicKeys {
     pub keys: Vec<DevicePublicKeyEntry>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +179,8 @@ pub struct DevicePublicKeyEntry {
     pub signing_public_key: String,
     /// Quorum signature over this entry (Ed25519, hex-encoded).
     pub quorum_signature: String,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Folder definition (stored in meta/folders.json).

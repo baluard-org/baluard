@@ -713,6 +713,7 @@ pub fn open_grant_wrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::InvalidOperation("That collection key wrap is damaged.".into()))?;
+    crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(GRANT_WRAP_FORMAT as u64) {
         return Err(VaultError::InvalidOperation("Unsupported wrap format.".into()).into());
     }
@@ -1423,6 +1424,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         }
     }
 

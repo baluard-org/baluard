@@ -275,6 +275,7 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
             enrolled_at: 1,
             enrolled_by: None,
             last_seen_epoch: 0,
+            extra: Default::default(),
         },
     );
     std::fs::write(&reg_path, serde_json::to_string_pretty(&reg).unwrap()).unwrap();
@@ -1550,6 +1551,7 @@ async fn unlock_sweeps_expired_grants_and_route_can_invoke() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&path, &row).unwrap();
     // The mint gate refuses past-dated grants, so the grant is minted
@@ -1636,6 +1638,7 @@ async fn collections_state_lifecycle_and_locked_rejection() {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -2926,6 +2929,7 @@ async fn family_default_add_collection_sugar() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: Some(wrap_pub),
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
     let grant_target = baluard_core::vault::collections::GrantTarget::Member { id: member_id };
@@ -3003,6 +3007,7 @@ async fn family_default_add_collection_sugar() {
         &baluard_core::vault::members::DeviceBinding {
             device_id: founder_device,
             member_id,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -3082,6 +3087,7 @@ async fn family_default_add_collection_sugar() {
         &baluard_core::vault::members::DeviceBinding {
             device_id: device_b,
             member_id: member_b,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -3124,6 +3130,7 @@ async fn family_claim_arming_surfaces_as_success() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &claimant).unwrap();
     let founder =
@@ -3142,6 +3149,7 @@ async fn family_claim_arming_surfaces_as_success() {
         &baluard_core::vault::members::DeviceBinding {
             device_id: handle.device_id,
             member_id: claimant.id,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -3226,6 +3234,7 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
     baluard_core::vault::members::write_device_binding(
@@ -3233,6 +3242,7 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
         &baluard_core::vault::members::DeviceBinding {
             device_id: uuid::Uuid::new_v4(),
             member_id,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -3355,6 +3365,7 @@ async fn family_leave_journey_files_lists_and_approves() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &leaver).unwrap();
     let leaver_device = uuid::Uuid::new_v4();
@@ -3363,6 +3374,7 @@ async fn family_leave_journey_files_lists_and_approves() {
         &baluard_core::vault::members::DeviceBinding {
             device_id: leaver_device,
             member_id: leaver_id,
+            extra: Default::default(),
         },
     )
     .unwrap();
@@ -3544,6 +3556,7 @@ async fn pair_space_editor_keeps_flat_adds() {
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     baluard_core::vault::members::write_member(&vault_path, &row).unwrap();
     baluard_core::vault::members::write_device_binding(
@@ -3551,6 +3564,7 @@ async fn pair_space_editor_keeps_flat_adds() {
         &baluard_core::vault::members::DeviceBinding {
             device_id,
             member_id: member,
+            extra: Default::default(),
         },
     )
     .expect("device binding written");
@@ -3826,6 +3840,7 @@ async fn space_settings_lifecycle_and_locked_rejection() {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         write_member(&vault_path, &member).unwrap();
         baluard_core::vault::members::write_device_binding(
@@ -3833,6 +3848,7 @@ async fn space_settings_lifecycle_and_locked_rejection() {
             &baluard_core::vault::members::DeviceBinding {
                 device_id,
                 member_id: member.id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -4310,6 +4326,7 @@ fn rebind_device(
         removed_reason: None,
         transport_username: None,
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     write_member(vault_path, &member).expect("write member row");
     write_device_binding(
@@ -4317,6 +4334,7 @@ fn rebind_device(
         &DeviceBinding {
             device_id,
             member_id: member.id,
+            extra: Default::default(),
         },
     )
     .expect("write binding");

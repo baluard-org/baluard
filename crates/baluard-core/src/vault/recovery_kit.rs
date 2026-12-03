@@ -54,6 +54,12 @@ pub struct RecoveryKitFile {
     pub ephemeral_pub: String,
     pub encrypted_key: String,
     pub tag: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hpke_wrap::deserialize_supported_suite"
+    )]
+    pub suite: Option<hpke_wrap::HpkeSuite>,
     /// Family-spaces §7/§10: the public half of an Ed25519 key derived
     /// from the SAME phrase (the unused second half of the BIP-39
     /// seed). A kit-recovered device signs its FIRST commit with the
@@ -282,6 +288,7 @@ fn mint_kit(
         ephemeral_pub: hex::encode(&ephemeral_pub),
         encrypted_key: hex::encode(&ciphertext),
         tag: hex::encode(tag),
+        suite: None,
         verifier_pub: Some(verifier_hex.clone()),
         created_at: kit_created_at,
         root_check: seal_root_check(
@@ -439,6 +446,7 @@ pub fn verify_recovery_phrase(vault_path: &Path, phrase: &str) -> Result<(), Bal
                 .map_err(|e| VaultError::Metadata(format!("reading recovery.json: {e}")))?,
         )
         .map_err(|e| VaultError::Metadata(format!("parsing recovery.json: {e}")))?;
+        hpke_wrap::validate_suite_json_value(json.get("suite"))?;
         let eph_pub = hex::decode(json["ephemeral_public"].as_str().unwrap_or(""))
             .map_err(|e| VaultError::Corrupt(format!("recovery eph_public hex: {e}")))?;
         let ct = hex::decode(json["encrypted_key"].as_str().unwrap_or(""))

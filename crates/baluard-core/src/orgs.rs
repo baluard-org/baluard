@@ -17,6 +17,12 @@ pub struct WrappedKeyBundle {
     pub ephemeral_pub: String, // hex
     pub ciphertext: String,    // hex
     pub tag: String,           // hex
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hpke_wrap::deserialize_supported_suite"
+    )]
+    pub suite: Option<hpke_wrap::HpkeSuite>,
 }
 
 /// Wrap `key` to `recipient` and hex-encode the HPKE result into a bundle.
@@ -34,6 +40,7 @@ pub fn wrap_to_bundle(
         ephemeral_pub: hex::encode(eph_pub),
         ciphertext: hex::encode(ct),
         tag: hex::encode(tag),
+        suite: None,
     })
 }
 

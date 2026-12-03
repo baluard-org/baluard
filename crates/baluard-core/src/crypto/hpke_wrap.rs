@@ -24,6 +24,54 @@ use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 
+/// Whether this build understands hybrid (X-Wing) wraps. PQ-0 builds leave
+/// this false so a hybrid entry fails as an update-needed error at parse
+/// time instead of a KEM-length error deep in unwrap (ADR 0117 PQ-0).
+pub const HYBRID_WRAPS_SUPPORTED: bool = false;
+
+/// PQ-0 gate: a suite other than the classic baseline is unopenable while
+/// [`HYBRID_WRAPS_SUPPORTED`] is false.
+pub fn validate_suite_supported(suite: Option<HpkeSuite>) -> Result<(), CryptoError> {
+    match suite {
+        None | Some(HpkeSuite::ClassicX25519) => Ok(()),
+        Some(HpkeSuite::HybridX25519MlKem768) if HYBRID_WRAPS_SUPPORTED => Ok(()),
+        Some(HpkeSuite::HybridX25519MlKem768) => Err(CryptoError::HybridWrapRequiresUpdate),
+    }
+}
+
+/// Validate a raw JSON `"suite"` field before any KEM-length check so a future
+/// hybrid/PQ wrap fails with `HybridWrapRequiresUpdate` rather than a byte-length error.
+pub fn validate_suite_json_value(
+    suite: Option<&serde_json::Value>,
+) -> Result<Option<HpkeSuite>, CryptoError> {
+    let parsed = match suite {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => match s.as_str() {
+            "ClassicX25519" => Some(HpkeSuite::ClassicX25519),
+            "HybridX25519MlKem768" => Some(HpkeSuite::HybridX25519MlKem768),
+            _ => return Err(CryptoError::HybridWrapRequiresUpdate),
+        },
+        Some(serde_json::Value::Number(n)) => match n.as_u64() {
+            Some(1) => Some(HpkeSuite::ClassicX25519),
+            Some(2) => Some(HpkeSuite::HybridX25519MlKem768),
+            _ => return Err(CryptoError::HybridWrapRequiresUpdate),
+        },
+        Some(_) => return Err(CryptoError::HybridWrapRequiresUpdate),
+    };
+    validate_suite_supported(parsed)?;
+    Ok(parsed)
+}
+
+/// Serde deserializer for optional `suite` fields on persisted key wraps.
+pub fn deserialize_supported_suite<'de, D>(deserializer: D) -> Result<Option<HpkeSuite>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    validate_suite_json_value(raw.as_ref()).map_err(serde::de::Error::custom)
+}
+
 /// AES-256-GCM tag length in bytes (RFC 9180 §6.1).
 const GCM_TAG_LEN: usize = 16;
 

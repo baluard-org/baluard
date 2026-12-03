@@ -68,6 +68,12 @@ pub struct OutboxKeywrap {
     pub encrypted_key: String,
     pub wrap_tag: String,
     pub signature: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hpke_wrap::deserialize_supported_suite"
+    )]
+    pub suite: Option<hpke_wrap::HpkeSuite>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -603,6 +609,7 @@ pub fn publish_entry(
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
             signature: hex::encode(sig.to_bytes()),
+            suite: None,
         };
         std::fs::write(
             &keywrap_path,
@@ -1309,6 +1316,7 @@ mod tests {
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
             signature: hex::encode(sig.to_bytes()),
+            suite: None,
         };
         std::fs::write(
             outbox.join(KEYWRAP_FILE),

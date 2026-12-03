@@ -113,6 +113,10 @@ pub struct MemberFile {
     /// rows: the SGK-derived wrap covers them until the Team-shape flip.
     #[serde(default)]
     pub identity_wrap_pubkey: Option<String>,
+    /// Forward-compat (ADR 0117 PQ-0): preserve unknown fields such as future
+    /// hybrid public keys when v3.x rewrites a member record.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// S1a-5: reset provenance on a tombstoned member row.
@@ -130,6 +134,8 @@ pub struct MemberReset {
 pub struct DeviceBinding {
     pub device_id: Uuid,
     pub member_id: Uuid,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Write (or replace) one member file.
@@ -512,6 +518,7 @@ pub fn bind_to_owner(vault_path: &Path, device_id: Uuid) -> Result<(), BaluardEr
             &DeviceBinding {
                 device_id,
                 member_id,
+                extra: Default::default(),
             },
         )?;
     }
@@ -597,6 +604,7 @@ pub fn reset_member(
         // The successor re-introduces with a fresh card; approval
         // overwrites this from the card's wrap pubkey.
         identity_wrap_pubkey: None,
+        extra: Default::default(),
     };
     write_member(vault_path, &successor)?;
     let code = create_invite(
@@ -2276,6 +2284,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         write_member(vault, &owner).unwrap();
         write_device_binding(
@@ -2283,6 +2292,7 @@ mod tests {
             &DeviceBinding {
                 member_id: owner.id,
                 device_id: Uuid::new_v4(),
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -2311,6 +2321,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         // Simulate the approval that binds the second member.
         write_member(vault, &member).unwrap();
@@ -2319,6 +2330,7 @@ mod tests {
             &DeviceBinding {
                 member_id: member.id,
                 device_id: Uuid::new_v4(),
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -2355,6 +2367,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         let partner = MemberFile {
             id: Uuid::new_v4(),
@@ -2371,6 +2384,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         write_member(vault, &owner).unwrap();
         write_member(vault, &partner).unwrap();
@@ -2390,5 +2404,32 @@ mod tests {
         // A pair Space has no admins: the demoted owner stays an editor
         // so a later reset of their row mints an invite the gate admits.
         assert_eq!(old.role, MemberRole::Editor);
+    }
+
+    #[test]
+    fn member_record_roundtrip_preserves_unknown_hybrid_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let member_id = Uuid::new_v4();
+        let json = serde_json::json!({
+            "id": member_id,
+            "display_name": "Alice",
+            "email": null,
+            "role": "editor",
+            "trust": "verified",
+            "hybrid_wrap_pubkey": hex::encode([8u8; 64]),
+        })
+        .to_string();
+        let mut row: MemberFile = serde_json::from_str(&json).unwrap();
+        row.display_name = "Alice Updated".into();
+        write_member(dir.path(), &row).unwrap();
+        let reloaded_raw = std::fs::read_to_string(
+            dir.path()
+                .join(MEMBERS_DIR)
+                .join(format!("{member_id}.json")),
+        )
+        .unwrap();
+        let reloaded_val: serde_json::Value = serde_json::from_str(&reloaded_raw).unwrap();
+        assert_eq!(reloaded_val["display_name"], "Alice Updated");
+        assert_eq!(reloaded_val["hybrid_wrap_pubkey"], hex::encode([8u8; 64]));
     }
 }

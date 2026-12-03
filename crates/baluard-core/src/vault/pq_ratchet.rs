@@ -1,0 +1,159 @@
+//! Local sticky post-quantum ratchet storage (ADR 0117 Wave PQ-0).
+//!
+//! Tracks whether a vault has observed hybrid wrapping and which devices or
+//! members have published hybrid keys, plus the PQ signing generation floor.
+//! Stored locally in gitignored `meta/pq-ratchet.json`. Inert in v3.x; enforced
+//! starting in v4 (Wave PQ-1 / PQ-2) so a remote writer cannot strip a hybrid
+//! public key and force a classical downgrade.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{BaluardError, VaultError};
+
+/// Local-only (gitignored) sticky PQ ratchet state path relative to vault root.
+pub const PQ_RATCHET_FILE: &str = "meta/pq-ratchet.json";
+
+/// Schema version for [`PqRatchetState`].
+pub const PQ_RATCHET_FORMAT: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PqRatchetState {
+    #[serde(default = "default_ratchet_version")]
+    pub version: u32,
+    /// Sticky vault-wide flag: once hybrid wraps are observed, never reverts.
+    #[serde(default)]
+    pub has_hybrid: bool,
+    /// Devices that have published a hybrid encryption key in a signed roster record.
+    #[serde(default)]
+    pub hybrid_devices: BTreeSet<Uuid>,
+    /// Members that have published a hybrid wrap key in a signed member record.
+    #[serde(default)]
+    pub hybrid_members: BTreeSet<Uuid>,
+    /// Sticky floor for PQ signing generations (inert until Wave PQ-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_pq_sig_generation: Option<u64>,
+    /// Forward-compat preservation of future ratchet fields.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn default_ratchet_version() -> u32 {
+    PQ_RATCHET_FORMAT
+}
+
+impl Default for PqRatchetState {
+    fn default() -> Self {
+        Self {
+            version: PQ_RATCHET_FORMAT,
+            has_hybrid: false,
+            hybrid_devices: BTreeSet::new(),
+            hybrid_members: BTreeSet::new(),
+            min_pq_sig_generation: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+}
+
+impl PqRatchetState {
+    /// Load local ratchet state, returning a fresh default when absent.
+    pub fn load_or_default(vault_path: &Path) -> Result<Self, BaluardError> {
+        let path = vault_path.join(PQ_RATCHET_FILE);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => {
+                return Err(VaultError::Metadata(format!("read pq-ratchet: {e}")).into());
+            }
+        };
+        serde_json::from_str(&raw)
+            .map_err(|e| VaultError::Corrupt(format!("parse pq-ratchet: {e}")).into())
+    }
+
+    /// Persist ratchet state atomically with 0600 permissions.
+    pub fn save(&self, vault_path: &Path) -> Result<(), BaluardError> {
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| VaultError::Metadata(format!("serialize pq-ratchet: {e}")))?;
+        super::write_vault_file(&vault_path.join(PQ_RATCHET_FILE), json.as_bytes())
+            .map_err(|e| BaluardError::from(VaultError::Metadata(format!("write pq-ratchet: {e}"))))
+    }
+
+    /// Ratchet `has_hybrid` to true. Returns true if state changed.
+    pub fn mark_has_hybrid(&mut self) -> bool {
+        if self.has_hybrid {
+            return false;
+        }
+        self.has_hybrid = true;
+        true
+    }
+
+    /// Record a device as hybrid-capable (monotonic). Returns true if newly added.
+    pub fn record_hybrid_device(&mut self, device_id: Uuid) -> bool {
+        self.hybrid_devices.insert(device_id)
+    }
+
+    /// Record a member as hybrid-capable (monotonic). Returns true if newly added.
+    pub fn record_hybrid_member(&mut self, member_id: Uuid) -> bool {
+        self.hybrid_members.insert(member_id)
+    }
+
+    /// Raise the sticky PQ signing generation floor (never lowers).
+    pub fn advance_pq_sig_generation(&mut self, generation: u64) -> bool {
+        match self.min_pq_sig_generation {
+            Some(prev) if prev >= generation => false,
+            _ => {
+                self.min_pq_sig_generation = Some(generation);
+                true
+            }
+        }
+    }
+
+    pub fn is_device_ratcheted(&self, device_id: &Uuid) -> bool {
+        self.hybrid_devices.contains(device_id)
+    }
+
+    pub fn is_member_ratcheted(&self, member_id: &Uuid) -> bool {
+        self.hybrid_members.contains(member_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ratchet_roundtrip_is_monotonic_and_preserves_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = PqRatchetState::load_or_default(dir.path()).unwrap();
+        assert!(!state.has_hybrid);
+        assert!(state.hybrid_devices.is_empty());
+
+        let d1 = Uuid::new_v4();
+        let m1 = Uuid::new_v4();
+        assert!(state.mark_has_hybrid());
+        assert!(!state.mark_has_hybrid());
+        assert!(state.record_hybrid_device(d1));
+        assert!(!state.record_hybrid_device(d1));
+        assert!(state.record_hybrid_member(m1));
+        assert!(state.advance_pq_sig_generation(3));
+        assert!(!state.advance_pq_sig_generation(2));
+        assert!(!state.advance_pq_sig_generation(3));
+        state
+            .extra
+            .insert("future_flag".into(), serde_json::json!("v5"));
+        state.save(dir.path()).unwrap();
+
+        let reloaded = PqRatchetState::load_or_default(dir.path()).unwrap();
+        assert!(reloaded.has_hybrid);
+        assert!(reloaded.is_device_ratcheted(&d1));
+        assert!(reloaded.is_member_ratcheted(&m1));
+        assert_eq!(reloaded.min_pq_sig_generation, Some(3));
+        assert_eq!(
+            reloaded.extra.get("future_flag"),
+            Some(&serde_json::json!("v5"))
+        );
+    }
+}

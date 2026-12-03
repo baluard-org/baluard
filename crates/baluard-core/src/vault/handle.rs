@@ -30,7 +30,7 @@ use crate::crypto::kdf;
 use crate::crypto::signature;
 use crate::device_manager::DeviceManager;
 use crate::devices::DeviceRegistry;
-use crate::error::{BaluardError, VaultError};
+use crate::error::{BaluardError, CryptoError, VaultError};
 use crate::keys::hierarchy::{ItemKey, RootKey};
 use crate::types::{Cipher, CipherInput, KdfParams, Tier};
 use crate::vault::cipher;
@@ -1313,6 +1313,7 @@ impl VaultHandle {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
 
         // Fresh device identity (mirrors create_introduction). The KEK
@@ -1356,6 +1357,7 @@ impl VaultHandle {
             let escrow_raw =
                 std::fs::read_to_string(vault_path.join("meta/identity-escrow.json")).ok()?;
             let escrow: serde_json::Value = serde_json::from_str(&escrow_raw).ok()?;
+            hpke_wrap::validate_suite_json_value(escrow.get("suite")).ok()?;
             let eph = hex::decode(escrow["ephemeral_public"].as_str()?).ok()?;
             let ct = hex::decode(escrow["encrypted_key"].as_str()?).ok()?;
             let tag_hex = hex::decode(escrow["tag"].as_str()?).ok()?;
@@ -1481,6 +1483,7 @@ impl VaultHandle {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: new_member.id,
+                extra: Default::default(),
             },
         ) {
             rollback(&created, &overwrites, &renamed);
@@ -5088,6 +5091,7 @@ impl VaultHandle {
                 // it without asking anyone.
                 transport_username: invite.transport_username.clone(),
                 identity_wrap_pubkey: identity_wrap,
+                extra: Default::default(),
             };
             crate::vault::members::write_member(&self.path, &member)?;
             // Family-spaces section 5: a flagged invite seals the minor
@@ -5109,6 +5113,7 @@ impl VaultHandle {
             &crate::vault::members::DeviceBinding {
                 device_id: intro.device_id,
                 member_id: member.id,
+                extra: Default::default(),
             },
         )?;
         // S3-7a: mint the member's space meta wrap when an SMK store
@@ -5170,6 +5175,7 @@ impl VaultHandle {
     }
 
     pub fn unlock(&mut self, master_password: &str) -> Result<(), BaluardError> {
+        crate::vault::min_version::check_vault(&self.path)?;
         // Step 0: Rate limit check
         self.check_attempt_rate_limit()?;
 
@@ -5679,10 +5685,11 @@ impl VaultHandle {
             &member_id,
             keys.wrapping_secret(),
         )
-        .map_err(|e| {
-            VaultError::InvalidOperation(format!(
-                "no readable space meta wrap for this member yet; sync and retry ({e})"
-            ))
+        .map_err(|e| match e {
+            BaluardError::Crypto(CryptoError::HybridWrapRequiresUpdate) => e,
+            other => BaluardError::from(VaultError::InvalidOperation(format!(
+                "no readable space meta wrap for this member yet; sync and retry ({other})"
+            ))),
         })?;
         let current_epoch = self.determine_current_epoch();
         // The devkey seal doubles as the identity sealing wrap key on the
@@ -5935,6 +5942,7 @@ impl VaultHandle {
         path: &Path,
         root: &crate::keys::hierarchy::RootKey,
     ) -> Result<Self, BaluardError> {
+        crate::vault::min_version::check_vault(path)?;
         let mut handle = VaultHandle::open(path)?;
         let canary_data =
             std::fs::read(path.join("meta/rk-canary.enc")).map_err(|e| match e.kind() {
@@ -5990,6 +5998,7 @@ impl VaultHandle {
         kek: &[u8; 32],
         canary_override: Option<Vec<u8>>,
     ) -> Result<(), BaluardError> {
+        crate::vault::min_version::check_vault(&self.path)?;
         // Step 2: Derive session + sync keys, plus the device-privkey seal
         // subkey (C1). The subkey, never the KEK, is retained post-unlock.
         let session_key = hkdf_derive::derive_session_key(kek)?;
@@ -6153,6 +6162,12 @@ impl VaultHandle {
             ) {
                 Ok(rk) => (rk, self.device_id),
                 Err(primary_err) => {
+                    if matches!(
+                        primary_err,
+                        BaluardError::Crypto(CryptoError::HybridWrapRequiresUpdate)
+                    ) {
+                        return Err(primary_err);
+                    }
                     // The keys themselves could not be opened: adopt and
                     // the heal both need the same keys, so neither can do
                     // better — surface the typed open error directly.
@@ -6176,7 +6191,7 @@ impl VaultHandle {
                     // adopt another device's identity while its own wrap is
                     // recoverable.
                     if let Some(rk) =
-                        self.adopt_rekey_txn_root(&mut hw_ck, keys_cache.as_ref().unwrap())
+                        self.adopt_rekey_txn_root(&mut hw_ck, keys_cache.as_ref().unwrap())?
                     {
                         (rk, self.device_id)
                     } else {
@@ -8959,62 +8974,85 @@ impl VaultHandle {
         &self,
         hw_ck_out: &mut Option<zeroize::Zeroizing<[u8; 32]>>,
         privs_ck: &(DevicePrivKeys, Option<zeroize::Zeroizing<[u8; 32]>>),
-    ) -> Option<RootKey> {
+    ) -> Result<Option<RootKey>, BaluardError> {
         let epoch = self.determine_current_epoch();
         if epoch == 0 {
-            return None;
+            return Ok(None);
         }
         // S3-7b: on a team-shape vault a member device must never adopt
         // Root Key material, even from a stale pre-flip transaction.
         if crate::vault::space_meta::shape_flipped(&self.path)
             && !self.device_maps_to_admin(self.device_id)
         {
-            return None;
+            return Ok(None);
         }
         let txn_path = self.path.join(format!("meta/rekey/{epoch}.txn"));
-        let txn_json = std::fs::read_to_string(&txn_path).ok()?;
-        let tx: crate::keys::rotation::RekeyTransaction = serde_json::from_str(&txn_json).ok()?;
+        let Ok(txn_json) = std::fs::read_to_string(&txn_path) else {
+            return Ok(None);
+        };
+        let tx: crate::keys::rotation::RekeyTransaction = match serde_json::from_str(&txn_json) {
+            Ok(tx) => tx,
+            Err(e) if e.to_string().contains("update Baluard") => {
+                return Err(CryptoError::HybridWrapRequiresUpdate.into());
+            }
+            Err(_) => return Ok(None),
+        };
         if tx.new_epoch != epoch {
-            return None;
+            return Ok(None);
         }
-        let entry = tx
+        let Some(entry) = tx
             .wrapped_root_keys
             .iter()
-            .find(|e| e.device_id == self.device_id)?;
+            .find(|e| e.device_id == self.device_id)
+        else {
+            return Ok(None);
+        };
+        hpke_wrap::validate_suite_supported(entry.suite)?;
         let (privs, ck) = privs_ck;
         *hw_ck_out = ck.clone();
-        let unwrapped = hpke_wrap::unwrap_key(
+        let Ok(unwrapped) = hpke_wrap::unwrap_key(
             &entry.ephemeral_public,
             &entry.encrypted_key,
             &entry.tag,
             &privs.x25519,
             &format!("keywrap:rotation:{epoch}"),
-        )
-        .ok()?;
-        let rk_bytes: [u8; 64] = unwrapped.as_slice().try_into().ok()?;
+        ) else {
+            return Ok(None);
+        };
+        let Ok(rk_bytes): Result<[u8; 64], _> = unwrapped.as_slice().try_into() else {
+            return Ok(None);
+        };
         let rk = RootKey::from_bytes(rk_bytes);
-        self.verify_root_key(&rk).ok()?;
+        if self.verify_root_key(&rk).is_err() {
+            return Ok(None);
+        }
 
         // Persist the adopted wrap so the next unlock takes the fast path.
         // Re-wrap the root key under "root-key-keywrap" so attempt_unwrap
         // can decrypt it without requiring meta/rekey/<epoch>.txn.
         let pub_x25519 = x25519_dalek::PublicKey::from(&privs.x25519);
-        let (eph_pub, ct, tag) =
-            hpke_wrap::wrap_key(rk.as_bytes(), &pub_x25519, "root-key-keywrap").ok()?;
+        let Ok((eph_pub, ct, tag)) =
+            hpke_wrap::wrap_key(rk.as_bytes(), &pub_x25519, "root-key-keywrap")
+        else {
+            return Ok(None);
+        };
         let kw = serde_json::json!({
             "device_id": self.device_id.to_string(),
             "ephemeral_public": hex::encode(eph_pub),
             "encrypted_key": hex::encode(ct),
             "tag": hex::encode(tag),
         });
-        super::write_vault_file(
+        if super::write_vault_file(
             &self
                 .path
                 .join(format!("meta/keywrap/{}.json", self.device_id)),
             serde_json::to_string_pretty(&kw).unwrap().as_bytes(),
         )
-        .ok()?;
-        Some(rk)
+        .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(rk))
     }
 
     /// Verify root key by decrypting the Root Key canary.
@@ -13415,6 +13453,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(dir.path(), &row).unwrap();
 
@@ -14005,6 +14044,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14028,6 +14068,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: h.device_id,
                 member_id: editor,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14111,6 +14152,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14171,6 +14213,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14179,6 +14222,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: member,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14240,6 +14284,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14271,6 +14316,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: member,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14295,6 +14341,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -14647,6 +14694,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(dir.path(), &mk_row(None)).unwrap();
         handle
@@ -15109,6 +15157,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15117,6 +15166,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: editor_id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15144,6 +15194,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: owner_member_id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15248,6 +15299,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15458,6 +15510,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15583,6 +15636,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15623,6 +15677,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -15667,6 +15722,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id,
                 member_id: owner_member_id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -16959,6 +17015,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -20005,6 +20062,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&owner_path, &m).unwrap();
         let wrap_file = owner_path
@@ -23090,5 +23148,66 @@ mod tests {
 
         // Idempotent: second run migrates 0 files.
         assert_eq!(reopened.migrate_vault_to_v3().unwrap(), 0);
+    }
+
+    #[test]
+    fn pq0_unlock_refuses_min_client_version_too_new() {
+        let (dir, password) = create_test_vault();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
+        let dev_id = handle.device_id;
+        let privs =
+            load_device_privkeys(&handle.path, dev_id, Some(&handle.unlocked().devkey_seal))
+                .unwrap();
+        let marker = crate::vault::min_version::MinClientVersionMarker::sign(
+            "99.0.0",
+            dev_id,
+            &privs.ed25519,
+        )
+        .unwrap();
+        marker.write_to_vault(dir.path()).unwrap();
+        handle.lock();
+
+        let mut reopened = VaultHandle::open(dir.path()).unwrap();
+        let err = reopened.unlock(&password).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BaluardError::Vault(VaultError::VaultMinClientTooNew { .. })
+            ),
+            "expected VaultMinClientTooNew, got: {err}"
+        );
+        assert!(err.to_string().contains("update Baluard"));
+        // Version refusal must not charge brute-force rate limits.
+        assert!(!dir.path().join("meta/kdf-attempts.json").exists());
+    }
+
+    #[test]
+    fn pq0_unlock_refuses_hybrid_keywrap_without_kem_length_error() {
+        let (dir, password) = create_test_vault();
+        let handle = VaultHandle::open(dir.path()).unwrap();
+        let dev_id = handle.device_id;
+        drop(handle);
+        let kw_path = dir.path().join(format!("meta/keywrap/{dev_id}.json"));
+        let hybrid_kw = serde_json::json!({
+            "device_id": dev_id,
+            "ephemeral_public": hex::encode([0xAAu8; 1120]),
+            "encrypted_key": hex::encode([0xBBu8; 64]),
+            "tag": hex::encode([0xCCu8; 16]),
+            "suite": "HybridX25519MlKem768",
+        });
+        std::fs::write(&kw_path, serde_json::to_string_pretty(&hybrid_kw).unwrap()).unwrap();
+
+        let mut reopened = VaultHandle::open(dir.path()).unwrap();
+        let err = reopened.unlock(&password).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BaluardError::Crypto(CryptoError::HybridWrapRequiresUpdate)
+            ),
+            "expected HybridWrapRequiresUpdate, got: {err}"
+        );
+        assert!(err.to_string().contains("update Baluard"));
+        assert!(!err.to_string().contains("expected 32 bytes"));
     }
 }

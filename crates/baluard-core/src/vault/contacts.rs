@@ -166,6 +166,8 @@ pub struct ContactEntry {
     pub trust: ContactTrust,
     /// Unix timestamp of the last trust transition.
     pub updated_at: u64,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Trust dial (thin tracer subset of §4.1).
@@ -255,6 +257,7 @@ pub fn upsert_contact(
         card: card.clone(),
         trust: floor,
         updated_at: now,
+        extra: serde_json::Map::new(),
     });
     save_contacts(vault_path, contacts_key, &entries)?;
     Ok(floor)

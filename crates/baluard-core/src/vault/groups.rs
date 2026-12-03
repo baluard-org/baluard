@@ -428,6 +428,7 @@ pub fn open_gkwrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::InvalidOperation("That group key wrap is damaged.".into()))?;
+    crate::crypto::hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(GK_WRAP_FORMAT as u64) {
         return Err(VaultError::InvalidOperation("Unsupported wrap format.".into()).into());
     }
@@ -896,6 +897,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap_hex.map(String::from),
+            extra: Default::default(),
         }
     }
 

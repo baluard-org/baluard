@@ -165,6 +165,7 @@ fn root_key_from_recovery_str(
 
     let recovery_json: serde_json::Value = serde_json::from_str(recovery_json_str)
         .map_err(|e| VaultError::Corrupt(format!("parsing recovery.json: {e}")))?;
+    crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
 
     let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
         .map_err(|e| VaultError::Corrupt(format!("recovery eph_public hex: {e}")))?;

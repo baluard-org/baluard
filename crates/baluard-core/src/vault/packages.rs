@@ -57,6 +57,12 @@ pub struct SharePackage {
     pub encrypted_key: String,
     /// base64 HPKE GCM tag.
     pub wrap_tag: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hpke_wrap::deserialize_supported_suite"
+    )]
+    pub suite: Option<hpke_wrap::HpkeSuite>,
     /// The sealed payload document (see [`crate::secret_file`]).
     pub payload: serde_json::Value,
 }
@@ -146,6 +152,7 @@ pub fn seal_package(
         ephemeral_public: b64.encode(eph),
         encrypted_key: b64.encode(ct),
         wrap_tag: b64.encode(tag),
+        suite: None,
         payload: serde_json::from_slice(&sealed)
             .map_err(|e| VaultError::Metadata(format!("sealed payload doc: {e}")))?,
     };
@@ -394,6 +401,7 @@ mod tests {
             ephemeral_public: b64.encode(eph),
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
+            suite: None,
             payload: serde_json::from_slice(&sealed).unwrap(),
         };
         let forged_bytes = serde_json::to_vec(&pkg).unwrap();
@@ -444,6 +452,7 @@ mod tests {
             ephemeral_public: b64.encode(eph),
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
+            suite: None,
             payload: serde_json::from_slice(&sealed).unwrap(),
         };
         let rewrapped_bytes = serde_json::to_vec(&pkg).unwrap();
@@ -470,6 +479,7 @@ mod tests {
             ephemeral_public: b64.encode(eph),
             encrypted_key: b64.encode(ct),
             wrap_tag: b64.encode(tag),
+            suite: None,
             payload: serde_json::json!({}),
         };
         let bytes = serde_json::to_vec(&pkg).unwrap();

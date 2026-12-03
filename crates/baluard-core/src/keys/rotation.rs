@@ -39,7 +39,11 @@ pub struct WrappedKeyEntry {
     /// AEAD authentication tag.
     pub tag: [u8; 16],
     /// HPKE cipher suite identifier (None = legacy ClassicX25519).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "hpke_wrap::deserialize_supported_suite"
+    )]
     pub suite: Option<hpke_wrap::HpkeSuite>,
 }
 
@@ -129,5 +133,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unwrapped.as_slice(), root_key.as_bytes());
+    }
+
+    /// PQ-0: a hybrid wrap in a rekey transaction must fail at parse time
+    /// with the update-needed error, never as a KEM-length error later.
+    #[test]
+    fn hybrid_wrapped_key_entry_refuses_until_pq_builds() {
+        let (ephemeral, encrypted, tag) = (vec![7u8; 1120], vec![1u8; 32], [2u8; 16]);
+        let json = serde_json::json!({
+            "device_id": Uuid::new_v4(),
+            "ephemeral_public": ephemeral,
+            "encrypted_key": encrypted,
+            "tag": tag,
+            "suite": "HybridX25519MlKem768",
+        })
+        .to_string();
+        let err = serde_json::from_str::<WrappedKeyEntry>(&json)
+            .expect_err("hybrid entry must refuse while HYBRID_WRAPS_SUPPORTED is false");
+        assert!(
+            err.to_string().contains("update Baluard"),
+            "expected the update-needed wording, got: {err}"
+        );
+
+        // Classic baseline entries keep parsing.
+        let classic = serde_json::json!({
+            "device_id": Uuid::new_v4(),
+            "ephemeral_public": vec![7u8; 32],
+            "encrypted_key": vec![1u8; 32],
+            "tag": tag,
+        })
+        .to_string();
+        let entry = serde_json::from_str::<WrappedKeyEntry>(&classic).unwrap();
+        assert_eq!(entry.suite, None);
     }
 }

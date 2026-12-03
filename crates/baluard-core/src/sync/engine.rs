@@ -563,6 +563,7 @@ impl SyncEngine {
         admit_all: bool,
         allow_empty: bool,
     ) -> Result<Oid, BaluardError> {
+        crate::vault::min_version::check_vault(&self.vault_path)?;
         // Bump this device's last_seen_epoch on `meta/devices.json` BEFORE
         // staging. devices.json is git-tracked, so rewriting it after the tree
         // is captured would leave the worktree dirty and the sync badge stuck
@@ -2114,6 +2115,7 @@ impl SyncEngine {
 
     /// Push to remote. Uses "origin" by default.
     pub fn push(&self, repo: &Repository, remote_name: &str) -> Result<(), BaluardError> {
+        crate::vault::min_version::check_vault(&self.vault_path)?;
         let out =
             self.with_folder_remote_guard(repo, remote_name, || self.push_inner(repo, remote_name));
         if out.is_ok() && self.signing_is_recovery {
@@ -4824,6 +4826,7 @@ impl SyncEngine {
     }
 
     pub fn pull(&self, repo: &Repository, remote_name: &str) -> Result<PullResult, BaluardError> {
+        crate::vault::min_version::check_vault(&self.vault_path)?;
         // S3-8: follow a remote-migration announcement before fetching,
         // so members adopt an admin's migrate on their next sync. Sits
         // above the state machine: a config-write failure here must not
@@ -5048,6 +5051,10 @@ impl SyncEngine {
             // Fast-forward
             let branch = Self::resolve_default_branch(repo);
 
+            // PQ-0: fail cleanly on a remote min_client_version floor signed by
+            // a known local admin before touching refs or hitting newer formats.
+            Self::check_remote_min_client_version_early(repo, local_oid, remote_oid)?;
+
             // D22: Verify commit signatures BEFORE updating any refs or working tree
             let new_oids = Self::collect_commit_range(repo, local_oid, local_oid, remote_oid)?;
             self.verify_commit_signatures(repo, &new_oids)?;
@@ -5120,6 +5127,10 @@ impl SyncEngine {
         let _ancestor = repo
             .find_commit(merge_base)
             .map_err(|e| SyncError::Git(format!("find ancestor: {e}")))?;
+
+        // PQ-0: fail cleanly on a remote min_client_version floor signed by
+        // a known local admin before verifying potentially newer commit formats.
+        Self::check_remote_min_client_version_early(repo, local_oid, remote_oid)?;
 
         // D22: Verify commit signatures BEFORE merging remote commits.
         // Collect remote commits from merge_base to remote_oid and verify each.
@@ -5476,6 +5487,18 @@ impl SyncEngine {
                         {
                             c.name = t.name.clone();
                         }
+                        // Preserve unknown forward-compat fields from both sides.
+                        for (k, v) in &t.extra {
+                            match (in_base.and_then(|b| b.extra.get(k)), o.extra.get(k)) {
+                                (Some(bv), Some(ov)) if ov == bv && v != bv => {
+                                    c.extra.insert(k.clone(), v.clone());
+                                }
+                                (None, None) => {
+                                    c.extra.insert(k.clone(), v.clone());
+                                }
+                                _ => {}
+                            }
+                        }
                         c
                     } else {
                         let b = in_base?;
@@ -5496,6 +5519,10 @@ impl SyncEngine {
         let mut out = crate::devices::DeviceRegistry::new();
         out.version = ours.version.max(theirs.version);
         out.devices = merged.into_iter().collect();
+        out.extra = ours.extra.clone();
+        for (k, v) in &theirs.extra {
+            out.extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
         Some(out)
     }
 
@@ -7456,6 +7483,12 @@ impl SyncEngine {
                     return Err(e);
                 }
             }
+            Self::check_min_client_version_in_commit(
+                repo,
+                &commit,
+                &mut roster_cache,
+                &mut tree_cache,
+            )?;
         }
 
         Ok(ordered.len())
@@ -7611,8 +7644,130 @@ impl SyncEngine {
                 // records belong to an existing vault (pull path above).
                 outcome?;
             }
+            Self::check_min_client_version_in_commit(
+                repo,
+                &commit,
+                &mut roster_cache,
+                &mut tree_cache,
+            )?;
         }
         Ok(())
+    }
+
+    fn check_remote_min_client_version_early(
+        repo: &Repository,
+        local_oid: Oid,
+        remote_oid: Oid,
+    ) -> Result<(), BaluardError> {
+        let remote_commit = repo
+            .find_commit(remote_oid)
+            .map_err(|e| SyncError::Git(format!("find remote commit: {e}")))?;
+        let remote_tree = remote_commit
+            .tree()
+            .map_err(|e| SyncError::Git(format!("find remote tree: {e}")))?;
+        let Some(bytes) = Self::tree_blob_bytes(
+            repo,
+            &remote_tree,
+            crate::vault::min_version::MIN_CLIENT_VERSION_FILE,
+        )?
+        else {
+            return Ok(());
+        };
+        let Ok(marker) =
+            serde_json::from_slice::<crate::vault::min_version::MinClientVersionMarker>(&bytes)
+        else {
+            return Ok(());
+        };
+        let local_commit = repo
+            .find_commit(local_oid)
+            .map_err(|e| SyncError::Git(format!("find local commit: {e}")))?;
+        let mut roster_cache = std::collections::HashMap::new();
+        let Some(roster_bt) = Self::roster_tree_lookup(repo, &local_commit, &mut roster_cache)?
+        else {
+            return Ok(());
+        };
+        let mut roster = std::collections::HashMap::with_capacity(roster_bt.len());
+        for (id_str, vk) in &roster_bt {
+            if let Ok(id) = uuid::Uuid::parse_str(id_str) {
+                roster.insert(id, *vk);
+            }
+        }
+        let mut tree_cache = std::collections::HashMap::new();
+        let members = Self::members_tree_lookup(repo, &local_commit, &mut tree_cache)?;
+        let admin_check = |dev_id: uuid::Uuid| {
+            members.as_ref().is_none_or(|snap| {
+                matches!(
+                    snap.roles.get(&dev_id.to_string()),
+                    Some(
+                        crate::sync::policy::CommitRole::Owner
+                            | crate::sync::policy::CommitRole::Admin
+                    )
+                )
+            })
+        };
+        match marker.verify_and_check(
+            &roster,
+            members
+                .as_ref()
+                .map(|_| &admin_check as &dyn Fn(uuid::Uuid) -> bool),
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            Err(e @ BaluardError::Vault(crate::error::VaultError::VaultMinClientTooNew { .. })) => {
+                Err(e)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_min_client_version_in_commit(
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+        roster_cache: &mut std::collections::HashMap<git2::Oid, Option<DeviceRoster>>,
+        tree_cache: &mut std::collections::HashMap<git2::Oid, Option<MemberSnapshot>>,
+    ) -> Result<(), BaluardError> {
+        let tree = commit
+            .tree()
+            .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+        let Some(bytes) = Self::tree_blob_bytes(
+            repo,
+            &tree,
+            crate::vault::min_version::MIN_CLIENT_VERSION_FILE,
+        )?
+        else {
+            return Ok(());
+        };
+        let marker: crate::vault::min_version::MinClientVersionMarker =
+            serde_json::from_slice(&bytes).map_err(|e| {
+                crate::error::VaultError::Corrupt(format!("parse min-client-version marker: {e}"))
+            })?;
+        let roster_bt = Self::roster_tree_lookup(repo, commit, roster_cache)?.ok_or_else(|| {
+            crate::error::VaultError::Corrupt("min-client-version without device roster".into())
+        })?;
+        let mut roster = std::collections::HashMap::with_capacity(roster_bt.len());
+        for (id_str, vk) in &roster_bt {
+            if let Ok(id) = uuid::Uuid::parse_str(id_str) {
+                roster.insert(id, *vk);
+            }
+        }
+        let members = Self::members_tree_lookup(repo, commit, tree_cache)?;
+        let admin_check = |dev_id: uuid::Uuid| {
+            members.as_ref().is_none_or(|snap| {
+                matches!(
+                    snap.roles.get(&dev_id.to_string()),
+                    Some(
+                        crate::sync::policy::CommitRole::Owner
+                            | crate::sync::policy::CommitRole::Admin
+                    )
+                )
+            })
+        };
+        marker.verify_and_check(
+            &roster,
+            members
+                .as_ref()
+                .map(|_| &admin_check as &dyn Fn(uuid::Uuid) -> bool),
+            env!("CARGO_PKG_VERSION"),
+        )
     }
 
     /// Family-spaces §7/§10: the kit-recovery fallback. A kit-recovered
@@ -9638,7 +9793,7 @@ impl SyncEngine {
         let Ok(signer_id) = uuid::Uuid::parse_str(signer) else {
             return false;
         };
-        if old_reg.version != new_reg.version {
+        if old_reg.version != new_reg.version || old_reg.extra != new_reg.extra {
             return false;
         }
         if old_reg.devices.len() != new_reg.devices.len() {
@@ -9656,6 +9811,7 @@ impl SyncEngine {
                 // detach the entry from its id.
                 || old_entry.name != new_entry.name
                 || old_entry.device_id != new_entry.device_id
+                || old_entry.extra != new_entry.extra
             {
                 return false;
             }
@@ -9940,6 +10096,8 @@ pub(crate) const LOCAL_ONLY_BOOKKEEPING: &[&str] = &[
     // Anti-replay enrollment nonces are this device's own ledger; a pulled
     // copy would reset local replay defense.
     "meta/seen-nonces.json",
+    // ADR 0117 PQ-0/PQ-1: local sticky post-quantum ratchet state.
+    "meta/pq-ratchet.json",
 ];
 const LOCAL_ONLY_PREFIX: &str = "meta/index.enc.";
 
@@ -9990,6 +10148,8 @@ const NEW_ENTRIES: &[&str] = &[
     "meta/index.enc.*",
     // P8b: local revocation verification tracker.
     "meta/revocations-verified.json",
+    // ADR 0117 PQ-0/PQ-1: local sticky post-quantum ratchet state.
+    "meta/pq-ratchet.json",
     // Custom remotes: device-local SSH deploy key.
     "meta/git-ssh-key",
     // S4 hardening: the grant-expiry sweep's crash-recovery marker
@@ -10065,6 +10225,9 @@ meta/index.enc.*
 
 # P8b: local revocation verification tracker (blob id + applied list).
 meta/revocations-verified.json
+
+# ADR 0117 PQ-0/PQ-1: local sticky post-quantum ratchet state.
+meta/pq-ratchet.json
 
 # S4 hardening: the grant-expiry sweep's crash-recovery marker carries
 # content keys — local-only by construction.
@@ -12130,6 +12293,7 @@ mod tests {
                 enrolled_by: Some(id_a),
                 enrolled_at: 1,
                 last_seen_epoch: 8,
+                extra: Default::default(),
             },
         );
         std::fs::write(
@@ -12195,6 +12359,7 @@ mod tests {
                 enrolled_at: 1,
                 enrolled_by: None,
                 last_seen_epoch: 0,
+                extra: Default::default(),
             },
         );
         std::fs::create_dir_all(dir.path().join("meta")).unwrap();
@@ -12286,6 +12451,7 @@ mod tests {
                 enrolled_at: 1,
                 enrolled_by: None,
                 last_seen_epoch: 0,
+                extra: Default::default(),
             },
         );
         std::fs::create_dir_all(dir.join("meta")).unwrap();
@@ -12344,6 +12510,7 @@ mod tests {
                     enrolled_at: 1,
                     enrolled_by: Some(id_a),
                     last_seen_epoch: 0,
+                    extra: Default::default(),
                 },
             );
             std::fs::write(
@@ -12588,6 +12755,7 @@ mod tests {
                     enrolled_at: 1,
                     enrolled_by: None,
                     last_seen_epoch: 0,
+                    extra: Default::default(),
                 },
             );
         }
@@ -18205,6 +18373,7 @@ mod tests {
             enrolled_at: 100,
             enrolled_by: None,
             last_seen_epoch: epoch,
+            extra: Default::default(),
         };
 
         let mut base = DeviceRegistry::default();
@@ -18296,5 +18465,141 @@ mod tests {
                 .is_err(),
             "G4: resolved deletion must remain absent in merge commit tree"
         );
+    }
+
+    #[test]
+    fn pq0_pull_and_clone_refuse_signed_min_client_version_too_new() {
+        let key_a = crate::crypto::signature::generate_ed25519_keypair().0;
+        let key_b = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+        let (dir_a, _eng) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        let eng_a =
+            SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a.clone());
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let bare = tempfile::tempdir().unwrap();
+        git2::Repository::init_bare(bare.path()).unwrap();
+        repo_a
+            .remote("origin", &format!("file://{}", bare.path().display()))
+            .unwrap();
+        eng_a.push(&repo_a, "origin").unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b =
+            SyncEngine::clone_unchecked(&format!("file://{}", bare.path().display()), dir_b.path())
+                .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+        let head_b_before = repo_b.head().unwrap().peel_to_commit().unwrap().id();
+
+        let marker =
+            crate::vault::min_version::MinClientVersionMarker::sign("99.0.0", id_a, &key_a)
+                .unwrap();
+        marker.write_to_vault(dir_a.path()).unwrap();
+        // Simulate a newer client (version >= 99.0.0) committing & pushing the marker.
+        let mut idx_a = repo_a.index().unwrap();
+        idx_a
+            .add_path(std::path::Path::new(
+                crate::vault::min_version::MIN_CLIENT_VERSION_FILE,
+            ))
+            .unwrap();
+        idx_a.write().unwrap();
+        let tree_a = repo_a.find_tree(idx_a.write_tree().unwrap()).unwrap();
+        let parent_a = repo_a.head().unwrap().peel_to_commit().unwrap();
+        let sig_a = git2::Signature::now("Baluard User", "vault@baluard.local").unwrap();
+        let commit_oid = eng_a
+            .create_signed_commit(&repo_a, &sig_a, COMMIT_MESSAGE, &tree_a, &[&parent_a])
+            .unwrap();
+        repo_a
+            .reference("refs/heads/main", commit_oid, true, "v4 raise min version")
+            .unwrap();
+        repo_a.set_head("refs/heads/main").unwrap();
+        repo_a
+            .find_remote("origin")
+            .unwrap()
+            .push(&["refs/heads/main:refs/heads/main"], None)
+            .unwrap();
+
+        let err = eng_b.pull(&repo_b, "origin").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                BaluardError::Vault(crate::error::VaultError::VaultMinClientTooNew { .. })
+            ),
+            "expected VaultMinClientTooNew on pull, got: {err}"
+        );
+        assert!(err.to_string().contains("update Baluard"));
+        // Ref and worktree on B must remain untouched.
+        let head_b_after = repo_b.head().unwrap().peel_to_commit().unwrap().id();
+        assert_eq!(head_b_before, head_b_after);
+        assert!(!dir_b.path().join("meta/min-client-version.json").exists());
+
+        // Clone path also fails cleanly with VaultMinClientTooNew.
+        let clone_dir = tempfile::tempdir().unwrap();
+        let clone_err = SyncEngine::clone_unchecked(
+            &format!("file://{}", bare.path().display()),
+            clone_dir.path(),
+        )
+        .err()
+        .expect("clone must refuse VaultMinClientTooNew");
+        assert!(matches!(
+            clone_err,
+            BaluardError::Vault(crate::error::VaultError::VaultMinClientTooNew { .. })
+        ));
+    }
+
+    #[test]
+    fn pq0_bump_and_merge_preserve_unknown_device_hybrid_fields() {
+        let key_a = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+        let (dir, _eng) = make_test_repo();
+        enroll_device(dir.path(), &id_a, &key_a);
+        let mut reg: crate::devices::DeviceRegistry = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("meta/devices.json")).unwrap(),
+        )
+        .unwrap();
+        reg.enroll_with_id(id_b, "Dev B".into(), [4u8; 32], [5u8; 32], Some(id_a))
+            .unwrap();
+        reg.devices.get_mut(&id_a).unwrap().extra.insert(
+            "hybrid_encryption_public_key".into(),
+            serde_json::json!(hex::encode([0x77u8; 64])),
+        );
+        std::fs::write(
+            dir.path().join("meta/devices.json"),
+            reg.to_deterministic_json().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("meta/epoch.json"), r#"{"epoch": 3}"#).unwrap();
+
+        let eng_b = SyncEngine::new(dir.path(), &id_b.to_string(), None);
+        eng_b.bump_device_epoch();
+
+        let after: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("meta/devices.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after["devices"][id_b.to_string()]["last_seen_epoch"], 3);
+        assert_eq!(
+            after["devices"][id_a.to_string()]["hybrid_encryption_public_key"],
+            hex::encode([0x77u8; 64])
+        );
+
+        // 3-way merge also preserves unknown hybrid field added on theirs.
+        let mut base = reg.clone();
+        base.devices.get_mut(&id_a).unwrap().extra.clear();
+        let mut ours = base.clone();
+        ours.devices.get_mut(&id_b).unwrap().last_seen_epoch = 3;
+        let theirs = reg.clone();
+        let merged = SyncEngine::merge_device_registries(Some(&base), &ours, &theirs).unwrap();
+        assert_eq!(
+            merged.devices[&id_a]
+                .extra
+                .get("hybrid_encryption_public_key"),
+            Some(&serde_json::json!(hex::encode([0x77u8; 64])))
+        );
+        assert_eq!(merged.devices[&id_b].last_seen_epoch, 3);
     }
 }

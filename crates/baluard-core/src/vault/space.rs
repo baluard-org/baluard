@@ -341,6 +341,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         }
     }
 
@@ -350,6 +351,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 member_id,
                 device_id: Uuid::new_v4(),
+                extra: Default::default(),
             },
         )
         .unwrap();

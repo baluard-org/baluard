@@ -1399,6 +1399,7 @@ impl DeviceManager {
             .map_err(|e| DeviceError::Keystore(format!("reading recovery.json: {e}")))?;
         let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
             .map_err(|e| DeviceError::Keystore(format!("parsing recovery.json: {e}")))?;
+        crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
 
         let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
             .map_err(|e| DeviceError::Keystore(format!("recovery eph_public hex: {e}")))?;
@@ -1592,6 +1593,7 @@ impl DeviceManager {
             .map_err(|e| DeviceError::Keystore(format!("reading recovery.json: {e}")))?;
         let recovery_json: serde_json::Value = serde_json::from_str(&recovery_json_str)
             .map_err(|e| DeviceError::Keystore(format!("parsing recovery.json: {e}")))?;
+        crate::crypto::hpke_wrap::validate_suite_json_value(recovery_json.get("suite"))?;
 
         let eph_pub = hex::decode(recovery_json["ephemeral_public"].as_str().unwrap_or(""))
             .map_err(|e| DeviceError::Keystore(format!("recovery eph_public hex: {e}")))?;

@@ -94,6 +94,12 @@ pub struct RequestSeal {
     pub ephemeral_public: String,
     pub encrypted_key: String,
     pub tag: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::crypto::hpke_wrap::deserialize_supported_suite"
+    )]
+    pub suite: Option<crate::crypto::hpke_wrap::HpkeSuite>,
 }
 
 /// The git-tracked ask. `collection_id` and `access` are plaintext (UUID +
@@ -306,6 +312,7 @@ pub fn submit_request(
             ephemeral_public: hex::encode(eph),
             encrypted_key: hex::encode(ct),
             tag: hex::encode(tag),
+            suite: None,
         });
     }
     let file = AccessRequestFile {
@@ -741,6 +748,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap,
+            extra: Default::default(),
         }
     }
 

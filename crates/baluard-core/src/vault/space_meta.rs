@@ -374,6 +374,7 @@ pub fn open_space_wrap(
     }
     let doc: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| VaultError::Corrupt("space wrap damaged".into()))?;
+    hpke_wrap::validate_suite_json_value(doc.get("suite"))?;
     if doc["format"].as_u64() != Some(SPACE_WRAP_FORMAT) {
         return Err(VaultError::Corrupt("unsupported space wrap format".into()).into());
     }
@@ -558,6 +559,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: wrap,
+            extra: Default::default(),
         }
     }
 

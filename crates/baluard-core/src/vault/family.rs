@@ -298,6 +298,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&handle.path, &guard).unwrap();
 
@@ -460,6 +461,7 @@ mod tests {
                 removed_reason: None,
                 transport_username: None,
                 identity_wrap_pubkey: None,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -487,6 +489,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         let minor_id = uuid::Uuid::new_v4();
         let mut minor = admin.clone();
@@ -541,6 +544,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
         // The founder device is already bound to the founder Owner row;
@@ -559,6 +563,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: handle.device_id,
                 member_id: claimant.id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -599,6 +604,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: handle.device_id,
                 member_id: owner,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -622,6 +628,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: handle.device_id,
                 member_id: claimant.id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -669,6 +676,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
         let founder_id = crate::vault::members::owner_member_id(&path).unwrap();
@@ -684,6 +692,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: handle.device_id,
                 member_id: claimant.id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -743,6 +752,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &claimant).unwrap();
         let founder_id = crate::vault::members::owner_member_id(&path).unwrap();
@@ -758,6 +768,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: handle.device_id,
                 member_id: claimant.id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -834,6 +845,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         };
         crate::vault::members::write_member(&path, &mk_row(MemberRole::Editor)).unwrap();
 
@@ -906,6 +918,7 @@ mod tests {
             &crate::vault::members::DeviceBinding {
                 device_id: admin_device,
                 member_id: admin_id,
+                extra: Default::default(),
             },
         )
         .unwrap();
@@ -1098,6 +1111,7 @@ mod tests {
             removed_reason: None,
             transport_username: None,
             identity_wrap_pubkey: None,
+            extra: Default::default(),
         }
     }
 

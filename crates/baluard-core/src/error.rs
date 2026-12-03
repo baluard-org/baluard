@@ -66,6 +66,9 @@ pub enum CryptoError {
     #[error("invalid nonce length: expected {expected}, got {actual}")]
     InvalidNonceLength { expected: usize, actual: usize },
 
+    #[error("vault carries a post-quantum key wrap this app version cannot open; update Baluard")]
+    HybridWrapRequiresUpdate,
+
     #[error("signature verification failed")]
     SignatureInvalid,
 
@@ -99,6 +102,9 @@ pub enum VaultError {
 
     #[error("key derivation \"{0}\" is not supported by this app version; update Baluard")]
     KdfKindUnknown(String),
+
+    #[error("vault requires Baluard {required} or newer (running {current}); update Baluard")]
+    VaultMinClientTooNew { required: String, current: String },
 
     #[error("invalid algorithm ID: 0x{0:04x}")]
     InvalidAlgorithmId(u16),

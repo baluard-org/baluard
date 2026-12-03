@@ -490,6 +490,7 @@ impl<'a> VaultCreator<'a> {
                     removed_reason: None,
                     transport_username: None,
                     identity_wrap_pubkey: None,
+                    extra: Default::default(),
                 };
                 crate::vault::members::write_member(&path, &owner_member)?;
                 crate::vault::members::write_device_binding(
@@ -497,6 +498,7 @@ impl<'a> VaultCreator<'a> {
                     &crate::vault::members::DeviceBinding {
                         device_id,
                         member_id: owner_member.id,
+                        extra: Default::default(),
                     },
                 )?;
 

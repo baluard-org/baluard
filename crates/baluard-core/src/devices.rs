@@ -16,6 +16,8 @@ pub struct DeviceRegistry {
     /// Format version. Must be 1.
     pub version: u32,
     pub devices: HashMap<Uuid, DeviceEntry>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl DeviceRegistry {
@@ -29,20 +31,26 @@ impl DeviceRegistry {
     /// shares (P5a). All writers must use this, and `bump_device_epoch`
     /// skips the write entirely when the bytes are unchanged.
     pub fn to_deterministic_json(&self) -> Result<String, serde_json::Error> {
-        // BTreeMap keyed by the UUID itself: Uuid is Ord and serde_json
-        // serializes map keys via Display, so ordering is stable without
-        // per-entry String allocations.
+        #[derive(Serialize)]
+        struct DeterministicDeviceRegistry<'a> {
+            version: u32,
+            devices: std::collections::BTreeMap<&'a Uuid, &'a DeviceEntry>,
+            #[serde(flatten)]
+            extra: &'a serde_json::Map<String, serde_json::Value>,
+        }
         let sorted: std::collections::BTreeMap<&Uuid, &DeviceEntry> = self.devices.iter().collect();
-        serde_json::to_string_pretty(&serde_json::json!({
-            "version": self.version,
-            "devices": sorted,
-        }))
+        serde_json::to_string_pretty(&DeterministicDeviceRegistry {
+            version: self.version,
+            devices: sorted,
+            extra: &self.extra,
+        })
     }
 
     pub fn new() -> Self {
         Self {
             version: 1,
             devices: HashMap::new(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -89,6 +97,7 @@ impl DeviceRegistry {
                 .as_secs(),
             enrolled_by,
             last_seen_epoch: 0,
+            extra: serde_json::Map::new(),
         };
 
         self.devices.insert(device_id, entry.clone());
@@ -165,8 +174,10 @@ impl DeviceRegistry {
                     device_id: e.device_id,
                     signing_public_key: e.signing_public_key.clone(),
                     quorum_signature: String::new(), // Set by caller during commit
+                    extra: serde_json::Map::new(),
                 })
                 .collect(),
+            extra: serde_json::Map::new(),
         }
     }
 
@@ -309,5 +320,38 @@ mod tests {
 
         let pks = reg.to_public_keys();
         assert_eq!(pks.keys.len(), 2);
+    }
+
+    #[test]
+    fn roundtrip_preserves_unknown_hybrid_fields() {
+        let dev_id = Uuid::new_v4();
+        let json = serde_json::json!({
+            "version": 1,
+            "future_registry_field": "kept",
+            "devices": {
+                dev_id.to_string(): {
+                    "device_id": dev_id,
+                    "name": "PQ Laptop",
+                    "encryption_public_key": hex::encode([1u8; 32]),
+                    "signing_public_key": hex::encode([2u8; 32]),
+                    "enrolled_at": 1_700_000_000u64,
+                    "enrolled_by": null,
+                    "last_seen_epoch": 1u64,
+                    "hybrid_encryption_public_key": hex::encode([9u8; 64]),
+                }
+            }
+        })
+        .to_string();
+
+        let mut reg: DeviceRegistry = serde_json::from_str(&json).unwrap();
+        reg.devices.get_mut(&dev_id).unwrap().last_seen_epoch = 2;
+        let out_str = reg.to_deterministic_json().unwrap();
+        let out_val: serde_json::Value = serde_json::from_str(&out_str).unwrap();
+        assert_eq!(out_val["future_registry_field"], "kept");
+        assert_eq!(
+            out_val["devices"][dev_id.to_string()]["hybrid_encryption_public_key"],
+            hex::encode([9u8; 64])
+        );
+        assert_eq!(out_val["devices"][dev_id.to_string()]["last_seen_epoch"], 2);
     }
 }
