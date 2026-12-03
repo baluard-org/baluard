@@ -26,6 +26,8 @@
 	<dict>
 		<key>NSExtensionAttributes</key>
 		<dict>
+			<key>ASCredentialProviderExtensionShowsConfigurationUI</key>
+			<true/>
 			<key>ASCredentialProviderExtensionCapabilities</key>
 			<dict>
 				<key>ProvidesOneTimeCodes</key>
@@ -33,8 +35,6 @@
 				<key>ProvidesPasswords</key>
 				<true/>
 				<key>ProvidesPasskeys</key>
-				<true/>
-				<key>SupportsConfigurationUI</key>
 				<true/>
 			</dict>
 		</dict>

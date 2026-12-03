@@ -1,7 +1,6 @@
 import AuthenticationServices
 import UIKit
 
-@objc(CredentialProviderViewController)
 final class CredentialProviderViewController: ASCredentialProviderViewController {
     private let service = ExtensionVaultService()
     private var unlockedVault: MobileVault?
