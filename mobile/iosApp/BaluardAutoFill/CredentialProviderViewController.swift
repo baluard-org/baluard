@@ -287,13 +287,17 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } else {
                 foundPasskeys = []
             }
-            matches = foundLogins
+            matches = otpMode ? foundLogins.filter(\.totp) : foundLogins
             passkeyMatches = foundPasskeys
             spinner.stopAnimating()
             listController.navigationItem.rightBarButtonItem?.isEnabled = true
 
-            if foundLogins.isEmpty && foundPasskeys.isEmpty {
-                showStatus("No saved credentials for \(targetDomain.isEmpty ? "this site" : targetDomain). Tap + to add one.")
+            if matches.isEmpty && foundPasskeys.isEmpty {
+                if otpMode {
+                    showStatus("No logins with one-time codes for \(targetDomain.isEmpty ? "this site" : targetDomain).")
+                } else {
+                    showStatus("No saved credentials for \(targetDomain.isEmpty ? "this site" : targetDomain). Tap + to add one.")
+                }
             } else {
                 tableView.isHidden = false
                 tableView.reloadData()

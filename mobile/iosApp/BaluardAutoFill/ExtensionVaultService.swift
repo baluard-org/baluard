@@ -48,6 +48,7 @@ struct AutoFillMatch: Sendable {
     let id: String
     let name: String
     let username: String
+    let totp: Bool
 }
 
 struct AutoFillPasskeyMatch: Sendable {
@@ -177,7 +178,8 @@ final class ExtensionVaultService {
             guard let id = entry["id"] as? String else { return nil }
             let name = (entry["name"] as? String) ?? ""
             let username = (entry["username"] as? String) ?? ""
-            return AutoFillMatch(id: id, name: name, username: username)
+            let totp = (entry["totp"] as? Bool) ?? false
+            return AutoFillMatch(id: id, name: name, username: username, totp: totp)
         }
     }
 
