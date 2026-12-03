@@ -40,9 +40,9 @@ struct Release {
 }
 
 fn install_tls_provider() {
-    // reqwest 0.13's rustls-no-provider needs a CryptoProvider; pin ring to
-    // keep the xwin/macOS cross builds off aws-lc-rs's cmake toolchain.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // PQ-3 (ADR 0117): aws-lc-rs is the only rustls provider with
+    // X25519MLKEM768; reqwest 0.13's rustls-no-provider needs one installed.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn client() -> Result<reqwest::Client, String> {

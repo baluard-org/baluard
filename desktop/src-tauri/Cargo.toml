@@ -57,7 +57,9 @@ baluard-core = { path = "../../crates/baluard-core" }
 reqwest = { version = "=0.13.5", default-features = false, features = [
     "rustls-no-provider",
 ] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# PQ-3 (ADR 0117): aws-lc-rs is the only rustls provider carrying
+# X25519MLKEM768, so transit TLS can negotiate post-quantum key exchange.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "prefer-post-quantum"] }
 zip = { version = "=2.6.1", default-features = false, features = ["deflate"] }
 sha2 = "=0.11.2"
 minisign-verify = "=0.3.0"
@@ -104,3 +106,6 @@ opt-level = "s"
 strip = true
 
 [workspace]
+
+[dev-dependencies]
+rcgen = "0.13"
