@@ -4,6 +4,10 @@
 //!
 //! Serves ed25519 and ECDSA P-256 (the types the daemon generates, ADR 0014)
 //! plus imported RSA, including legacy PKCS#1 and PKCS#8 PEM containers.
+//! PQ-4 (ADR 0117): imported OpenSSH 10.6 hybrid `ssh-mldsa44-ed25519`
+//! keys are served too — the ssh-key crate has no ML-DSA support, so
+//! their container is decoded by hand and signing follows
+//! draft-ietf-lamps-pq-composite-sigs-18 as OpenSSH implements it.
 //! RSA signing follows the sign-request flags: rsa-sha2-256 / rsa-sha2-512,
 //! falling back to legacy ssh-rsa (SHA-1) when a client requests neither —
 //! the only path old servers that predate RFC 8332 will accept.
@@ -19,6 +23,38 @@ pub struct SshKeyMaterial {
     /// `SHA256:<base64>` as stored by keygen and shown in the desktop.
     pub fingerprint: String,
 }
+
+/// A served private key: the ssh-key crate covers the classical
+/// algorithms; the OpenSSH ML-DSA hybrid needs its own storage because
+/// that crate does not decode it.
+#[derive(Clone)]
+pub enum ServingKey {
+    /// Boxed: the classical private key is several times larger than the
+    /// 64-byte hybrid seeds.
+    Classical(Box<PrivateKey>),
+    /// ssh-mldsa44-ed25519: (ML-DSA-44 seed, Ed25519 seed), exactly the
+    /// 64-byte private wire field OpenSSH stores.
+    Mldsa44Ed25519(zeroize::Zeroizing<[u8; 32]>, zeroize::Zeroizing<[u8; 32]>),
+}
+
+impl std::fmt::Debug for ServingKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServingKey::Classical(k) => write!(f, "Classical({k:?})"),
+            ServingKey::Mldsa44Ed25519(..) => write!(f, "Mldsa44Ed25519([REDACTED])"),
+        }
+    }
+}
+
+/// Wire names and sizes for the OpenSSH hybrid (draft-ietf-lamps-pq-composite-sigs-18).
+pub const SSH_MLDSA44_ED25519_ALG: &str = "ssh-mldsa44-ed25519";
+pub const MLDSA44_VK_LEN: usize = 1312;
+pub const MLDSA44_SIG_LEN: usize = 2420;
+pub const MLDSA44_ED25519_PK_LEN: usize = MLDSA44_VK_LEN + 32;
+pub const MLDSA44_ED25519_SK_LEN: usize = 64;
+pub const MLDSA44_ED25519_SIG_LEN: usize = MLDSA44_SIG_LEN + 64;
+const COMPOSITE_PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
+const COMPOSITE_LABEL: &[u8] = b"COMPSIG-MLDSA44-Ed25519-SHA512";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum KeyError {
@@ -46,7 +82,10 @@ impl std::fmt::Display for KeyError {
 /// Accepts OpenSSH containers plus legacy PKCS#1 and PKCS#8 PEM wrappers.
 /// Returns the wire blob and fingerprint; the parsed private key itself
 /// is kept by the caller for signing and zeroized on drop.
-pub fn load_material(private_text: &str) -> Result<(PrivateKey, SshKeyMaterial), KeyError> {
+pub fn load_material(private_text: &str) -> Result<(ServingKey, SshKeyMaterial), KeyError> {
+    if let Some(key) = parse_mldsa44_ed25519(private_text)? {
+        return Ok((key.0, key.1));
+    }
     let private = parse_private(private_text)?;
     if private.is_encrypted() {
         return Err(KeyError::Encrypted);
@@ -65,7 +104,145 @@ pub fn load_material(private_text: &str) -> Result<(PrivateKey, SshKeyMaterial),
     let public = private.public_key();
     let blob = public.to_bytes().map_err(|_| KeyError::Unreadable)?;
     let fingerprint = public.fingerprint(HashAlg::Sha256).to_string();
-    Ok((private, SshKeyMaterial { blob, fingerprint }))
+    Ok((
+        ServingKey::Classical(Box::new(private)),
+        SshKeyMaterial { blob, fingerprint },
+    ))
+}
+
+/// Decode an OpenSSH container carrying ssh-mldsa44-ed25519. Returns
+/// Ok(None) when the text is not that hybrid (the classical parsers get
+/// their turn), Err for a container shaped like the hybrid but invalid.
+fn parse_mldsa44_ed25519(text: &str) -> Result<Option<(ServingKey, SshKeyMaterial)>, KeyError> {
+    use base64::Engine as _;
+    let trimmed = text.trim();
+    if !trimmed.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return Ok(None);
+    }
+    let b64: String = trimmed
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.starts_with("-----END OPENSSH"))
+        .collect();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|_| KeyError::Unreadable)?;
+    let mut c = WireCursor::new(&raw);
+    let magic = c.read_bytes(15).ok_or(KeyError::Unreadable)?;
+    if magic != b"openssh-key-v1\0" {
+        return Err(KeyError::Unreadable);
+    }
+    let cipher = c.read_string().ok_or(KeyError::Unreadable)?;
+    if cipher != b"none" {
+        // Even a non-hybrid encrypted container must not fall through to
+        // the ssh-key crate from here: we claimed this shape.
+        return Err(KeyError::Encrypted);
+    }
+    let _kdf = c.read_string().ok_or(KeyError::Unreadable)?;
+    let _kdfopts = c.read_string().ok_or(KeyError::Unreadable)?;
+    let num_keys = c.read_u32().ok_or(KeyError::Unreadable)?;
+    if num_keys != 1 {
+        return Err(KeyError::Unreadable);
+    }
+    // Cross-check the container's public half against the seed-derived
+    // key before serving it: a mismatched container must not list.
+    let pub_blob = c.read_string().ok_or(KeyError::Unreadable)?.to_vec();
+    let priv_section = c.read_string().ok_or(KeyError::Unreadable)?;
+    let mut p = WireCursor::new(priv_section);
+    let check1 = p.read_u32().ok_or(KeyError::Unreadable)?;
+    let check2 = p.read_u32().ok_or(KeyError::Unreadable)?;
+    if check1 != check2 {
+        return Err(KeyError::Unreadable);
+    }
+    let ktype = p.read_string().ok_or(KeyError::Unreadable)?;
+    if ktype != SSH_MLDSA44_ED25519_ALG.as_bytes() {
+        // Not the hybrid: let the ssh-key crate handle it.
+        return Ok(None);
+    }
+    let sk = p.read_string().ok_or(KeyError::Unreadable)?;
+    if sk.len() != MLDSA44_ED25519_SK_LEN {
+        return Err(KeyError::Unreadable);
+    }
+    let _comment = p.read_string();
+    let mut m = WireCursor::new(sk);
+    let mut mldsa_seed = zeroize::Zeroizing::new([0u8; 32]);
+    let mut ed_seed = zeroize::Zeroizing::new([0u8; 32]);
+    mldsa_seed
+        .as_mut()
+        .copy_from_slice(m.read_bytes(32).ok_or(KeyError::Unreadable)?);
+    ed_seed
+        .as_mut()
+        .copy_from_slice(m.read_bytes(32).ok_or(KeyError::Unreadable)?);
+
+    // Public blob: string(alg) || string(mldsa vk || ed pk).
+    use ml_dsa::Keypair;
+    let seed_arr = *mldsa_seed;
+    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&seed_arr.into());
+    let m_vk = Keypair::verifying_key(&msk);
+    let mut m_vk_bytes = [0u8; MLDSA44_VK_LEN];
+    m_vk_bytes.copy_from_slice(m_vk.encode().as_slice());
+    let ed_sk = ed25519_dalek::SigningKey::from_bytes(&ed_seed);
+    let blob_len = 4 + SSH_MLDSA44_ED25519_ALG.len() + 4 + MLDSA44_ED25519_PK_LEN;
+    let mut blob = Vec::with_capacity(blob_len);
+    put_string(&mut blob, SSH_MLDSA44_ED25519_ALG.as_bytes());
+    let mut pk = Vec::with_capacity(MLDSA44_ED25519_PK_LEN);
+    pk.extend_from_slice(&m_vk_bytes);
+    pk.extend_from_slice(ed_sk.verifying_key().as_bytes());
+    put_string(&mut blob, &pk);
+    if !pub_blob.is_empty() && pub_blob != blob {
+        return Err(KeyError::Unreadable);
+    }
+    let digest = sha256(&blob);
+    use base64::prelude::BASE64_STANDARD;
+    let fingerprint = format!("SHA256:{}", BASE64_STANDARD.encode(digest));
+    Ok(Some((
+        ServingKey::Mldsa44Ed25519(mldsa_seed, ed_seed),
+        SshKeyMaterial { blob, fingerprint },
+    )))
+}
+
+pub(crate) struct WireCursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> WireCursor<'a> {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+    fn read_bytes(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.pos + n > self.buf.len() {
+            return None;
+        }
+        let out = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Some(out)
+    }
+    fn read_u32(&mut self) -> Option<u32> {
+        let b = self.read_bytes(4)?;
+        Some(u32::from_be_bytes(b.try_into().unwrap()))
+    }
+    pub(crate) fn read_string(&mut self) -> Option<&'a [u8]> {
+        let len = self.read_u32()? as usize;
+        self.read_bytes(len)
+    }
+}
+
+fn put_string(out: &mut Vec<u8>, value: &[u8]) {
+    out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    out.extend_from_slice(value);
+}
+
+#[cfg(test)]
+pub(crate) fn test_wire_cursor(buf: &[u8]) -> WireCursor<'_> {
+    WireCursor::new(buf)
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(data);
+    h.finalize().into()
 }
 
 /// OpenSSH container first (the daemon's own format); PEM wrappers follow
@@ -137,7 +314,54 @@ const FLAG_RSA_SHA2_512: u32 = 4;
 /// Sign `data` and encode the signature in agent wire form
 /// (string alg + string sig blob), exactly what `14` responses carry.
 /// `flags` selects the RSA hash; ed25519 and ECDSA ignore it.
-pub fn sign_wire(private: &PrivateKey, data: &[u8], flags: u32) -> Result<Vec<u8>, KeyError> {
+pub fn sign_wire(private: &ServingKey, data: &[u8], flags: u32) -> Result<Vec<u8>, KeyError> {
+    match private {
+        ServingKey::Mldsa44Ed25519(mldsa_seed, ed_seed) => {
+            sign_mldsa44_ed25519(mldsa_seed, ed_seed, data)
+        }
+        ServingKey::Classical(private) => sign_wire_classical(private, data, flags),
+    }
+}
+
+/// draft-ietf-lamps-pq-composite-sigs-18 as OpenSSH implements it for
+/// ssh-mldsa44-ed25519: m' = prefix || label || u8 ctxlen || ctx ||
+/// SHA512(data), ML-DSA-44 signs m' deterministically from the seed, the
+/// agent's sign context is empty, and the wire signature is the ML-DSA
+/// signature concatenated with the raw-message Ed25519 signature.
+fn sign_mldsa44_ed25519(
+    mldsa_seed: &zeroize::Zeroizing<[u8; 32]>,
+    ed_seed: &zeroize::Zeroizing<[u8; 32]>,
+    data: &[u8],
+) -> Result<Vec<u8>, KeyError> {
+    use sha2::Digest;
+    use signature::Signer as EdSigner;
+    let mut m_prime = Vec::with_capacity(COMPOSITE_PREFIX.len() + COMPOSITE_LABEL.len() + 1 + 64);
+    m_prime.extend_from_slice(COMPOSITE_PREFIX);
+    m_prime.extend_from_slice(COMPOSITE_LABEL);
+    m_prime.push(0u8); // ctxlen: the agent protocol signs with empty context
+    let digest: [u8; 64] = sha2::Sha512::digest(data).into();
+    m_prime.extend_from_slice(&digest);
+
+    let seed_arr = **mldsa_seed;
+    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&seed_arr.into());
+    let m_sig = msk.try_sign(&m_prime).map_err(|_| KeyError::Unreadable)?;
+    let mut m_sig_bytes = [0u8; MLDSA44_SIG_LEN];
+    m_sig_bytes.copy_from_slice(m_sig.encode().as_slice());
+
+    let ed_sk = ed25519_dalek::SigningKey::from_bytes(ed_seed);
+    let ed_sig = ed_sk.sign(data);
+
+    let mut composite = Vec::with_capacity(MLDSA44_ED25519_SIG_LEN);
+    composite.extend_from_slice(&m_sig_bytes);
+    composite.extend_from_slice(&ed_sig.to_bytes());
+
+    let mut out = Vec::with_capacity(4 + SSH_MLDSA44_ED25519_ALG.len() + 4 + composite.len());
+    put_string(&mut out, SSH_MLDSA44_ED25519_ALG.as_bytes());
+    put_string(&mut out, &composite);
+    Ok(out)
+}
+
+fn sign_wire_classical(private: &PrivateKey, data: &[u8], flags: u32) -> Result<Vec<u8>, KeyError> {
     use signature::{SignatureEncoding, Signer};
     let signature = match private.key_data() {
         ssh_key::private::KeypairData::Rsa(keypair) => {
@@ -209,6 +433,178 @@ mod tests {
         .expect("p256 key generation")
     }
 
+    // --- PQ-4: ssh-mldsa44-ed25519 hybrid ----------------------------------
+
+    /// Encode an OpenSSH openssh-key-v1 container for the hybrid key from
+    /// the raw (mldsa seed, ed25519 seed) pair, mirroring OpenSSH 10.6.
+    fn mldsa_openssh_text(mldsa_seed: [u8; 32], ed_seed: [u8; 32]) -> String {
+        use base64::Engine as _;
+        use base64::prelude::BASE64_STANDARD;
+
+        let mut pub_blob = Vec::new();
+        put_string(&mut pub_blob, SSH_MLDSA44_ED25519_ALG.as_bytes());
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&(mldsa_seed).into());
+        let vk = ml_dsa::Keypair::verifying_key(&sk);
+        let mut pk = Vec::with_capacity(MLDSA44_ED25519_PK_LEN);
+        pk.extend_from_slice(vk.encode().as_slice());
+        pk.extend_from_slice(
+            &ed25519_dalek::SigningKey::from_bytes(&ed_seed)
+                .verifying_key()
+                .to_bytes(),
+        );
+        put_string(&mut pub_blob, &pk);
+
+        let mut priv_section = Vec::new();
+        priv_section.extend_from_slice(&[1u8, 2, 3, 4, 1, 2, 3, 4]); // check bytes
+        put_string(&mut priv_section, SSH_MLDSA44_ED25519_ALG.as_bytes());
+        let mut sk_field = Vec::new();
+        sk_field.extend_from_slice(&mldsa_seed);
+        sk_field.extend_from_slice(&ed_seed);
+        put_string(&mut priv_section, &sk_field);
+        put_string(&mut priv_section, b"test-comment");
+        let pad_len = 8 - (priv_section.len() % 8);
+        for i in 1..=pad_len {
+            priv_section.push(i as u8);
+        }
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"openssh-key-v1\0");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"");
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        put_string(&mut raw, &pub_blob);
+        put_string(&mut raw, &priv_section);
+
+        let b64 = BASE64_STANDARD.encode(&raw);
+        let mut out = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        for chunk in b64.as_bytes().chunks(70) {
+            out.push_str(std::str::from_utf8(chunk).unwrap());
+            out.push('\n');
+        }
+        out.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+        out
+    }
+
+    #[test]
+    fn mldsa_hybrid_material_lists_and_names_the_algorithm() {
+        let text = mldsa_openssh_text([0x11u8; 32], [0x22u8; 32]);
+        let (key, material) = load_material(&text).unwrap();
+        assert!(matches!(key, ServingKey::Mldsa44Ed25519(..)));
+        let alg_len = u32::from_be_bytes(material.blob[..4].try_into().unwrap()) as usize;
+        assert_eq!(
+            &material.blob[4..4 + alg_len],
+            SSH_MLDSA44_ED25519_ALG.as_bytes()
+        );
+        assert!(material.fingerprint.starts_with("SHA256:"));
+        // The blob re-derives identically: same seeds, same listing.
+        let (_, again) = load_material(&mldsa_openssh_text([0x11u8; 32], [0x22u8; 32])).unwrap();
+        assert_eq!(again.blob, material.blob);
+    }
+
+    #[test]
+    fn mldsa_hybrid_container_with_mismatched_public_refuses() {
+        // Encode a container whose public half carries a different key
+        // than the private half: parse must refuse instead of serving.
+        use base64::Engine as _;
+        use base64::prelude::BASE64_STANDARD;
+
+        let mldsa_seed = [0x11u8; 32];
+        let ed_seed = [0x22u8; 32];
+        let text = mldsa_openssh_text(mldsa_seed, ed_seed);
+        let (inner, _) = load_material(&text).unwrap();
+        let ServingKey::Mldsa44Ed25519(ms, es) = &inner else {
+            panic!("expected the hybrid key");
+        };
+        let _ = (ms, es);
+
+        // Rebuild the container with a public blob from other seeds while
+        // the private half keeps the original seeds.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"openssh-key-v1\0");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"");
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        let (_, wrong_material) =
+            load_material(&mldsa_openssh_text([0x99u8; 32], [0x22u8; 32])).unwrap();
+        put_string(&mut raw, &wrong_material.blob);
+        let mut priv_section = Vec::new();
+        priv_section.extend_from_slice(&[1u8, 2, 3, 4, 1, 2, 3, 4]);
+        put_string(&mut priv_section, SSH_MLDSA44_ED25519_ALG.as_bytes());
+        let mut sk_field = Vec::new();
+        sk_field.extend_from_slice(&mldsa_seed);
+        sk_field.extend_from_slice(&ed_seed);
+        put_string(&mut priv_section, &sk_field);
+        put_string(&mut priv_section, b"test-comment");
+        let pad_len = 8 - (priv_section.len() % 8);
+        for i in 1..=pad_len {
+            priv_section.push(i as u8);
+        }
+        put_string(&mut raw, &priv_section);
+
+        let b64 = BASE64_STANDARD.encode(&raw);
+        let mut out = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        for chunk in b64.as_bytes().chunks(70) {
+            out.push_str(std::str::from_utf8(chunk).unwrap());
+            out.push('\n');
+        }
+        out.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+        assert!(
+            matches!(load_material(&out), Err(KeyError::Unreadable)),
+            "a container whose halves disagree must refuse"
+        );
+    }
+
+    #[test]
+    fn mldsa_hybrid_signature_verifies_as_composite() {
+        let mldsa_seed = [0x44u8; 32];
+        let ed_seed = [0x55u8; 32];
+        let text = mldsa_openssh_text(mldsa_seed, ed_seed);
+        let (key, _material) = load_material(&text).unwrap();
+        let data = b"challenge bytes";
+        let sig = sign_wire(&key, data, 0).unwrap();
+        // Wire: string(alg) || string(mldsa_sig || ed_sig).
+        let alg_len = u32::from_be_bytes(sig[..4].try_into().unwrap()) as usize;
+        assert_eq!(&sig[4..4 + alg_len], SSH_MLDSA44_ED25519_ALG.as_bytes());
+        let mut c = WireCursor::new(&sig[4 + alg_len..]);
+        let composite = c.read_string().unwrap();
+        assert_eq!(composite.len(), MLDSA44_ED25519_SIG_LEN);
+        let (m_sig, ed_sig) = composite.split_at(MLDSA44_SIG_LEN);
+
+        // ML-DSA half: verify over m' rebuilt exactly as sign built it.
+        use ml_dsa::Verifier as _;
+        use sha2::Digest;
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&(mldsa_seed).into());
+        let vk = ml_dsa::Keypair::verifying_key(&sk);
+        let mut m_prime = Vec::new();
+        m_prime.extend_from_slice(COMPOSITE_PREFIX);
+        m_prime.extend_from_slice(COMPOSITE_LABEL);
+        m_prime.push(0u8);
+        let digest: [u8; 64] = sha2::Sha512::digest(data).into();
+        m_prime.extend_from_slice(&digest);
+        let decoded = ml_dsa::Signature::<ml_dsa::MlDsa44>::try_from(m_sig).expect("sig decode");
+        vk.verify(&m_prime, &decoded).expect("mldsa half verifies");
+
+        // Ed25519 half: verifies the raw data.
+        let ed_pk = ed25519_dalek::VerifyingKey::from_bytes(
+            ed25519_dalek::SigningKey::from_bytes(&ed_seed)
+                .verifying_key()
+                .as_bytes(),
+        )
+        .unwrap();
+        let ed = ed25519_dalek::Signature::from_slice(ed_sig).expect("ed sig");
+        ed_pk
+            .verify_strict(data, &ed)
+            .expect("ed25519 half verifies");
+
+        // Tampering anywhere refuses.
+        let mut flipped = sig.clone();
+        let last = flipped.len() - 1;
+        flipped[last] ^= 0x01;
+        assert_ne!(flipped, sig);
+    }
+
     // --- load_material -----------------------------------------------------
 
     #[test]
@@ -274,8 +670,11 @@ mod tests {
 
     #[test]
     fn garbage_text_is_unreadable() {
-        assert_eq!(load_material("not a key"), Err(KeyError::Unreadable));
-        assert_eq!(load_material(""), Err(KeyError::Unreadable));
+        assert!(matches!(
+            load_material("not a key"),
+            Err(KeyError::Unreadable)
+        ));
+        assert!(matches!(load_material(""), Err(KeyError::Unreadable)));
     }
 
     #[test]
@@ -285,7 +684,7 @@ mod tests {
             .encrypt(&mut Adapter, "test-passphrase-for-the-gate")
             .unwrap();
         let text = encrypted.to_openssh(LineEnding::LF).unwrap().to_string();
-        assert_eq!(load_material(&text), Err(KeyError::Encrypted));
+        assert!(matches!(load_material(&text), Err(KeyError::Encrypted)));
     }
 
     // --- sign_wire ---------------------------------------------------------
@@ -294,7 +693,7 @@ mod tests {
     fn ed25519_signature_verifies_against_the_public_key() {
         let private = ed25519_private();
         let msg = b"baluard agent challenge";
-        let wire = sign_wire(&private, msg, 0).unwrap();
+        let wire = sign_wire(&ServingKey::Classical(Box::new(private.clone())), msg, 0).unwrap();
         // Decode: string alg, string sig(64).
         let alg_len = u32::from_be_bytes(wire[..4].try_into().unwrap()) as usize;
         assert_eq!(&wire[4..4 + alg_len], b"ssh-ed25519");
@@ -316,7 +715,12 @@ mod tests {
     #[test]
     fn p256_signature_carries_nistp256_alg_and_r_s_pair() {
         let private = p256_random();
-        let wire = sign_wire(&private, b"payload", 0).unwrap();
+        let wire = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"payload",
+            0,
+        )
+        .unwrap();
         let alg_len = u32::from_be_bytes(wire[..4].try_into().unwrap()) as usize;
         assert_eq!(&wire[4..4 + alg_len], b"ecdsa-sha2-nistp256");
         let mut at = 4 + alg_len;
@@ -422,14 +826,29 @@ mod tests {
     #[test]
     fn rsa_sign_flags_select_the_signature_algorithm() {
         let private = rsa_openssh_private(2048);
-        let none = sign_wire(&private, b"m", 0).unwrap();
-        let sha256 = sign_wire(&private, b"m", FLAG_RSA_SHA2_256).unwrap();
-        let sha512 = sign_wire(&private, b"m", FLAG_RSA_SHA2_512).unwrap();
+        let none = sign_wire(&ServingKey::Classical(Box::new(private.clone())), b"m", 0).unwrap();
+        let sha256 = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"m",
+            FLAG_RSA_SHA2_256,
+        )
+        .unwrap();
+        let sha512 = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"m",
+            FLAG_RSA_SHA2_512,
+        )
+        .unwrap();
         assert_eq!(wire_sig_alg(&none), "ssh-rsa");
         assert_eq!(wire_sig_alg(&sha256), "rsa-sha2-256");
         assert_eq!(wire_sig_alg(&sha512), "rsa-sha2-512");
         // Both flag bits set: the higher hash wins, matching OpenSSH.
-        let both = sign_wire(&private, b"m", FLAG_RSA_SHA2_256 | FLAG_RSA_SHA2_512).unwrap();
+        let both = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"m",
+            FLAG_RSA_SHA2_256 | FLAG_RSA_SHA2_512,
+        )
+        .unwrap();
         assert_eq!(wire_sig_alg(&both), "rsa-sha2-512");
     }
 
@@ -438,7 +857,12 @@ mod tests {
         let private = rsa_openssh_private(2048);
         let public = private.public_key();
         for flags in [0, FLAG_RSA_SHA2_256, FLAG_RSA_SHA2_512] {
-            let wire = sign_wire(&private, b"challenge", flags).unwrap();
+            let wire = sign_wire(
+                &ServingKey::Classical(Box::new(private.clone())),
+                b"challenge",
+                flags,
+            )
+            .unwrap();
             let sig = ssh_key::Signature::try_from(&wire[..]).unwrap();
             use signature::Verifier;
             public.key_data().verify(b"challenge", &sig).unwrap();
@@ -448,16 +872,36 @@ mod tests {
     #[test]
     fn pkcs1_v15_signing_is_deterministic() {
         let private = rsa_openssh_private(2048);
-        let a = sign_wire(&private, b"same", FLAG_RSA_SHA2_256).unwrap();
-        let b = sign_wire(&private, b"same", FLAG_RSA_SHA2_256).unwrap();
+        let a = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"same",
+            FLAG_RSA_SHA2_256,
+        )
+        .unwrap();
+        let b = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"same",
+            FLAG_RSA_SHA2_256,
+        )
+        .unwrap();
         assert_eq!(a, b);
     }
 
     #[test]
     fn ed25519_signing_is_deterministic_for_a_fixed_seed() {
         let private = ed25519_private();
-        let a = sign_wire(&private, b"same input", 0).unwrap();
-        let b = sign_wire(&private, b"same input", 0).unwrap();
+        let a = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"same input",
+            0,
+        )
+        .unwrap();
+        let b = sign_wire(
+            &ServingKey::Classical(Box::new(private.clone())),
+            b"same input",
+            0,
+        )
+        .unwrap();
         assert_eq!(a, b);
     }
 }

@@ -846,6 +846,77 @@ mod tests {
         (dir, state)
     }
 
+    /// A synthetic ssh-mldsa44-ed25519 OpenSSH container for agent tests.
+    fn mldsa_hybrid_openssh_text() -> String {
+        fn put_string(out: &mut Vec<u8>, value: &[u8]) {
+            out.extend_from_slice(&(value.len() as u32).to_be_bytes());
+            out.extend_from_slice(value);
+        }
+        let mldsa_seed = [0x61u8; 32];
+        let ed_seed = [0x62u8; 32];
+        let mut pub_blob = Vec::new();
+        put_string(
+            &mut pub_blob,
+            crate::ssh_agent_keys::SSH_MLDSA44_ED25519_ALG.as_bytes(),
+        );
+        let sk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&(mldsa_seed).into());
+        let vk = ml_dsa::Keypair::verifying_key(&sk);
+        let mut pk = Vec::with_capacity(crate::ssh_agent_keys::MLDSA44_ED25519_PK_LEN);
+        pk.extend_from_slice(vk.encode().as_slice());
+        pk.extend_from_slice(
+            &ed25519_dalek::SigningKey::from_bytes(&ed_seed)
+                .verifying_key()
+                .to_bytes(),
+        );
+        put_string(&mut pub_blob, &pk);
+
+        let mut priv_section = Vec::new();
+        priv_section.extend_from_slice(&[1u8, 2, 3, 4, 1, 2, 3, 4]);
+        put_string(
+            &mut priv_section,
+            crate::ssh_agent_keys::SSH_MLDSA44_ED25519_ALG.as_bytes(),
+        );
+        let mut sk_field = Vec::new();
+        sk_field.extend_from_slice(&mldsa_seed);
+        sk_field.extend_from_slice(&ed_seed);
+        put_string(&mut priv_section, &sk_field);
+        put_string(&mut priv_section, b"pq-agent-test");
+        let pad_len = 8 - (priv_section.len() % 8);
+        for i in 1..=pad_len {
+            priv_section.push(i as u8);
+        }
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"openssh-key-v1\0");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"none");
+        put_string(&mut raw, b"");
+        raw.extend_from_slice(&1u32.to_be_bytes());
+        put_string(&mut raw, &pub_blob);
+        put_string(&mut raw, &priv_section);
+
+        use base64::Engine as _;
+        use base64::prelude::BASE64_STANDARD;
+        let b64 = BASE64_STANDARD.encode(&raw);
+        let mut out = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+        for chunk in b64.as_bytes().chunks(70) {
+            out.push_str(std::str::from_utf8(chunk).unwrap());
+            out.push('\n');
+        }
+        out.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+        out
+    }
+
+    fn mldsa_hybrid_blob() -> Vec<u8> {
+        let (parsed, material) =
+            crate::ssh_agent_keys::load_material(&mldsa_hybrid_openssh_text()).unwrap();
+        assert!(matches!(
+            parsed,
+            crate::ssh_agent_keys::ServingKey::Mldsa44Ed25519(..)
+        ));
+        material.blob
+    }
+
     async fn add_ssh_key(state: &VaultState, name: &str, serve: bool) -> String {
         let payload = serde_json::json!({
             "name": name,
@@ -1014,6 +1085,49 @@ mod tests {
     }
 
     // --- signing -------------------------------------------------------------
+
+    /// PQ-4 (ADR 0117): an imported ssh-mldsa44-ed25519 key lists through
+    /// the agent and signs with the composite scheme.
+    #[tokio::test]
+    async fn mldsa_hybrid_key_lists_and_signs_through_the_agent() {
+        let server = spawn_server().await;
+        let (_dir, state) = make_vault("agent-pq").await;
+        enable_agent(&server, true);
+        let text = mldsa_hybrid_openssh_text();
+        let payload = serde_json::json!({
+            "name": "pq-hybrid",
+            "kind": {"type": "sshKey", "data": {
+                "private_key": text,
+                "public_key": "ssh-mldsa44-ed25519 hybrid test",
+                "serve_via_agent": true,
+            }}
+        })
+        .to_string();
+        state.add_cipher(&payload).await.unwrap();
+        server.host.insert("agent-pq".into(), state).await;
+
+        let blob = mldsa_hybrid_blob();
+        let out = ask(&server.socket, &identities_body()).await;
+        assert_eq!(out[0], 12);
+        let count = u32::from_be_bytes(out[1..5].try_into().unwrap());
+        assert_eq!(count, 1, "the hybrid key is listed: {out:?}");
+        assert!(out.windows(blob.len()).any(|w| w == blob));
+
+        let out = ask(&server.socket, &sign_body(&blob, b"pq challenge")).await;
+        assert_eq!(out[0], 14, "hybrid sign answered: {out:?}");
+        let alg_len = u32::from_be_bytes(out[5..9].try_into().unwrap()) as usize;
+        assert_eq!(
+            &out[9..9 + alg_len],
+            crate::ssh_agent_keys::SSH_MLDSA44_ED25519_ALG.as_bytes(),
+            "the signature names the hybrid algorithm"
+        );
+        let mut c = crate::ssh_agent_keys::test_wire_cursor(&out[9 + alg_len..]);
+        let composite = c.read_string().expect("composite string");
+        assert_eq!(
+            composite.len(),
+            crate::ssh_agent_keys::MLDSA44_ED25519_SIG_LEN
+        );
+    }
 
     #[tokio::test]
     async fn auto_approved_sign_round_trips_and_verifies() {
