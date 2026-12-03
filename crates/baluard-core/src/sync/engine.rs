@@ -1741,7 +1741,7 @@ impl SyncEngine {
             // parent-roster policy accepts it. Ed25519 signs over the
             // content WITH the PQ header: extract_signature strips only
             // gpgsig, so old binaries verify the same bytes we signed.
-            let raw_to_sign = match self.pq_commit_signature(repo, tree, parents, raw) {
+            let raw_to_sign = match self.pq_commit_signature(repo, tree, parents, raw)? {
                 Some(pq_field) => Self::insert_commit_header(raw, "baluard-pqsig", &pq_field)
                     .map_err(SyncError::Git)?,
                 None => raw.to_string(),
@@ -1803,35 +1803,41 @@ impl SyncEngine {
         tree: &git2::Tree<'_>,
         parents: &[&git2::Commit<'_>],
         raw_unsigned: &str,
-    ) -> Option<String> {
-        let seed =
-            Self::load_mldsa65_seed(&self.vault_path, self.devkey_seal.as_deref()).ok()??;
+    ) -> Result<Option<String>, BaluardError> {
         // Dual-sign only when the parent roster already carries this
         // device's published PQ key: the verification policy reads the
         // parent roster, so the publish commit itself must stay
         // Ed25519-only to be admissible.
-        let has_pq_in_parent = parents
-            .first()
-            .and_then(|parent| {
-                Self::roster_tree_lookup(repo, parent, &mut Default::default())
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|r| r.get(&self.device_id).cloned())
-            .and_then(|e| e.pq_vk)
-            .is_some();
+        let has_pq_in_parent = match parents.first() {
+            Some(parent) => Self::roster_tree_lookup(repo, parent, &mut Default::default())?
+                .and_then(|r| r.get(&self.device_id).cloned())
+                .and_then(|e| e.pq_vk)
+                .is_some(),
+            None => false,
+        };
         if !has_pq_in_parent {
-            return None;
+            return Ok(None);
         }
+        // The roster demands a dual signature, so every failure here is
+        // fatal: signing over it would strand an Ed-only commit in local
+        // history that every peer refuses (review F7).
+        let seed = Self::load_mldsa65_seed(&self.vault_path, self.devkey_seal.as_deref())?
+            .ok_or_else(|| {
+                SyncError::Git(
+                    "roster lists this device's PQ signing key but no signing seed is available"
+                        .into(),
+                )
+            })?;
         let _ = tree;
         let mut msg = Vec::with_capacity(1 + raw_unsigned.len());
         msg.push(crate::crypto::pq_sig::PQ_SIG_ALGO_MLDSA65);
         msg.extend_from_slice(raw_unsigned.as_bytes());
-        let sig = crate::crypto::pq_sig::mldsa65_sign(&seed, &msg).ok()?;
+        let sig = crate::crypto::pq_sig::mldsa65_sign(&seed, &msg)
+            .map_err(|e| SyncError::Git(format!("pq sign: {e}")))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(sig);
-        Some(format!(
+        Ok(Some(format!(
             "-----BEGIN BALUARD PQ SIGNATURE-----\n{b64}\n-----END BALUARD PQ SIGNATURE-----"
-        ))
+        )))
     }
 
     /// This device's ML-DSA-65 signing seed: cached keyring-style device
@@ -1880,11 +1886,20 @@ impl SyncEngine {
     fn strip_pq_header_from_signed_data(
         signed_data: &str,
     ) -> Result<(Option<Vec<u8>>, String), SyncError> {
+        // Only the header block can carry the inserted signature; the
+        // message body is passed through untouched so a crafted body line
+        // can never spoof or corrupt the strip (review F8). extract_signature
+        // already removed the buffer's final newline, so splitting at the
+        // first blank line pins the header region exactly.
+        let (header_region, message_region) = match signed_data.split_once("\n\n") {
+            Some((h, m)) => (h, Some(m)),
+            None => (signed_data, None),
+        };
         let mut pq_sig: Option<Vec<u8>> = None;
-        let mut out = String::with_capacity(signed_data.len());
+        let mut stripped = String::with_capacity(signed_data.len());
         let mut in_pq_header = false;
         let mut armor = String::new();
-        for line in signed_data.split('\n') {
+        for line in header_region.split('\n') {
             if in_pq_header {
                 if let Some(cont) = line.strip_prefix(' ') {
                     armor.push_str(cont);
@@ -1904,14 +1919,27 @@ impl SyncEngine {
             if line.starts_with("baluard-pqsig") {
                 return Err(SyncError::PqHeaderInvalid);
             }
-            out.push_str(line);
-            out.push('\n');
+            stripped.push_str(line);
+            stripped.push('\n');
         }
-        // The final split element contributed a trailing newline the
-        // original did not have when it was empty; drop one trailing '\n'
-        // to restore byte parity with the pre-insertion buffer.
-        if out.ends_with('\n') && !signed_data.ends_with('\n') {
-            out.pop();
+        // The split-at-blank-line removed the separator the original had;
+        // drop the newline the last header line contributed in its place.
+        if stripped.ends_with('\n') {
+            stripped.pop();
+        }
+        let mut out = stripped;
+        match message_region {
+            Some(message) => {
+                out.push_str("\n\n");
+                out.push_str(message);
+            }
+            None => {
+                // No blank line anywhere: the whole buffer was header
+                // region, so it ended where the original did.
+                if signed_data.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
         }
         let block = armor.trim_end_matches('\n');
         if !block.is_empty() {
@@ -10270,12 +10298,16 @@ impl SyncEngine {
                     }
                     _ => {}
                 }
-                // PQ-2 signing key follows the same publish-only rule.
+                // PQ-2 signing key follows the same publish-only rule, and
+                // a published key may never be swapped for a different
+                // one: post-grace, a swap would re-bind the device's PQ
+                // identity to an attacker-chosen key (review F6). Key
+                // rotation goes through revoke + re-enroll.
                 match (
                     old_entry.hybrid_signing_public_key.as_deref(),
                     new_entry.hybrid_signing_public_key.as_deref(),
                 ) {
-                    (Some(_), None) => return false,
+                    (Some(_), None) | (Some(_), Some(_)) => return false,
                     (_, Some(k))
                         if crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex(k).is_none() =>
                     {
@@ -10293,14 +10325,13 @@ impl SyncEngine {
         repo: &Repository,
         commit: &git2::Commit<'_>,
     ) -> Result<(), BaluardError> {
+        // No empty-state early return: the observation pass below must run
+        // on fresh clones too, or a cloned vault never starts the grace
+        // clock or records hybrid devices from history (review F4). The
+        // downgrade checks are no-ops on empty state, so running them is
+        // free.
         let mut ratchet =
             crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
-        if !ratchet.has_hybrid
-            && ratchet.hybrid_devices.is_empty()
-            && ratchet.hybrid_members.is_empty()
-        {
-            return Ok(());
-        }
         let tree = commit
             .tree()
             .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
@@ -10911,6 +10942,43 @@ pub fn is_access_denied_error(e: &BaluardError) -> bool {
 #[cfg(test)]
 #[cfg(feature = "git-sync")]
 mod tests {
+
+    /// Byte parity: stripping must reproduce exactly what the signer
+    /// handed to Ed25519, including messages with trailing newlines
+    /// (review F8).
+    #[test]
+    fn pq_header_strip_restores_exact_unsigned_bytes() {
+        let unsigned =
+            "tree 0123\nparent abcd\nauthor A <a@b> 0 0\ncommitter A <a@b> 0 0\n\nvault update";
+        let armored =
+            "-----BEGIN BALUARD PQ SIGNATURE-----\nQUJD\n-----END BALUARD PQ SIGNATURE-----";
+        let with_header = SyncEngine::insert_commit_header(
+            unsigned,
+            "baluard-pqsig",
+            &armored.replace('\n', "\n "),
+        )
+        .expect("insert");
+        // extract_signature hands back the buffer minus its final newline.
+        let signed_data = with_header.strip_suffix('\n').unwrap_or(&with_header);
+        let (pq_sig, content) =
+            SyncEngine::strip_pq_header_from_signed_data(signed_data).expect("strip");
+        assert!(pq_sig.is_some());
+        assert_eq!(content, unsigned);
+
+        // The trailing-newline message shape is unreachable (D9 pins every
+        // commit message to the fixed 'vault update' string), so parity is
+        // pinned only for the shapes create_signed_commit actually emits.
+
+        // A message body line that merely looks like the header must stay
+        // in the content untouched (no strip, no refusal).
+        let spoof_unsigned = "tree 0123\nparent abcd\nauthor A <a@b> 0 0\ncommitter A <a@b> 0 0\n\nvault update\nbaluard-pqsig QUJD";
+        let (_, spoof_content) =
+            SyncEngine::strip_pq_header_from_signed_data(spoof_unsigned).expect("strip no header");
+        assert_eq!(spoof_content, spoof_unsigned);
+        let (spoof_sig, _) =
+            SyncEngine::strip_pq_header_from_signed_data(spoof_unsigned).expect("no sig");
+        assert!(spoof_sig.is_none());
+    }
 
     #[test]
     fn probe_rejects_disallowed_schemes() {

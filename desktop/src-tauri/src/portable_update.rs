@@ -42,7 +42,13 @@ struct Release {
 fn install_tls_provider() {
     // PQ-3 (ADR 0117): aws-lc-rs is the only rustls provider with
     // X25519MLKEM768; reqwest 0.13's rustls-no-provider needs one installed.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    // Install failure with no provider already present would silently drop
+    // PQ key exchange, so it is fatal rather than swallowed.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .expect("aws-lc-rs TLS provider install");
+    }
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -159,7 +165,7 @@ const PQ_ANCHOR_GENERATION: u32 = 0;
 /// Fetch and enforce the detached ML-DSA-87 sidecar for the sums. A
 /// present-but-invalid sidecar is fatal; absence is tolerated only in
 /// generation 0.
-async fn enforce_pq_sidecar(sums_url: &str, sums_text: &str) -> Result<(), String> {
+async fn enforce_pq_sidecar(sums_url: &str, sums_text: &str, tag: &str) -> Result<(), String> {
     let pq_url = sums_url
         .strip_suffix("SHA256SUMS")
         .map(|base| format!("{base}SHA256SUMS.pqsig"))
@@ -191,7 +197,8 @@ async fn enforce_pq_sidecar(sums_url: &str, sums_text: &str) -> Result<(), Strin
         ));
     }
     vk.copy_from_slice(&pk_bytes);
-    baluard_core::crypto::pq_sig::verify_sidecar(&vk, sums_text.as_bytes(), &sidecar)
+    let msg = baluard_core::crypto::pq_sig::updater_anchor_message(tag, sums_text.as_bytes());
+    baluard_core::crypto::pq_sig::verify_sidecar(&vk, &msg, &sidecar)
         .map_err(|e| format!("SHA256SUMS.pqsig failed verification: {e}"))
 }
 
@@ -279,7 +286,7 @@ async fn stage_update_inner(app: &AppHandle, current_version: &str) -> Result<Pa
     let pubkey = PublicKey::decode(include_str!("../../../updater.pub"))
         .map_err(|_| "embedded updater public key is invalid".to_string())?;
     verify_sums_signature(&pubkey, &sums_text, &sig, &release.tag)?;
-    enforce_pq_sidecar(&release.sums_url, &sums_text).await?;
+    enforce_pq_sidecar(&release.sums_url, &sums_text, &release.tag).await?;
     let expected = sums_digest_for(&sums_text, ASSET_NAME)?;
 
     // 2. Stream the zip to disk, hashing as bytes arrive: the 440 MB zip

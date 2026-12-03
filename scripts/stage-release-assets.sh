@@ -177,7 +177,7 @@ if [[ -s "$PQ_ANCHOR_KEY" ]]; then
   echo "signing SHA256SUMS.pqsig (PQ anchor)"
   CLI_BIN="${BALUARD_CLI:-$SCRIPT_DIR/../target/release/baluard}"
   [[ -x "$CLI_BIN" ]] || die "PQ anchor key present but the baluard CLI is missing at $CLI_BIN"
-  (cd "$OUT_ABS" && "$CLI_BIN" update-anchor sign --key "$PQ_ANCHOR_KEY" SHA256SUMS >/dev/null) \
+  (cd "$OUT_ABS" && "$CLI_BIN" update-anchor sign --key "$PQ_ANCHOR_KEY" --tag "$VER" SHA256SUMS >/dev/null) \
     || die "SHA256SUMS.pqsig signing failed"
   [[ -s "$OUT_ABS/SHA256SUMS.pqsig" ]] || die "SHA256SUMS.pqsig missing after signing"
 else

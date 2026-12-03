@@ -245,7 +245,7 @@ pub fn anchor_keygen(out: &Path) -> Result<()> {
 }
 
 /// Hidden release tooling: sign `file` into `<file>.pqsig`.
-pub fn anchor_sign(file: &Path, key: Option<&Path>) -> Result<()> {
+pub fn anchor_sign(file: &Path, key: Option<&Path>, tag: &str) -> Result<()> {
     let key_path = match key {
         Some(k) => k.to_path_buf(),
         None => home_key_path()?,
@@ -258,7 +258,7 @@ pub fn anchor_sign(file: &Path, key: Option<&Path>) -> Result<()> {
         bail!("anchor seed must be 32 bytes");
     }
     seed.copy_from_slice(&bytes);
-    let msg = std::fs::read(file)?;
+    let msg = baluard_core::crypto::pq_sig::updater_anchor_message(tag, &std::fs::read(file)?);
     let sig = baluard_core::crypto::pq_sig::mldsa87_sign(&seed, &msg)
         .map_err(|e| anyhow!("ml-dsa sign failed: {e}"))?;
     let out = file.with_extension("pqsig");
@@ -274,7 +274,7 @@ fn home_key_path() -> Result<PathBuf> {
 
 /// Verify the detached PQ sidecar for SHA256SUMS under the committed
 /// anchor key. Any present-but-invalid sidecar is fatal.
-fn verify_pq_sidecar(sums: &str, sidecar: &str) -> Result<()> {
+fn verify_pq_sidecar(sums: &str, sidecar: &str, tag: &str) -> Result<()> {
     let mut hex_pk = PQ_ANCHOR_PUBKEY_HEX
         .lines()
         .filter(|l| !l.trim_start().starts_with('#') && !l.starts_with("untrusted comment:"))
@@ -290,7 +290,8 @@ fn verify_pq_sidecar(sums: &str, sidecar: &str) -> Result<()> {
         );
     }
     vk.copy_from_slice(&bytes);
-    baluard_core::crypto::pq_sig::verify_sidecar(&vk, sums.as_bytes(), sidecar)
+    let msg = baluard_core::crypto::pq_sig::updater_anchor_message(tag, sums.as_bytes());
+    baluard_core::crypto::pq_sig::verify_sidecar(&vk, &msg, sidecar)
         .map_err(|e| anyhow!("SHA256SUMS.pqsig failed verification: {e}"))
 }
 
@@ -301,12 +302,13 @@ fn enforce_pq_sidecar(
     client: &reqwest::blocking::Client,
     release_base: &str,
     sums: &str,
+    tag: &str,
 ) -> Result<()> {
     match download(client, release_base, "SHA256SUMS.pqsig") {
         Ok(bytes) => {
             let sidecar =
                 String::from_utf8(bytes).context("SHA256SUMS.pqsig is not valid UTF-8")?;
-            verify_pq_sidecar(sums, &sidecar)?;
+            verify_pq_sidecar(sums, &sidecar, tag)?;
             println!("PQ anchor signature verified.");
             Ok(())
         }
@@ -615,7 +617,7 @@ fn self_update_from(
     let sig = String::from_utf8(sig).context("SHA256SUMS.sig is not valid UTF-8")?;
     let sig = decode_sig_artifact(&sig);
     verify_sums(pk, &sums, &sig, &latest.to_string())?;
-    enforce_pq_sidecar(client, &release_base, &sums)?;
+    enforce_pq_sidecar(client, &release_base, &sums, &release_tag)?;
     let expected = expected_digest(&sums, asset)?;
     let actual = sha256_hex(&archive);
     if !digests_equal(&expected, &actual) {
@@ -686,10 +688,15 @@ mod tests {
     fn pq_sidecar_verifies_and_refuses_tampering() {
         let (seed, vk) = pq_sig::generate_mldsa87_keypair().unwrap();
         let sums = "abc123  Baluard-cli-amd64.tar.gz\n";
-        let sig = pq_sig::mldsa87_sign(&seed, sums.as_bytes()).unwrap();
+        let msg = pq_sig::updater_anchor_message("0.14.0", sums.as_bytes());
+        let sig = pq_sig::mldsa87_sign(&seed, &msg).unwrap();
         let sidecar = pq_sig::encode_sidecar(&sig);
-        pq_sig::verify_sidecar(&vk, sums.as_bytes(), &sidecar).unwrap();
+        pq_sig::verify_sidecar(&vk, &msg, &sidecar).unwrap();
         assert!(pq_sig::verify_sidecar(&vk, b"tampered", &sidecar).is_err());
+        // A sums signed for one tag must not verify as another tag: the
+        // binding is what blocks replaying an old release's sidecar.
+        let other = pq_sig::updater_anchor_message("0.14.1", sums.as_bytes());
+        assert!(pq_sig::verify_sidecar(&vk, &other, &sidecar).is_err());
     }
 
     use super::*;

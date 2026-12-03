@@ -133,6 +133,19 @@ pub fn mldsa87_verify(
 /// Ed25519-bound and cannot carry PQ signatures.
 pub const PQSIDESCAR_COMMENT: &str = "untrusted comment: Baluard PQ anchor signature";
 
+/// The bytes the updater anchor signs: the release tag together with the
+/// sums. Asset names are unversioned, so the tag inside the signed bytes
+/// is what stops an old release's sums-plus-sidecar pair from replaying
+/// as a newer one (review round, 0.14.0).
+pub fn updater_anchor_message(tag: &str, sums: &[u8]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(sums.len() + tag.len() + 24);
+    msg.extend_from_slice(b"baluard-updater-v1\n");
+    msg.extend_from_slice(tag.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(sums);
+    msg
+}
+
 /// Encode a detached sidecar (comment line + hex signature).
 pub fn encode_sidecar(sig: &[u8; MLDSA87_SIG_LEN]) -> String {
     format!("{PQSIDESCAR_COMMENT}\n{}\n", hex::encode(sig))

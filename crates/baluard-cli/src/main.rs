@@ -155,6 +155,10 @@ enum UpdateAnchorCommand {
         /// Seed source; defaults to ~/.baluard/pq-anchor.key.
         #[arg(long)]
         key: Option<std::path::PathBuf>,
+        /// Release tag bound into the signature (required: the sidecar
+        /// must not verify for a different tag than it was minted for).
+        #[arg(long)]
+        tag: String,
     },
 }
 
@@ -2622,8 +2626,10 @@ fn main() {
             UpdateAnchorCommand::Keygen { out } => {
                 update::anchor_keygen(&out).map_err(Box::<dyn std::error::Error>::from)
             }
-            UpdateAnchorCommand::Sign { file, key } => update::anchor_sign(&file, key.as_deref())
-                .map_err(Box::<dyn std::error::Error>::from),
+            UpdateAnchorCommand::Sign { file, key, tag } => {
+                update::anchor_sign(&file, key.as_deref(), &tag)
+                    .map_err(Box::<dyn std::error::Error>::from)
+            }
         },
 
         Commands::Ping => {

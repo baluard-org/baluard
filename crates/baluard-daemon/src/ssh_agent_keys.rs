@@ -124,9 +124,11 @@ fn parse_mldsa44_ed25519(text: &str) -> Result<Option<(ServingKey, SshKeyMateria
         .skip(1)
         .take_while(|l| !l.starts_with("-----END OPENSSH"))
         .collect();
-    let raw = base64::engine::general_purpose::STANDARD
-        .decode(b64.trim())
-        .map_err(|_| KeyError::Unreadable)?;
+    let raw = zeroize::Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|_| KeyError::Unreadable)?,
+    );
     let mut c = WireCursor::new(&raw);
     let magic = c.read_bytes(15).ok_or(KeyError::Unreadable)?;
     if magic != b"openssh-key-v1\0" {
@@ -176,8 +178,7 @@ fn parse_mldsa44_ed25519(text: &str) -> Result<Option<(ServingKey, SshKeyMateria
 
     // Public blob: string(alg) || string(mldsa vk || ed pk).
     use ml_dsa::Keypair;
-    let seed_arr = *mldsa_seed;
-    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&seed_arr.into());
+    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&(*mldsa_seed).into());
     let m_vk = Keypair::verifying_key(&msk);
     let mut m_vk_bytes = [0u8; MLDSA44_VK_LEN];
     m_vk_bytes.copy_from_slice(m_vk.encode().as_slice());
@@ -189,12 +190,12 @@ fn parse_mldsa44_ed25519(text: &str) -> Result<Option<(ServingKey, SshKeyMateria
     pk.extend_from_slice(&m_vk_bytes);
     pk.extend_from_slice(ed_sk.verifying_key().as_bytes());
     put_string(&mut blob, &pk);
-    if !pub_blob.is_empty() && pub_blob != blob {
+    if pub_blob != blob {
         return Err(KeyError::Unreadable);
     }
     let digest = sha256(&blob);
-    use base64::prelude::BASE64_STANDARD;
-    let fingerprint = format!("SHA256:{}", BASE64_STANDARD.encode(digest));
+    use base64::prelude::BASE64_STANDARD_NO_PAD;
+    let fingerprint = format!("SHA256:{}", BASE64_STANDARD_NO_PAD.encode(digest));
     Ok(Some((
         ServingKey::Mldsa44Ed25519(mldsa_seed, ed_seed),
         SshKeyMaterial { blob, fingerprint },
@@ -324,10 +325,11 @@ pub fn sign_wire(private: &ServingKey, data: &[u8], flags: u32) -> Result<Vec<u8
 }
 
 /// draft-ietf-lamps-pq-composite-sigs-18 as OpenSSH implements it for
-/// ssh-mldsa44-ed25519: m' = prefix || label || u8 ctxlen || ctx ||
-/// SHA512(data), ML-DSA-44 signs m' deterministically from the seed, the
-/// agent's sign context is empty, and the wire signature is the ML-DSA
-/// signature concatenated with the raw-message Ed25519 signature.
+/// ssh-mldsa44-ed25519: BOTH halves sign m' = prefix || label ||
+/// u8 ctxlen || ctx || SHA512(data), the ML-DSA half signs with the
+/// composite label as its context, the agent's sign context is empty,
+/// and the wire signature is the ML-DSA signature concatenated with
+/// the Ed25519 signature.
 fn sign_mldsa44_ed25519(
     mldsa_seed: &zeroize::Zeroizing<[u8; 32]>,
     ed_seed: &zeroize::Zeroizing<[u8; 32]>,
@@ -349,7 +351,7 @@ fn sign_mldsa44_ed25519(
     m_sig_bytes.copy_from_slice(m_sig.encode().as_slice());
 
     let ed_sk = ed25519_dalek::SigningKey::from_bytes(ed_seed);
-    let ed_sig = ed_sk.sign(data);
+    let ed_sig = ed_sk.sign(&m_prime);
 
     let mut composite = Vec::with_capacity(MLDSA44_ED25519_SIG_LEN);
     composite.extend_from_slice(&m_sig_bytes);
@@ -586,7 +588,7 @@ mod tests {
         let decoded = ml_dsa::Signature::<ml_dsa::MlDsa44>::try_from(m_sig).expect("sig decode");
         vk.verify(&m_prime, &decoded).expect("mldsa half verifies");
 
-        // Ed25519 half: verifies the raw data.
+        // Ed25519 half: verifies m' too (OpenSSH signs both halves over m').
         let ed_pk = ed25519_dalek::VerifyingKey::from_bytes(
             ed25519_dalek::SigningKey::from_bytes(&ed_seed)
                 .verifying_key()
@@ -595,7 +597,7 @@ mod tests {
         .unwrap();
         let ed = ed25519_dalek::Signature::from_slice(ed_sig).expect("ed sig");
         ed_pk
-            .verify_strict(data, &ed)
+            .verify_strict(&m_prime, &ed)
             .expect("ed25519 half verifies");
 
         // Tampering anywhere refuses.
