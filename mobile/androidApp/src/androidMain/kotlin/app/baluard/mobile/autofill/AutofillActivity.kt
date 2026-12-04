@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.Window
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillManager
 import android.text.Editable
@@ -492,7 +493,15 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
     private var sheet: Dialog? = null
 
     private fun showActionSheet(target: String, all: Boolean, match: AutofillSession.Match) {
+        // A second tap while a sheet is open would leak the first dialog
+        // (onDestroy dismisses only the last one).
+        sheet?.dismiss()
         val dialog = Dialog(this).also { sheet = it }
+        // Dialog(context) resolves the platform dialog theme, not this
+        // activity's - without FEATURE_NO_TITLE the empty title strip
+        // paints that theme's grey window background above the card (the
+        // reported grey band on One UI).
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(8.dp(), 4.dp(), 8.dp(), 4.dp())
@@ -554,10 +563,19 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
         val scroll = ScrollView(this)
         scroll.addView(box)
         dialog.setContentView(scroll)
-        dialog.window?.setLayout(
-            android.view.WindowManager.LayoutParams.MATCH_PARENT,
-            android.view.WindowManager.LayoutParams.WRAP_CONTENT,
-        )
+        dialog.window?.apply {
+            // Window-level, not theme-inherited: kill the grey backdrop and
+            // dim, anchor to the bottom edge like the visual intent, and
+            // keep a 16dp breathing margin via the gravity offset.
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setDimAmount(0f)
+            setGravity(Gravity.BOTTOM)
+            setLayout(
+                android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+            )
+            attributes.y = 16.dp()
+        }
         dialog.show()
     }
 

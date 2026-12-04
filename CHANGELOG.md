@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- No user-facing changes yet.
+- Android: the action menu in the autofill picker no longer draws the platform's grey dialog panel above it.
 
 ## 0.14.2 - 2026-12-04
 
