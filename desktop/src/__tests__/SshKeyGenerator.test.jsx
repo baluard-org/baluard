@@ -50,9 +50,9 @@ describe("SshKeyGenerator", () => {
       }),
     );
     const onGenerated = vi.fn();
-    const { getByText } = render(() => <SshKeyGenerator onGenerated={onGenerated} />);
+    const { getByText, getByTestId } = render(() => <SshKeyGenerator onGenerated={onGenerated} />);
 
-    fireEvent.click(getByText("entry.sshKeyEcdsa256"));
+    fireEvent.change(getByTestId("ssh-key-type"), { target: { value: "ecdsa256" } });
     flush();
     fireEvent.click(getByText("entry.sshGenerateKey"));
     flush();
@@ -83,7 +83,7 @@ describe("SshKeyGenerator", () => {
   it("does NOT call onGenerated when daemon fails", async () => {
     vi.mocked(daemon).mockRejectedValue(new Error("boom"));
     const onGenerated = vi.fn();
-    const { getByText } = render(() => <SshKeyGenerator onGenerated={onGenerated} />);
+    const { getByText, getByTestId } = render(() => <SshKeyGenerator onGenerated={onGenerated} />);
 
     fireEvent.click(getByText("entry.sshGenerateKey"));
     flush();

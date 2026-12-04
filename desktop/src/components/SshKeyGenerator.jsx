@@ -35,7 +35,7 @@ export default function SshKeyGenerator(props) {
   // targets RSA decryption oracles - not local generation or SSH
   // signing - and the advisory already rides the ADR 0111 allow-list.
   const TYPES = [
-    { id: "mldsa44-ed25519", label: t("entry.sshKeyPq"), recommended: true },
+    { id: "mldsa44-ed25519", label: t("entry.sshKeyPq") },
     { id: "ed25519", label: t("entry.sshKeyEd25519") },
     { id: "ecdsa256", label: t("entry.sshKeyEcdsa256") },
     { id: "rsa", label: t("entry.sshKeyRsa") },
@@ -46,21 +46,18 @@ export default function SshKeyGenerator(props) {
       <div class="flex items-center justify-between">
         <label class="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)]">{t("entry.sshKeyType")}</label>
       </div>
-      <div class="grid grid-cols-2 gap-2">
-        <For each={TYPES}>
-          {tp => (
-            <button
-              onClick={() => setKeyType(tp.id)}
-              class={`flex-1 py-2 px-3 rounded-xl text-xs font-bold border transition-all cursor-pointer relative ${keyType() === tp.id ? "bg-[var(--color-primary)] text-[var(--color-primary-text)] border-[var(--color-primary)]" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
-            >
-              {tp.label}
-              <Show when={tp.recommended}>
-                <span class="ml-1.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-white/20 uppercase tracking-wider">{t("common.default")}</span>
-              </Show>
-            </button>
-          )}
-        </For>
-      </div>
+      {/* Native select, styled like the folder/match-strategy selects in
+          this form: one-line field opening the platform dropdown, the same
+          shape as the mobile algorithm picker. */}
+      <select
+        data-testid="ssh-key-type"
+        class="w-full px-2 py-3 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none cursor-pointer"
+        value={keyType()}
+        disabled={generating()}
+        onChange={e => setKeyType(e.target.value)}
+      >
+        <For each={TYPES}>{tp => <option value={tp.id}>{tp.label}</option>}</For>
+      </select>
       <button
         onClick={handleGenerate}
         disabled={generating()}
