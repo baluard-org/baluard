@@ -14,10 +14,10 @@ fn gen_payload(payload: &str) -> Result<serde_json::Value, String> {
 }
 
 #[test]
-fn ssh_keygen_defaults_to_the_pq_hybrid_key() {
-    // Empty payload = the CLI sent no --key-type, which must yield
-    // OpenSSH's hybrid mldsa44-ed25519.
-    let v = gen_payload("{}").expect("hybrid generation");
+fn ssh_keygen_pins_the_pq_hybrid_as_the_explicit_default() {
+    // The CLI's own default flag value must yield OpenSSH's hybrid
+    // mldsa44-ed25519.
+    let v = gen_payload(r#"{"type":"mldsa44-ed25519"}"#).expect("hybrid generation");
     let public = v["public_key"].as_str().unwrap();
     assert!(
         public.starts_with("ssh-mldsa44-ed25519 "),
@@ -64,4 +64,31 @@ fn ssh_keygen_refuses_unknown_types_and_advertises_the_default() {
         err.contains("mldsa44-ed25519"),
         "must advertise default: {err}"
     );
+}
+
+#[test]
+fn ssh_keygen_strips_control_bytes_from_the_comment() {
+    // The comment rides the one-line public key and the PEM header; a
+    // newline in it would split both.
+    let v =
+        gen_payload(r#"{"type":"mldsa44-ed25519","comment":"bad\nline\tok"}"#).expect("generation");
+    let public = v["public_key"].as_str().unwrap();
+    assert_eq!(public.lines().count(), 1, "got: {public}");
+    assert!(public.contains("badlineok"), "got: {public}");
+    let private = v["private_key"].as_str().unwrap();
+    let body = private
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect::<Vec<_>>();
+    assert!(body.iter().all(|l| !l.is_empty()), "pem line split");
+}
+
+#[test]
+fn ssh_keygen_refuses_a_missing_type_instead_of_picking_one() {
+    // A caller that forgets the type field must get an error, not a
+    // silently-chosen algorithm.
+    let err = VaultState::ssh_keygen_material("", "").unwrap_err();
+    assert!(err.contains("Missing SSH key type"), "got: {err}");
+    let err = VaultState::ssh_keygen_material("ed448", "").unwrap_err();
+    assert!(err.contains("Unknown SSH key type"), "got: {err}");
 }

@@ -2255,14 +2255,17 @@ impl VaultState {
         handle.save_locale(lang).map_err(|e| format!("{e}"))
     }
 
-    /// Generate an SSH keypair. Payload: JSON {"type": "ed25519"|"ecdsa256"}
+    /// Generate an SSH keypair. Payload: JSON
+    /// {"type": "mldsa44-ed25519"|"ed25519"|"ecdsa256", "comment": "..."}.
+    /// The type field is required - a typo must not silently pick a
+    /// different algorithm.
     /// Returns JSON {"public_key": "ssh-ed25519 ...", "fingerprint": "SHA256:...", "private_key": "-----BEGIN OPENSSH PRIVATE KEY-----\n..."}
     /// Key material stays in the daemon process; only formatted strings cross IPC.
     ///
     /// L7 fix: RSA 4096 was removed. The `rsa` crate has RUSTSEC-2023-0071
     /// (Marvin Attack, timing sidechannel, no upstream fix), pulled in
-    /// transitively by `ssh-key`'s `rsa` feature. Ed25519 (default) and
-    /// ECDSA P-256 cover modern needs; RSA 4096 SSH keys are legacy
+    /// transitively by `ssh-key`'s `rsa` feature. The post-quantum hybrid
+    /// (default), Ed25519, and ECDSA P-256 cover modern needs; RSA 4096 SSH keys are legacy
     /// compat only and the audit's "must-fix" recommendation was to
     /// drop the feature.
     pub async fn ssh_generate_key(&self, payload: &str) -> Result<String, String> {
@@ -2276,10 +2279,14 @@ impl VaultState {
     /// Key generation is vault-independent, so callers and tests drive
     /// it without a state instance.
     pub fn ssh_keygen_material(key_type: &str, comment: &str) -> Result<String, String> {
-        // Post-quantum hybrid is the default; empty payload means the
-        // caller omitted the type field.
+        // Fail closed on an absent or empty type: every caller states
+        // its algorithm explicitly, so a missing field is a bug, not a
+        // default to silently expand.
         let key_type = if key_type.is_empty() {
-            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE
+            return Err(
+                "Missing SSH key type. Use mldsa44-ed25519 (post-quantum, default), ed25519, or ecdsa256"
+                    .to_string(),
+            );
         } else {
             key_type
         };

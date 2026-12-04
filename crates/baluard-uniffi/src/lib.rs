@@ -1344,7 +1344,8 @@ impl MobileVault {
         Ok(metas.into_iter().map(MobileCipherMeta::from).collect())
     }
 
-    /// Generate an SSH keypair. `keyType`: "ed25519" (default) | "ecdsa256".
+    /// Generate an SSH keypair. `keyType`: "mldsa44-ed25519" (post-quantum,
+    /// default) | "ed25519" | "ecdsa256".
     /// Returns JSON {public_key, fingerprint, private_key}; formatted OpenSSH
     /// strings only, matching the desktop generator (RSA removed, L7).
     pub async fn ssh_generate_key(&self, key_type: String) -> Result<String, BaluardError> {

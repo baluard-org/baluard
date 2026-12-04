@@ -525,7 +525,7 @@ const [customError, setCustomError] = createSignal(null);
   async function doGenerateKey() {
     setCustomBusy("key");
     try {
-      const res = JSON.parse(await daemon("ssh.generate_key", JSON.stringify({ key_type: "ed25519" })));
+      const res = JSON.parse(await daemon("ssh.generate_key", JSON.stringify({ type: "ed25519" })));
       setCustomKeyPem(res.private_key || "");
       setCustomPubKey(res.public_key || "");
     } catch (e) {

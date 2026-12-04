@@ -876,6 +876,7 @@ mod tests {
             &mut priv_section,
             crate::ssh_agent_keys::SSH_MLDSA44_ED25519_ALG.as_bytes(),
         );
+        put_string(&mut priv_section, &pk);
         let mut sk_field = Vec::new();
         sk_field.extend_from_slice(&mldsa_seed);
         sk_field.extend_from_slice(&ed_seed);

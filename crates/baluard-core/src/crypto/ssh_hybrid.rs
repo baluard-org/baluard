@@ -34,6 +34,13 @@ fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 pub fn generate_keypair(comment: &str) -> SshHybridKeyMaterial {
+    // The comment lands verbatim in the one-line public key and the PEM;
+    // control bytes would split those lines.
+    let comment: String = comment
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
     let mut mldsa_seed = Zeroizing::new([0u8; 32]);
     let mut ed_seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *mldsa_seed).expect("os entropy");
@@ -83,7 +90,7 @@ pub fn generate_keypair(comment: &str) -> SshHybridKeyMaterial {
     put_string(&mut raw, &pub_blob);
     put_string(&mut raw, &priv_section);
 
-    let b64 = BASE64_STANDARD.encode(&raw);
+    let b64 = Zeroizing::new(BASE64_STANDARD.encode(&raw));
     let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
     for chunk in b64.as_bytes().chunks(70) {
         pem.push_str(std::str::from_utf8(chunk).unwrap());
