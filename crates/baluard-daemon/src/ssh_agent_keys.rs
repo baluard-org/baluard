@@ -161,6 +161,13 @@ fn parse_mldsa44_ed25519(text: &str) -> Result<Option<(ServingKey, SshKeyMateria
         // Not the hybrid: let the ssh-key crate handle it.
         return Ok(None);
     }
+    // serialize_private repeats the 1344-byte public key before the
+    // 64-byte sk (ssh-mldsa-eddsa.c), so real ssh-keygen containers
+    // carry it here.
+    let inner_pk = p.read_string().ok_or(KeyError::Unreadable)?;
+    if inner_pk.len() != MLDSA44_ED25519_PK_LEN {
+        return Err(KeyError::Unreadable);
+    }
     let sk = p.read_string().ok_or(KeyError::Unreadable)?;
     if sk.len() != MLDSA44_ED25519_SK_LEN {
         return Err(KeyError::Unreadable);
@@ -439,6 +446,33 @@ mod tests {
 
     /// Encode an OpenSSH openssh-key-v1 container for the hybrid key from
     /// the raw (mldsa seed, ed25519 seed) pair, mirroring OpenSSH 10.6.
+    #[test]
+    fn core_generated_hybrid_key_parses_fingerprints_and_signs() {
+        // The generator and the agent must agree on every wire detail:
+        // the decoder accepts a core-generated container, the derived
+        // blob and fingerprint match OpenSSH's forms, and the composite
+        // signature comes out the exact agent wire shape.
+        let m = baluard_core::crypto::ssh_hybrid::generate_keypair("core-gen@test");
+        assert!(m.public_key.starts_with("ssh-mldsa44-ed25519 "));
+        let (key, material) = load_material(&m.private_key_openssh).unwrap();
+        assert!(matches!(key, ServingKey::Mldsa44Ed25519(..)));
+        assert_eq!(m.fingerprint, material.fingerprint);
+        let alg_len = u32::from_be_bytes(material.blob[..4].try_into().unwrap()) as usize;
+        assert_eq!(
+            &material.blob[4..4 + alg_len],
+            SSH_MLDSA44_ED25519_ALG.as_bytes()
+        );
+
+        let sig = sign_wire(&key, b"cross-check payload", 0).unwrap();
+        // string(alg) || string(MLDSA44 sig || ed25519 sig)
+        let alg_len = u32::from_be_bytes(sig[..4].try_into().unwrap()) as usize;
+        assert_eq!(&sig[4..4 + alg_len], SSH_MLDSA44_ED25519_ALG.as_bytes());
+        let body_len =
+            u32::from_be_bytes(sig[4 + alg_len..8 + alg_len].try_into().unwrap()) as usize;
+        assert_eq!(body_len, MLDSA44_ED25519_SIG_LEN);
+        assert_eq!(sig.len(), 8 + alg_len + body_len);
+    }
+
     fn mldsa_openssh_text(mldsa_seed: [u8; 32], ed_seed: [u8; 32]) -> String {
         use base64::Engine as _;
         use base64::prelude::BASE64_STANDARD;
@@ -459,6 +493,7 @@ mod tests {
         let mut priv_section = Vec::new();
         priv_section.extend_from_slice(&[1u8, 2, 3, 4, 1, 2, 3, 4]); // check bytes
         put_string(&mut priv_section, SSH_MLDSA44_ED25519_ALG.as_bytes());
+        put_string(&mut priv_section, &pk);
         let mut sk_field = Vec::new();
         sk_field.extend_from_slice(&mldsa_seed);
         sk_field.extend_from_slice(&ed_seed);

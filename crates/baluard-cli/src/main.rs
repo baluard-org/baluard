@@ -53,8 +53,8 @@ enum SshAction {
     Uninstall,
     /// Generate an SSH keypair daemon-side.
     Keygen {
-        /// ed25519 | ecdsa256
-        #[arg(long, default_value = "ed25519")]
+        /// mldsa44-ed25519 (post-quantum hybrid, default) | ed25519 | ecdsa256
+        #[arg(long, default_value = "mldsa44-ed25519")]
         key_type: String,
         #[arg(long, default_value = "")]
         comment: String,

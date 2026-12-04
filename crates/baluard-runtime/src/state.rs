@@ -2268,13 +2268,40 @@ impl VaultState {
     pub async fn ssh_generate_key(&self, payload: &str) -> Result<String, String> {
         let v: serde_json::Value =
             serde_json::from_str(payload).map_err(|e| format!("Invalid JSON: {e}"))?;
-        let key_type = v["type"].as_str().unwrap_or("ed25519");
+        let key_type = v["type"].as_str().unwrap_or_default();
+        let comment = v["comment"].as_str().unwrap_or_default();
+        Self::ssh_keygen_material(key_type, comment)
+    }
+
+    /// Key generation is vault-independent, so callers and tests drive
+    /// it without a state instance.
+    pub fn ssh_keygen_material(key_type: &str, comment: &str) -> Result<String, String> {
+        // Post-quantum hybrid is the default; empty payload means the
+        // caller omitted the type field.
+        let key_type = if key_type.is_empty() {
+            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE
+        } else {
+            key_type
+        };
 
         // Validate key type early. RSA removed (see L7 fix above).
-        if !matches!(key_type, "ed25519" | "ecdsa256") {
+        if !matches!(
+            key_type,
+            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE | "ed25519" | "ecdsa256"
+        ) {
             return Err(format!(
-                "Unknown SSH key type: {key_type}. Use ed25519 or ecdsa256"
+                "Unknown SSH key type: {key_type}. Use mldsa44-ed25519 (post-quantum, default), ed25519, or ecdsa256"
             ));
+        }
+
+        if key_type == baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE {
+            let m = baluard_core::crypto::ssh_hybrid::generate_keypair(comment);
+            let result = serde_json::json!({
+                "public_key": m.public_key,
+                "fingerprint": m.fingerprint,
+                "private_key": m.private_key_openssh.as_str(),
+            });
+            return serde_json::to_string(&result).map_err(|e| format!("JSON serialization: {e}"));
         }
 
         // Generate keypair using system CSRNG
