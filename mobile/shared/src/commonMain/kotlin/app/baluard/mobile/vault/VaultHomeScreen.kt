@@ -103,7 +103,6 @@ import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.E2eTags
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 
@@ -124,7 +123,6 @@ private fun HomeSearchField(
     query: String,
     onQuery: (String) -> Unit,
     focusRequester: FocusRequester,
-    onFocusedChange: (Boolean) -> Unit,
 ) {
     BaluardSearchField(
         value = query,
@@ -132,7 +130,6 @@ private fun HomeSearchField(
         modifier = Modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
-            .onFocusChanged { onFocusedChange(it.isFocused) }
             .testTag(E2eTags.LIST_SEARCH)
             .padding(horizontal = 16.dp, vertical = 16.dp),
     )
@@ -172,7 +169,10 @@ fun VaultHomeScreen(
     val query by listViewModel.query.collectAsState()
 
     val searchFocus = remember { FocusRequester() }
-    var searchFocused by remember { mutableStateOf(false) }
+    // Set only by edits made inside the field itself (typing and
+    // backspace), never by the clear button, programmatic queries, or a
+    // retained query after back-navigation.
+    var refocusPending by remember { mutableStateOf(false) }
     // One movable instance shared by the pinned-header and in-hub
     // placements: moving the same composition node between parents
     // keeps its focus target alive across the first-keystroke swap, so
@@ -182,25 +182,31 @@ fun VaultHomeScreen(
         movableContentOf {
             HomeSearchField(
                 query = query,
-                onQuery = { listViewModel.setQuery(it) },
+                onQuery = {
+                    refocusPending = true
+                    listViewModel.setQuery(it)
+                },
                 focusRequester = searchFocus,
-                onFocusedChange = { searchFocused = it },
             )
         }
     }
     // The movable move preserves the focus target but not the IME
-    // input session: after the first keystroke swaps the field into
-    // the pinned slot, re-acquire focus so the rest of the word lands
-    // without a re-tap.
+    // input session: any placement swap kills the editor mid-typing,
+    // so a swap reached through edits made in the field re-acquires
+    // focus. Edits arrive here once per keystroke; only the swap edge
+    // needs the refocus, the rest just consume the flag.
     val keyboard = LocalSoftwareKeyboardController.current
-    var wasEmptyQuery by remember { mutableStateOf(true) }
+    var wasPlacementHub by remember { mutableStateOf(query.isEmpty()) }
     LaunchedEffect(query) {
-        val empty = query.isEmpty()
-        if (wasEmptyQuery && !empty) {
-            searchFocus.requestFocus()
-            keyboard?.show()
+        val hub = query.isEmpty()
+        if (refocusPending) {
+            if (hub != wasPlacementHub) {
+                searchFocus.requestFocus()
+                keyboard?.show()
+            }
+            refocusPending = false
         }
-        wasEmptyQuery = empty
+        wasPlacementHub = hub
     }
     val collections by listViewModel.collections.collectAsState()
     val myAsks by listViewModel.myAsks.collectAsState()
