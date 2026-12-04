@@ -60,6 +60,7 @@ class BaluardAutofillService : AutofillService() {
         // Static codes only; the real reason goes to logcat, never the callback.
         private const val ERR_NO_STRUCTURE = "no_structure"
         private const val ERR_NO_FIELDS = "no_fields"
+        private const val MAX_OWN_CHECK_NODES = 400
         private const val ERR_FILL_FAILED = "fill_failed"
     }
 
@@ -80,7 +81,7 @@ class BaluardAutofillService : AutofillService() {
         // them drew the "Open Baluard" dataset dropdown on top of Baluard's
         // own autofill picker. Success(null) offers no datasets; the IME
         // keeps its normal behavior.
-        if (structure.activityComponent?.packageName == packageName) {
+        if (isOwnStructure(structure)) {
             callback.onSuccess(null)
             return
         }
@@ -237,5 +238,27 @@ class BaluardAutofillService : AutofillService() {
      */
     private fun parseForm(structure: AssistStructure): AutofillFormParser.Form? =
         AutofillFormParser.parse(structure)
+
+    /** Own-app fill requests must never get datasets. Some OEM builds
+     *  deliver the fill structure with a null activityComponent, so the
+     *  component check alone can miss and the framework's dropdown ends up
+     *  floating over our own picker; the fallback scans for a view
+     *  inflated by our package (bounded walk, foreign structures bail at
+     *  the cap and fall through to the normal parse). */
+    private fun isOwnStructure(structure: AssistStructure): Boolean {
+        if (structure.activityComponent?.packageName == packageName) return true
+        var visited = 0
+        for (i in 0 until structure.windowNodeCount) {
+            var found = false
+            AutofillFormParser.walkNode(structure.getWindowNodeAt(i).rootViewNode) { node ->
+                if (!found && visited < MAX_OWN_CHECK_NODES) {
+                    visited += 1
+                    if (node.idPackage == packageName) found = true
+                }
+            }
+            if (found) return true
+        }
+        return false
+    }
 
 }
