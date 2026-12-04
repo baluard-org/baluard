@@ -639,7 +639,7 @@ fun VaultHomeScreen(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
 
                 // ── Merged search (G24 §4.9): other unlocked
@@ -661,13 +661,19 @@ fun VaultHomeScreen(
                 }
                 foreign.forEach { hits ->
                     HomeSectionHeader(t("home.fromVault", hits.vaultName), hits.ciphers.size)
-                    hits.ciphers.forEach { meta ->
+                    val foreignRows = hits.ciphers
+                    foreignRows.forEachIndexed { i, meta ->
                         CipherRowCard(
                             meta = meta,
                             typeLabel = t(typeLabelKey(normalizeTypeTag(meta.cipherType))),
                             onClick = { onForeignOpen(hits.vaultPath, meta.id) },
                             modifier = Modifier
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = if (i == 0) 0.dp else 4.dp,
+                                    bottom = if (i == foreignRows.lastIndex) 0.dp else 4.dp,
+                                )
                                 .fillMaxWidth(),
                         )
                     }
@@ -710,7 +716,8 @@ fun VaultHomeScreen(
             if (favorites.isEmpty()) {
                 HubEmptyCard(Icons.Default.Star)
             }
-            favorites.take(3).forEachIndexed { i, meta ->
+            val favRows = favorites.take(3)
+            favRows.forEachIndexed { i, meta ->
                 CipherRowCard(
                     meta = meta,
                     typeLabel = t(typeLabelKey(normalizeTypeTag(meta.cipherType))),
@@ -721,10 +728,11 @@ fun VaultHomeScreen(
                             start = 16.dp,
                             end = 16.dp,
                             // First card hugs the header at SectionCard's
-                            // 8dp title-to-edge; the rest keep the 8dp row
+                            // 8dp title-to-edge; last card hands off to the
+                            // section spacer; the rest keep the 8dp row
                             // rhythm (4 + 4).
                             top = if (i == 0) 0.dp else 4.dp,
-                            bottom = 4.dp,
+                            bottom = if (i == favRows.lastIndex) 0.dp else 4.dp,
                         )
                         .fillMaxWidth(),
                 )
@@ -1029,13 +1037,13 @@ private fun TopBarActionIcon(
 @Composable
 private fun HomeSectionHeader(label: String, count: Int, trailing: (@Composable () -> Unit)? = null) {
     // Geometry mirrors SectionCard's title exactly (start 16 + 4 outdent,
-    // end 16, bottom 8, labelSmall ExtraBold + 1sp tracking) so raw-header
-    // sections read identically to boxed ones; vertical rhythm comes from
-    // the section Spacers, never from the header itself.
+    // end 16, title bottom 8, labelSmall ExtraBold + 1sp tracking) so
+    // raw-header sections read identically to boxed ones; vertical rhythm
+    // comes from the section Spacers, never from the header itself.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 16.dp, bottom = 8.dp),
+            .padding(start = 20.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1045,7 +1053,11 @@ private fun HomeSectionHeader(label: String, count: Int, trailing: (@Composable 
                 letterSpacing = 1.sp,
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
+            // Bottom rides the Text (not the Row) so a trailing chip sits
+            // flush with the content below, exactly like SectionCard's title.
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = 8.dp),
         )
         trailing?.invoke()
     }

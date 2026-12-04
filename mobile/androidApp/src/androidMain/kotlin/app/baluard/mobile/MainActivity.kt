@@ -157,6 +157,13 @@ class MainActivity : FragmentActivity() {
     @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Baluard never wants third-party autofill on its own screens
+        // (unlock, search, edit forms): the framework's dataset dropdown
+        // floating over them is the OEM-reported picker bug's sibling.
+        // Compose views carry no resource ids, so the autofill service's
+        // idPackage walk cannot exempt them - exclude at the window.
+        window.decorView.importantForAutofill =
+            android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         // M4: app-wide FLAG_SECURE — screenshots, recents preview, and
         // unprivileged screen recording stay blank for the whole app, not
         // per-screen. Compose UIs render before per-screen effects run, so

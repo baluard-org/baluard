@@ -242,21 +242,30 @@ class BaluardAutofillService : AutofillService() {
     /** Own-app fill requests must never get datasets. Some OEM builds
      *  deliver the fill structure with a null activityComponent, so the
      *  component check alone can miss and the framework's dropdown ends up
-     *  floating over our own picker; the fallback scans for a view
-     *  inflated by our package (bounded walk, foreign structures bail at
-     *  the cap and fall through to the normal parse). */
-    private fun isOwnStructure(structure: AssistStructure): Boolean {
+     *  floating over our own picker. The fallback scans for a view
+     *  inflated by our package, stopping at the first hit or the node
+     *  budget; OEM structures have been observed with null children, so
+     *  the whole check is failure-tolerant (binder thread - an exception
+     *  here would kill the process, not just the fill). */
+    private fun isOwnStructure(structure: AssistStructure): Boolean = try {
         if (structure.activityComponent?.packageName == packageName) return true
-        var visited = 0
+        val budget = intArrayOf(MAX_OWN_CHECK_NODES)
         for (i in 0 until structure.windowNodeCount) {
-            var found = false
-            AutofillFormParser.walkNode(structure.getWindowNodeAt(i).rootViewNode) { node ->
-                if (!found && visited < MAX_OWN_CHECK_NODES) {
-                    visited += 1
-                    if (node.idPackage == packageName) found = true
-                }
-            }
-            if (found) return true
+            val root = structure.getWindowNodeAt(i).rootViewNode ?: continue
+            if (ownPackageInView(root, budget)) return true
+        }
+        false
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun ownPackageInView(node: AssistStructure.ViewNode, budget: IntArray): Boolean {
+        if (budget[0] <= 0) return false
+        budget[0] -= 1
+        if (node.idPackage == packageName) return true
+        for (i in 0 until node.childCount) {
+            val child = node.getChildAt(i) ?: continue
+            if (ownPackageInView(child, budget)) return true
         }
         return false
     }
