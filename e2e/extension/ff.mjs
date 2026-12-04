@@ -178,7 +178,7 @@ try {
 
   // ---- Pairing ceremony: welcome -> code -> held pair_complete -> approve.
   await waitText("Welcome to Baluard");
-  await clickButton("I have Baluard installed");
+  await clickButton("I have the Baluard app installed");
   await waitText("Link this browser to the Baluard app");
 
   const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "firefox" }));

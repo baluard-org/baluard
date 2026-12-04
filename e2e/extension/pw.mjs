@@ -75,7 +75,7 @@ try {
   // ---- Pairing ceremony: welcome -> code -> held pair_complete -> approve.
   const popup = await openPopup();
   await popup.waitForText("Welcome to Baluard");
-  await popup.clickButton("I have Baluard installed");
+  await popup.clickButton("I have the Baluard app installed");
   await popup.waitForText("Link this browser to the Baluard app");
 
   const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "chromium" }));

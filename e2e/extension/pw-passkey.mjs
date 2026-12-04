@@ -203,7 +203,7 @@ try {
   await popupPage.waitForSelector(".baluard-popup");
   const bodyText = await popupPage.evaluate(() => document.body.innerText);
   if (bodyText.includes("Welcome to Baluard")) {
-    await popupPage.getByRole("button", { name: "I have Baluard installed" }).click();
+    await popupPage.getByRole("button", { name: "I have the Baluard app installed" }).click();
     await popupPage.waitForSelector(".pair-code-input");
     const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "chromium" }));
     const code = JSON.parse(started).pair_code;
