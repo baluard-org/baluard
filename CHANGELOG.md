@@ -6,6 +6,12 @@ Notable user-facing changes per release.
 
 No user-facing changes yet.
 
+## 0.15.0 - 2026-12-04
+
+- Browser extension: a standalone Git mode unlocks a vault and autofills logins with the extension alone, syncing straight to GitHub, GitLab, or Codeberg, so borrowed computers no longer need the desktop app installed.
+- Browser extension: several vaults can be remembered and switched from the popup, and each can be forgotten individually.
+- Browser extension: standalone sessions lock automatically after 15 minutes idle, and the Git provider sign-in now runs in the background so the popup stays usable during login.
+
 ## 0.14.3 - 2026-12-04
 
 - SSH key generation now offers the post-quantum ML-DSA-44 + Ed25519 hybrid (the default on desktop, mobile, and the CLI) plus Ed25519, ECDSA P-256/P-384/P-521, and RSA 3072/4096 for hosts that reject newer algorithms.
