@@ -1,0 +1,98 @@
+// Lazy WASM loader and linear-memory RPC wrapper for baluard-browser-wasm (ADR 0118).
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+export async function loadWasmCore({ wasmBytes = null, wasmUrl = "" } = {}) {
+  let bytes = wasmBytes;
+  if (!bytes) {
+    const url =
+      wasmUrl ||
+      (typeof chrome !== "undefined" && chrome.runtime?.getURL
+        ? chrome.runtime.getURL("baluard_browser_wasm.wasm")
+        : "baluard_browser_wasm.wasm");
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Failed to load WASM core (HTTP ${resp.status})`);
+    }
+    bytes = await resp.arrayBuffer();
+  }
+
+  // Provide minimal wasm-bindgen placeholder imports required by transitive
+  // wasm_js dependencies when instantiating the raw cdylib directly.
+  const imports = {
+    wbg: {
+      __wbindgen_init_externref_table() {},
+    },
+    __wbindgen_externref_xform__: {
+      __wbindgen_externref_statics_end: () => 0,
+      __wbindgen_externref_table_set_null: () => {},
+      __wbindgen_externref_table_grow: () => 0,
+    },
+    __wbindgen_placeholder__: {
+      __wbindgen_describe: () => {},
+    },
+  };
+  let instance;
+  try {
+    ({ instance } = await WebAssembly.instantiate(bytes, imports));
+  } catch {
+    ({ instance } = await WebAssembly.instantiate(bytes, {}));
+  }
+
+  let exports = instance.exports;
+  let memory = exports.memory;
+  let wiped = false;
+
+  function writeBytes(buf) {
+    const ptr = exports.bw_alloc(buf.length);
+    new Uint8Array(memory.buffer, ptr, buf.length).set(buf);
+    return ptr;
+  }
+
+  function call(op, payload = {}) {
+    if (wiped || !exports || !memory) {
+      throw new Error("WASM core has been wiped.");
+    }
+    const opBytes = encoder.encode(op);
+    const reqBytes = encoder.encode(typeof payload === "string" ? payload : JSON.stringify(payload));
+    const opPtr = writeBytes(opBytes);
+    const reqPtr = writeBytes(reqBytes);
+    try {
+      const packed = exports.bw_call(opPtr, opBytes.length, reqPtr, reqBytes.length);
+      const resPtr = Number((packed >> 32n) & 0xffffffffn);
+      const resLen = Number(packed & 0xffffffffn);
+      const resJson = decoder.decode(new Uint8Array(memory.buffer, resPtr, resLen));
+      exports.bw_free_result(resPtr, resLen);
+      const parsed = JSON.parse(resJson);
+      if (!parsed.ok) {
+        throw new Error(parsed.error || "WASM operation failed");
+      }
+      return JSON.parse(parsed.payload);
+    } finally {
+      exports.bw_dealloc(opPtr, opBytes.length);
+      exports.bw_dealloc(reqPtr, reqBytes.length);
+      opBytes.fill(0);
+      reqBytes.fill(0);
+    }
+  }
+
+  function wipe() {
+    if (wiped) return;
+    wiped = true;
+    try {
+      if (exports && typeof exports.bw_wipe === "function") {
+        exports.bw_wipe();
+      }
+    } finally {
+      if (memory?.buffer) {
+        new Uint8Array(memory.buffer).fill(0);
+      }
+      instance = null;
+      exports = null;
+      memory = null;
+    }
+  }
+
+  return { call, wipe };
+}

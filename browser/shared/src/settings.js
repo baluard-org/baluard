@@ -29,6 +29,16 @@ export const DEFAULT_SETTINGS = {
   // this API). OFF clears the override — never force-on, because the user
   // may have disabled the built-in manager themselves.
   defaultPasswordManager: true,
+  // Backend transport mode: "native" (desktop NMH) or "standalone" (direct Git read-only).
+  backendMode: "native",
+  // Non-secret standalone repository coordinates. Tokens and phrases never live here.
+  standaloneConfig: {
+    provider: "github",
+    repo: "",
+    branch: "main",
+    baseUrl: "",
+    keepInSession: false,
+  },
 };
 
 // The only clipboard auto-clear choices the UI offers (seconds; 0 = never).

@@ -1,0 +1,33 @@
+[package]
+name = "baluard-browser-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust WASM subset of Baluard core for standalone browser extension mode (ADR 0118)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+base64.workspace = true
+bip39.workspace = true
+hex.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+hpke.workspace = true
+public-suffix.workspace = true
+regex-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+url.workspace = true
+uuid = { version = "1", default-features = false, features = ["serde"] }
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }

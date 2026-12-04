@@ -7,9 +7,10 @@
 // Per Decision 2: holds NO secrets in chrome.storage beyond transient request
 // IDs. The bridge token lives in the NMH's memory, never here.
 
-import { DEFAULT_SETTINGS, normalizeClearSeconds } from "./settings.js";
+import { DEFAULT_SETTINGS, getSettings, normalizeClearSeconds } from "./settings.js";
 import { originOf } from "./url.js";
 import { createPasskeyClient } from "./passkey-client.js";
+import { createStandaloneManager } from "./standalone.js";
 
 const NMH_HOST = "app.baluard.browser"; // packages ship the legacy xyz.actitud.baluard alias too, so 0.1.0 store installs keep pairing
 const MIN_NMH_VERSION = "0.1.0";
@@ -132,48 +133,72 @@ function clampTotpPeriod(v) {
   return Number.isInteger(n) && n >= 1 && n <= 3600 ? n : 0;
 }
 
+const standalone = createStandaloneManager();
+
+async function getBackendMode() {
+  const s = await getSettings();
+  return s?.backendMode === "standalone" ? "standalone" : "native";
+}
+
+function parsePayloadObj(payload) {
+  if (!payload) return {};
+  if (typeof payload === "string") {
+    try {
+      return JSON.parse(payload);
+    } catch {
+      return {};
+    }
+  }
+  return payload;
+}
+
 function send(action, payload) {
-  return new Promise((resolve, reject) => {
-    if (!port) {
-      // A version-skewed port is dropped on purpose; only a ping (the
-      // popup's retry) may reconnect and re-handshake against a new binary.
-      if (versionSkew && action !== "ping") {
-        reject(
-          err("Baluard desktop app is out of date. Update it to use the extension.", "version-skew")
-        );
+  return (async () => {
+    if ((await getBackendMode()) === "standalone") {
+      return standalone.handleAction(action, parsePayloadObj(payload));
+    }
+    return new Promise((resolve, reject) => {
+      if (!port) {
+        // A version-skewed port is dropped on purpose; only a ping (the
+        // popup's retry) may reconnect and re-handshake against a new binary.
+        if (versionSkew && action !== "ping") {
+          reject(
+            err("Baluard desktop app is out of date. Update it to use the extension.", "version-skew")
+          );
+          return;
+        }
+        // Try (re)connect once.
+        connect();
+      }
+      if (!port) {
+        reject(err("Cannot reach the Baluard app. Is it running?", "no-daemon"));
         return;
       }
-      // Try (re)connect once.
-      connect();
-    }
-    if (!port) {
-      reject(err("Cannot reach the Baluard app. Is it running?", "no-daemon"));
-      return;
-    }
-    // B7: single choke point for the version gate — covers direct send()
-    // callers (badge, inline handlers), not just the onMessage route.
-    const dispatch = () => {
-      if (action !== "ping" && versionSkew) {
-        reject(
-          err("Baluard desktop app is out of date. Update it to use the extension.", "version-skew")
-        );
-        return;
+      // B7: single choke point for the version gate — covers direct send()
+      // callers (badge, inline handlers), not just the onMessage route.
+      const dispatch = () => {
+        if (action !== "ping" && versionSkew) {
+          reject(
+            err("Baluard desktop app is out of date. Update it to use the extension.", "version-skew")
+          );
+          return;
+        }
+        const id = nextId++;
+        pending.set(String(id), { resolve, reject });
+        port.postMessage({
+          id: String(id),
+          action,
+          payload: typeof payload === "string" ? payload : JSON.stringify(payload),
+        });
+      };
+      // B7: queue non-ping traffic until the handshake settles.
+      if (action !== "ping" && handshake) {
+        handshake.then(dispatch, reject);
+      } else {
+        dispatch();
       }
-      const id = nextId++;
-      pending.set(String(id), { resolve, reject });
-      port.postMessage({
-        id: String(id),
-        action,
-        payload: typeof payload === "string" ? payload : JSON.stringify(payload),
-      });
-    };
-    // B7: queue non-ping traffic until the handshake settles.
-    if (action !== "ping" && handshake) {
-      handshake.then(dispatch, reject);
-    } else {
-      dispatch();
-    }
-  });
+    });
+  })();
 }
 
 // Map a Chromium native-messaging disconnect reason to a friendly code.

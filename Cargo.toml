@@ -9,6 +9,7 @@ members = [
     "crates/baluard-nmh",
     "crates/baluard-mcp",
     "crates/baluard-portable-launcher",
+    "crates/baluard-browser-wasm",
 ]
 resolver = "2"
 

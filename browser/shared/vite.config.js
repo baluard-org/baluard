@@ -89,6 +89,10 @@ function extensionPackPlugin() {
         resolve(__dirname, "src/offscreen.js"),
         resolve(outDir, "offscreen.js")
       );
+      const wasmSrc = resolve(__dirname, "wasm/baluard_browser_wasm.wasm");
+      if (existsSync(wasmSrc)) {
+        copyFileSync(wasmSrc, resolve(outDir, "baluard_browser_wasm.wasm"));
+      }
       writeFileSync(resolve(outDir, "manifest.json"), mergeManifest());
       // Copy popup.html into outDir (vite emits assets/ for JS).
       copyFileSync(

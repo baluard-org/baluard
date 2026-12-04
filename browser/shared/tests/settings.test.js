@@ -40,11 +40,8 @@ describe("getSettings", () => {
     const store = installFakeStorage();
     store.set("settings", { inlineAutofill: false });
     expect(await getSettings()).toEqual({
+      ...DEFAULT_SETTINGS,
       inlineAutofill: false,
-      copyTotp: true,
-      clipboardClearSeconds: 60,
-      enablePasskeys: true,
-      defaultPasswordManager: true,
     });
   });
 
@@ -77,11 +74,8 @@ describe("updateSettings", () => {
     expect(next.inlineAutofill).toBe(false);
     const store = globalThis.chrome.storage.local._store;
     expect(store.get("settings")).toEqual({
+      ...DEFAULT_SETTINGS,
       inlineAutofill: false,
-      copyTotp: true,
-      clipboardClearSeconds: 60,
-      enablePasskeys: true,
-      defaultPasswordManager: true,
     });
   });
 
@@ -90,11 +84,8 @@ describe("updateSettings", () => {
     store.set("settings", { inlineAutofill: false, futureKey: 42 });
     const next = await updateSettings({ inlineAutofill: true });
     expect(next).toEqual({
+      ...DEFAULT_SETTINGS,
       inlineAutofill: true,
-      copyTotp: true,
-      clipboardClearSeconds: 60,
-      enablePasskeys: true,
-      defaultPasswordManager: true,
       futureKey: 42,
     });
   });

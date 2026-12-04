@@ -39,8 +39,8 @@ const STRINGS = {
     downloadApp: "Download the Baluard app",
     // Welcome (first run)
     welcome: "Welcome to Baluard",
-    welcomeDesc: "Baluard is a private password manager. This extension fills your saved logins into websites — your passwords never leave your device.",
-    haveApp: "I have Baluard installed",
+    welcomeDesc: "Baluard is a private password manager. This extension fills your saved logins into websites. Your passwords never leave your device.",
+    haveApp: "I have the Baluard app installed",
     // Not paired (onboarding guide)
     notPaired: "Connect to Baluard",
     notPairedIntro: "Link this browser to the Baluard app to autofill your passwords.",
@@ -139,7 +139,7 @@ const STRINGS = {
     // Welcome (first run)
     welcome: "Te damos la bienvenida a Baluard",
     welcomeDesc: "Baluard es un gestor de contraseñas privado. Esta extensión rellena tus accesos guardados en los sitios web. Tus contraseñas nunca salen de tu dispositivo.",
-    haveApp: "Tengo Baluard instalado",
+    haveApp: "Tengo la app de Baluard instalada",
     // Not paired (onboarding guide)
     notPaired: "Conectar a Baluard",
     notPairedIntro: "Vincula este navegador con la app de Baluard para autocompletar tus contraseñas.",
@@ -236,8 +236,8 @@ const STRINGS = {
     downloadApp: "Baixar o app Baluard",
     // Welcome (first run)
     welcome: "Boas-vindas ao Baluard",
-    welcomeDesc: "Baluard é um gerenciador de senhas privado. Esta extensão preenche seus logins salvos em sites — suas senhas nunca saem do seu dispositivo.",
-    haveApp: "Já tenho o Baluard instalado",
+    welcomeDesc: "Baluard é um gerenciador de senhas privado. Esta extensão preenche seus logins salvos em sites. Suas senhas nunca saem do seu dispositivo.",
+    haveApp: "Já tenho o app Baluard instalado",
     // Not paired (onboarding guide)
     notPaired: "Conectar ao Baluard",
     notPairedIntro: "Vincule este navegador ao app Baluard para preencher suas senhas automaticamente.",
@@ -459,6 +459,20 @@ async function askUnlock(c) {
 // Pairing code typed by the user (audit C13): proves the pair_complete
 // comes from the person watching the desktop ceremony panel.
 const [pairCode, setPairCode] = createSignal("");
+
+// Standalone Git mode (ADR 0118) signals. Secrets stay transient in signals
+// and are cleared immediately after unlock.
+const [backendMode, setBackendMode] = createSignal("native");
+const [saProvider, setSaProvider] = createSignal("github");
+const [saRepo, setSaRepo] = createSignal("");
+const [saBranch, setSaBranch] = createSignal("main");
+const [saToken, setSaToken] = createSignal("");
+const [saPhrase, setSaPhrase] = createSignal("");
+const [saPassword, setSaPassword] = createSignal("");
+const [saKeepSession, setSaKeepSession] = createSignal(false);
+const [saBusy, setSaBusy] = createSignal(false);
+const [saError, setSaError] = createSignal("");
+const [saSkipped, setSaSkipped] = createSignal(0);
 
 // First-run flag: persisted in chrome.storage.local. Onboarded users skip the
 // welcome screen on subsequent opens.
@@ -921,6 +935,13 @@ onSettled(() => {
   setClipboardClear(normalizeClearSeconds(s.clipboardClearSeconds));
   setPasskeysEnabled(Boolean(s.enablePasskeys));
   setDefaultMgrEnabled(Boolean(s.defaultPasswordManager));
+  setBackendMode(s.backendMode === "standalone" ? "standalone" : "native");
+  if (s.standaloneConfig) {
+    setSaProvider(s.standaloneConfig.provider || "github");
+    setSaRepo(s.standaloneConfig.repo || "");
+    setSaBranch(s.standaloneConfig.branch || "main");
+    setSaKeepSession(Boolean(s.standaloneConfig.keepInSession));
+  }
   // Support = the SW never recorded a failed MAIN-world registration (old
   // Firefox) and the scripting API exists. Read straight from storage so
   // no extra message route is needed.
@@ -933,6 +954,70 @@ onSettled(() => {
   );
   })();
 });
+
+async function switchBackendMode(mode) {
+  if (backendMode() === "standalone" && mode !== "standalone") {
+    try { await send("standalone.lock", {}); } catch {}
+  }
+  if (mode === "standalone") {
+    await markOnboarded();
+  }
+  await updateSettings({ backendMode: mode });
+  setBackendMode(mode);
+  setSaError("");
+  setSettingsOpen(false);
+  await refresh(false);
+}
+
+async function unlockStandalone(ev) {
+  ev?.preventDefault();
+  setSaBusy(true);
+  setSaError("");
+  const prevMode = backendMode();
+  try {
+    await updateSettings({
+      backendMode: "standalone",
+      standaloneConfig: {
+        provider: saProvider(),
+        repo: saRepo().trim(),
+        branch: saBranch().trim() || "main",
+        baseUrl: "",
+        keepInSession: saKeepSession(),
+      },
+    });
+    setBackendMode("standalone");
+    const res = await send("standalone.unlock", {
+      provider: saProvider(),
+      repo: saRepo().trim(),
+      branch: saBranch().trim() || "main",
+      token: saToken().trim(),
+      phrase: saPhrase().trim(),
+      masterPassword: saPassword(),
+      keepInSession: saKeepSession(),
+    });
+    const parsed = JSON.parse(res?.payload || "{}");
+    setSaSkipped(Number(parsed.skipped || 0));
+    setSaToken("");
+    setSaPhrase("");
+    setSaPassword("");
+    await refresh(false);
+  } catch (e) {
+    if (prevMode !== "standalone") {
+      await updateSettings({ backendMode: prevMode }).catch(() => {});
+      setBackendMode(prevMode);
+    }
+    setSaError(e.message || "Unlock failed.");
+  } finally {
+    setSaBusy(false);
+  }
+}
+
+async function lockStandalone() {
+  try { await send("standalone.lock", {}); } catch {}
+  setSaSkipped(0);
+  setMatches([]);
+  setStatePersisted("locked");
+}
 
 // Flip the setting. The service worker listens for the storage change and
 // registers/unregisters the inline content script (see background.js
@@ -997,7 +1082,7 @@ function App() {
 
       <div class="popup-header">
         <div style="display: flex; align-items: center; gap: 8px;">
-          <svg width="18" height="18" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <svg class="brand-logo" width="18" height="18" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <linearGradient id="pop-shackle" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stop-color="#ded8fc" />
@@ -1016,6 +1101,17 @@ function App() {
           <strong class="brand-title">{t("title")}</strong>
         </div>
         <div class="header-actions">
+          <Show when={backendMode() === "standalone"}>
+            <span class="vault-badge">View-fill only</span>
+          </Show>
+          <Show when={backendMode() === "standalone" && state() === "ready"}>
+            <button class="btn-icon" onClick={lockStandalone} title="Lock and Wipe" aria-label="Lock and Wipe">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </button>
+          </Show>
           <Show when={activeVault()}>
             <span class="vault-badge">{t("activeVault")}: {activeVault()}</span>
           </Show>
@@ -1034,6 +1130,21 @@ function App() {
       <Show when={settingsOpen()}>
         <div class="state-block">
           <div class="state-title">{t("settings")}</div>
+          <label class="setting-row stacked">
+            <div class="setting-text">
+              <div class="setting-name">How Baluard connects</div>
+              <div class="state-desc">Use the Baluard app on this computer, or open your vault here on a borrowed computer.</div>
+            </div>
+            <select
+              class="setting-select"
+              value={backendMode()}
+              onChange={(e) => switchBackendMode(e.currentTarget.value)}
+              aria-label="Connection mode"
+            >
+              <option value="native">Baluard app (this computer)</option>
+              <option value="standalone">Browser only (view-fill only)</option>
+            </select>
+          </label>
           <label class="setting-row">
             <div class="setting-text">
               <div class="setting-name">{t("inlineAutofillTitle")}</div>
@@ -1170,10 +1281,11 @@ function App() {
       <Show when={state() === "welcome"}>
         <div class="state-block">
           <div class="state-title">{t("welcome")}</div>
-          <div class="state-desc">{t("welcomeDesc")}</div>
+          <div class="state-desc justified">{t("welcomeDesc")}</div>
         </div>
-        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
         <button onClick={dismissWelcome} class="btn-primary">{t("haveApp")}</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">Use without the app (view-fill only)</button>
+        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
       </Show>
 
       {/* Not paired: step-by-step onboarding */}
@@ -1203,6 +1315,7 @@ function App() {
           />
         </div>
         <button onClick={connect} class="btn-primary" disabled={!pairCode()}>{t("connectCta")}</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">Use without the app (view-fill only)</button>
       </Show>
 
       <Show when={state() === "connecting"}>
@@ -1212,13 +1325,44 @@ function App() {
       {/* Daemon states: friendly + actionable */}
       <Show when={state() === "no-daemon"}>
         <StateBlock title={t("appRequired")} desc={t("appRequiredDesc")} class="danger" />
+        <button onClick={() => switchBackendMode("standalone")} class="btn-primary">Use without the app (view-fill only)</button>
         <button onClick={() => refresh(false)} class="btn-secondary">{t("retry")}</button>
         <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
       </Show>
 
-      <Show when={state() === "locked"}>
+      <Show when={state() === "locked" && backendMode() !== "standalone"}>
         <StateBlock title={t("locked")} desc={t("lockedDesc")} class="danger" />
         <button onClick={() => refresh(false)} class="btn-primary">{t("retry")}</button>
+      </Show>
+
+      <Show when={state() === "locked" && backendMode() === "standalone"}>
+        <form class="state-block" onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
+          <div class="state-title">Open vault (view-fill only)</div>
+          <div class="state-desc">Your passwords stay in memory only and clear when you lock.</div>
+          <select class="setting-select" value={saProvider()} onChange={(e) => setSaProvider(e.currentTarget.value)} aria-label="Vault host">
+            <option value="github">GitHub</option>
+            <option value="gitlab">GitLab</option>
+            <option value="codeberg">Codeberg</option>
+          </select>
+          <input class="search-input" type="text" placeholder="Account and vault name (ex: john/my-vault)" value={saRepo()} onInput={(e) => setSaRepo(e.currentTarget.value)} required />
+          <input class="search-input" type="text" placeholder="Branch (default: main)" value={saBranch()} onInput={(e) => setSaBranch(e.currentTarget.value)} />
+          <input class="search-input" type="password" placeholder="Access token" value={saToken()} onInput={(e) => setSaToken(e.currentTarget.value)} />
+          <input class="search-input" type="password" placeholder="24-word recovery phrase" value={saPhrase()} onInput={(e) => setSaPhrase(e.currentTarget.value)} required />
+          <input class="search-input" type="password" placeholder="Master password (optional)" value={saPassword()} onInput={(e) => setSaPassword(e.currentTarget.value)} />
+          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+            <input type="checkbox" checked={saKeepSession()} onChange={(e) => setSaKeepSession(e.currentTarget.checked)} />
+            Keep unlocked for this browser session
+          </label>
+          <Show when={saError()}>
+            <div class="state-desc" style="color:#f87171;">{saError()}</div>
+          </Show>
+          <button type="submit" class="btn-primary" disabled={saBusy()}>
+            {saBusy() ? "Unlocking..." : "Unlock vault"}
+          </button>
+          <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
+            Switch to Baluard app
+          </button>
+        </form>
       </Show>
 
       <Show when={state() === "version-skew"}>
@@ -1239,6 +1383,11 @@ function App() {
       </Show>
 
       <Show when={state() === "ready"}>
+        <Show when={backendMode() === "standalone" && saSkipped() > 0}>
+          <div class="state-desc" style="color:#fbbf24;margin-bottom:6px;">
+            {saSkipped()} {saSkipped() === 1 ? "entry was" : "entries were"} skipped (shared folders or unreadable blobs).
+          </div>
+        </Show>
         <input
           class="search-input"
           type="search"

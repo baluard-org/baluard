@@ -121,3 +121,4 @@ Numbered in design chronology. Each record carries its context, decision, and co
 | [0115](0115-dependency-advisory-backlog.md) | Dependency Advisory Backlog (accepted-risk families) |
 | [0116](0116-mcp-agent-server.md) | MCP Agent Server (coding agents read logins and TOTP under per-read approval) |
 | [0117](0117-post-quantum-transition.md) | Post-Quantum Transition (hybrid X25519MLKEM768 keywrap now, ML-DSA track, TLS providers) |
+| [0118](0118-browser-standalone-git-mode.md) | Browser Extension Standalone Git Mode (read-only WASM + provider APIs for borrowed PCs) |
