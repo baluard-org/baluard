@@ -45,6 +45,21 @@ AUTHOR_OWNED_SYNCED=(arch/baluard.conf)
 # X.Y.Z -> the Play/F-Droid versionCode. One formula, mechanically applied.
 version_code() { printf %s "$1" | awk -F. '{print $1*1000000+$2*1000+$3}'; }
 
+# A release with no mobile/ changes skips the android leg, so no APK exists
+# for its versionCode; the fdroid publish and the GH asset set then stay at
+# the prior release's state and Baluard-android.apk leaves the required set
+# (0.13.3 withdrawal rule).
+stable_require_list() {
+  local version="$1" code apk
+  code="$(version_code "$version")"
+  apk="$HOME/.baluard/fdroid/repo/app.baluard.mobile_${code}.apk"
+  if [[ -f "$apk" ]]; then
+    printf '%s\n' "${STABLE_REQUIRE[@]}" | paste -sd,
+  else
+    printf '%s\n' "${STABLE_REQUIRE[@]}" | grep -vx 'Baluard-android.apk' | paste -sd,
+  fi
+}
+
 # Read the workspace version from a repo root's Cargo.toml.
 version_from_cargo() {
   grep -A1 '^\[workspace.package\]' "$1/Cargo.toml" \

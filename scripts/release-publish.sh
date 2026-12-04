@@ -48,7 +48,7 @@ fi
 
 # The stable set must be staged; creating an empty release would strand the
 # site's always-latest links.
-for n in "${STABLE_REQUIRE[@]}" SHA256SUMS SHA256SUMS.sig; do
+for n in $(stable_require_list "$TAG" | tr ',' ' ') SHA256SUMS SHA256SUMS.sig; do
   [[ -f "$ROOT/release-upload/$n" ]] \
     || die "release-upload/$n missing; run just release-stage first"
 done

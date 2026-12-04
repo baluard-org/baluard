@@ -88,8 +88,17 @@ retry_ok() {  # retry_ok <probe-fn> <args...>
 got="$(gh api "repos/$REPO/releases/latest" -q .tag_name 2>/dev/null || echo unreachable)"
 if [[ "$got" == "$EXPECTED_LATEST" ]]; then check "releases/latest" ok; else check "releases/latest" fail "got $got, expected $EXPECTED_LATEST"; fi
 
-# 2. Twelve stable-name tag-scoped assets answer 200 (range probes).
+# 2. Stable-name tag-scoped assets answer 200 (range probes). A release
+# with no android leg (zero mobile/ changes, 0.13.3 rule) ships no APK,
+# so that name leaves the probe set instead of failing the check.
+assets=()
 for n in "${STABLE_ASSETS[@]}"; do
+  if [[ "$n" == "Baluard-android.apk" && ! -f "$HOME/.baluard/fdroid/repo/app.baluard.mobile_$(version_code "$VERSION").apk" ]]; then
+    continue
+  fi
+  assets+=("$n")
+done
+for n in "${assets[@]}"; do
   if retry_ok asset_ok "https://github.com/$REPO/releases/download/$TAG/$n"; then
     check "asset/$n" ok
   else
@@ -135,6 +144,10 @@ fdroid_ok() {
 }
 if $PRE_PUBLISH; then
   check "fdroid-versioncode" warn "postponed: the packages repo has not been republished yet"
+elif [[ ! -f "$HOME/.baluard/fdroid/repo/app.baluard.mobile_${VCODE}.apk" ]]; then
+  # no android leg ran for this release (0.13.3 rule); the served index
+  # intentionally stays at the prior release's versioncode
+  check "fdroid-versioncode" warn "skipped: desktop-side release, fdroid stays at the prior versioncode"
 elif retry_ok fdroid_ok; then
   check "fdroid-versioncode" ok
 else
