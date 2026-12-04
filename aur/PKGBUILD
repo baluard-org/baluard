@@ -8,7 +8,7 @@
 # scripts and no Debian-specific paths that need rewriting.
 
 pkgname=baluard-bin
-pkgver=0.14.1
+pkgver=0.14.2
 pkgrel=1
 pkgdesc="Git-native password manager. No accounts, no servers."
 arch=('x86_64')
@@ -28,7 +28,7 @@ provides=('baluard')
 conflicts=('baluard')
 options=('!strip' '!debug')
 source=("https://github.com/baluard-org/baluard/releases/download/${pkgver}/Baluard-amd64.deb")
-sha256sums=('c41e91af9f86dab656091d13356d8e3cffc6e9c580e74fce3fd49e7caa34d717')
+sha256sums=('4259ea34e363f98798c3d80640a121974653ab0ee7af5a2547c956fc3db987a0')
 
 package() {
   local deb="${srcdir}/Baluard-amd64.deb"
