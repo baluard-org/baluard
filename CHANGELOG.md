@@ -6,6 +6,13 @@ Notable user-facing changes per release.
 
 No user-facing changes yet.
 
+## 0.15.1 - 2026-12-04
+
+- Browser extension: entry cards expand in the popup to show secure notes, custom fields, and the entry type's own fields (card, identity, bank account, SSH key, and more), each with a copy button and a reveal toggle for sensitive values.
+- Browser extension: the popup now follows the browser language, with translations in Spanish, French, and Portuguese alongside English.
+- Browser extension: standalone Git mode loads real vaults with all their entries again (some entries were skipped or the vault arrived empty), shows the active vault while browsing, and remembers the vault list for faster reconnects.
+- Browser extension: sign-in and unlock steps show progress instead of freezing, and standalone unlocking now requires both the 24-word recovery phrase and the master password.
+
 ## 0.15.0 - 2026-12-04
 
 - Browser extension: a standalone Git mode unlocks a vault and autofills logins with the extension alone, syncing straight to GitHub, GitLab, or Codeberg, so borrowed computers no longer need the desktop app installed.
