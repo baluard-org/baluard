@@ -1027,15 +1027,10 @@ release-stage dist-dir="dist":
 	version="$(version_from_cargo "$PWD")"
 	code="$(version_code "$version")"
 	apk="$HOME/.baluard/fdroid/repo/app.baluard.mobile_${code}.apk"
-	# a release with no mobile/ changes skips the android leg, so no APK
-	# exists for this versionCode; the fdroid publish and the GH asset set
-	# then stay at the prior release's state (0.13.3 withdrawal rule)
-	require_list="$(IFS=,; echo "${STABLE_REQUIRE[*]}")"
+	require_list="$(stable_require_list "$version")"
 	apk_args=()
 	if [[ -f "$apk" ]]; then
 		apk_args=(--apk "$apk")
-	else
-		require_list="$(printf '%s\n' ${STABLE_REQUIRE[*]} | grep -vx 'Baluard-android.apk' | paste -sd,)"
 	fi
 	scripts/stage-release-assets.sh --version "$version" \
 		"${apk_args[@]+${apk_args[@]}}" \
