@@ -416,14 +416,16 @@ fun EditCipherScreen(
             if (form.typeTag == "sshKey") {
                 SectionCard(title = t("edit.sshGenerator")) {
                     var sshBusy by remember { mutableStateOf(false) }
-                    var sshType by remember { mutableStateOf("ed25519") }
+                    var sshType by remember { mutableStateOf("mldsa44-ed25519") }
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         DropdownField(
                             label = t("edit.sshAlgorithm"),
                             selected = sshType,
                             options = listOf(
+                                "mldsa44-ed25519" to "edit.sshPq",
                                 "ed25519" to "edit.sshEd25519",
                                 "ecdsa256" to "edit.sshEcdsa",
+                                "rsa" to "edit.sshRsa",
                             ),
                             enabled = !saving && !sshBusy,
                             onSelect = { sshType = it },

@@ -254,6 +254,8 @@
     "sshKeyType": "Tipo de clave",
     "sshKeyEd25519": "Ed25519",
     "sshKeyEcdsa256": "ECDSA P-256",
+      "sshKeyPq": "ML-DSA-44 + Ed25519",
+      "sshKeyRsa": "RSA 4096",
     "sshKeyGenerating": "Generando...",
     "sshKeyGenerated": "Clave SSH generada",
     "sshKeyCopyPublic": "Copiar clave pública",

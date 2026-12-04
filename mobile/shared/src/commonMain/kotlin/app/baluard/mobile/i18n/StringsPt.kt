@@ -322,6 +322,8 @@ internal val PT: Map<String, String> = mapOf(
     "edit.sshAlgorithm" to "Algoritmo",
     "edit.sshEd25519" to "Ed25519",
     "edit.sshEcdsa" to "ECDSA P-256",
+    "edit.sshPq" to "ML-DSA-44 + Ed25519 (recomendado)",
+    "edit.sshRsa" to "RSA 4096 (hosts antigos)",
     "edit.sshGenerate" to "Gerar chave",
     "edit.sshGenerateFailed" to "Falha ao gerar chave SSH.",
     "edit.customFields" to "Campos personalizados",

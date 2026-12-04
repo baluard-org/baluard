@@ -220,6 +220,8 @@
     "sshKeyType": "",
     "sshKeyEd25519": "",
     "sshKeyEcdsa256": "",
+    "sshKeyPq": "",
+    "sshKeyRsa": "",
     "sshKeyGenerating": "",
     "sshKeyGenerated": "",
     "sshKeyCopyPublic": "",

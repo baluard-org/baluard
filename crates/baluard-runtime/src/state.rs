@@ -2284,20 +2284,21 @@ impl VaultState {
         // default to silently expand.
         let key_type = if key_type.is_empty() {
             return Err(
-                "Missing SSH key type. Use mldsa44-ed25519 (post-quantum, default), ed25519, or ecdsa256"
+                "Missing SSH key type. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, or rsa"
                     .to_string(),
             );
         } else {
             key_type
         };
 
-        // Validate key type early. RSA removed (see L7 fix above).
+        // Validate key type early. RSA 4096 stays offered for hosts that
+        // reject PQ (and sometimes EC) keys.
         if !matches!(
             key_type,
-            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE | "ed25519" | "ecdsa256"
+            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE | "ed25519" | "ecdsa256" | "rsa"
         ) {
             return Err(format!(
-                "Unknown SSH key type: {key_type}. Use mldsa44-ed25519 (post-quantum, default), ed25519, or ecdsa256"
+                "Unknown SSH key type: {key_type}. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, or rsa"
             ));
         }
 
@@ -2315,7 +2316,36 @@ impl VaultState {
         // For Ed25519: construct from raw 32-byte seed (fast, no trait compat issues)
         // For RSA/ECDSA: use ssh_key's built-in random via a rand_core adapter
 
-        let private_key = if key_type == "ed25519" {
+        // Adapter: rand 0.8 OsRng -> ssh_key::rand_core 0.10 traits
+        // OsRng never fails, so we use Infallible as the error type
+        use std::convert::Infallible;
+        struct Adapter;
+        impl ssh_key::rand_core::TryRng for Adapter {
+            type Error = Infallible;
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                let mut b = [0u8; 4];
+                getrandom::fill(&mut b).expect("os entropy");
+                Ok(u32::from_le_bytes(b))
+            }
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                let mut b = [0u8; 8];
+                getrandom::fill(&mut b).expect("os entropy");
+                Ok(u64::from_le_bytes(b))
+            }
+            fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+                getrandom::fill(dst).expect("os entropy");
+                Ok(())
+            }
+        }
+        impl ssh_key::rand_core::TryCryptoRng for Adapter {}
+        let private_key = if key_type == "rsa" {
+            // RSA 4096: strict hosts (GitHub's 2026 policy among them)
+            // require 4096-bit RSA; 3072 no longer clears them.
+            let kp = ssh_key::private::RsaKeypair::random(&mut Adapter, 4096)
+                .map_err(|e| format!("RSA key generation failed: {e}"))?;
+            ssh_key::private::PrivateKey::new(ssh_key::private::KeypairData::Rsa(kp), String::new())
+                .map_err(|e| format!("RSA key construction failed: {e}"))?
+        } else if key_type == "ed25519" {
             let mut seed = [0u8; 32];
             getrandom::fill(&mut seed).expect("os entropy");
             let kp = ssh_key::private::Ed25519Keypair::from_seed(&seed);
@@ -2325,29 +2355,10 @@ impl VaultState {
             )
             .map_err(|e| format!("Ed25519 key construction failed: {e}"))?
         } else {
-            // Adapter: rand 0.8 OsRng -> ssh_key::rand_core 0.10 traits
-            // OsRng never fails, so we use Infallible as the error type
-            use std::convert::Infallible;
-            struct Adapter;
-            impl ssh_key::rand_core::TryRng for Adapter {
-                type Error = Infallible;
-                fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-                    let mut b = [0u8; 4];
-                    getrandom::fill(&mut b).expect("os entropy");
-                    Ok(u32::from_le_bytes(b))
-                }
-                fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-                    let mut b = [0u8; 8];
-                    getrandom::fill(&mut b).expect("os entropy");
-                    Ok(u64::from_le_bytes(b))
-                }
-                fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-                    getrandom::fill(dst).expect("os entropy");
-                    Ok(())
-                }
-            }
-            impl ssh_key::rand_core::TryCryptoRng for Adapter {}
-            // L7 fix: RSA removed. Only ECDSA P-256 for the non-Ed25519 path.
+            // RSA now has its own arm above; this remains the ECDSA P-256
+            // path. L7's removal rationale was superseded: Marvin targets
+            // RSA decryption oracles, not local generation or SSH signing,
+            // and the advisory already rides the ADR 0111 allow-list.
             ssh_key::private::PrivateKey::random(
                 &mut Adapter,
                 ssh_key::Algorithm::Ecdsa {

@@ -10,7 +10,7 @@ const COPY_BTN = "p-1.5 rounded-lg text-[var(--color-muted)] hover:text-[var(--c
 
 export default function SshKeyGenerator(props) {
   const { t } = useI18n();
-  const [keyType, setKeyType] = createSignal("ed25519");
+  const [keyType, setKeyType] = createSignal("mldsa44-ed25519");
   const [generating, setGenerating] = createSignal(false);
 
   async function handleGenerate() {
@@ -30,12 +30,15 @@ export default function SshKeyGenerator(props) {
     }
   }
 
-  // L7 fix: RSA 4096 removed. The rsa crate has RUSTSEC-2023-0071
-  // (Marvin Attack, no fix). Ed25519 (recommended) and ECDSA P-256 cover
-  // modern needs.
+  // RSA 4096 stays offered for hosts that reject PQ (and sometimes EC)
+  // keys. L7 removed it over RUSTSEC-2023-0071 (Marvin), but Marvin
+  // targets RSA decryption oracles - not local generation or SSH
+  // signing - and the advisory already rides the ADR 0111 allow-list.
   const TYPES = [
-    { id: "ed25519", label: t("entry.sshKeyEd25519"), recommended: true },
+    { id: "mldsa44-ed25519", label: t("entry.sshKeyPq"), recommended: true },
+    { id: "ed25519", label: t("entry.sshKeyEd25519") },
     { id: "ecdsa256", label: t("entry.sshKeyEcdsa256") },
+    { id: "rsa", label: t("entry.sshKeyRsa") },
   ];
 
   return (
@@ -43,7 +46,7 @@ export default function SshKeyGenerator(props) {
       <div class="flex items-center justify-between">
         <label class="text-xs font-bold uppercase tracking-wider text-[var(--color-muted)]">{t("entry.sshKeyType")}</label>
       </div>
-      <div class="flex gap-2">
+      <div class="grid grid-cols-2 gap-2">
         <For each={TYPES}>
           {tp => (
             <button

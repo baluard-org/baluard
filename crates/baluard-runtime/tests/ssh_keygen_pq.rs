@@ -57,8 +57,23 @@ fn ssh_keygen_keeps_the_classical_types_reachable() {
 }
 
 #[test]
+fn ssh_keygen_restores_rsa4096_for_legacy_hosts() {
+    // Legacy hosts reject PQ and sometimes even modern EC keys; RSA 4096
+    // generation must be reachable again (L7 removal reverted per user
+    // order - Marvin affects RSA decryption oracles, not local
+    // generation/signing).
+    let rsa = gen_payload(r#"{"type":"rsa"}"#).expect("rsa generation");
+    let public = rsa["public_key"].as_str().unwrap();
+    assert!(public.starts_with("ssh-rsa "), "got: {public}");
+    assert!(rsa["fingerprint"].as_str().unwrap().starts_with("SHA256:"));
+    let private = rsa["private_key"].as_str().unwrap();
+    assert!(private.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    assert!(private.ends_with("-----END OPENSSH PRIVATE KEY-----\n"));
+}
+
+#[test]
 fn ssh_keygen_refuses_unknown_types_and_advertises_the_default() {
-    let err = VaultState::ssh_keygen_material("rsa", "").unwrap_err();
+    let err = VaultState::ssh_keygen_material("dsa", "").unwrap_err();
     assert!(err.contains("Unknown SSH key type"), "got: {err}");
     assert!(
         err.contains("mldsa44-ed25519"),
