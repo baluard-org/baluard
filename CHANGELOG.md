@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-- SSH key generation now offers RSA 4096 again (for hosts that reject newer algorithms) and the post-quantum ML-DSA-44 + Ed25519 hybrid, which is the default on desktop, mobile, and the CLI.
+- SSH key generation now offers the post-quantum ML-DSA-44 + Ed25519 hybrid (the default on desktop, mobile, and the CLI) plus Ed25519, ECDSA P-256/P-384/P-521, and RSA 3072/4096 for hosts that reject newer algorithms.
 - Android: the action menu in the autofill picker no longer draws the platform's grey dialog panel above it.
 
 ## 0.14.2 - 2026-12-04

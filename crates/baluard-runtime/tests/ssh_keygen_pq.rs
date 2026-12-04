@@ -57,6 +57,34 @@ fn ssh_keygen_keeps_the_classical_types_reachable() {
 }
 
 #[test]
+fn ssh_keygen_matches_the_reference_sdk_algorithm_set() {
+    // The classical set must cover every mainstream algorithm other
+    // managers generate - Ed25519, Rsa3072/Rsa4096, and EcdsaP256/384/521
+    // - alongside the PQ hybrid default.
+    let rsa3072 = gen_payload(r#"{"type":"rsa3072"}"#).expect("rsa3072");
+    assert!(
+        rsa3072["public_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("ssh-rsa ")
+    );
+    let p384 = gen_payload(r#"{"type":"ecdsa384"}"#).expect("ecdsa384");
+    assert!(
+        p384["public_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("ecdsa-sha2-nistp384 ")
+    );
+    let p521 = gen_payload(r#"{"type":"ecdsa521"}"#).expect("ecdsa521");
+    assert!(
+        p521["public_key"]
+            .as_str()
+            .unwrap()
+            .starts_with("ecdsa-sha2-nistp521 ")
+    );
+}
+
+#[test]
 fn ssh_keygen_restores_rsa4096_for_legacy_hosts() {
     // Legacy hosts reject PQ and sometimes even modern EC keys; RSA 4096
     // generation must be reachable again (L7 removal reverted per user

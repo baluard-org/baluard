@@ -2284,21 +2284,28 @@ impl VaultState {
         // default to silently expand.
         let key_type = if key_type.is_empty() {
             return Err(
-                "Missing SSH key type. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, or rsa"
+                "Missing SSH key type. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, ecdsa384, ecdsa521, rsa, or rsa3072"
                     .to_string(),
             );
         } else {
             key_type
         };
 
-        // Validate key type early. RSA 4096 stays offered for hosts that
-        // reject PQ (and sometimes EC) keys.
+        // Validate key type early. The classical set covers every
+        // mainstream algorithm (Ed25519, Rsa3072/Rsa4096, P-256/384/521)
+        // alongside the PQ hybrid default.
         if !matches!(
             key_type,
-            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE | "ed25519" | "ecdsa256" | "rsa"
+            baluard_core::crypto::ssh_hybrid::SSH_HYBRID_KEY_TYPE
+                | "ed25519"
+                | "ecdsa256"
+                | "ecdsa384"
+                | "ecdsa521"
+                | "rsa"
+                | "rsa3072"
         ) {
             return Err(format!(
-                "Unknown SSH key type: {key_type}. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, or rsa"
+                "Unknown SSH key type: {key_type}. Use mldsa44-ed25519 (post-quantum, default), ed25519, ecdsa256, ecdsa384, ecdsa521, rsa, or rsa3072"
             ));
         }
 
@@ -2338,10 +2345,12 @@ impl VaultState {
             }
         }
         impl ssh_key::rand_core::TryCryptoRng for Adapter {}
-        let private_key = if key_type == "rsa" {
-            // RSA 4096: strict hosts (GitHub's 2026 policy among them)
-            // require 4096-bit RSA; 3072 no longer clears them.
-            let kp = ssh_key::private::RsaKeypair::random(&mut Adapter, 4096)
+        let private_key = if key_type == "rsa" || key_type == "rsa3072" {
+            // RSA 4096 for strict hosts (GitHub's 2026 policy among them
+            // requires it); 3072 remains OpenSSH's default size for hosts
+            // with older guidance.
+            let bits = if key_type == "rsa" { 4096 } else { 3072 };
+            let kp = ssh_key::private::RsaKeypair::random(&mut Adapter, bits)
                 .map_err(|e| format!("RSA key generation failed: {e}"))?;
             ssh_key::private::PrivateKey::new(ssh_key::private::KeypairData::Rsa(kp), String::new())
                 .map_err(|e| format!("RSA key construction failed: {e}"))?
@@ -2355,17 +2364,18 @@ impl VaultState {
             )
             .map_err(|e| format!("Ed25519 key construction failed: {e}"))?
         } else {
-            // RSA now has its own arm above; this remains the ECDSA P-256
-            // path. L7's removal rationale was superseded: Marvin targets
-            // RSA decryption oracles, not local generation or SSH signing,
-            // and the advisory already rides the ADR 0111 allow-list.
-            ssh_key::private::PrivateKey::random(
-                &mut Adapter,
-                ssh_key::Algorithm::Ecdsa {
-                    curve: ssh_key::EcdsaCurve::NistP256,
-                },
-            )
-            .map_err(|e| format!("SSH key generation failed: {e}"))?
+            // The ECDSA arm above this point is done; this covers
+            // ecdsa256/ecdsa384/ecdsa521. L7's RSA-removal rationale was
+            // superseded: Marvin targets RSA decryption oracles, not local
+            // generation or SSH signing, and the advisory already rides
+            // the ADR 0111 allow-list.
+            let curve = match key_type {
+                "ecdsa384" => ssh_key::EcdsaCurve::NistP384,
+                "ecdsa521" => ssh_key::EcdsaCurve::NistP521,
+                _ => ssh_key::EcdsaCurve::NistP256,
+            };
+            ssh_key::private::PrivateKey::random(&mut Adapter, ssh_key::Algorithm::Ecdsa { curve })
+                .map_err(|e| format!("SSH key generation failed: {e}"))?
         };
 
         // Encode public key in OpenSSH format

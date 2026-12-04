@@ -97,6 +97,12 @@ pub fn load_material(private_text: &str) -> Result<(ServingKey, SshKeyMaterial),
             | Algorithm::Ecdsa {
                 curve: ssh_key::EcdsaCurve::NistP256
             }
+            | Algorithm::Ecdsa {
+                curve: ssh_key::EcdsaCurve::NistP384
+            }
+            | Algorithm::Ecdsa {
+                curve: ssh_key::EcdsaCurve::NistP521
+            }
             | Algorithm::Rsa { .. }
     ) {
         return Err(KeyError::UnsupportedAlgorithm);

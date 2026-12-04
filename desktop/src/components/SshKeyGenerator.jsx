@@ -38,7 +38,10 @@ export default function SshKeyGenerator(props) {
     { id: "mldsa44-ed25519", label: t("entry.sshKeyPq") },
     { id: "ed25519", label: t("entry.sshKeyEd25519") },
     { id: "ecdsa256", label: t("entry.sshKeyEcdsa256") },
+    { id: "ecdsa384", label: t("entry.sshKeyEcdsa384") },
+    { id: "ecdsa521", label: t("entry.sshKeyEcdsa521") },
     { id: "rsa", label: t("entry.sshKeyRsa") },
+    { id: "rsa3072", label: t("entry.sshKeyRsa3072") },
   ];
 
   return (
