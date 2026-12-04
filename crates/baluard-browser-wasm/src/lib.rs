@@ -468,8 +468,7 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
                 if record.deleted_at.is_some() || record.archived || record.archived_at.is_some() {
                     continue;
                 }
-                let (cipher_type, username, password, totp, uris) =
-                    extract_login_fields(&record);
+                let (cipher_type, username, password, totp, uris) = extract_login_fields(&record);
                 session.ciphers.insert(
                     cipher_id,
                     DecryptedCipher {
@@ -1367,7 +1366,14 @@ mod tests {
         })
         .to_string();
 
-        let env = test_envelope(&item_key, vault_id, "cipher", cipher_id, 1, core_json.as_bytes());
+        let env = test_envelope(
+            &item_key,
+            vault_id,
+            "cipher",
+            cipher_id,
+            1,
+            core_json.as_bytes(),
+        );
         let archived_env = test_envelope(
             &archived_key,
             vault_id,

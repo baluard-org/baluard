@@ -4693,9 +4693,13 @@ async fn bridge_vault_get_returns_only_fill_fields() {
     // cross; totp seed, password_history, and fido2_credentials stay behind.
     assert_eq!(body["username"], "alice");
     assert_eq!(body["password"], "b10-pass-xyz");
-    assert!(body.get("notes").is_some(), "notes should cross for expanded view");
     assert!(
-        body.get("custom_fields").is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty())),
+        body.get("notes").is_some(),
+        "notes should cross for expanded view"
+    );
+    assert!(
+        body.get("custom_fields")
+            .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty())),
         "custom_fields should cross for expanded view"
     );
     for field in ["password_history", "fido2_credentials"] {
