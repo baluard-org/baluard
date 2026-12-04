@@ -2,11 +2,37 @@
 // Ephemeral memory-only by default: no secrets or plaintext entries in
 // chrome.storage.local or IndexedDB.
 
-import { fetchVaultBundle } from "./git-provider.js";
+import {
+  fetchVaultBundle,
+  listVaultRepos,
+  pollDeviceFlow,
+  refreshOAuthToken,
+  startDeviceFlow,
+} from "./git-provider.js";
 import { loadWasmCore } from "./wasm-core.js";
 
 const SESSION_KEY = "standaloneSession";
+const DEVICE_SESSION_KEY = "standaloneDeviceSession";
+const REMEMBERED_LIST_KEY = "standaloneRememberedVaults";
 const IDLE_LOCK_MS = 15 * 60 * 1000;
+
+function makeRememberedId(provider, repo, baseUrl = "") {
+  const p = String(provider || "").trim().toLowerCase();
+  const r = String(repo || "").trim().toLowerCase();
+  const b = String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  return `${p}|${r}|${b}`;
+}
+
+function toPublicMeta(rem) {
+  return {
+    id: rem.id || makeRememberedId(rem.provider, rem.repo, rem.baseUrl),
+    provider: rem.provider,
+    repo: rem.repo,
+    branch: rem.branch || "main",
+    baseUrl: rem.baseUrl || "",
+    slug: rem.slug || rem.repo,
+  };
+}
 
 const READ_ONLY_ACTIONS = new Set([
   "vault.add",
@@ -35,6 +61,10 @@ function bytesToBase64(bytes) {
 export function createStandaloneManager({
   loadWasm = loadWasmCore,
   fetchBundle = fetchVaultBundle,
+  startDevice = startDeviceFlow,
+  pollDevice = pollDeviceFlow,
+  refreshTokenFn = refreshOAuthToken,
+  listRepos = listVaultRepos,
   nowSecs = () => Math.floor(Date.now() / 1000),
   nowMs = () => Date.now(),
   idleLockMs = IDLE_LOCK_MS,
@@ -55,6 +85,112 @@ export function createStandaloneManager({
   let keepSessionActive = false;
   let generation = 0;
   let restorePromise = null;
+  let storageQueue = Promise.resolve();
+  let devicePollTimer = null;
+  let deviceState = null;
+  const inflightRemembered = new Map();
+
+  function enqueueStorage(fn) {
+    const next = storageQueue.then(fn, fn);
+    storageQueue = next.catch(() => {});
+    return next;
+  }
+
+  function storageSet(area, obj) {
+    return new Promise((resolve, reject) => {
+      area.set(obj, () => {
+        const err = typeof chrome !== "undefined" ? chrome.runtime?.lastError : null;
+        if (err) reject(makeErr(err.message || "Storage write failed.", "storage-error"));
+        else resolve();
+      });
+    });
+  }
+
+  function storageRemove(area, keys) {
+    return new Promise((resolve, reject) => {
+      area.remove(keys, () => {
+        const err = typeof chrome !== "undefined" ? chrome.runtime?.lastError : null;
+        if (err) reject(makeErr(err.message || "Storage remove failed.", "storage-error"));
+        else resolve();
+      });
+    });
+  }
+
+  async function saveDeviceSession(state) {
+    deviceState = state;
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await storageSet(chrome.storage.session, { [DEVICE_SESSION_KEY]: state }).catch(() => {});
+    }
+  }
+
+  async function loadDeviceSession() {
+    if (deviceState) return deviceState;
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      deviceState = await new Promise((resolve) => {
+        chrome.storage.session.get([DEVICE_SESSION_KEY], (res) => resolve(res?.[DEVICE_SESSION_KEY] || null));
+      });
+    }
+    return deviceState;
+  }
+
+  async function clearDeviceSession() {
+    if (devicePollTimer) {
+      clearTimeout(devicePollTimer);
+      devicePollTimer = null;
+    }
+    deviceState = null;
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await storageRemove(chrome.storage.session, [DEVICE_SESSION_KEY]).catch(() => {});
+    }
+  }
+
+  function scheduleDevicePoll(delaySecs) {
+    if (devicePollTimer) clearTimeout(devicePollTimer);
+    devicePollTimer = setTimeout(async () => {
+      devicePollTimer = null;
+      const cur = await loadDeviceSession();
+      if (!cur || cur.status !== "pending") return;
+      try {
+        const res = await pollDevice({
+          provider: cur.provider,
+          deviceCode: cur.deviceCode,
+          baseUrl: cur.baseUrl,
+          intervalSecs: cur.intervalSecs,
+          expiresAt: cur.expiresAt,
+        });
+        if (res.status === "pending") {
+          scheduleDevicePoll(cur.intervalSecs || 5);
+          return;
+        }
+        if (res.status === "slow_down") {
+          const nextInt = res.intervalSecs || (cur.intervalSecs || 5) + 5;
+          await saveDeviceSession({ ...cur, intervalSecs: nextInt });
+          scheduleDevicePoll(nextInt);
+          return;
+        }
+        if (res.status === "authorized") {
+          await saveDeviceSession({
+            ...cur,
+            status: "authorized",
+            token: res.token,
+            refreshToken: res.refreshToken || "",
+          });
+          return;
+        }
+        await saveDeviceSession({
+          ...cur,
+          status: res.status || "expired",
+          error: res.error || "Sign-in code expired. Try again.",
+        });
+      } catch (err) {
+        await saveDeviceSession({
+          ...cur,
+          status: "error",
+          error: err?.message || "Sign-in failed.",
+        });
+      }
+    }, Math.max(1, Number(delaySecs) || 5) * 1000);
+  }
 
   function resetIdleTimer() {
     if (idleTimer) clearTimeout(idleTimer);
@@ -84,20 +220,97 @@ export function createStandaloneManager({
     return wasm;
   }
 
-  async function saveSessionIfAllowed(keepInSession, data) {
-    if (!keepInSession || typeof chrome === "undefined" || !chrome.storage?.session) return;
-    const now = nowMs();
-    lastPersistedActiveAt = now;
-    await new Promise((resolve) => {
-      chrome.storage.session.set({ [SESSION_KEY]: { ...data, lastActiveAt: now } }, () => resolve());
-    });
+  async function saveSessionIfAllowed() {
+    // C1: Never persist masterPassword or recovery phrase in chrome.storage.session.
   }
 
   async function clearSessionStorage() {
     if (typeof chrome === "undefined" || !chrome.storage?.session) return;
-    await new Promise((resolve) => {
-      chrome.storage.session.remove([SESSION_KEY], () => resolve());
+    await storageRemove(chrome.storage.session, [SESSION_KEY]).catch(() => {});
+  }
+
+  async function getRememberedState() {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) {
+      return { vaults: [], activeId: "" };
+    }
+    return new Promise((resolve) => {
+      chrome.storage.local.get([REMEMBERED_LIST_KEY], (res) => {
+        const listState = res?.[REMEMBERED_LIST_KEY];
+        if (listState && Array.isArray(listState.vaults)) {
+          const valid = listState.vaults
+            .filter((v) => v && v.repo && v.nonceB64 && v.ctB64 && v.localSaltB64)
+            .map((v) => ({ ...v, id: v.id || makeRememberedId(v.provider, v.repo, v.baseUrl) }));
+          const activeId = valid.some((v) => v.id === listState.activeId)
+            ? listState.activeId
+            : valid[0]?.id || "";
+          resolve({ vaults: valid, activeId });
+          return;
+        }
+        resolve({ vaults: [], activeId: "" });
+      });
     });
+  }
+
+  async function getRememberedVault(vaultId = "") {
+    const state = await getRememberedState();
+    if (!state.vaults.length) return null;
+    if (vaultId) {
+      const normalized = state.vaults.find((v) => v.id === vaultId);
+      return normalized || null;
+    }
+    return state.vaults.find((v) => v.id === state.activeId) || state.vaults[0];
+  }
+
+  function saveRememberedVault(data) {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+    return enqueueStorage(async () => {
+      const id = data.id || makeRememberedId(data.provider, data.repo, data.baseUrl);
+      const entry = { ...data, id };
+      const cur = await getRememberedState();
+      const nextVaults = cur.vaults.filter((v) => v.id !== id);
+      nextVaults.push(entry);
+      await storageSet(chrome.storage.local, {
+        [REMEMBERED_LIST_KEY]: { vaults: nextVaults, activeId: id },
+      });
+    });
+  }
+
+  function setActiveRememberedId(id) {
+    if (!id || typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+    return enqueueStorage(async () => {
+      const cur = await getRememberedState();
+      if (!cur.vaults.some((v) => v.id === id)) return;
+      await storageSet(chrome.storage.local, {
+        [REMEMBERED_LIST_KEY]: { vaults: cur.vaults, activeId: id },
+      });
+    });
+  }
+
+  function clearRememberedVault(vaultId = "") {
+    if (typeof chrome === "undefined" || !chrome.storage?.local) return Promise.resolve();
+    return enqueueStorage(async () => {
+      const cur = await getRememberedState();
+      const targetId = vaultId || cur.activeId || cur.vaults[0]?.id || "";
+      const remaining = targetId ? cur.vaults.filter((v) => v.id !== targetId) : [];
+      if (remaining.length === 0) {
+        await storageRemove(chrome.storage.local, [REMEMBERED_LIST_KEY]);
+        return;
+      }
+      const nextActive = remaining.some((v) => v.id === cur.activeId) ? cur.activeId : remaining[0].id;
+      await storageSet(chrome.storage.local, {
+        [REMEMBERED_LIST_KEY]: { vaults: remaining, activeId: nextActive },
+      });
+    });
+  }
+
+  async function getRememberedPublicMeta() {
+    const state = await getRememberedState();
+    const active = state.vaults.find((v) => v.id === state.activeId) || state.vaults[0] || null;
+    return {
+      remembered: active ? toPublicMeta(active) : null,
+      rememberedVaults: state.vaults.map(toPublicMeta),
+      activeRememberedId: state.activeId,
+    };
   }
 
   async function lockAndWipe() {
@@ -134,13 +347,18 @@ export function createStandaloneManager({
       branch: br = "main",
       baseUrl: customBase = "",
       token: tok = "",
+      refreshToken = "",
       phrase,
       masterPassword = "",
       keepInSession = false,
+      rememberVault = false,
     } = params || {};
 
     if (!prov || !repoName || !phrase) {
       throw makeErr("Provider, repository, and 24-word recovery phrase are required.", "invalid-config");
+    }
+    if (rememberVault && !masterPassword) {
+      throw makeErr("Master password is required to remember this vault.", "invalid-config");
     }
 
     const myGen = ++generation;
@@ -182,6 +400,35 @@ export function createStandaloneManager({
           .filter((c) => c && c.bytes)
           .map((c) => ({ id: c.id, envelope_b64: bytesToBase64(c.bytes) })),
       });
+
+      if (rememberVault) {
+        if (!bundle.kdfParamsJson || !bundle.kekCanary) {
+          throw makeErr("Vault is missing master password parameters.", "invalid-vault");
+        }
+        const sealed = core.call("seal_local_vault", {
+          master_password: masterPassword,
+          kdf_params_json: bundle.kdfParamsJson,
+          provider: prov,
+          repo: repoName,
+          base_url: customBase,
+          branch: br,
+          vault_id: bundle.vaultId,
+          provider_token: tok,
+          refresh_token: refreshToken,
+        });
+        await saveRememberedVault({
+          provider: prov,
+          repo: repoName,
+          branch: br,
+          baseUrl: customBase,
+          vaultId: bundle.vaultId,
+          slug: bundle.slug || "standalone",
+          kdfParamsJson: bundle.kdfParamsJson,
+          localSaltB64: sealed.local_salt_b64,
+          nonceB64: sealed.nonce_b64,
+          ctB64: sealed.ct_b64,
+        });
+      }
     } catch (err) {
       try { core.wipe(); } catch {}
       if (wasm === core) wasm = null;
@@ -206,15 +453,7 @@ export function createStandaloneManager({
     keepSessionActive = Boolean(keepInSession);
     resetIdleTimer();
 
-    await saveSessionIfAllowed(keepInSession, {
-      provider: prov,
-      repo: repoName,
-      branch: br,
-      baseUrl: customBase,
-      token: tok,
-      phrase,
-      masterPassword,
-    });
+    await clearDeviceSession();
 
     return {
       unlocked: true,
@@ -223,6 +462,161 @@ export function createStandaloneManager({
       skipped: skippedCount,
       readOnly: true,
     };
+  }
+
+  async function unlockRemembered(params) {
+    const { vaultId = "", masterPassword = "", keepInSession = false } = params || {};
+    if (!masterPassword) {
+      throw makeErr("Enter your master password.", "invalid-config");
+    }
+    const rem = await getRememberedVault(vaultId);
+    if (!rem || !rem.nonceB64 || !rem.ctB64 || !rem.localSaltB64) {
+      throw makeErr("No remembered vault found.", "invalid-config");
+    }
+    if (inflightRemembered.has(rem.id)) {
+      return inflightRemembered.get(rem.id);
+    }
+
+    const work = (async () => {
+    const myGen = ++generation;
+    const core = await ensureWasm();
+    if (generation !== myGen) {
+      try { core.wipe(); } catch {}
+      if (wasm === core) wasm = null;
+      throw makeErr("Unlock cancelled by lock.", "locked");
+    }
+
+    let loaded;
+    let bundle;
+    let activeToken = "";
+    let activeRefresh = "";
+    try {
+      const opened = core.call("open_local_vault", {
+        vault_id: rem.vaultId,
+        slug: rem.slug,
+        provider: rem.provider,
+        repo: rem.repo,
+        base_url: rem.baseUrl || "",
+        branch: rem.branch || "main",
+        local_salt_b64: rem.localSaltB64,
+        master_password: masterPassword,
+        kdf_params_json: rem.kdfParamsJson,
+        nonce_b64: rem.nonceB64,
+        ct_b64: rem.ctB64,
+      });
+      activeToken = opened.provider_token || "";
+      activeRefresh = opened.refresh_token || "";
+
+      try {
+        bundle = await fetchBundle({
+          provider: rem.provider,
+          repo: rem.repo,
+          branch: rem.branch || "main",
+          baseUrl: rem.baseUrl || "",
+          token: activeToken,
+        });
+      } catch (err) {
+        if (err?.code === "auth-failed" && err?.status === 401 && rem.provider === "gitlab" && activeRefresh) {
+          const refreshed = await refreshTokenFn({
+            provider: "gitlab",
+            refreshToken: activeRefresh,
+            baseUrl: rem.baseUrl || "",
+          });
+          activeToken = refreshed.token;
+          activeRefresh = refreshed.refreshToken;
+          // H3: Persist rotated refresh token BEFORE fetching bundle so a network
+          // error never strands the user with an already-revoked refresh token.
+          const resealed = core.call("seal_local_vault", {
+            master_password: masterPassword,
+            kdf_params_json: rem.kdfParamsJson,
+            provider: rem.provider,
+            repo: rem.repo,
+            base_url: rem.baseUrl || "",
+            branch: rem.branch || "main",
+            vault_id: rem.vaultId,
+            provider_token: activeToken,
+            refresh_token: activeRefresh,
+          });
+          await saveRememberedVault({
+            ...rem,
+            localSaltB64: resealed.local_salt_b64,
+            nonceB64: resealed.nonce_b64,
+            ctB64: resealed.ct_b64,
+          });
+          bundle = await fetchBundle({
+            provider: rem.provider,
+            repo: rem.repo,
+            branch: rem.branch || "main",
+            baseUrl: rem.baseUrl || "",
+            token: activeToken,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      if (generation !== myGen) {
+        throw makeErr("Unlock cancelled by lock.", "locked");
+      }
+      if (!bundle.kekCanary || !bundle.rkCanary) {
+        throw makeErr("Vault is missing verification canaries.", "invalid-vault");
+      }
+
+      core.call("verify_unlocked_bundle", {
+        vault_id: bundle.vaultId,
+        slug: bundle.slug,
+        epoch: bundle.epoch,
+        rk_canary_b64: bytesToBase64(bundle.rkCanary),
+        master_password: masterPassword,
+        kdf_params_json: bundle.kdfParamsJson || rem.kdfParamsJson,
+        kek_canary_b64: bytesToBase64(bundle.kekCanary),
+      });
+
+      loaded = core.call("load_ciphers", {
+        items: (bundle.ciphers || [])
+          .filter((c) => c && c.bytes)
+          .map((c) => ({ id: c.id, envelope_b64: bytesToBase64(c.bytes) })),
+      });
+    } catch (err) {
+      try { core.wipe(); } catch {}
+      if (wasm === core) wasm = null;
+      throw err;
+    }
+
+    if (generation !== myGen) {
+      try { core.wipe(); } catch {}
+      if (wasm === core) wasm = null;
+      throw makeErr("Unlock cancelled by lock.", "locked");
+    }
+
+    unlocked = true;
+    slug = rem.slug || "standalone";
+    repo = rem.repo;
+    provider = rem.provider;
+    branch = rem.branch || "main";
+    baseUrl = rem.baseUrl || "";
+    token = activeToken;
+    cipherCount = loaded.loaded || 0;
+    skippedCount = (loaded.skipped || 0) + (bundle.skippedCollections || 0);
+    keepSessionActive = Boolean(keepInSession);
+    resetIdleTimer();
+
+    await setActiveRememberedId(rem.id);
+
+    return {
+      unlocked: true,
+      slug,
+      loaded: cipherCount,
+      skipped: skippedCount,
+      readOnly: true,
+    };
+    })();
+    inflightRemembered.set(rem.id, work);
+    try {
+      return await work;
+    } finally {
+      inflightRemembered.delete(rem.id);
+    }
   }
 
   async function tryRestoreFromSession() {
@@ -239,17 +633,12 @@ export function createStandaloneManager({
       const saved = await new Promise((resolve) => {
         chrome.storage.session.get([SESSION_KEY], (res) => resolve(res?.[SESSION_KEY] || null));
       });
-      if (!saved || !saved.phrase) return false;
+      if (!saved) return false;
       if (saved.lastActiveAt && nowMs() - saved.lastActiveAt > idleLockMs) {
         await clearSessionStorage();
         return false;
       }
-      try {
-        await unlockFromParams({ ...saved, keepInSession: true });
-        return true;
-      } catch {
-        return false;
-      }
+      return false;
     })();
     try {
       return await restorePromise;
@@ -284,11 +673,64 @@ export function createStandaloneManager({
     }
     if (action === "standalone.status") {
       await tryRestoreFromSession();
-      return { payload: JSON.stringify(status()) };
+      const meta = await getRememberedPublicMeta();
+      return { payload: JSON.stringify({ ...status(), ...meta }) };
+    }
+    if (action === "standalone.device_start") {
+      await clearDeviceSession();
+      const res = await startDevice(payloadObj);
+      const next = {
+        ...res,
+        baseUrl: payloadObj.baseUrl || "",
+        status: "pending",
+      };
+      await saveDeviceSession(next);
+      scheduleDevicePoll(res.intervalSecs || 5);
+      return { payload: JSON.stringify(next) };
+    }
+    if (action === "standalone.device_status") {
+      const cur = await loadDeviceSession();
+      if (cur && cur.status === "pending" && !devicePollTimer) {
+        scheduleDevicePoll(1);
+      }
+      return { payload: JSON.stringify({ session: cur || null }) };
+    }
+    if (action === "standalone.device_cancel") {
+      await clearDeviceSession();
+      return { payload: JSON.stringify({ cancelled: true }) };
+    }
+    if (action === "standalone.device_poll") {
+      const res = await pollDevice(payloadObj);
+      return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.list_repos") {
+      const repos = await listRepos(payloadObj);
+      return { payload: JSON.stringify({ repos }) };
     }
     if (action === "standalone.unlock") {
       const res = await unlockFromParams(payloadObj);
       return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.unlock_remembered") {
+      const res = await unlockRemembered(payloadObj);
+      return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.forget") {
+      const targetId = payloadObj.vaultId || "";
+      const curState = await getRememberedState();
+      if (!targetId && curState.vaults.length > 1) {
+        throw makeErr("Specify which vault to forget.", "invalid-config");
+      }
+      const resolvedId = targetId || curState.activeId || curState.vaults[0]?.id || "";
+      const currentId = makeRememberedId(provider, repo, baseUrl);
+      if (unlocked && (!resolvedId || currentId === resolvedId)) {
+        await lockAndWipe();
+      } else {
+        await clearSessionStorage();
+      }
+      await clearRememberedVault(resolvedId);
+      const meta = await getRememberedPublicMeta();
+      return { payload: JSON.stringify({ forgotten: true, ...meta }) };
     }
     if (action === "standalone.lock") {
       const res = await lockAndWipe();

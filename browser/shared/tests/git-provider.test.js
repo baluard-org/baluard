@@ -1,5 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { fetchVaultTree, fetchBlobBytes, fetchVaultBundle } from "../src/git-provider.js";
+import {
+  fetchVaultTree,
+  fetchBlobBytes,
+  fetchVaultBundle,
+  startDeviceFlow,
+  pollDeviceFlow,
+  listVaultRepos,
+} from "../src/git-provider.js";
 
 function jsonResp(obj, status = 200, headers = {}) {
   return new Response(JSON.stringify(obj), {
@@ -56,7 +63,7 @@ describe("git-provider", () => {
 
   it("paginates GitLab tree and fetches raw file", async () => {
     const fetchMock = vi.fn(async (url, init) => {
-      expect(init.headers["PRIVATE-TOKEN"]).toBe("gl_tok");
+      expect(init.headers["PRIVATE-TOKEN"]).toBe("glpat-tok");
       if (url.includes("page=2")) {
         return jsonResp([{ path: "ciphers/c2.enc", type: "blob", id: "2" }], 200, {
           "x-next-page": "",
@@ -77,7 +84,7 @@ describe("git-provider", () => {
       provider: "gitlab",
       repo: "group/vault",
       branch: "main",
-      token: "gl_tok",
+      token: "glpat-tok",
       fetchFn: fetchMock,
     });
     expect(tree.files.has(".baluard")).toBe(true);
@@ -88,7 +95,7 @@ describe("git-provider", () => {
       repo: "group/vault",
       branch: "main",
       path: "ciphers/c2.enc",
-      token: "gl_tok",
+      token: "glpat-tok",
       fetchFn: fetchMock,
     });
     expect(Array.from(raw)).toEqual([1, 2, 3]);
@@ -215,5 +222,159 @@ describe("git-provider", () => {
         fetchFn: noCanaryFetch,
       })
     ).rejects.toMatchObject({ code: "invalid-vault" });
+  });
+
+  it("runs GitHub device flow start and poll states", async () => {
+    const startFetch = vi.fn(async () =>
+      jsonResp({
+        user_code: "ABCD-1234",
+        device_code: "dev_123",
+        verification_uri_complete: "https://github.com/login/device?user_code=ABCD-1234",
+        interval: 5,
+        expires_in: 600,
+      })
+    );
+    const sess = await startDeviceFlow({ provider: "github", fetchFn: startFetch });
+    expect(sess.userCode).toBe("ABCD-1234");
+    expect(sess.verificationUri).toContain("https://github.com/login/device");
+
+    const pendingFetch = vi.fn(async () => jsonResp({ error: "authorization_pending" }, 400));
+    expect(
+      await pollDeviceFlow({ provider: "github", deviceCode: "dev_123", fetchFn: pendingFetch })
+    ).toEqual({ status: "pending" });
+
+    const slowFetch = vi.fn(async () => jsonResp({ error: "slow_down" }, 400));
+    expect(
+      await pollDeviceFlow({
+        provider: "github",
+        deviceCode: "dev_123",
+        intervalSecs: 5,
+        fetchFn: slowFetch,
+      })
+    ).toEqual({ status: "slow_down", intervalSecs: 10 });
+
+    const okFetch = vi.fn(async () => jsonResp({ access_token: "gho_abc" }, 200));
+    expect(
+      await pollDeviceFlow({ provider: "github", deviceCode: "dev_123", fetchFn: okFetch })
+    ).toEqual({ status: "authorized", token: "gho_abc", refreshToken: "" });
+
+    const badUriFetch = vi.fn(async () =>
+      jsonResp({
+        user_code: "ABCD-1234",
+        device_code: "dev_123",
+        verification_uri: "http://evil.example/login",
+      })
+    );
+    await expect(
+      startDeviceFlow({ provider: "github", fetchFn: badUriFetch })
+    ).rejects.toMatchObject({ code: "provider-error" });
+  });
+
+  it("listVaultRepos probes .baluard and sorts vaults first", async () => {
+    const fetchMock = vi.fn(async (url, init) => {
+      if (url.includes("/user/repos")) {
+        expect(init.headers.Authorization).toBe("Bearer gho_tok");
+        return jsonResp([
+          { full_name: "user/notes", default_branch: "main", private: true },
+          { full_name: "user/my-vault", default_branch: "main", private: true },
+        ]);
+      }
+      if (url.includes("/repos/user/my-vault/contents/.baluard")) {
+        return jsonResp({ name: ".baluard" }, 200);
+      }
+      if (url.includes("/repos/user/notes/contents/.baluard")) {
+        return jsonResp({ message: "Not Found" }, 404);
+      }
+      throw new Error("unexpected url: " + url);
+    });
+
+    const repos = await listVaultRepos({
+      provider: "github",
+      token: "gho_tok",
+      fetchFn: fetchMock,
+    });
+    expect(repos.map((r) => [r.fullName, r.isVault])).toEqual([
+      ["user/my-vault", true],
+      ["user/notes", false],
+    ]);
+  });
+
+  it("validates custom baseUrl (rejects non-loopback http, file, userinfo)", async () => {
+    for (const bad of [
+      "http://evil.example/api",
+      "file:///etc/passwd",
+      "https://user:pass@git.example/api",
+      "not-a-url",
+    ]) {
+      await expect(
+        listVaultRepos({
+          provider: "github",
+          token: "gho_tok",
+          baseUrl: bad,
+          fetchFn: vi.fn(),
+        })
+      ).rejects.toMatchObject({ code: "invalid-config" });
+    }
+
+    const okFetch = vi.fn(async () => jsonResp([], 200));
+    await expect(
+      listVaultRepos({
+        provider: "github",
+        token: "gho_tok",
+        baseUrl: "http://localhost:3000/api/v1",
+        fetchFn: okFetch,
+      })
+    ).resolves.toEqual([]);
+  });
+
+  it("handles device flow denied, expired, clamped interval, and GitLab legacy PAT headers", async () => {
+    const hugeInterval = vi.fn(async () =>
+      jsonResp({
+        user_code: "ABCD-1234",
+        device_code: "dev_123",
+        verification_uri: "https://github.com/login/device",
+        interval: 999999,
+      })
+    );
+    const started = await startDeviceFlow({ provider: "github", fetchFn: hugeInterval });
+    expect(started.intervalSecs).toBe(60);
+
+    const denied = vi.fn(async () => jsonResp({ error: "access_denied" }, 400));
+    expect(
+      await pollDeviceFlow({ provider: "github", deviceCode: "dev_123", fetchFn: denied })
+    ).toMatchObject({ status: "denied" });
+
+    const expired = vi.fn(async () => jsonResp({ error: "expired_token" }, 400));
+    expect(
+      await pollDeviceFlow({ provider: "github", deviceCode: "dev_123", fetchFn: expired })
+    ).toEqual({ status: "expired" });
+
+    const unsupported = vi.fn(async () => jsonResp({ error: "unsupported_grant_type" }, 400));
+    await expect(
+      pollDeviceFlow({ provider: "github", deviceCode: "dev_123", fetchFn: unsupported })
+    ).rejects.toMatchObject({ code: "auth-failed" });
+
+    const glFetch = vi.fn(async (_url, init) => {
+      expect(init.headers["PRIVATE-TOKEN"]).toBe("legacy20charpat12345");
+      expect(init.headers.Authorization).toBeUndefined();
+      return jsonResp([], 200);
+    });
+    await listVaultRepos({
+      provider: "gitlab",
+      token: "legacy20charpat12345",
+      fetchFn: glFetch,
+    });
+  });
+
+  it("surfaces rate-limit errors during repo probing instead of swallowing them", async () => {
+    const rlFetch = vi.fn(async (url) => {
+      if (url.includes("/user/repos")) {
+        return jsonResp([{ full_name: "user/vault", default_branch: "main", private: true }]);
+      }
+      return jsonResp({ message: "rate limit" }, 429);
+    });
+    await expect(
+      listVaultRepos({ provider: "github", token: "gho_tok", fetchFn: rlFetch })
+    ).rejects.toMatchObject({ code: "rate-limited" });
   });
 });

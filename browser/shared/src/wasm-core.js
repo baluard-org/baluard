@@ -18,9 +18,21 @@ export async function loadWasmCore({ wasmBytes = null, wasmUrl = "" } = {}) {
     bytes = await resp.arrayBuffer();
   }
 
+  let exports = null;
+  let memory = null;
+  let wiped = false;
+
   // Provide minimal wasm-bindgen placeholder imports required by transitive
-  // wasm_js dependencies when instantiating the raw cdylib directly.
+  // wasm_js dependencies when instantiating the raw cdylib directly, plus
+  // bw_random_fill backed by Web Crypto.
   const imports = {
+    env: {
+      bw_random_fill: (ptr, len) => {
+        if (!memory) return -1;
+        crypto.getRandomValues(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+        return 0;
+      },
+    },
     wbg: {
       __wbindgen_init_externref_table() {},
     },
@@ -40,9 +52,8 @@ export async function loadWasmCore({ wasmBytes = null, wasmUrl = "" } = {}) {
     ({ instance } = await WebAssembly.instantiate(bytes, {}));
   }
 
-  let exports = instance.exports;
-  let memory = exports.memory;
-  let wiped = false;
+  exports = instance.exports;
+  memory = exports.memory;
 
   function writeBytes(buf) {
     const ptr = exports.bw_alloc(buf.length);

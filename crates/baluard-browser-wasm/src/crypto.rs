@@ -1,11 +1,12 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
+use base64::Engine as _;
 use bip39::Mnemonic;
 use hkdf::Hkdf;
 use hpke::kem::{X25519HkdfSha256, XWingRejectNonContrib};
 use hpke::{Deserializable, OpModeR, Serializable, aead::AesGcm256, kdf::HkdfSha256};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use x25519_dalek::StaticSecret;
@@ -543,11 +544,7 @@ const KDF_MAX_MEMORY_KIB: u32 = 256 * 1024;
 const KDF_MAX_TIME_COST: u32 = 10;
 const KDF_MAX_PARALLELISM: u32 = 8;
 
-pub fn verify_kek_canary(
-    password: &str,
-    kdf_params_json: &str,
-    canary_bytes: &[u8],
-) -> Result<(), String> {
+fn parse_validated_kdf_params(kdf_params_json: &str) -> Result<KdfParamsJson, String> {
     let params: KdfParamsJson =
         serde_json::from_str(kdf_params_json).map_err(|e| format!("kdf params json: {e}"))?;
     if params.kdf != "argon2id" {
@@ -571,19 +568,35 @@ pub fn verify_kek_canary(
             params.parallelism
         ));
     }
-    let salt = hex::decode(&params.salt).map_err(|e| format!("kdf salt hex: {e}"))?;
-    if salt.len() != 32 {
-        return Err("invalid kdf salt length".into());
-    }
+    Ok(params)
+}
+
+fn derive_kek_with_salt(
+    password: &str,
+    params: &KdfParamsJson,
+    salt: &[u8],
+) -> Result<Zeroizing<[u8; 32]>, String> {
     let argon_params = Params::new(params.memory_kib, params.time_cost, params.parallelism, Some(32))
         .map_err(|e| format!("argon2 params: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
     let mut kek = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(password.as_bytes(), &salt, &mut *kek)
+        .hash_password_into(password.as_bytes(), salt, &mut *kek)
         .map_err(|e| format!("argon2id: {e}"))?;
+    Ok(kek)
+}
 
-    let hk = Hkdf::<Sha256>::new(None, &*kek);
+pub fn derive_kek(password: &str, kdf_params_json: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    let params = parse_validated_kdf_params(kdf_params_json)?;
+    let salt = hex::decode(&params.salt).map_err(|e| format!("kdf salt hex: {e}"))?;
+    if salt.len() != 32 {
+        return Err("invalid kdf salt length".into());
+    }
+    derive_kek_with_salt(password, &params, &salt)
+}
+
+pub fn verify_kek_canary_with_kek(kek: &[u8; 32], canary_bytes: &[u8]) -> Result<(), String> {
+    let hk = Hkdf::<Sha256>::new(None, kek);
     let mut session_key = Zeroizing::new([0u8; 32]);
     hk.expand(b"baluard-session-v1", &mut *session_key)
         .expect("32 bytes is valid HKDF output");
@@ -597,4 +610,179 @@ pub fn verify_kek_canary(
         return Err("master password verification failed".into());
     }
     Ok(())
+}
+
+pub fn verify_kek_canary(
+    password: &str,
+    kdf_params_json: &str,
+    canary_bytes: &[u8],
+) -> Result<(), String> {
+    let kek = derive_kek(password, kdf_params_json)?;
+    verify_kek_canary_with_kek(&kek, canary_bytes)
+}
+
+#[derive(Serialize, Deserialize)]
+struct LocalWrapPayload {
+    root_key_b64: String,
+    provider_token: String,
+    #[serde(default)]
+    refresh_token: String,
+}
+
+impl Drop for LocalWrapPayload {
+    fn drop(&mut self) {
+        self.root_key_b64.zeroize();
+        self.provider_token.zeroize();
+        self.refresh_token.zeroize();
+    }
+}
+
+fn derive_local_wrap_key(
+    password: &str,
+    kdf_params_json: &str,
+    local_salt: &[u8; 32],
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    let params = parse_validated_kdf_params(kdf_params_json)?;
+    let local_kek = derive_kek_with_salt(password, &params, local_salt)?;
+    let hk = Hkdf::<Sha256>::new(None, &*local_kek);
+    let mut key = Zeroizing::new([0u8; 32]);
+    hk.expand(b"baluard-browser-local-wrap-v2", &mut *key)
+        .expect("32 bytes is valid HKDF output");
+    Ok(key)
+}
+
+fn push_len_prefixed(out: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn local_wrap_aad(provider: &str, repo: &str, base_url: &str, branch: &str, vault_id: &str) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(
+        64 + provider.len() + repo.len() + base_url.len() + branch.len() + vault_id.len(),
+    );
+    aad.extend_from_slice(b"baluard-browser-wrap-v2");
+    push_len_prefixed(&mut aad, provider);
+    push_len_prefixed(&mut aad, repo);
+    push_len_prefixed(&mut aad, base_url);
+    push_len_prefixed(&mut aad, branch);
+    push_len_prefixed(&mut aad, vault_id);
+    aad
+}
+
+fn fill_random(buf: &mut [u8]) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        #[link(wasm_import_module = "env")]
+        unsafe extern "C" {
+            fn bw_random_fill(ptr: *mut u8, len: usize) -> i32;
+        }
+        let rc = unsafe { bw_random_fill(buf.as_mut_ptr(), buf.len()) };
+        if rc != 0 {
+            return Err("rng fill failed".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        getrandom::fill(buf).map_err(|e| format!("rng: {e}"))
+    }
+}
+
+pub fn seal_local_vault(
+    root_key: &[u8; 64],
+    provider_token: &str,
+    refresh_token: &str,
+    provider: &str,
+    repo: &str,
+    base_url: &str,
+    branch: &str,
+    vault_id: &str,
+    password: &str,
+    kdf_params_json: &str,
+) -> Result<(String, String, String), String> {
+    let mut local_salt = [0u8; 32];
+    fill_random(&mut local_salt)?;
+    let mut nonce_bytes = [0u8; NONCE_SIZE];
+    fill_random(&mut nonce_bytes)?;
+
+    let wrap_key = derive_local_wrap_key(password, kdf_params_json, &local_salt)?;
+    let payload = LocalWrapPayload {
+        root_key_b64: base64::engine::general_purpose::STANDARD.encode(root_key),
+        provider_token: provider_token.to_string(),
+        refresh_token: refresh_token.to_string(),
+    };
+    let pt = Zeroizing::new(serde_json::to_vec(&payload).map_err(|e| e.to_string())?);
+    let cipher = Aes256Gcm::new_from_slice(&*wrap_key).map_err(|e| format!("cipher init: {e}"))?;
+    let aad = local_wrap_aad(provider, repo, base_url, branch, vault_id);
+    let ct = cipher
+        .encrypt(
+            &Nonce::from(nonce_bytes),
+            Payload {
+                msg: pt.as_slice(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "local vault seal failed".to_string())?;
+    Ok((
+        base64::engine::general_purpose::STANDARD.encode(local_salt),
+        base64::engine::general_purpose::STANDARD.encode(nonce_bytes),
+        base64::engine::general_purpose::STANDARD.encode(ct),
+    ))
+}
+
+pub fn open_local_vault(
+    password: &str,
+    kdf_params_json: &str,
+    local_salt_b64: &str,
+    provider: &str,
+    repo: &str,
+    base_url: &str,
+    branch: &str,
+    vault_id: &str,
+    nonce_b64: &str,
+    ct_b64: &str,
+) -> Result<(Zeroizing<[u8; 64]>, Zeroizing<String>, Zeroizing<String>), String> {
+    const FAIL_MSG: &str = "Wrong master password or corrupted local vault.";
+    let salt_vec = base64::engine::general_purpose::STANDARD
+        .decode(local_salt_b64)
+        .map_err(|_| FAIL_MSG.to_string())?;
+    let local_salt: [u8; 32] = salt_vec.try_into().map_err(|_| FAIL_MSG.to_string())?;
+    let nonce_vec = base64::engine::general_purpose::STANDARD
+        .decode(nonce_b64)
+        .map_err(|_| FAIL_MSG.to_string())?;
+    let nonce_arr: [u8; NONCE_SIZE] = nonce_vec.try_into().map_err(|_| FAIL_MSG.to_string())?;
+    let ct = base64::engine::general_purpose::STANDARD
+        .decode(ct_b64)
+        .map_err(|_| FAIL_MSG.to_string())?;
+    let wrap_key = derive_local_wrap_key(password, kdf_params_json, &local_salt)?;
+    let cipher = Aes256Gcm::new_from_slice(&*wrap_key).map_err(|_| FAIL_MSG.to_string())?;
+    let aad = local_wrap_aad(provider, repo, base_url, branch, vault_id);
+    let pt = Zeroizing::new(
+        cipher
+            .decrypt(
+                &Nonce::from(nonce_arr),
+                Payload {
+                    msg: &ct,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| FAIL_MSG.to_string())?,
+    );
+    let payload: LocalWrapPayload =
+        serde_json::from_slice(&pt).map_err(|_| FAIL_MSG.to_string())?;
+    let root_vec = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(&payload.root_key_b64)
+            .map_err(|_| FAIL_MSG.to_string())?,
+    );
+    let root_arr: [u8; 64] = root_vec
+        .as_slice()
+        .try_into()
+        .map_err(|_| FAIL_MSG.to_string())?;
+    Ok((
+        Zeroizing::new(root_arr),
+        Zeroizing::new(payload.provider_token.clone()),
+        Zeroizing::new(payload.refresh_token.clone()),
+    ))
 }

@@ -210,6 +210,73 @@ struct TotpReq {
     now_secs: u64,
 }
 
+#[derive(Deserialize)]
+struct SealLocalVaultReq {
+    master_password: String,
+    kdf_params_json: String,
+    provider: String,
+    repo: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    vault_id: String,
+    provider_token: String,
+    #[serde(default)]
+    refresh_token: String,
+}
+
+impl Drop for SealLocalVaultReq {
+    fn drop(&mut self) {
+        self.master_password.zeroize();
+        self.provider_token.zeroize();
+        self.refresh_token.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenLocalVaultReq {
+    vault_id: String,
+    #[serde(default)]
+    slug: String,
+    provider: String,
+    repo: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    branch: String,
+    local_salt_b64: String,
+    master_password: String,
+    kdf_params_json: String,
+    nonce_b64: String,
+    ct_b64: String,
+}
+
+impl Drop for OpenLocalVaultReq {
+    fn drop(&mut self) {
+        self.master_password.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+struct VerifyUnlockedBundleReq {
+    vault_id: String,
+    #[serde(default)]
+    slug: String,
+    epoch: u64,
+    rk_canary_b64: String,
+    master_password: String,
+    kdf_params_json: String,
+    kek_canary_b64: String,
+}
+
+impl Drop for VerifyUnlockedBundleReq {
+    fn drop(&mut self) {
+        self.master_password.zeroize();
+    }
+}
+
 pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
     match op {
         "unlock" => {
@@ -430,6 +497,95 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
                 "period": period,
                 "expires_at": expires_at,
                 "remaining": remaining,
+            })
+            .to_string())
+        }
+        "seal_local_vault" => {
+            let req: SealLocalVaultReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            if req.master_password.is_empty() {
+                return Err("master password is required to remember this vault".into());
+            }
+            let guard = SESSION.lock().map_err(|_| "session lock poisoned")?;
+            let session = guard.as_ref().ok_or("locked")?;
+            let vault_id_str = if req.vault_id.is_empty() {
+                session.vault_id.to_string()
+            } else {
+                req.vault_id.clone()
+            };
+            let (local_salt_b64, nonce_b64, ct_b64) = crypto::seal_local_vault(
+                &session.root_key,
+                &req.provider_token,
+                &req.refresh_token,
+                &req.provider,
+                &req.repo,
+                &req.base_url,
+                &req.branch,
+                &vault_id_str,
+                &req.master_password,
+                &req.kdf_params_json,
+            )?;
+            Ok(serde_json::json!({
+                "local_salt_b64": local_salt_b64,
+                "nonce_b64": nonce_b64,
+                "ct_b64": ct_b64,
+            })
+            .to_string())
+        }
+        "open_local_vault" => {
+            let req: OpenLocalVaultReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            let vault_id = Uuid::parse_str(&req.vault_id).map_err(|e| format!("vault_id: {e}"))?;
+            let (root_key, provider_token, refresh_token) = crypto::open_local_vault(
+                &req.master_password,
+                &req.kdf_params_json,
+                &req.local_salt_b64,
+                &req.provider,
+                &req.repo,
+                &req.base_url,
+                &req.branch,
+                &req.vault_id,
+                &req.nonce_b64,
+                &req.ct_b64,
+            )?;
+            let mut guard = SESSION.lock().map_err(|_| "session lock poisoned")?;
+            *guard = Some(SessionState {
+                vault_id,
+                slug: if req.slug.is_empty() {
+                    "standalone".to_string()
+                } else {
+                    req.slug.clone()
+                },
+                root_key,
+                ciphers: HashMap::new(),
+            });
+            Ok(serde_json::json!({
+                "provider_token": &*provider_token,
+                "refresh_token": &*refresh_token,
+            })
+            .to_string())
+        }
+        "verify_unlocked_bundle" => {
+            let req: VerifyUnlockedBundleReq =
+                serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            let vault_id = Uuid::parse_str(&req.vault_id).map_err(|e| format!("vault_id: {e}"))?;
+            let rk_bytes = base64::engine::general_purpose::STANDARD
+                .decode(&req.rk_canary_b64)
+                .map_err(|e| format!("rk_canary base64: {e}"))?;
+            let kek_bytes = base64::engine::general_purpose::STANDARD
+                .decode(&req.kek_canary_b64)
+                .map_err(|e| format!("kek_canary base64: {e}"))?;
+            let mut guard = SESSION.lock().map_err(|_| "session lock poisoned")?;
+            let session = guard.as_mut().ok_or("locked")?;
+            if session.vault_id != vault_id {
+                return Err("vault_id mismatch".into());
+            }
+            if !req.slug.is_empty() {
+                session.slug = req.slug.clone();
+            }
+            crypto::verify_rk_canary(&session.root_key, &rk_bytes)?;
+            crypto::verify_kek_canary(&req.master_password, &req.kdf_params_json, &kek_bytes)?;
+            Ok(serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "epoch": req.epoch,
             })
             .to_string())
         }
@@ -897,6 +1053,131 @@ mod tests {
         )
         .unwrap();
         assert!(loaded.contains("\"skipped\":1"));
+        // Seal local vault, wipe, then open with master password only + verify bundle.
+        let sealed_json = handle_op(
+            "seal_local_vault",
+            &serde_json::json!({
+                "master_password": "hunter2",
+                "kdf_params_json": kdf_params,
+                "provider": "github",
+                "repo": "alice/vault",
+                "base_url": "https://api.github.com",
+                "branch": "main",
+                "vault_id": vault_id.to_string(),
+                "provider_token": "tok_example",
+                "refresh_token": "ref_example",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let sealed: serde_json::Value = serde_json::from_str(&sealed_json).unwrap();
+        assert!(sealed["local_salt_b64"].as_str().unwrap().len() > 10);
+        let _ = handle_op("wipe", "{}");
+
+        // Wrong password fails closed with generic error.
+        let wrong_pw = handle_op(
+            "open_local_vault",
+            &serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "slug": "my-vault",
+                "provider": "github",
+                "repo": "alice/vault",
+                "base_url": "https://api.github.com",
+                "branch": "main",
+                "local_salt_b64": sealed["local_salt_b64"],
+                "master_password": "wrong",
+                "kdf_params_json": kdf_params,
+                "nonce_b64": sealed["nonce_b64"],
+                "ct_b64": sealed["ct_b64"],
+            })
+            .to_string(),
+        )
+        .unwrap_err();
+        assert_eq!(wrong_pw, "Wrong master password or corrupted local vault.");
+
+        // Tampering with repo, base_url, or branch fails closed.
+        for (field, bad_val) in [
+            ("repo", "evil/vault"),
+            ("base_url", "https://evil.example.com"),
+            ("branch", "evil-branch"),
+        ] {
+            let mut req = serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "slug": "my-vault",
+                "provider": "github",
+                "repo": "alice/vault",
+                "base_url": "https://api.github.com",
+                "branch": "main",
+                "local_salt_b64": sealed["local_salt_b64"],
+                "master_password": "hunter2",
+                "kdf_params_json": kdf_params,
+                "nonce_b64": sealed["nonce_b64"],
+                "ct_b64": sealed["ct_b64"],
+            });
+            req[field] = serde_json::Value::String(bad_val.to_string());
+            assert!(handle_op("open_local_vault", &req.to_string()).is_err());
+        }
+
+        // Corrupt/truncated nonce collapses to the same fail-closed error.
+        let bad_nonce = handle_op(
+            "open_local_vault",
+            &serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "slug": "my-vault",
+                "provider": "github",
+                "repo": "alice/vault",
+                "base_url": "https://api.github.com",
+                "branch": "main",
+                "local_salt_b64": sealed["local_salt_b64"],
+                "master_password": "hunter2",
+                "kdf_params_json": kdf_params,
+                "nonce_b64": "AAAA",
+                "ct_b64": sealed["ct_b64"],
+            })
+            .to_string(),
+        )
+        .unwrap_err();
+        assert_eq!(bad_nonce, "Wrong master password or corrupted local vault.");
+
+        // Valid open + verify_unlocked_bundle succeeds.
+        let opened_json = handle_op(
+            "open_local_vault",
+            &serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "slug": "my-vault",
+                "provider": "github",
+                "repo": "alice/vault",
+                "base_url": "https://api.github.com",
+                "branch": "main",
+                "local_salt_b64": sealed["local_salt_b64"],
+                "master_password": "hunter2",
+                "kdf_params_json": kdf_params,
+                "nonce_b64": sealed["nonce_b64"],
+                "ct_b64": sealed["ct_b64"],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let opened: serde_json::Value = serde_json::from_str(&opened_json).unwrap();
+        assert_eq!(opened["provider_token"], "tok_example");
+        assert_eq!(opened["refresh_token"], "ref_example");
+
+        assert!(
+            handle_op(
+                "verify_unlocked_bundle",
+                &serde_json::json!({
+                    "vault_id": vault_id.to_string(),
+                    "slug": "my-vault",
+                    "epoch": 1,
+                    "rk_canary_b64": rk_canary_b64,
+                    "master_password": "hunter2",
+                    "kdf_params_json": kdf_params,
+                    "kek_canary_b64": kek_b64,
+                })
+                .to_string(),
+            )
+            .is_ok()
+        );
         let _ = handle_op("wipe", "{}");
     }
 }

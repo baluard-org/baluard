@@ -1,6 +1,7 @@
 import { render } from "@solidjs/web";
 import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "solid-js";
 import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.js";
+import { supportsDeviceFlow } from "./git-provider.js";
 import { originOf } from "./url.js";
 import { probePasskeyPageState } from "./passkey-probe.js";
 // ?inline gives the raw CSS string. It is rendered as a DYNAMIC <style>
@@ -466,10 +467,25 @@ const [backendMode, setBackendMode] = createSignal("native");
 const [saProvider, setSaProvider] = createSignal("github");
 const [saRepo, setSaRepo] = createSignal("");
 const [saBranch, setSaBranch] = createSignal("main");
+const [saBaseUrl, setSaBaseUrl] = createSignal("");
+const [saAdvanced, setSaAdvanced] = createSignal(false);
 const [saToken, setSaToken] = createSignal("");
+const [saRefreshToken, setSaRefreshToken] = createSignal("");
 const [saPhrase, setSaPhrase] = createSignal("");
 const [saPassword, setSaPassword] = createSignal("");
 const [saKeepSession, setSaKeepSession] = createSignal(false);
+const [saRememberVault, setSaRememberVault] = createSignal(false);
+const [saAuthType, setSaAuthType] = createSignal("");
+const [saRemembered, setSaRemembered] = createSignal(null);
+const [saRememberedList, setSaRememberedList] = createSignal([]);
+const [saSelectedVaultId, setSaSelectedVaultId] = createSignal("");
+const [saAddingNew, setSaAddingNew] = createSignal(false);
+const [saStep, setSaStep] = createSignal(1);
+const [saDeviceSession, setSaDeviceSession] = createSignal(null);
+const [saShowTokenInput, setSaShowTokenInput] = createSignal(false);
+const [saRepos, setSaRepos] = createSignal([]);
+const [saReposLoading, setSaReposLoading] = createSignal(false);
+const [saManualRepo, setSaManualRepo] = createSignal(false);
 const [saBusy, setSaBusy] = createSignal(false);
 const [saError, setSaError] = createSignal("");
 const [saSkipped, setSaSkipped] = createSignal(0);
@@ -556,6 +572,45 @@ async function refresh(silent = false) {
   if (!silent) setState("loading");
   setError(null);
   try {
+    if (backendMode() === "standalone") {
+      try {
+        const stPayload = await send("standalone.status", {});
+        const st = JSON.parse(stPayload || "{}");
+        const list = Array.isArray(st.rememberedVaults)
+          ? st.rememberedVaults
+          : st.remembered
+          ? [st.remembered]
+          : [];
+        setSaRememberedList(list);
+        const curSel = saSelectedVaultId();
+        const nextId = list.some((v) => v.id === curSel)
+          ? curSel
+          : st.activeRememberedId || list[0]?.id || "";
+        setSaSelectedVaultId(nextId);
+        setSaRemembered(list.find((v) => v.id === nextId) || st.remembered || null);
+        if (typeof st.skipped === "number") setSaSkipped(st.skipped);
+        if (!st.unlocked && list.length === 0) {
+          const devPayload = await send("standalone.device_status", {});
+          const dev = JSON.parse(devPayload || "{}").session;
+          if (dev && dev.status === "authorized" && dev.token) {
+            setSaProvider(dev.provider || saProvider());
+            setSaBaseUrl(dev.baseUrl || "");
+            setSaToken(dev.token);
+            setSaRefreshToken(dev.refreshToken || "");
+            setSaAuthType("oauth");
+            setSaDeviceSession(null);
+            setSaStep(3);
+            void loadSaRepos(dev.token, "oauth");
+          } else if (dev && dev.status === "pending") {
+            setSaProvider(dev.provider || saProvider());
+            setSaBaseUrl(dev.baseUrl || "");
+            setSaDeviceSession(dev);
+            setSaStep(2);
+            watchSaDeviceStatus();
+          }
+        }
+      } catch {}
+    }
     // Onboarded gate: first-time users see the welcome screen first.
     const onboarded = await getOnboarded();
     if (!onboarded) {
@@ -566,6 +621,9 @@ async function refresh(silent = false) {
     const url = await getActiveTabUrl();
     setTabUrl(url);
     if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+      if (backendMode() === "standalone") {
+        await Promise.race([send("bridge.match", { url: "" }), timeout(8000, "timeout")]);
+      }
       // Non-web tab: show ready-but-empty (no autofill context).
       setMatches([]);
       setActiveVault("");
@@ -881,7 +939,33 @@ function getLastState() {
 // cached `connecting` state is only resumed while the held ceremony is live.
 const PAIR_TTL_MS = 120_000;
 
+async function loadSettings() {
+  const s = await getSettings();
+  setInlineAutofill(Boolean(s.inlineAutofill));
+  setCopyTotpEnabled(Boolean(s.copyTotp));
+  setClipboardClear(normalizeClearSeconds(s.clipboardClearSeconds));
+  setPasskeysEnabled(Boolean(s.enablePasskeys));
+  setDefaultMgrEnabled(Boolean(s.defaultPasswordManager));
+  setBackendMode(s.backendMode === "standalone" ? "standalone" : "native");
+  if (s.standaloneConfig) {
+    setSaProvider(s.standaloneConfig.provider || "github");
+    setSaRepo(s.standaloneConfig.repo || "");
+    setSaBranch(s.standaloneConfig.branch || "main");
+    setSaBaseUrl(s.standaloneConfig.baseUrl || "");
+    setSaAdvanced(Boolean(s.standaloneConfig.baseUrl));
+    setSaKeepSession(Boolean(s.standaloneConfig.keepInSession));
+  }
+  const flags = await Promise.resolve(
+    chrome.storage.local.get(["passkeysWorldUnsupported"])
+  ).catch(() => ({}));
+  setPasskeysSupported(
+    !flags.passkeysWorldUnsupported &&
+      typeof chrome.scripting?.registerContentScripts === "function"
+  );
+}
+
 async function boot() {
+  await loadSettings();
   const cached = await getLastState();
   if (cached.state) setState(cached.state);
   // Resume an in-flight pairing ceremony ONLY if still within the daemon's
@@ -927,37 +1011,114 @@ onSettled(() => {
   onCleanup(() => clearInterval(iv));
 });
 onSettled(() => void boot());
-onSettled(() => {
-  void (async () => {
-  const s = await getSettings();
-  setInlineAutofill(Boolean(s.inlineAutofill));
-  setCopyTotpEnabled(Boolean(s.copyTotp));
-  setClipboardClear(normalizeClearSeconds(s.clipboardClearSeconds));
-  setPasskeysEnabled(Boolean(s.enablePasskeys));
-  setDefaultMgrEnabled(Boolean(s.defaultPasswordManager));
-  setBackendMode(s.backendMode === "standalone" ? "standalone" : "native");
-  if (s.standaloneConfig) {
-    setSaProvider(s.standaloneConfig.provider || "github");
-    setSaRepo(s.standaloneConfig.repo || "");
-    setSaBranch(s.standaloneConfig.branch || "main");
-    setSaKeepSession(Boolean(s.standaloneConfig.keepInSession));
+
+let saPollTimer = null;
+
+function stopSaDevicePoll() {
+  if (saPollTimer) {
+    clearTimeout(saPollTimer);
+    saPollTimer = null;
   }
-  // Support = the SW never recorded a failed MAIN-world registration (old
-  // Firefox) and the scripting API exists. Read straight from storage so
-  // no extra message route is needed.
-  const flags = await Promise.resolve(
-    chrome.storage.local.get(["passkeysWorldUnsupported"])
-  ).catch(() => ({}));
-  setPasskeysSupported(
-    !flags.passkeysWorldUnsupported &&
-      typeof chrome.scripting?.registerContentScripts === "function"
-  );
-  })();
-});
+}
+
+async function loadSaRepos(tokenOverride = "", authTypeOverride = "") {
+  const tok = (tokenOverride || saToken()).trim();
+  if (!tok) return;
+  setSaReposLoading(true);
+  setSaError("");
+  try {
+    const payload = await send("standalone.list_repos", {
+      provider: saProvider(),
+      token: tok,
+      authType: authTypeOverride || saAuthType(),
+      baseUrl: saBaseUrl().trim(),
+    });
+    const parsed = JSON.parse(payload || "{}");
+    const list = parsed.repos || [];
+    setSaRepos(list);
+    if (list.length === 0) {
+      setSaManualRepo(true);
+    }
+  } catch (e) {
+    setSaError(e.message || "Could not list repositories.");
+    setSaManualRepo(true);
+  } finally {
+    setSaReposLoading(false);
+  }
+}
+
+function watchSaDeviceStatus() {
+  stopSaDevicePoll();
+  const tick = () => {
+    saPollTimer = setTimeout(async () => {
+      try {
+        const statusPayload = await send("standalone.device_status", {});
+        const sess = JSON.parse(statusPayload || "{}").session;
+        if (!sess) {
+          stopSaDevicePoll();
+          setSaDeviceSession(null);
+          return;
+        }
+        if (sess.status === "authorized") {
+          stopSaDevicePoll();
+          setSaDeviceSession(null);
+          setSaToken(sess.token || "");
+          setSaRefreshToken(sess.refreshToken || "");
+          setSaAuthType("oauth");
+          setSaStep(3);
+          await loadSaRepos(sess.token || "", "oauth");
+          return;
+        }
+        if (sess.status === "expired" || sess.status === "denied" || sess.status === "error") {
+          stopSaDevicePoll();
+          setSaDeviceSession(null);
+          setSaError(sess.error || "Sign-in code expired. Try again.");
+          return;
+        }
+        tick();
+      } catch (e) {
+        stopSaDevicePoll();
+        setSaDeviceSession(null);
+        setSaError(e.message || "Sign-in failed.");
+      }
+    }, 1000);
+  };
+  tick();
+}
+
+async function startSaDeviceFlow() {
+  stopSaDevicePoll();
+  setSaBusy(true);
+  setSaError("");
+  try {
+    const payload = await send("standalone.device_start", {
+      provider: saProvider(),
+      baseUrl: saBaseUrl().trim(),
+    });
+    const sess = JSON.parse(payload || "{}");
+    setSaDeviceSession(sess);
+    if (sess.verificationUri && typeof chrome !== "undefined" && chrome.tabs?.create) {
+      chrome.tabs.create({ url: sess.verificationUri });
+    }
+    watchSaDeviceStatus();
+  } catch (e) {
+    setSaError(e.message || "Could not start sign-in.");
+  } finally {
+    setSaBusy(false);
+  }
+}
 
 async function switchBackendMode(mode) {
+  stopSaDevicePoll();
+  setSaDeviceSession(null);
+  setSaPassword("");
+  setSaPhrase("");
+  setSaToken("");
+  setSaRefreshToken("");
+  setSaAuthType("");
   if (backendMode() === "standalone" && mode !== "standalone") {
     try { await send("standalone.lock", {}); } catch {}
+    try { await send("standalone.device_cancel", {}); } catch {}
   }
   if (mode === "standalone") {
     await markOnboarded();
@@ -971,6 +1132,7 @@ async function switchBackendMode(mode) {
 
 async function unlockStandalone(ev) {
   ev?.preventDefault();
+  stopSaDevicePoll();
   setSaBusy(true);
   setSaError("");
   const prevMode = backendMode();
@@ -981,41 +1143,107 @@ async function unlockStandalone(ev) {
         provider: saProvider(),
         repo: saRepo().trim(),
         branch: saBranch().trim() || "main",
-        baseUrl: "",
+        baseUrl: saBaseUrl().trim(),
         keepInSession: saKeepSession(),
       },
     });
     setBackendMode("standalone");
-    const res = await send("standalone.unlock", {
+    const payload = await send("standalone.unlock", {
       provider: saProvider(),
       repo: saRepo().trim(),
       branch: saBranch().trim() || "main",
+      baseUrl: saBaseUrl().trim(),
       token: saToken().trim(),
+      refreshToken: saRefreshToken(),
       phrase: saPhrase().trim(),
       masterPassword: saPassword(),
       keepInSession: saKeepSession(),
+      rememberVault: saRememberVault(),
     });
-    const parsed = JSON.parse(res?.payload || "{}");
+    const parsed = JSON.parse(payload || "{}");
     setSaSkipped(Number(parsed.skipped || 0));
     setSaToken("");
+    setSaRefreshToken("");
     setSaPhrase("");
     setSaPassword("");
+    setSaAddingNew(false);
+    setSaStep(1);
     await refresh(false);
   } catch (e) {
     if (prevMode !== "standalone") {
       await updateSettings({ backendMode: prevMode }).catch(() => {});
       setBackendMode(prevMode);
     }
+    setSaPassword("");
     setSaError(e.message || "Unlock failed.");
   } finally {
     setSaBusy(false);
   }
 }
 
+function selectedRememberedVault() {
+  const list = saRememberedList();
+  const id = saSelectedVaultId();
+  return list.find((v) => v.id === id) || list[0] || saRemembered();
+}
+
+async function unlockRemembered(ev) {
+  ev?.preventDefault();
+  setSaBusy(true);
+  setSaError("");
+  try {
+    const target = selectedRememberedVault();
+    const payload = await send("standalone.unlock_remembered", {
+      vaultId: target?.id || "",
+      masterPassword: saPassword(),
+      keepInSession: saKeepSession(),
+    });
+    const parsed = JSON.parse(payload || "{}");
+    setSaSkipped(Number(parsed.skipped || 0));
+    setSaPassword("");
+    await refresh(false);
+  } catch (e) {
+    setSaPassword("");
+    setSaError(e.message || "Unlock failed.");
+  } finally {
+    setSaBusy(false);
+  }
+}
+
+async function forgetStandaloneVault() {
+  stopSaDevicePoll();
+  setSaBusy(true);
+  setSaError("");
+  try {
+    const target = selectedRememberedVault();
+    const payload = await send("standalone.forget", { vaultId: target?.id || "" });
+    const parsed = JSON.parse(payload || "{}");
+    const list = Array.isArray(parsed.rememberedVaults) ? parsed.rememberedVaults : [];
+    setSaRememberedList(list);
+    const nextId = parsed.activeRememberedId || list[0]?.id || "";
+    setSaSelectedVaultId(nextId);
+    setSaRemembered(list.find((v) => v.id === nextId) || null);
+    setSaPassword("");
+    setSaPhrase("");
+    setSaToken("");
+    setSaRefreshToken("");
+    setSaRepo("");
+    setSaRepos([]);
+    setSaAddingNew(false);
+    setSaStep(1);
+  } catch (e) {
+    setSaError(e.message || "Could not forget vault.");
+  } finally {
+    setSaBusy(false);
+  }
+}
+
 async function lockStandalone() {
+  stopSaDevicePoll();
   try { await send("standalone.lock", {}); } catch {}
   setSaSkipped(0);
   setMatches([]);
+  setSaAddingNew(false);
   setStatePersisted("locked");
 }
 
@@ -1336,33 +1564,366 @@ function App() {
       </Show>
 
       <Show when={state() === "locked" && backendMode() === "standalone"}>
-        <form class="state-block" onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
-          <div class="state-title">Open vault (view-fill only)</div>
-          <div class="state-desc">Your passwords stay in memory only and clear when you lock.</div>
-          <select class="setting-select" value={saProvider()} onChange={(e) => setSaProvider(e.currentTarget.value)} aria-label="Vault host">
-            <option value="github">GitHub</option>
-            <option value="gitlab">GitLab</option>
-            <option value="codeberg">Codeberg</option>
-          </select>
-          <input class="search-input" type="text" placeholder="Account and vault name (ex: john/my-vault)" value={saRepo()} onInput={(e) => setSaRepo(e.currentTarget.value)} required />
-          <input class="search-input" type="text" placeholder="Branch (default: main)" value={saBranch()} onInput={(e) => setSaBranch(e.currentTarget.value)} />
-          <input class="search-input" type="password" placeholder="Access token" value={saToken()} onInput={(e) => setSaToken(e.currentTarget.value)} />
-          <input class="search-input" type="password" placeholder="24-word recovery phrase" value={saPhrase()} onInput={(e) => setSaPhrase(e.currentTarget.value)} required />
-          <input class="search-input" type="password" placeholder="Master password (optional)" value={saPassword()} onInput={(e) => setSaPassword(e.currentTarget.value)} />
-          <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-            <input type="checkbox" checked={saKeepSession()} onChange={(e) => setSaKeepSession(e.currentTarget.checked)} />
-            Keep unlocked for this browser session
-          </label>
-          <Show when={saError()}>
-            <div class="state-desc" style="color:#f87171;">{saError()}</div>
-          </Show>
-          <button type="submit" class="btn-primary" disabled={saBusy()}>
-            {saBusy() ? "Unlocking..." : "Unlock vault"}
-          </button>
-          <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
-            Switch to Baluard app
-          </button>
-        </form>
+        <Show when={saRememberedList().length > 0 && !saAddingNew()}>
+          {(() => {
+            const current = () => selectedRememberedVault();
+            const hostName = (p) => (p === "github" ? "GitHub" : p === "gitlab" ? "GitLab" : "Codeberg");
+            return (
+              <form class="state-block" onSubmit={unlockRemembered} style="display:flex;flex-direction:column;gap:8px;">
+                <div class="state-title">Unlock {current()?.slug || current()?.repo}</div>
+                <Show when={saRememberedList().length > 1}>
+                  <select
+                    class="search-input"
+                    aria-label="Choose remembered vault"
+                    value={current()?.id || ""}
+                    onChange={(e) => {
+                      setSaSelectedVaultId(e.currentTarget.value);
+                      setSaPassword("");
+                      setSaError("");
+                    }}
+                  >
+                    <For each={saRememberedList()}>
+                      {(v) => (
+                        <option value={v.id}>
+                          {v.slug || v.repo} ({hostName(v.provider)} - {v.repo})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </Show>
+                <div class="state-desc">
+                  {hostName(current()?.provider)} ({current()?.repo}) - View-fill only
+                </div>
+                <input
+                  class="search-input"
+                  type="password"
+                  placeholder="Master password"
+                  value={saPassword()}
+                  onInput={(e) => setSaPassword(e.currentTarget.value)}
+                  required
+                  autofocus
+                />
+
+                <Show when={saError()}>
+                  <div class="state-desc" style="color:#f87171;">{saError()}</div>
+                </Show>
+                <button type="submit" class="btn-primary" disabled={saBusy()}>
+                  {saBusy() ? "Unlocking..." : "Unlock vault"}
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  disabled={saBusy()}
+                  onClick={() => {
+                    setSaError("");
+                    setSaPassword("");
+                    setSaPhrase("");
+                    setSaToken("");
+                    setSaRefreshToken("");
+                    setSaRepo("");
+                    setSaRepos([]);
+                    setSaStep(1);
+                    setSaAddingNew(true);
+                  }}
+                >
+                  Add another vault
+                </button>
+                <button type="button" class="btn-secondary" onClick={forgetStandaloneVault} disabled={saBusy()}>
+                  Forget this vault
+                </button>
+                <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
+                  Switch to Baluard app
+                </button>
+              </form>
+            );
+          })()}
+        </Show>
+
+        <Show when={saRememberedList().length === 0 || saAddingNew()}>
+          <div class="state-block" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <div class="state-title">Connect vault (view-fill only)</div>
+              <span class="vault-badge">Step {saStep()} of 4</span>
+            </div>
+
+            <Show when={saStep() === 1}>
+              <div class="state-desc">Choose where your encrypted vault lives.</div>
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <For each={[
+                  { id: "github", label: "GitHub" },
+                  { id: "gitlab", label: "GitLab" },
+                  { id: "codeberg", label: "Codeberg" },
+                ]}>
+                  {(host) => (
+                    <button
+                      type="button"
+                      class={saProvider() === host.id ? "btn-primary" : "btn-secondary"}
+                      onClick={() => {
+                        setSaProvider(host.id);
+                        setSaShowTokenInput(!supportsDeviceFlow(host.id));
+                        setSaError("");
+                      }}
+                    >
+                      {host.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <button
+                type="button"
+                class="btn-secondary"
+                style="font-size:11px;padding:4px 8px;align-self:flex-start;"
+                onClick={() => setSaAdvanced(!saAdvanced())}
+              >
+                {saAdvanced() ? "Hide advanced" : "Advanced (custom server)"}
+              </button>
+              <Show when={saAdvanced()}>
+                <input
+                  class="search-input"
+                  type="url"
+                  placeholder="Custom API URL (ex: https://git.example.com/api/v1)"
+                  value={saBaseUrl()}
+                  onInput={(e) => setSaBaseUrl(e.currentTarget.value)}
+                />
+              </Show>
+              <button
+                type="button"
+                class="btn-primary"
+                onClick={() => {
+                  setSaError("");
+                  setSaShowTokenInput(!supportsDeviceFlow(saProvider()));
+                  setSaStep(2);
+                }}
+              >
+                Continue
+              </button>
+              <Show when={saRememberedList().length > 0}>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  onClick={() => {
+                    setSaError("");
+                    setSaAddingNew(false);
+                  }}
+                >
+                  Back to saved vaults
+                </button>
+              </Show>
+              <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
+                Switch to Baluard app
+              </button>
+            </Show>
+
+            <Show when={saStep() === 2}>
+              <div class="state-desc">
+                Sign in to{" "}
+                {saProvider() === "github" ? "GitHub" : saProvider() === "gitlab" ? "GitLab" : "Codeberg"}{" "}
+                to see your vaults.
+              </div>
+              <Show when={supportsDeviceFlow(saProvider()) && !saDeviceSession()}>
+                <button type="button" class="btn-primary" onClick={startSaDeviceFlow} disabled={saBusy()}>
+                  {saBusy()
+                    ? "Starting sign-in..."
+                    : `Sign in with ${saProvider() === "github" ? "GitHub" : "GitLab"}`}
+                </button>
+              </Show>
+              <Show when={saDeviceSession()}>
+                <div class="state-block" style="padding:10px;border:1px solid var(--border);border-radius:8px;text-align:center;display:flex;flex-direction:column;gap:6px;">
+                  <div class="state-desc">Enter this code in the opened browser tab:</div>
+                  <div style="font-family:monospace;font-size:20px;font-weight:700;letter-spacing:2px;user-select:all;">
+                    {saDeviceSession().userCode}
+                  </div>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    style="font-size:11px;padding:4px 8px;"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(saDeviceSession().userCode).catch(() => {});
+                    }}
+                  >
+                    Copy code
+                  </button>
+                  <div class="state-desc" style="font-size:11px;">Waiting for approval...</div>
+                </div>
+              </Show>
+              <Show when={supportsDeviceFlow(saProvider()) && !saDeviceSession()}>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  style="font-size:11px;padding:4px 8px;align-self:flex-start;"
+                  onClick={() => setSaShowTokenInput(!saShowTokenInput())}
+                >
+                  {saShowTokenInput() ? "Hide token input" : "Or paste an access token"}
+                </button>
+              </Show>
+              <Show when={saShowTokenInput() || !supportsDeviceFlow(saProvider())}>
+                <input
+                  class="search-input"
+                  type="password"
+                  placeholder="Access token"
+                  value={saToken()}
+                  onInput={(e) => setSaToken(e.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  class="btn-primary"
+                  disabled={!saToken().trim()}
+                  onClick={async () => {
+                    setSaRefreshToken("");
+                    setSaAuthType("pat");
+                    setSaStep(3);
+                    await loadSaRepos("", "pat");
+                  }}
+                >
+                  Continue
+                </button>
+              </Show>
+              <Show when={saError()}>
+                <div class="state-desc" style="color:#f87171;">{saError()}</div>
+              </Show>
+              <button
+                type="button"
+                class="btn-secondary"
+                onClick={() => {
+                  stopSaDevicePoll();
+                  setSaDeviceSession(null);
+                  send("standalone.device_cancel", {}).catch(() => {});
+                  setSaError("");
+                  setSaStep(1);
+                }}
+              >
+                Back
+              </button>
+            </Show>
+
+            <Show when={saStep() === 3}>
+              <div class="state-desc">Pick your vault repository.</div>
+              <Show when={saReposLoading()}>
+                <div class="state-desc">Loading repositories...</div>
+              </Show>
+              <Show when={!saReposLoading() && !saManualRepo() && saRepos().length > 0}>
+                <div class="matches-list" style="max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
+                  <For each={saRepos()}>
+                    {(r) => (
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        style="display:flex;justify-content:space-between;align-items:center;text-align:left;padding:8px 10px;"
+                        onClick={() => {
+                          setSaRepo(r.fullName);
+                          setSaBranch(r.defaultBranch || "main");
+                          setSaError("");
+                          setSaStep(4);
+                        }}
+                      >
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{r.fullName}</span>
+                        <Show when={r.isVault}>
+                          <span class="vault-badge" style="flex-shrink:0;">Vault</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <button
+                type="button"
+                class="btn-secondary"
+                style="font-size:11px;padding:4px 8px;align-self:flex-start;"
+                onClick={() => setSaManualRepo(!saManualRepo())}
+              >
+                {saManualRepo() ? "Choose from list" : "Enter repository manually (Advanced)"}
+              </button>
+              <Show when={saManualRepo()}>
+                <input
+                  class="search-input"
+                  type="text"
+                  placeholder="Account and vault name (ex: john/my-vault)"
+                  value={saRepo()}
+                  onInput={(e) => setSaRepo(e.currentTarget.value)}
+                />
+                <input
+                  class="search-input"
+                  type="text"
+                  placeholder="Branch (default: main)"
+                  value={saBranch()}
+                  onInput={(e) => setSaBranch(e.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  class="btn-primary"
+                  disabled={!saRepo().trim()}
+                  onClick={() => {
+                    setSaError("");
+                    setSaStep(4);
+                  }}
+                >
+                  Continue
+                </button>
+              </Show>
+              <Show when={saError()}>
+                <div class="state-desc" style="color:#f87171;">{saError()}</div>
+              </Show>
+              <button
+                type="button"
+                class="btn-secondary"
+                onClick={() => {
+                  setSaError("");
+                  setSaStep(2);
+                }}
+              >
+                Back
+              </button>
+            </Show>
+
+            <Show when={saStep() === 4}>
+              <form onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
+                <div class="state-desc">
+                  Unlock <strong>{saRepo()}</strong>
+                </div>
+                <input
+                  class="search-input"
+                  type="password"
+                  placeholder="24-word recovery phrase"
+                  value={saPhrase()}
+                  onInput={(e) => setSaPhrase(e.currentTarget.value)}
+                  required
+                />
+                <input
+                  class="search-input"
+                  type="password"
+                  placeholder={saRememberVault() ? "Master password (required to remember)" : "Master password (optional)"}
+                  value={saPassword()}
+                  onInput={(e) => setSaPassword(e.currentTarget.value)}
+                  required={saRememberVault()}
+                />
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+                  <input type="checkbox" checked={saRememberVault()} onChange={(e) => setSaRememberVault(e.currentTarget.checked)} />
+                  Remember this vault on this browser
+                </label>
+                <div class="state-desc" style="font-size:11px;margin-top:-4px;">
+                  Uncheck on a shared or borrowed computer.
+                </div>
+
+                <Show when={saError()}>
+                  <div class="state-desc" style="color:#f87171;">{saError()}</div>
+                </Show>
+                <button type="submit" class="btn-primary" disabled={saBusy()}>
+                  {saBusy() ? "Unlocking..." : "Unlock vault"}
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary"
+                  onClick={() => {
+                    setSaError("");
+                    setSaStep(3);
+                  }}
+                >
+                  Back
+                </button>
+              </form>
+            </Show>
+          </div>
+        </Show>
       </Show>
 
       <Show when={state() === "version-skew"}>

@@ -204,4 +204,401 @@ describe("wasm-core + standalone manager", () => {
     expect(fakeWasm.wipe).toHaveBeenCalledTimes(1);
     expect(mgr.status().unlocked).toBe(false);
   });
+
+  it("remembers encrypted vault blob and unlocks with master password only", async () => {
+    const localStore = {};
+    const prevLocal = globalThis.chrome?.storage?.local;
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.storage = globalThis.chrome.storage || {};
+    globalThis.chrome.storage.local = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in localStore) out[k] = localStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(localStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete localStore[k];
+        cb?.();
+      },
+    };
+
+    try {
+      const fakeWasm = {
+        call: vi.fn((op) => {
+          if (op === "unlock") return { vault_id: "v1", epoch: 1 };
+          if (op === "load_ciphers") return { loaded: 2, skipped: 0 };
+          if (op === "seal_local_vault") return { local_salt_b64: "c2FsdA==", nonce_b64: "bm9uY2U=", ct_b64: "Y2lwaGVydGV4dA==" };
+          if (op === "open_local_vault") return { provider_token: "gho_tok", refresh_token: "" };
+          if (op === "verify_unlocked_bundle") return { vault_id: "v1", epoch: 1 };
+          return {};
+        }),
+        wipe: vi.fn(),
+      };
+      const mgr = createStandaloneManager({
+        loadWasm: async () => fakeWasm,
+        fetchBundle: async () => ({
+          vaultId: "11111111-1111-1111-1111-111111111111",
+          slug: "personal",
+          epoch: 1,
+          recoveryKitJson: "{}",
+          rkCanary: new Uint8Array([1]),
+          kdfParamsJson: '{"kdf":"argon2id"}',
+          kekCanary: new Uint8Array([2]),
+          ciphers: [],
+        }),
+      });
+
+      await mgr.handleAction("standalone.unlock", {
+        provider: "github",
+        repo: "esteban/vault",
+        token: "gho_tok",
+        phrase: "word ".repeat(24).trim(),
+        masterPassword: "pw",
+        rememberVault: true,
+      });
+
+      const saved = localStore.standaloneRememberedVaults;
+      expect(saved).toBeTruthy();
+      expect(saved.vaults).toHaveLength(1);
+      expect(saved.vaults[0].ctB64).toBe("Y2lwaGVydGV4dA==");
+      expect(JSON.stringify(saved)).not.toContain("gho_tok");
+      expect(JSON.stringify(saved)).not.toContain("word word");
+      expect(JSON.stringify(saved)).not.toContain("pw");
+
+      await mgr.lockAndWipe();
+      const statusRes = JSON.parse((await mgr.handleAction("standalone.status", {})).payload);
+      expect(statusRes.unlocked).toBe(false);
+      expect(statusRes.remembered.repo).toBe("esteban/vault");
+      expect(statusRes.rememberedVaults).toHaveLength(1);
+
+      const res = JSON.parse(
+        (await mgr.handleAction("standalone.unlock_remembered", { masterPassword: "pw" })).payload
+      );
+      expect(res.unlocked).toBe(true);
+      expect(res.loaded).toBe(2);
+
+      await mgr.handleAction("standalone.forget", {});
+      expect(localStore.standaloneRememberedVaults).toBeUndefined();
+    } finally {
+      if (prevLocal) globalThis.chrome.storage.local = prevLocal;
+    }
+  });
+
+  it("supports multiple remembered vaults for shared browsers and targeted forget", async () => {
+    const localStore = {};
+    const prevLocal = globalThis.chrome?.storage?.local;
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.storage = globalThis.chrome.storage || {};
+    globalThis.chrome.storage.local = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in localStore) out[k] = localStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(localStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete localStore[k];
+        cb?.();
+      },
+    };
+
+    try {
+      const wasm = {
+        call: (op, req) => {
+          if (op === "seal_local_vault") {
+            return { local_salt_b64: "salt", nonce_b64: "nonce", ct_b64: `ct_${req.repo}_${req.master_password}` };
+          }
+          if (op === "open_local_vault") {
+            const expected = `ct_${req.repo}_${req.master_password}`;
+            if (req.ct_b64 !== expected) throw new Error("wrong password");
+            return { root_key_b64: "rk", provider_token: "tok", refresh_token: "" };
+          }
+          if (op === "load_ciphers") return { loaded: req.items.length, skipped: 0 };
+          return { ok: true, vault_id: "v1", slug: req.repo, epoch: 1 };
+        },
+        wipe: vi.fn(),
+      };
+
+      const mgr = createStandaloneManager({
+        loadWasm: async () => wasm,
+        fetchBundle: async ({ repo }) => ({
+          vaultId: repo,
+          slug: repo.split("/")[1],
+          epoch: 1,
+          kdfParamsJson: "{}",
+          recoveryKitJson: "{}",
+          rkCanary: new Uint8Array([1]),
+          kekCanary: new Uint8Array([2]),
+          ciphers: [],
+        }),
+      });
+
+      await mgr.handleAction("standalone.unlock", {
+        provider: "github",
+        repo: "alice/vault",
+        token: "gho_alice",
+        phrase: "word ".repeat(24).trim(),
+        masterPassword: "alice-pw",
+        rememberVault: true,
+      });
+      await mgr.lockAndWipe();
+
+      await mgr.handleAction("standalone.unlock", {
+        provider: "gitlab",
+        repo: "bob/vault",
+        token: "glpat-bob",
+        phrase: "word ".repeat(24).trim(),
+        masterPassword: "bob-pw",
+        rememberVault: true,
+      });
+      await mgr.lockAndWipe();
+
+      const st = JSON.parse((await mgr.handleAction("standalone.status", {})).payload);
+      expect(st.rememberedVaults).toHaveLength(2);
+      const aliceMeta = st.rememberedVaults.find((v) => v.repo === "alice/vault");
+      const bobMeta = st.rememberedVaults.find((v) => v.repo === "bob/vault");
+      expect(aliceMeta).toBeTruthy();
+      expect(bobMeta).toBeTruthy();
+
+      await expect(
+        mgr.handleAction("standalone.unlock_remembered", {
+          vaultId: aliceMeta.id,
+          masterPassword: "bob-pw",
+        })
+      ).rejects.toThrow("wrong password");
+
+      const aliceUnlock = JSON.parse(
+        (
+          await mgr.handleAction("standalone.unlock_remembered", {
+            vaultId: aliceMeta.id,
+            masterPassword: "alice-pw",
+          })
+        ).payload
+      );
+      expect(aliceUnlock.unlocked).toBe(true);
+      expect(aliceUnlock.slug).toBe("vault");
+
+      const forgetRes = JSON.parse(
+        (await mgr.handleAction("standalone.forget", { vaultId: bobMeta.id })).payload
+      );
+      expect(forgetRes.forgotten).toBe(true);
+      expect(forgetRes.rememberedVaults).toHaveLength(1);
+      expect(forgetRes.rememberedVaults[0].repo).toBe("alice/vault");
+    } finally {
+      if (prevLocal) globalThis.chrome.storage.local = prevLocal;
+    }
+  });
+
+  it("never stores masterPassword or recovery phrase in chrome.storage.session", async () => {
+    const sessionStore = {};
+    const localStore = {};
+    const prevSession = globalThis.chrome?.storage?.session;
+    const prevLocal = globalThis.chrome?.storage?.local;
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.storage = globalThis.chrome.storage || {};
+    globalThis.chrome.storage.session = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in sessionStore) out[k] = sessionStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(sessionStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete sessionStore[k];
+        cb?.();
+      },
+    };
+    globalThis.chrome.storage.local = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in localStore) out[k] = localStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(localStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete localStore[k];
+        cb?.();
+      },
+    };
+
+    try {
+      const fakeWasm = {
+        call: vi.fn((op) => {
+          if (op === "unlock") return { vault_id: "v1", epoch: 1 };
+          if (op === "load_ciphers") return { loaded: 1, skipped: 0 };
+          if (op === "seal_local_vault") {
+            return { local_salt_b64: "c2FsdA==", nonce_b64: "bm9uY2U=", ct_b64: "Y3Q=" };
+          }
+          if (op === "open_local_vault") return { provider_token: "tok", refresh_token: "" };
+          if (op === "verify_unlocked_bundle") return { vault_id: "v1", epoch: 1 };
+          return {};
+        }),
+        wipe: vi.fn(),
+      };
+      const mgr = createStandaloneManager({
+        loadWasm: async () => fakeWasm,
+        fetchBundle: async () => ({
+          vaultId: "11111111-1111-1111-1111-111111111111",
+          slug: "personal",
+          epoch: 1,
+          recoveryKitJson: "{}",
+          rkCanary: new Uint8Array([1]),
+          kdfParamsJson: "{}",
+          kekCanary: new Uint8Array([2]),
+          ciphers: [],
+        }),
+      });
+
+      await mgr.handleAction("standalone.unlock", {
+        provider: "github",
+        repo: "Alice/Vault",
+        baseUrl: "https://api.github.com/",
+        token: "gho_secret",
+        phrase: "word ".repeat(24).trim(),
+        masterPassword: "super-secret-password",
+        keepInSession: true,
+        rememberVault: true,
+      });
+
+      expect(JSON.stringify(sessionStore)).not.toContain("super-secret-password");
+      expect(JSON.stringify(sessionStore)).not.toContain("word word");
+      expect(localStore.standaloneRememberedVaults.vaults[0].id).toBe(
+        "github|alice/vault|https://api.github.com"
+      );
+
+      await mgr.lockAndWipe();
+      await mgr.handleAction("standalone.unlock_remembered", {
+        masterPassword: "super-secret-password",
+        keepInSession: true,
+      });
+      expect(JSON.stringify(sessionStore)).not.toContain("super-secret-password");
+    } finally {
+      if (prevSession) globalThis.chrome.storage.session = prevSession;
+      if (prevLocal) globalThis.chrome.storage.local = prevLocal;
+    }
+  });
+
+  it("reseals rotated GitLab refresh token before fetching bundle and ignores 403", async () => {
+    const localStore = {};
+    const prevLocal = globalThis.chrome?.storage?.local;
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.storage = globalThis.chrome.storage || {};
+    globalThis.chrome.storage.local = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in localStore) out[k] = localStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(localStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete localStore[k];
+        cb?.();
+      },
+    };
+
+    try {
+      let fetchCalls = 0;
+      const fakeWasm = {
+        call: vi.fn((op, req) => {
+          if (op === "unlock") return { vault_id: "v1", epoch: 1 };
+          if (op === "load_ciphers") return { loaded: 0, skipped: 0 };
+          if (op === "seal_local_vault") {
+            return {
+              local_salt_b64: "s1",
+              nonce_b64: "n1",
+              ct_b64: `sealed:${req.refresh_token}`,
+            };
+          }
+          if (op === "open_local_vault") {
+            return {
+              provider_token: "old_tok",
+              refresh_token: req.ct_b64.replace("sealed:", ""),
+            };
+          }
+          return { vault_id: "v1", epoch: 1 };
+        }),
+        wipe: vi.fn(),
+      };
+      const refreshMock = vi.fn(async () => ({
+        token: "new_tok",
+        refreshToken: "rotated_ref_2",
+      }));
+
+      const mgr = createStandaloneManager({
+        loadWasm: async () => fakeWasm,
+        refreshTokenFn: refreshMock,
+        fetchBundle: async () => {
+          fetchCalls += 1;
+          if (fetchCalls === 1) {
+            return {
+              vaultId: "11111111-1111-1111-1111-111111111111",
+              slug: "gl",
+              epoch: 1,
+              recoveryKitJson: "{}",
+              rkCanary: new Uint8Array([1]),
+              kdfParamsJson: "{}",
+              kekCanary: new Uint8Array([2]),
+              ciphers: [],
+            };
+          }
+          if (fetchCalls === 2) {
+            const e = new Error("expired");
+            e.code = "auth-failed";
+            e.status = 401;
+            throw e;
+          }
+          if (fetchCalls === 3) {
+            throw new Error("transient network error");
+          }
+          const e = new Error("forbidden");
+          e.code = "auth-failed";
+          e.status = 403;
+          throw e;
+        },
+      });
+
+      await mgr.handleAction("standalone.unlock", {
+        provider: "gitlab",
+        repo: "bob/vault",
+        token: "old_tok",
+        refreshToken: "ref_1",
+        phrase: "word ".repeat(24).trim(),
+        masterPassword: "pw",
+        rememberVault: true,
+      });
+      await mgr.lockAndWipe();
+
+      // 401 triggers refresh -> reseal BEFORE fetchBundle -> even when fetchBundle fails,
+      // the rotated refresh token is persisted in chrome.storage.local.
+      await expect(
+        mgr.handleAction("standalone.unlock_remembered", { masterPassword: "pw" })
+      ).rejects.toThrow("transient network error");
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+      expect(localStore.standaloneRememberedVaults.vaults[0].ctB64).toBe("sealed:rotated_ref_2");
+
+      // 403 must NOT trigger refresh.
+      await expect(
+        mgr.handleAction("standalone.unlock_remembered", { masterPassword: "pw" })
+      ).rejects.toThrow("forbidden");
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevLocal) globalThis.chrome.storage.local = prevLocal;
+    }
+  });
 });

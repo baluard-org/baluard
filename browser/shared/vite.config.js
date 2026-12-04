@@ -17,6 +17,10 @@ import { build as esbuild } from "esbuild";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const target = process.env.TARGET || "chrome";
+const gitlabClientId = process.env.BALUARD_GITLAB_CLIENT_ID || process.env.VITE_GITLAB_CLIENT_ID || "";
+if (!gitlabClientId && process.env.NODE_ENV !== "test") {
+  console.warn("[baluard] BALUARD_GITLAB_CLIENT_ID is unset; GitLab Device Flow will be disabled.");
+}
 
 function mergeManifest() {
   const base = JSON.parse(
@@ -76,6 +80,7 @@ function extensionPackPlugin() {
         target: "es2022",
         define: {
           __BALUARD_E2E_HOOKS__: process.env.BALUARD_E2E_HOOKS === "1" ? "true" : "false",
+          __BALUARD_GITLAB_CLIENT_ID__: JSON.stringify(gitlabClientId),
         },
         minify: true,
         legalComments: "none",
@@ -142,6 +147,9 @@ function extensionPackPlugin() {
 }
 
 export default defineConfig({
+  define: {
+    __BALUARD_GITLAB_CLIENT_ID__: JSON.stringify(gitlabClientId),
+  },
   plugins: [solid(), extensionPackPlugin()],
   build: {
     target: "es2022",

@@ -8,16 +8,67 @@ const DEFAULT_BASES = {
   codeberg: "https://codeberg.org/api/v1",
 };
 
-function providerError(message, code) {
+const GITHUB_CLIENT_ID = "Ov23liTCidT2TQDLP4No";
+
+export function getGitLabClientId() {
+  return typeof __BALUARD_GITLAB_CLIENT_ID__ !== "undefined" ? __BALUARD_GITLAB_CLIENT_ID__ : "";
+}
+
+export function supportsDeviceFlow(provider) {
+  if (provider === "github") return true;
+  if (provider === "gitlab") return Boolean(getGitLabClientId());
+  return false;
+}
+
+function assertSafeUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw providerError("Invalid server URL.", "invalid-config");
+  }
+  if (parsed.username || parsed.password) {
+    throw providerError("Server URL must not include credentials.", "invalid-config");
+  }
+  const isLoopback =
+    parsed.hostname === "localhost" ||
+    parsed.hostname === "127.0.0.1" ||
+    parsed.hostname === "[::1]";
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    throw providerError("Server URL must use HTTPS.", "invalid-config");
+  }
+  return raw;
+}
+
+function normalizeAuthOrigin(provider, baseUrl) {
+  const custom = (baseUrl || "").trim().replace(/\/+$/, "");
+  if (custom) {
+    const stripped = custom.replace(/\/api\/(v3|v4|v1)$/, "").replace(/\/api$/, "");
+    return assertSafeUrl(stripped);
+  }
+  if (provider === "github") return "https://github.com";
+  if (provider === "gitlab") return "https://gitlab.com";
+  throw providerError(`Device sign-in is not available for ${provider}.`, "invalid-config");
+}
+
+function providerError(message, code, status = 0) {
   const e = new Error(message);
   e.code = code;
+  if (status) e.status = status;
   return e;
 }
 
 function normalizeBase(provider, baseUrl) {
   const raw = (baseUrl || DEFAULT_BASES[provider] || "").trim().replace(/\/+$/, "");
   if (!raw) throw providerError(`Unsupported provider: ${provider}`, "invalid-config");
-  return raw;
+  return assertSafeUrl(raw);
+}
+
+function encodeRepoPath(repo) {
+  return repo
+    .split("/")
+    .map((s) => encodeURIComponent(s))
+    .join("/");
 }
 
 function validateRepo(repo) {
@@ -28,14 +79,20 @@ function validateRepo(repo) {
   return clean;
 }
 
-function authHeaders(provider, token, extra = {}) {
+function authHeaders(provider, token, extra = {}, authType = "") {
   const headers = { ...extra };
   if (token) {
     if (provider === "github") {
       headers.Authorization = `Bearer ${token}`;
       headers["X-GitHub-Api-Version"] = "2022-11-28";
     } else if (provider === "gitlab") {
-      headers["PRIVATE-TOKEN"] = token;
+      if (authType === "oauth") {
+        headers.Authorization = `Bearer ${token}`;
+      } else if (authType === "pat" || token.startsWith("glpat-") || token.length <= 32) {
+        headers["PRIVATE-TOKEN"] = token;
+      } else {
+        headers.Authorization = `Bearer ${token}`;
+      }
     } else if (provider === "codeberg") {
       headers.Authorization = `token ${token}`;
     }
@@ -46,15 +103,15 @@ function authHeaders(provider, token, extra = {}) {
 async function checkResponse(resp) {
   if (resp.ok) return resp;
   if (resp.status === 401 || resp.status === 403) {
-    throw providerError("Provider authentication failed or token lacks read access.", "auth-failed");
+    throw providerError("Provider authentication failed or token lacks read access.", "auth-failed", resp.status);
   }
   if (resp.status === 404) {
-    throw providerError("Repository or branch not found.", "not-found");
+    throw providerError("Repository or branch not found.", "not-found", resp.status);
   }
   if (resp.status === 429) {
-    throw providerError("Provider rate limit reached. Wait and retry.", "rate-limited");
+    throw providerError("Provider rate limit reached. Wait and retry.", "rate-limited", resp.status);
   }
-  throw providerError(`Provider returned HTTP ${resp.status}.`, "provider-error");
+  throw providerError(`Provider returned HTTP ${resp.status}.`, "provider-error", resp.status);
 }
 
 export async function fetchVaultTree({
@@ -278,4 +335,280 @@ export async function fetchVaultBundle(opts) {
     ciphers,
     skippedCollections,
   };
+}
+
+function deviceClientId(provider) {
+  if (provider === "github") return GITHUB_CLIENT_ID;
+  if (provider === "gitlab") {
+    const id = getGitLabClientId();
+    if (!id) {
+      throw providerError(
+        "GitLab sign-in is not configured in this build. Use an access token instead.",
+        "invalid-config"
+      );
+    }
+    return id;
+  }
+  throw providerError(`Device sign-in is not available for ${provider}.`, "invalid-config");
+}
+
+export async function startDeviceFlow({ provider, baseUrl = "", fetchFn = fetch }) {
+  const origin = normalizeAuthOrigin(provider, baseUrl);
+  const clientId = deviceClientId(provider);
+  const url =
+    provider === "github"
+      ? `${origin}/login/device/code`
+      : `${origin}/oauth/authorize_device`;
+  const scope = provider === "github" ? "repo" : "read_api";
+
+  const resp = await fetchFn(url, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ client_id: clientId, scope }).toString(),
+  });
+  if (!resp.ok) {
+    throw providerError(`Sign-in could not start (HTTP ${resp.status}).`, "provider-error");
+  }
+  const data = await resp.json();
+  const verificationUri = data.verification_uri_complete || data.verification_uri;
+  if (!data.user_code || !data.device_code || !verificationUri) {
+    throw providerError("Provider returned an incomplete sign-in response.", "provider-error");
+  }
+  try {
+    assertSafeUrl(verificationUri);
+  } catch {
+    throw providerError("Provider returned an invalid sign-in URL.", "provider-error");
+  }
+  const clampInterval = (n) => Math.min(60, Math.max(5, Number(n) || 5));
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    provider,
+    userCode: data.user_code,
+    verificationUri,
+    deviceCode: data.device_code,
+    intervalSecs: clampInterval(data.interval),
+    expiresAt: now + (Number(data.expires_in) || 600),
+  };
+}
+
+export async function pollDeviceFlow({
+  provider,
+  deviceCode,
+  baseUrl = "",
+  intervalSecs = 5,
+  expiresAt = 0,
+  fetchFn = fetch,
+}) {
+  const clampInterval = (n) => Math.min(60, Math.max(5, Number(n) || 5));
+  const now = Math.floor(Date.now() / 1000);
+  if (expiresAt && now >= expiresAt) {
+    return { status: "expired" };
+  }
+  const origin = normalizeAuthOrigin(provider, baseUrl);
+  const clientId = deviceClientId(provider);
+  const url =
+    provider === "github"
+      ? `${origin}/login/oauth/access_token`
+      : `${origin}/oauth/token`;
+
+  const resp = await fetchFn(url, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      client_id: clientId,
+      device_code: deviceCode,
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+    }).toString(),
+  });
+
+  if (resp.status === 429) {
+    return { status: "slow_down", intervalSecs: clampInterval(intervalSecs + 5) };
+  }
+  if (!resp.ok && resp.status !== 400) {
+    throw providerError(`Sign-in poll failed (HTTP ${resp.status}).`, "provider-error", resp.status);
+  }
+  const data = await resp.json();
+  if (data.error === "authorization_pending") {
+    return { status: "pending" };
+  }
+  if (data.error === "slow_down") {
+    return { status: "slow_down", intervalSecs: clampInterval(Number(data.interval) || intervalSecs + 5) };
+  }
+  if (data.error === "expired_token") {
+    return { status: "expired" };
+  }
+  if (data.error === "access_denied") {
+    return { status: "denied", error: "Sign-in was cancelled." };
+  }
+  if (data.error === "unsupported_grant_type" || data.error === "incorrect_device_code") {
+    throw providerError(
+      data.error_description || "Device sign-in is not supported or invalid.",
+      "auth-failed"
+    );
+  }
+  if (data.error) {
+    throw providerError(data.error_description || data.error, "auth-failed");
+  }
+  if (!data.access_token) {
+    throw providerError("Provider did not return an access token.", "provider-error");
+  }
+  return {
+    status: "authorized",
+    token: data.access_token,
+    refreshToken: data.refresh_token || "",
+  };
+}
+
+export async function refreshOAuthToken({
+  provider,
+  refreshToken,
+  baseUrl = "",
+  fetchFn = fetch,
+}) {
+  if (provider !== "gitlab" || !refreshToken) {
+    throw providerError("Session expired. Sign in again.", "auth-failed");
+  }
+  const origin = normalizeAuthOrigin(provider, baseUrl);
+  const clientId = deviceClientId(provider);
+  const resp = await fetchFn(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      client_id: clientId,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }).toString(),
+  });
+  if (!resp.ok) {
+    throw providerError("Session expired. Sign in again.", "auth-failed");
+  }
+  const data = await resp.json();
+  if (!data.access_token) {
+    throw providerError("Session expired. Sign in again.", "auth-failed");
+  }
+  return {
+    token: data.access_token,
+    refreshToken: data.refresh_token || refreshToken,
+  };
+}
+
+async function probeBaluardMarker({ provider, base, fullName, defaultBranch, token, authType, fetchFn }) {
+  let url;
+  const headers = authHeaders(provider, token, {}, authType);
+  const encodedRepo = encodeRepoPath(fullName);
+  if (provider === "github") {
+    url = `${base}/repos/${encodedRepo}/contents/.baluard?ref=${encodeURIComponent(defaultBranch)}`;
+    headers.Accept = "application/vnd.github+json";
+  } else if (provider === "gitlab") {
+    url = `${base}/projects/${encodeURIComponent(fullName)}/repository/files/.baluard?ref=${encodeURIComponent(defaultBranch)}`;
+  } else if (provider === "codeberg") {
+    url = `${base}/repos/${encodedRepo}/contents/.baluard?ref=${encodeURIComponent(defaultBranch)}`;
+  } else {
+    return false;
+  }
+  const resp = await fetchFn(url, { headers });
+  if (
+    resp.status === 429 ||
+    (resp.status === 403 && resp.headers?.get?.("x-ratelimit-remaining") === "0")
+  ) {
+    throw providerError("Provider rate limit reached. Wait and retry.", "rate-limited", resp.status);
+  }
+  return resp.ok;
+}
+
+export async function listVaultRepos({ provider, token, authType = "", baseUrl = "", fetchFn = fetch }) {
+  const base = normalizeBase(provider, baseUrl);
+  if (!token) {
+    throw providerError("Sign in or paste an access token first.", "auth-failed");
+  }
+  const rawRepos = [];
+  const maxPages = 3;
+  if (provider === "github") {
+    for (let page = 1; page <= maxPages; page++) {
+      const resp = await checkResponse(
+        await fetchFn(
+          `${base}/user/repos?affiliation=owner,collaborator&per_page=100&sort=updated&page=${page}`,
+          {
+            headers: authHeaders("github", token, {
+              Accept: "application/vnd.github+json",
+            }, authType),
+          }
+        )
+      );
+      const items = (await resp.json()) || [];
+      for (const r of items) {
+        rawRepos.push({
+          fullName: r.full_name,
+          defaultBranch: r.default_branch || "main",
+          isPrivate: Boolean(r.private),
+        });
+      }
+      if (items.length < 100) break;
+    }
+  } else if (provider === "gitlab") {
+    for (let page = 1; page <= maxPages; page++) {
+      const resp = await checkResponse(
+        await fetchFn(
+          `${base}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at&page=${page}`,
+          {
+            headers: authHeaders("gitlab", token, {}, authType),
+          }
+        )
+      );
+      const items = (await resp.json()) || [];
+      for (const r of items) {
+        rawRepos.push({
+          fullName: r.path_with_namespace,
+          defaultBranch: r.default_branch || "main",
+          isPrivate: r.visibility === "private",
+        });
+      }
+      if (items.length < 100) break;
+    }
+  } else if (provider === "codeberg") {
+    for (let page = 1; page <= maxPages; page++) {
+      const resp = await checkResponse(
+        await fetchFn(`${base}/user/repos?limit=50&page=${page}`, {
+          headers: authHeaders("codeberg", token, {}, authType),
+        })
+      );
+      const items = (await resp.json()) || [];
+      for (const r of items) {
+        rawRepos.push({
+          fullName: r.full_name,
+          defaultBranch: r.default_branch || "main",
+          isPrivate: Boolean(r.private),
+        });
+      }
+      if (items.length < 50) break;
+    }
+  } else {
+    throw providerError(`Unsupported provider: ${provider}`, "invalid-config");
+  }
+
+  const valid = rawRepos.filter((r) => r.fullName);
+  const probed = await mapPool(valid, 6, async (r) => ({
+    ...r,
+    isVault: await probeBaluardMarker({
+      provider,
+      base,
+      fullName: r.fullName,
+      defaultBranch: r.defaultBranch,
+      token,
+      authType,
+      fetchFn,
+    }),
+  }));
+
+  probed.sort((a, b) => Number(b.isVault) - Number(a.isVault));
+  return probed;
 }
