@@ -671,7 +671,7 @@ fun VaultHomeScreen(
                                 .fillMaxWidth(),
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
                 return@Column
             }
@@ -710,14 +710,22 @@ fun VaultHomeScreen(
             if (favorites.isEmpty()) {
                 HubEmptyCard(Icons.Default.Star)
             }
-            favorites.take(3).forEach { meta ->
+            favorites.take(3).forEachIndexed { i, meta ->
                 CipherRowCard(
                     meta = meta,
                     typeLabel = t(typeLabelKey(normalizeTypeTag(meta.cipherType))),
                     onClick = { onCipherClick(meta.id) },
                     faviconBytes = rememberCipherFavicon(listViewModel, vault, meta.id),
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .padding(
+                            start = 16.dp,
+                            end = 16.dp,
+                            // First card hugs the header at SectionCard's
+                            // 8dp title-to-edge; the rest keep the 8dp row
+                            // rhythm (4 + 4).
+                            top = if (i == 0) 0.dp else 4.dp,
+                            bottom = 4.dp,
+                        )
                         .fillMaxWidth(),
                 )
             }
@@ -1020,15 +1028,22 @@ private fun TopBarActionIcon(
 
 @Composable
 private fun HomeSectionHeader(label: String, count: Int, trailing: (@Composable () -> Unit)? = null) {
+    // Geometry mirrors SectionCard's title exactly (start 16 + 4 outdent,
+    // end 16, bottom 8, labelSmall ExtraBold + 1sp tracking) so raw-header
+    // sections read identically to boxed ones; vertical rhythm comes from
+    // the section Spacers, never from the header itself.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, top = 18.dp, bottom = 6.dp),
+            .padding(start = 20.dp, end = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = "${label.uppercase()} ($count)",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp,
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
