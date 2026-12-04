@@ -53,6 +53,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +101,10 @@ import kotlinx.coroutines.launch
 import app.baluard.mobile.ui.components.cipherTypeTheme
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.E2eTags
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 
 /**
@@ -113,12 +120,19 @@ private const val SEARCH_PAGE_SIZE = 100
 private const val SEARCH_LOAD_DEPTH = 0.85f
 
 @Composable
-private fun HomeSearchField(query: String, onQuery: (String) -> Unit) {
+private fun HomeSearchField(
+    query: String,
+    onQuery: (String) -> Unit,
+    focusRequester: FocusRequester,
+    onFocusedChange: (Boolean) -> Unit,
+) {
     BaluardSearchField(
         value = query,
         onValueChange = onQuery,
         modifier = Modifier
             .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .onFocusChanged { onFocusedChange(it.isFocused) }
             .testTag(E2eTags.LIST_SEARCH)
             .padding(horizontal = 16.dp, vertical = 16.dp),
     )
@@ -156,6 +170,38 @@ fun VaultHomeScreen(
     val archived by listViewModel.archived.collectAsState()
     val trash by listViewModel.trash.collectAsState()
     val query by listViewModel.query.collectAsState()
+
+    val searchFocus = remember { FocusRequester() }
+    var searchFocused by remember { mutableStateOf(false) }
+    // One movable instance shared by the pinned-header and in-hub
+    // placements: moving the same composition node between parents
+    // keeps its focus target alive across the first-keystroke swap, so
+    // the keyboard stays open. The lambda reads the delegated query
+    // state, so values stay live inside the movable content.
+    val searchField = remember {
+        movableContentOf {
+            HomeSearchField(
+                query = query,
+                onQuery = { listViewModel.setQuery(it) },
+                focusRequester = searchFocus,
+                onFocusedChange = { searchFocused = it },
+            )
+        }
+    }
+    // The movable move preserves the focus target but not the IME
+    // input session: after the first keystroke swaps the field into
+    // the pinned slot, re-acquire focus so the rest of the word lands
+    // without a re-tap.
+    val keyboard = LocalSoftwareKeyboardController.current
+    var wasEmptyQuery by remember { mutableStateOf(true) }
+    LaunchedEffect(query) {
+        val empty = query.isEmpty()
+        if (wasEmptyQuery && !empty) {
+            searchFocus.requestFocus()
+            keyboard?.show()
+        }
+        wasEmptyQuery = empty
+    }
     val collections by listViewModel.collections.collectAsState()
     val myAsks by listViewModel.myAsks.collectAsState()
 
@@ -341,10 +387,7 @@ fun VaultHomeScreen(
                             }
                         },
                 ) {
-                    HomeSearchField(
-                        query = query,
-                        onQuery = { listViewModel.setQuery(it) },
-                    )
+                    searchField()
                 }
             }
 
@@ -354,10 +397,7 @@ fun VaultHomeScreen(
                     .verticalScroll(hubScroll),
             ) {
             if (query.isEmpty()) {
-                HomeSearchField(
-                    query = query,
-                    onQuery = { listViewModel.setQuery(it) },
-                )
+                searchField()
             }
             if (switchOpen) {
                 LaunchedEffect(Unit) {
