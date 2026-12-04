@@ -45,6 +45,9 @@ describe("wasm-core + standalone manager", () => {
         if (op === "match_url") {
           return { matches: [{ id: "c1", name: "GitHub", username: "u", totp: true, totp_period: 30, vault_slug: "personal" }] };
         }
+        if (op === "search") {
+          return { ciphers: [{ id: "c1", name: "GitHub", username: "u", vault_slug: "personal" }] };
+        }
         if (op === "get_cipher") return { id: req.id, username: "u", password: "pw", totp: true };
         if (op === "totp_code") return { code: "123456", period: 30, remaining: 12 };
         return {};
@@ -72,6 +75,7 @@ describe("wasm-core + standalone manager", () => {
           branch: "main",
           token: "pat_ro",
           phrase: "word ".repeat(24).trim(),
+          masterPassword: "pw",
         })
       ).payload
     );
@@ -84,6 +88,12 @@ describe("wasm-core + standalone manager", () => {
     );
     expect(matched.matches).toHaveLength(1);
     expect(matched.readOnly).toBe(true);
+
+    const searched = JSON.parse(
+      (await mgr.handleAction("bridge.search", { query: "git" })).payload
+    );
+    expect(searched.matches).toHaveLength(1);
+    expect(searched.matches[0].name).toBe("GitHub");
 
     const got = JSON.parse((await mgr.handleAction("vault.get", { id: "c1" })).payload);
     expect(got.password).toBe("pw");
@@ -132,6 +142,7 @@ describe("wasm-core + standalone manager", () => {
         provider: "github",
         repo: "esteban/vault",
         phrase: "word ".repeat(24).trim(),
+        masterPassword: "pw",
       })
     ).rejects.toThrow("boom");
     expect(fakeWasm.wipe).toHaveBeenCalledTimes(1);
@@ -153,6 +164,7 @@ describe("wasm-core + standalone manager", () => {
       provider: "github",
       repo: "esteban/vault",
       phrase: "word ".repeat(24).trim(),
+      masterPassword: "pw",
     });
     await mgr.lockAndWipe();
     resolveBundle({
@@ -196,6 +208,7 @@ describe("wasm-core + standalone manager", () => {
       provider: "github",
       repo: "esteban/vault",
       phrase: "word ".repeat(24).trim(),
+      masterPassword: "pw",
     });
     clock += 6000;
     await expect(mgr.handleAction("bridge.match", { url: "https://github.com" })).rejects.toMatchObject({
@@ -599,6 +612,102 @@ describe("wasm-core + standalone manager", () => {
       expect(refreshMock).toHaveBeenCalledTimes(1);
     } finally {
       if (prevLocal) globalThis.chrome.storage.local = prevLocal;
+    }
+  });
+
+  it("requires both recovery phrase and master password for standalone.unlock", async () => {
+    const mgr = createStandaloneManager({
+      loadWasm: async () => ({ call: vi.fn(), wipe: vi.fn() }),
+      fetchBundle: vi.fn(),
+    });
+    await expect(
+      mgr.handleAction("standalone.unlock", {
+        provider: "github",
+        repo: "esteban/vault",
+        phrase: "word ".repeat(24).trim(),
+      })
+    ).rejects.toMatchObject({ code: "invalid-config" });
+  });
+
+  it("caches standalone.list_repos across popup reopens and expires after TTL", async () => {
+    const sessionStore = {};
+    const prevSession = globalThis.chrome?.storage?.session;
+    globalThis.chrome = globalThis.chrome || {};
+    globalThis.chrome.storage = globalThis.chrome.storage || {};
+    globalThis.chrome.storage.session = {
+      get: (keys, cb) => {
+        const out = {};
+        for (const k of keys) if (k in sessionStore) out[k] = sessionStore[k];
+        cb(out);
+      },
+      set: (obj, cb) => {
+        Object.assign(sessionStore, obj);
+        cb?.();
+      },
+      remove: (keys, cb) => {
+        for (const k of keys) delete sessionStore[k];
+        cb?.();
+      },
+    };
+
+    try {
+      let clock = 10_000;
+      const listReposMock = vi.fn(async () => [
+        { fullName: "esteban/baluard-vault", defaultBranch: "main", isPrivate: true, isVault: true },
+      ]);
+
+      const mgr1 = createStandaloneManager({
+        listRepos: listReposMock,
+        nowMs: () => clock,
+      });
+
+      const first = JSON.parse(
+        (
+          await mgr1.handleAction("standalone.list_repos", {
+            provider: "github",
+            token: "gho_abc",
+            authType: "oauth",
+          })
+        ).payload
+      );
+      expect(first.repos).toHaveLength(1);
+      expect(listReposMock).toHaveBeenCalledTimes(1);
+
+      const mgr2 = createStandaloneManager({
+        listRepos: listReposMock,
+        nowMs: () => clock + 60_000,
+      });
+      const second = JSON.parse(
+        (
+          await mgr2.handleAction("standalone.list_repos", {
+            provider: "github",
+            token: "gho_abc",
+            authType: "oauth",
+          })
+        ).payload
+      );
+      expect(second.cached).toBe(true);
+      expect(second.repos).toEqual(first.repos);
+      expect(listReposMock).toHaveBeenCalledTimes(1);
+
+      clock += 6 * 60 * 1000;
+      await mgr2.handleAction("standalone.list_repos", {
+        provider: "github",
+        token: "gho_abc",
+        authType: "oauth",
+      });
+      expect(listReposMock).toHaveBeenCalledTimes(2);
+
+      await mgr2.handleAction("standalone.device_cancel", {});
+      await mgr2.handleAction("standalone.list_repos", {
+        provider: "github",
+        token: "gho_abc",
+        authType: "oauth",
+      });
+      expect(listReposMock).toHaveBeenCalledTimes(3);
+    } finally {
+      if (prevSession) globalThis.chrome.storage.session = prevSession;
+      else delete globalThis.chrome.storage.session;
     }
   });
 });

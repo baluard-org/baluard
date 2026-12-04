@@ -489,6 +489,7 @@ const [saManualRepo, setSaManualRepo] = createSignal(false);
 const [saBusy, setSaBusy] = createSignal(false);
 const [saError, setSaError] = createSignal("");
 const [saSkipped, setSaSkipped] = createSignal(0);
+const [saActiveRepo, setSaActiveRepo] = createSignal("");
 
 // First-run flag: persisted in chrome.storage.local. Onboarded users skip the
 // welcome screen on subsequent opens.
@@ -502,6 +503,23 @@ const CACHEABLE_STATES = new Set(["not-paired", "no-daemon", "locked", "ready", 
 
 // Where to send users who don't have the app yet. Single source of truth.
 const DOWNLOAD_URL = "https://baluard.app";
+
+function BaluardSpinner(props) {
+  return (
+    <svg
+      width={props.size || 18}
+      height={props.size || 18}
+      fill="currentColor"
+      viewBox="0 0 24 24"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <rect class="baluard-spinner-rect" x="1" y="1" rx="1" width="10" height="10" />
+      <rect class="baluard-spinner-rect baluard-spinner-rect-2" x="1" y="1" rx="1" width="10" height="10" />
+      <rect class="baluard-spinner-rect baluard-spinner-rect-3" x="1" y="1" rx="1" width="10" height="10" />
+    </svg>
+  );
+}
 
 /// Reject after `ms`. Used to race against SW round-trips that may never
 /// resolve (MV3 service worker can be GC'd mid-request, orphaning the popup's
@@ -589,6 +607,7 @@ async function refresh(silent = false) {
         setSaSelectedVaultId(nextId);
         setSaRemembered(list.find((v) => v.id === nextId) || st.remembered || null);
         if (typeof st.skipped === "number") setSaSkipped(st.skipped);
+        setSaActiveRepo(st.unlocked && st.repo ? st.repo : "");
         if (!st.unlocked && list.length === 0) {
           const devPayload = await send("standalone.device_status", {});
           const dev = JSON.parse(devPayload || "{}").session;
@@ -1148,18 +1167,21 @@ async function unlockStandalone(ev) {
       },
     });
     setBackendMode("standalone");
-    const payload = await send("standalone.unlock", {
-      provider: saProvider(),
-      repo: saRepo().trim(),
-      branch: saBranch().trim() || "main",
-      baseUrl: saBaseUrl().trim(),
-      token: saToken().trim(),
-      refreshToken: saRefreshToken(),
-      phrase: saPhrase().trim(),
-      masterPassword: saPassword(),
-      keepInSession: saKeepSession(),
-      rememberVault: saRememberVault(),
-    });
+    const payload = await Promise.race([
+      send("standalone.unlock", {
+        provider: saProvider(),
+        repo: saRepo().trim(),
+        branch: saBranch().trim() || "main",
+        baseUrl: saBaseUrl().trim(),
+        token: saToken().trim(),
+        refreshToken: saRefreshToken(),
+        phrase: saPhrase().trim(),
+        masterPassword: saPassword(),
+        keepInSession: saKeepSession(),
+        rememberVault: saRememberVault(),
+      }),
+      timeout(90000, "Unlock timed out. Please try again."),
+    ]);
     const parsed = JSON.parse(payload || "{}");
     setSaSkipped(Number(parsed.skipped || 0));
     setSaToken("");
@@ -1193,11 +1215,14 @@ async function unlockRemembered(ev) {
   setSaError("");
   try {
     const target = selectedRememberedVault();
-    const payload = await send("standalone.unlock_remembered", {
-      vaultId: target?.id || "",
-      masterPassword: saPassword(),
-      keepInSession: saKeepSession(),
-    });
+    const payload = await Promise.race([
+      send("standalone.unlock_remembered", {
+        vaultId: target?.id || "",
+        masterPassword: saPassword(),
+        keepInSession: saKeepSession(),
+      }),
+      timeout(90000, "Unlock timed out. Please try again."),
+    ]);
     const parsed = JSON.parse(payload || "{}");
     setSaSkipped(Number(parsed.skipped || 0));
     setSaPassword("");
@@ -1608,7 +1633,10 @@ function App() {
                   <div class="state-desc" style="color:#f87171;">{saError()}</div>
                 </Show>
                 <button type="submit" class="btn-primary" disabled={saBusy()}>
-                  {saBusy() ? "Unlocking..." : "Unlock vault"}
+                  <Show when={saBusy()} fallback="Unlock vault">
+                    <BaluardSpinner size={15} />
+                    <span>Unlocking...</span>
+                  </Show>
                 </button>
                 <button
                   type="button"
@@ -1799,7 +1827,13 @@ function App() {
             <Show when={saStep() === 3}>
               <div class="state-desc">Pick your vault repository.</div>
               <Show when={saReposLoading()}>
-                <div class="state-desc">Loading repositories...</div>
+                <div class="sa-repos-loading" role="status" aria-live="polite">
+                  <BaluardSpinner size={18} />
+                  <span>Loading vaults...</span>
+                </div>
+              </Show>
+              <Show when={!saReposLoading() && saRepos().length === 0 && !saError()}>
+                <div class="state-desc">No Baluard vaults found on this account. Enter a repository manually below.</div>
               </Show>
               <Show when={!saReposLoading() && !saManualRepo() && saRepos().length > 0}>
                 <div class="matches-list" style="max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
@@ -1891,10 +1925,10 @@ function App() {
                 <input
                   class="search-input"
                   type="password"
-                  placeholder={saRememberVault() ? "Master password (required to remember)" : "Master password (optional)"}
+                  placeholder="Master password"
                   value={saPassword()}
                   onInput={(e) => setSaPassword(e.currentTarget.value)}
-                  required={saRememberVault()}
+                  required
                 />
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
                   <input type="checkbox" checked={saRememberVault()} onChange={(e) => setSaRememberVault(e.currentTarget.checked)} />
@@ -1908,7 +1942,10 @@ function App() {
                   <div class="state-desc" style="color:#f87171;">{saError()}</div>
                 </Show>
                 <button type="submit" class="btn-primary" disabled={saBusy()}>
-                  {saBusy() ? "Unlocking..." : "Unlock vault"}
+                  <Show when={saBusy()} fallback="Unlock vault">
+                    <BaluardSpinner size={15} />
+                    <span>Unlocking...</span>
+                  </Show>
                 </button>
                 <button
                   type="button"
@@ -1949,6 +1986,11 @@ function App() {
             {saSkipped()} {saSkipped() === 1 ? "entry was" : "entries were"} skipped (shared folders or unreadable blobs).
           </div>
         </Show>
+        <Show when={backendMode() === "standalone" && saActiveRepo()}>
+          <div class="sa-vault-chip" title={saActiveRepo()}>
+            {saActiveRepo()}
+          </div>
+        </Show>
         <input
           class="search-input"
           type="search"
@@ -1957,7 +1999,7 @@ function App() {
           value={searchQuery()}
           onInput={onSearchInput}
         />
-        <Show when={vaultChips().some((c) => !c.unlocked)}>
+        <Show when={backendMode() !== "standalone" && vaultChips().some((c) => !c.unlocked)}>
           <div class="vault-chips">
             <For each={vaultChips().filter((c) => !c.unlocked)}>
               {(c) => (

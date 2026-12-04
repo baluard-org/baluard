@@ -14,6 +14,8 @@ import { loadWasmCore } from "./wasm-core.js";
 const SESSION_KEY = "standaloneSession";
 const DEVICE_SESSION_KEY = "standaloneDeviceSession";
 const REMEMBERED_LIST_KEY = "standaloneRememberedVaults";
+const REPOS_CACHE_KEY = "standaloneReposCache";
+const REPOS_CACHE_TTL_MS = 5 * 60 * 1000;
 const IDLE_LOCK_MS = 15 * 60 * 1000;
 
 function makeRememberedId(provider, repo, baseUrl = "") {
@@ -88,6 +90,8 @@ export function createStandaloneManager({
   let storageQueue = Promise.resolve();
   let devicePollTimer = null;
   let deviceState = null;
+  let reposCache = null;
+  const inflightRepos = new Map();
   const inflightRemembered = new Map();
 
   function enqueueStorage(fn) {
@@ -133,6 +137,51 @@ export function createStandaloneManager({
     return deviceState;
   }
 
+  async function makeReposCacheKey({ provider = "", baseUrl = "", authType = "", token = "" }) {
+    const raw = [
+      String(provider || "").trim().toLowerCase(),
+      String(baseUrl || "").trim().replace(/\/+$/, "").toLowerCase(),
+      String(authType || "").trim().toLowerCase(),
+      String(token || ""),
+    ].join("|");
+    if (typeof crypto !== "undefined" && crypto.subtle?.digest) {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+    return raw;
+  }
+
+  async function getCachedRepos(cacheKey) {
+    const now = nowMs();
+    if (reposCache && reposCache.key === cacheKey && now - reposCache.fetchedAt < REPOS_CACHE_TTL_MS) {
+      return reposCache.repos;
+    }
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      const stored = await new Promise((resolve) => {
+        chrome.storage.session.get([REPOS_CACHE_KEY], (res) => resolve(res?.[REPOS_CACHE_KEY] || null));
+      });
+      if (stored && stored.key === cacheKey && now - stored.fetchedAt < REPOS_CACHE_TTL_MS) {
+        reposCache = stored;
+        return stored.repos;
+      }
+    }
+    return null;
+  }
+
+  async function saveCachedRepos(cacheKey, repos) {
+    reposCache = { key: cacheKey, repos, fetchedAt: nowMs() };
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await storageSet(chrome.storage.session, { [REPOS_CACHE_KEY]: reposCache }).catch(() => {});
+    }
+  }
+
+  async function clearReposCache() {
+    reposCache = null;
+    if (typeof chrome !== "undefined" && chrome.storage?.session) {
+      await storageRemove(chrome.storage.session, [REPOS_CACHE_KEY]).catch(() => {});
+    }
+  }
+
   async function clearDeviceSession() {
     if (devicePollTimer) {
       clearTimeout(devicePollTimer);
@@ -142,6 +191,7 @@ export function createStandaloneManager({
     if (typeof chrome !== "undefined" && chrome.storage?.session) {
       await storageRemove(chrome.storage.session, [DEVICE_SESSION_KEY]).catch(() => {});
     }
+    await clearReposCache();
   }
 
   function scheduleDevicePoll(delaySecs) {
@@ -354,11 +404,11 @@ export function createStandaloneManager({
       rememberVault = false,
     } = params || {};
 
-    if (!prov || !repoName || !phrase) {
-      throw makeErr("Provider, repository, and 24-word recovery phrase are required.", "invalid-config");
-    }
-    if (rememberVault && !masterPassword) {
-      throw makeErr("Master password is required to remember this vault.", "invalid-config");
+    if (!prov || !repoName || !phrase || !masterPassword) {
+      throw makeErr(
+        "Provider, repository, 24-word recovery phrase, and master password are required.",
+        "invalid-config"
+      );
     }
 
     const myGen = ++generation;
@@ -704,7 +754,25 @@ export function createStandaloneManager({
       return { payload: JSON.stringify(res) };
     }
     if (action === "standalone.list_repos") {
-      const repos = await listRepos(payloadObj);
+      const cacheKey = await makeReposCacheKey(payloadObj);
+      if (!payloadObj.forceRefresh) {
+        const cached = await getCachedRepos(cacheKey);
+        if (cached) {
+          return { payload: JSON.stringify({ repos: cached, cached: true }) };
+        }
+      }
+      let pending = inflightRepos.get(cacheKey);
+      if (!pending) {
+        pending = (async () => {
+          const repos = await listRepos(payloadObj);
+          await saveCachedRepos(cacheKey, repos);
+          return repos;
+        })().finally(() => {
+          inflightRepos.delete(cacheKey);
+        });
+        inflightRepos.set(cacheKey, pending);
+      }
+      const repos = await pending;
       return { payload: JSON.stringify({ repos }) };
     }
     if (action === "standalone.unlock") {
@@ -753,9 +821,12 @@ export function createStandaloneManager({
 
     if (action === "bridge.match") {
       const data = wasm.call("match_url", { url: payloadObj.url || "" });
-      return { payload: JSON.stringify({ ...data, readOnly: true }) };
+      const vaults = Array.isArray(data?.vaults)
+        ? data.vaults.map((v) => ({ ...v, unlocked: v.unlocked ?? v.presence === "unlocked" }))
+        : data?.vaults;
+      return { payload: JSON.stringify({ ...data, ...(vaults ? { vaults } : {}), readOnly: true }) };
     }
-    if (action === "vault.search") {
+    if (action === "bridge.search" || action === "vault.search") {
       const data = wasm.call("search", { query: payloadObj.query || "" });
       return { payload: JSON.stringify({ matches: data.ciphers || [], ...data, readOnly: true }) };
     }
@@ -773,7 +844,7 @@ export function createStandaloneManager({
     if (action === "vaults.list") {
       return {
         payload: JSON.stringify({
-          vaults: [{ slug, display_name: slug, presence: "unlocked", readOnly: true }],
+          vaults: [{ slug, display_name: slug, presence: "unlocked", unlocked: true, readOnly: true }],
         }),
       };
     }

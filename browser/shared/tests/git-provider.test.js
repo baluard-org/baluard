@@ -270,7 +270,7 @@ describe("git-provider", () => {
     ).rejects.toMatchObject({ code: "provider-error" });
   });
 
-  it("listVaultRepos probes .baluard and sorts vaults first", async () => {
+  it("listVaultRepos probes .baluard and returns only Baluard vaults", async () => {
     const fetchMock = vi.fn(async (url, init) => {
       if (url.includes("/user/repos")) {
         expect(init.headers.Authorization).toBe("Bearer gho_tok");
@@ -295,7 +295,6 @@ describe("git-provider", () => {
     });
     expect(repos.map((r) => [r.fullName, r.isVault])).toEqual([
       ["user/my-vault", true],
-      ["user/notes", false],
     ]);
   });
 

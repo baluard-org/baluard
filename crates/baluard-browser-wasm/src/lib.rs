@@ -37,15 +37,29 @@ fn default_strategy() -> String {
 
 #[derive(Clone, Deserialize)]
 struct CipherRecord {
+    // CipherEnvelopeData omits `id` (filename UUID is truth, D6); #[serde(default)]
+    // accepts real vault envelopes while remaining compatible with test fixtures.
+    #[serde(default)]
     id: Uuid,
     name: String,
     #[serde(default)]
     folder_id: Option<Uuid>,
     #[serde(default)]
     favorite: bool,
+    #[serde(default)]
     kind: serde_json::Value,
     #[serde(default)]
     notes: Option<String>,
+    #[serde(default)]
+    totp_uri: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    uris: Vec<String>,
+    #[serde(default)]
+    archived: bool,
     #[serde(default)]
     deleted_at: Option<u64>,
     #[serde(default)]
@@ -66,6 +80,18 @@ impl Drop for DecryptedCipher {
         self.record.name.zeroize();
         if let Some(n) = self.record.notes.as_mut() {
             n.zeroize();
+        }
+        if let Some(u) = self.record.username.as_mut() {
+            u.zeroize();
+        }
+        if let Some(p) = self.record.password.as_mut() {
+            p.zeroize();
+        }
+        if let Some(t) = self.record.totp_uri.as_mut() {
+            t.zeroize();
+        }
+        for u in &mut self.record.uris {
+            u.zeroize();
         }
         if let Some(u) = self.username.as_mut() {
             u.zeroize();
@@ -95,7 +121,7 @@ struct CipherMetaOut {
 }
 
 fn extract_login_fields(
-    kind: &serde_json::Value,
+    record: &CipherRecord,
 ) -> (
     String,
     Option<String>,
@@ -103,6 +129,7 @@ fn extract_login_fields(
     Option<String>,
     Vec<CipherUri>,
 ) {
+    let kind = &record.kind;
     let cipher_type = kind
         .get("type")
         .and_then(|v| v.as_str())
@@ -112,20 +139,38 @@ fn extract_login_fields(
     let username = data
         .and_then(|d| d.get("username"))
         .and_then(|v| v.as_str())
-        .map(String::from);
+        .map(String::from)
+        .or_else(|| record.username.clone());
     let password = data
         .and_then(|d| d.get("password"))
         .and_then(|v| v.as_str())
-        .map(String::from);
+        .map(String::from)
+        .or_else(|| record.password.clone());
     let totp = data
-        .and_then(|d| d.get("totp"))
+        .and_then(|d| d.get("totp_uri").or_else(|| d.get("totp")))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .map(String::from);
+        .map(String::from)
+        .or_else(|| {
+            record
+                .totp_uri
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(String::from)
+        });
     let uris = data
         .and_then(|d| d.get("uris"))
         .and_then(|v| serde_json::from_value::<Vec<CipherUri>>(v.clone()).ok())
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            record
+                .uris
+                .iter()
+                .map(|uri| CipherUri {
+                    uri: uri.clone(),
+                    match_strategy: default_strategy(),
+                })
+                .collect()
+        });
     (cipher_type, username, password, totp, uris)
 }
 
@@ -383,15 +428,16 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
                     skipped += 1;
                     continue;
                 };
-                let Ok(record) = serde_json::from_slice::<CipherRecord>(&json_bytes) else {
+                let Ok(mut record) = serde_json::from_slice::<CipherRecord>(&json_bytes) else {
                     skipped += 1;
                     continue;
                 };
-                if record.deleted_at.is_some() || record.archived_at.is_some() {
+                record.id = cipher_id;
+                if record.deleted_at.is_some() || record.archived || record.archived_at.is_some() {
                     continue;
                 }
                 let (cipher_type, username, password, totp, uris) =
-                    extract_login_fields(&record.kind);
+                    extract_login_fields(&record);
                 session.ciphers.insert(
                     cipher_id,
                     DecryptedCipher {
@@ -429,7 +475,7 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
             });
             Ok(serde_json::json!({
                 "matches": matches,
-                "vaults": [{ "slug": session.slug, "display_name": session.slug, "presence": "unlocked" }],
+                "vaults": [{ "slug": session.slug, "display_name": session.slug, "presence": "unlocked", "unlocked": true }],
             })
             .to_string())
         }
@@ -1201,6 +1247,141 @@ mod tests {
             )
             .is_ok()
         );
+        let _ = handle_op("wipe", "{}");
+    }
+
+    #[test]
+    fn load_ciphers_accepts_core_envelope_without_id_and_totp_uri() {
+        let _ = handle_op("wipe", "{}");
+        let entropy = [0x33u8; 32];
+        let phrase = Mnemonic::from_entropy(&entropy).unwrap().to_string();
+        let (classic_priv, _) = crypto::phrase_to_keys(&phrase).unwrap();
+        let classic_pub = x25519_dalek::PublicKey::from(&classic_priv);
+
+        let vault_id = Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
+        let cipher_id = Uuid::from_u128(0xaaaa_bbbb_cccc_dddd_eeee_ffff_0000_1111);
+        let archived_id = Uuid::from_u128(0xaaaa_bbbb_cccc_dddd_eeee_ffff_0000_2222);
+        let root_key = [0x66u8; 64];
+        let rk_canary = make_rk_canary(&root_key);
+
+        let recip_pub =
+            <X25519HkdfSha256 as hpke::kem::Kem>::PublicKey::from_bytes(classic_pub.as_bytes())
+                .unwrap();
+        let (encapped, ct_tag) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, X25519HkdfSha256>(
+            &OpModeS::Base,
+            &recip_pub,
+            b"baluard-hpke-wrap-v2",
+            &root_key,
+            b"baluard-keywrap/recovery-keywrap",
+        )
+        .unwrap();
+        let (ct, tag) = ct_tag.split_at(ct_tag.len() - 16);
+        let rec_json = serde_json::json!({
+            "ephemeral_public": hex::encode(encapped.to_bytes()),
+            "encrypted_key": hex::encode(ct),
+            "tag": hex::encode(tag),
+        })
+        .to_string();
+
+        handle_op(
+            "unlock",
+            &serde_json::json!({
+                "vault_id": vault_id.to_string(),
+                "slug": "prod-vault",
+                "epoch": 1,
+                "phrase": phrase,
+                "recovery_json": rec_json,
+                "rk_canary_b64": rk_canary,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let sgk = crypto::derive_sgk(&root_key, 1);
+        let item_key = crypto::derive_item_key(&sgk, cipher_id, 1);
+        let archived_key = crypto::derive_item_key(&sgk, archived_id, 1);
+
+        // Matches baluard_core::types::CipherEnvelopeData (no `id`, `totp_uri` inside LoginData, `archived` bool).
+        let core_json = serde_json::json!({
+            "name": "Example Corp",
+            "folder_id": null,
+            "kind": {
+                "type": "login",
+                "data": {
+                    "username": "alice@example.com",
+                    "password": "s3cr3t-password",
+                    "uris": [{ "uri": "https://example.com", "match_strategy": "domain" }],
+                    "totp_uri": "otpauth://totp/Example?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30"
+                }
+            },
+            "favorite": false,
+            "reprompt": false,
+            "notes": null,
+            "created_at": 1700000000,
+            "updated_at": 1700000000,
+            "archived": false,
+            "tags": [],
+            "schema": 1
+        })
+        .to_string();
+
+        let archived_json = serde_json::json!({
+            "name": "Old Entry",
+            "kind": { "type": "login", "data": { "username": "old", "password": "old", "uris": [] } },
+            "created_at": 1700000000,
+            "updated_at": 1700000000,
+            "archived": true
+        })
+        .to_string();
+
+        let env = test_envelope(&item_key, vault_id, "cipher", cipher_id, 1, core_json.as_bytes());
+        let archived_env = test_envelope(
+            &archived_key,
+            vault_id,
+            "cipher",
+            archived_id,
+            1,
+            archived_json.as_bytes(),
+        );
+
+        let loaded = handle_op(
+            "load_ciphers",
+            &serde_json::json!({
+                "items": [
+                    {
+                        "id": cipher_id.to_string(),
+                        "envelope_b64": base64::engine::general_purpose::STANDARD.encode(&env),
+                    },
+                    {
+                        "id": archived_id.to_string(),
+                        "envelope_b64": base64::engine::general_purpose::STANDARD.encode(&archived_env),
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&loaded).unwrap();
+        assert_eq!(parsed["loaded"], 1);
+        assert_eq!(parsed["skipped"], 0);
+
+        let matched = handle_op("match_url", r#"{"url":"https://app.example.com"}"#).unwrap();
+        assert!(matched.contains("Example Corp"));
+
+        let got = handle_op(
+            "get_cipher",
+            &serde_json::json!({ "id": cipher_id.to_string() }).to_string(),
+        )
+        .unwrap();
+        assert!(got.contains("s3cr3t-password"));
+
+        let totp = handle_op(
+            "totp_code",
+            &serde_json::json!({ "id": cipher_id.to_string(), "now_secs": 59 }).to_string(),
+        )
+        .unwrap();
+        assert!(totp.contains("\"code\":\"287082\""));
+
         let _ = handle_op("wipe", "{}");
     }
 }

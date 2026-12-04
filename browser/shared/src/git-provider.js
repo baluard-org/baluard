@@ -100,6 +100,24 @@ function authHeaders(provider, token, extra = {}, authType = "") {
   return headers;
 }
 
+async function fetchWithTimeout(fetchFn, url, init = {}, timeoutMs = 20_000) {
+  if (typeof AbortController === "undefined" || init.signal) {
+    return fetchFn(url, init);
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...init, signal: ac.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw providerError("Provider request timed out. Check your connection and retry.", "timeout");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function checkResponse(resp) {
   if (resp.ok) return resp;
   if (resp.status === 401 || resp.status === 403) {
@@ -263,8 +281,10 @@ async function resolveCodebergCommitRef(opts) {
 }
 
 export async function fetchVaultBundle(opts) {
-  const pinnedBranch = await resolveCodebergCommitRef(opts);
-  const pinnedOpts = { ...opts, branch: pinnedBranch };
+  const baseFetch = opts.fetchFn || fetch;
+  const timedFetch = (url, init) => fetchWithTimeout(baseFetch, url, init);
+  const pinnedBranch = await resolveCodebergCommitRef({ ...opts, fetchFn: timedFetch });
+  const pinnedOpts = { ...opts, branch: pinnedBranch, fetchFn: timedFetch };
   const tree = await fetchVaultTree(pinnedOpts);
   if (tree.truncated) {
     throw providerError(
@@ -318,7 +338,7 @@ export async function fetchVaultBundle(opts) {
     }
   }
 
-  const ciphers = await mapPool(cipherPaths, 6, async ({ id, path }) => ({
+  const ciphers = await mapPool(cipherPaths, 12, async ({ id, path }) => ({
     id,
     bytes: await getBytes(path),
   }));
@@ -609,6 +629,5 @@ export async function listVaultRepos({ provider, token, authType = "", baseUrl =
     }),
   }));
 
-  probed.sort((a, b) => Number(b.isVault) - Number(a.isVault));
-  return probed;
+  return probed.filter((r) => r.isVault);
 }
