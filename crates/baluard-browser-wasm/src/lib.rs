@@ -501,7 +501,8 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
             .to_string())
         }
         "seal_local_vault" => {
-            let req: SealLocalVaultReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            let req: SealLocalVaultReq =
+                serde_json::from_str(req_json).map_err(|e| e.to_string())?;
             if req.master_password.is_empty() {
                 return Err("master password is required to remember this vault".into());
             }
@@ -532,7 +533,8 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
             .to_string())
         }
         "open_local_vault" => {
-            let req: OpenLocalVaultReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            let req: OpenLocalVaultReq =
+                serde_json::from_str(req_json).map_err(|e| e.to_string())?;
             let vault_id = Uuid::parse_str(&req.vault_id).map_err(|e| format!("vault_id: {e}"))?;
             let (root_key, provider_token, refresh_token) = crypto::open_local_vault(
                 &req.master_password,
@@ -608,6 +610,13 @@ pub extern "C" fn bw_alloc(len: usize) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+/// Zeroizes and frees a buffer handed out by [`bw_alloc`].
+///
+/// # Safety
+///
+/// `ptr` must be a pointer returned by [`bw_alloc`] (or a previous
+/// `bw_dealloc` target that has not been freed since) and `len` must be
+/// the length that was passed when it was allocated.
 pub unsafe extern "C" fn bw_dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
         unsafe {
@@ -618,6 +627,13 @@ pub unsafe extern "C" fn bw_dealloc(ptr: *mut u8, len: usize) {
 }
 
 #[unsafe(no_mangle)]
+/// Runs one operation and returns a packed `(ptr << 32) | len` result
+/// buffer freed by [`bw_free_result`].
+///
+/// # Safety
+///
+/// `op_ptr`/`req_ptr` must point to `op_len`/`req_len` readable bytes for
+/// the duration of the call.
 pub unsafe extern "C" fn bw_call(
     op_ptr: *const u8,
     op_len: usize,
@@ -626,7 +642,10 @@ pub unsafe extern "C" fn bw_call(
 ) -> u64 {
     let op_bytes = unsafe { std::slice::from_raw_parts(op_ptr, op_len) };
     let req_bytes = unsafe { std::slice::from_raw_parts(req_ptr, req_len) };
-    let out = match (std::str::from_utf8(op_bytes), std::str::from_utf8(req_bytes)) {
+    let out = match (
+        std::str::from_utf8(op_bytes),
+        std::str::from_utf8(req_bytes),
+    ) {
         (Ok(op), Ok(req)) => match handle_op(op, req) {
             Ok(payload) => serde_json::json!({ "ok": true, "payload": payload }).to_string(),
             Err(error) => serde_json::json!({ "ok": false, "error": error }).to_string(),
@@ -640,6 +659,12 @@ pub unsafe extern "C" fn bw_call(
 }
 
 #[unsafe(no_mangle)]
+/// Zeroizes and frees a result buffer returned by [`bw_call`].
+///
+/// # Safety
+///
+/// `ptr` must be the packed pointer from [`bw_call`] with its exact `len`,
+/// and each result buffer must be freed at most once.
 pub unsafe extern "C" fn bw_free_result(ptr: *mut u8, len: usize) {
     if !ptr.is_null() {
         unsafe {
@@ -678,7 +703,8 @@ mod tests {
         padded.extend_from_slice(plaintext);
         padded.resize(5120, 0);
 
-        let aad = crypto::build_aad_for_version(4, vault_id, obj_type, obj_id, Some(1), 1, epoch, 1);
+        let aad =
+            crypto::build_aad_for_version(4, vault_id, obj_type, obj_id, Some(1), 1, epoch, 1);
         let nonce = [7u8; 12];
         let cipher = Aes256Gcm::new_from_slice(key).unwrap();
         let ct_tag = cipher
@@ -841,11 +867,8 @@ mod tests {
         .unwrap();
         assert!(loaded.contains("\"loaded\":1"));
 
-        let matched = handle_op(
-            "match_url",
-            r#"{"url":"https://gist.github.com/esteban"}"#,
-        )
-        .unwrap();
+        let matched =
+            handle_op("match_url", r#"{"url":"https://gist.github.com/esteban"}"#).unwrap();
         assert!(matched.contains("GitHub"));
         assert!(!matched.contains("correct-horse-battery-staple"));
 

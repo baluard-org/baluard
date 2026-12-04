@@ -117,6 +117,7 @@ pub fn deserialize_envelope(bytes: &[u8]) -> Result<ParsedEnvelope, String> {
     })
 }
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the request JSON fields / core AAD wire order
 pub fn build_aad_for_version(
     version: u8,
     vault_id: Uuid,
@@ -576,8 +577,13 @@ fn derive_kek_with_salt(
     params: &KdfParamsJson,
     salt: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, String> {
-    let argon_params = Params::new(params.memory_kib, params.time_cost, params.parallelism, Some(32))
-        .map_err(|e| format!("argon2 params: {e}"))?;
+    let argon_params = Params::new(
+        params.memory_kib,
+        params.time_cost,
+        params.parallelism,
+        Some(32),
+    )
+    .map_err(|e| format!("argon2 params: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
     let mut kek = Zeroizing::new([0u8; 32]);
     argon2
@@ -657,7 +663,13 @@ fn push_len_prefixed(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(bytes);
 }
 
-fn local_wrap_aad(provider: &str, repo: &str, base_url: &str, branch: &str, vault_id: &str) -> Vec<u8> {
+fn local_wrap_aad(
+    provider: &str,
+    repo: &str,
+    base_url: &str,
+    branch: &str,
+    vault_id: &str,
+) -> Vec<u8> {
     let mut aad = Vec::with_capacity(
         64 + provider.len() + repo.len() + base_url.len() + branch.len() + vault_id.len(),
     );
@@ -689,6 +701,7 @@ fn fill_random(buf: &mut [u8]) -> Result<(), String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the request JSON fields / core AAD wire order
 pub fn seal_local_vault(
     root_key: &[u8; 64],
     provider_token: &str,
@@ -731,6 +744,10 @@ pub fn seal_local_vault(
     ))
 }
 
+/// Root key plus the provider token pair recovered from the sealed local vault.
+type LocalVaultUnseal = (Zeroizing<[u8; 64]>, Zeroizing<String>, Zeroizing<String>);
+
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the request JSON fields / core AAD wire order
 pub fn open_local_vault(
     password: &str,
     kdf_params_json: &str,
@@ -742,7 +759,7 @@ pub fn open_local_vault(
     vault_id: &str,
     nonce_b64: &str,
     ct_b64: &str,
-) -> Result<(Zeroizing<[u8; 64]>, Zeroizing<String>, Zeroizing<String>), String> {
+) -> Result<LocalVaultUnseal, String> {
     const FAIL_MSG: &str = "Wrong master password or corrupted local vault.";
     let salt_vec = base64::engine::general_purpose::STANDARD
         .decode(local_salt_b64)

@@ -46,12 +46,9 @@ fn registrable_domain(host: &str) -> Option<String> {
 fn same_global_group(a: &str, b: &str) -> bool {
     let group_index = |host: &str| {
         let reg = registrable_domain(host).unwrap_or_else(|| host.to_ascii_lowercase());
-        global_groups().iter().position(|g| {
-            !g.excluded
-                && g.domains
-                    .iter()
-                    .any(|d| d.eq_ignore_ascii_case(&reg))
-        })
+        global_groups()
+            .iter()
+            .position(|g| !g.excluded && g.domains.iter().any(|d| d.eq_ignore_ascii_case(&reg)))
     };
     match (group_index(a), group_index(b)) {
         (Some(ga), Some(gb)) => ga == gb,
@@ -91,7 +88,9 @@ pub fn uri_matches(strategy: &str, uri: &str, target: &str) -> bool {
         return false;
     }
     match strategy {
-        "regex" => Regex::new(uri).map(|re| re.is_match(target)).unwrap_or(false),
+        "regex" => Regex::new(uri)
+            .map(|re| re.is_match(target))
+            .unwrap_or(false),
         "startsWith" => match (normalize_url(uri), normalize_url(target)) {
             (Some(a), Some(b)) => {
                 b.starts_with(&a)
