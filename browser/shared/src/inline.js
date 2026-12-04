@@ -84,9 +84,36 @@ export function otpRingState(period, nowSec) {
       updateApp: "Actualiza la app de Baluard para continuar",
       notPaired: "Vincula este navegador con la app de Baluard",
     },
+    fr: {
+      noMatches: "Aucun identifiant pour ce site",
+      loading: "Chargement…",
+      codeCopied: "Code copié",
+      codeCopyFailed: "Échec de la copie",
+      noCode: "Aucun code disponible",
+      fillFailed: "Impossible de remplir ce champ",
+      multiVaultNote: "Certains identifiants proviennent d'un autre coffre",
+      appRequired: "Ouvrez l'app Baluard pour remplir les identifiants",
+      locked: "Déverrouillez l'app Baluard pour remplir les identifiants",
+      updateApp: "Mettez à jour l'app Baluard pour continuer",
+      notPaired: "Associez ce navigateur à l'app Baluard",
+    },
+    pt: {
+      noMatches: "Nenhum login para este site",
+      loading: "Carregando…",
+      codeCopied: "Código copiado",
+      codeCopyFailed: "Falha ao copiar",
+      noCode: "Nenhum código disponível",
+      fillFailed: "Não foi possível preencher este campo",
+      multiVaultNote: "Alguns logins vêm de outro cofre",
+      appRequired: "Abra o app Baluard para preencher logins",
+      locked: "Desbloqueie o app Baluard para preencher logins",
+      updateApp: "Atualize o app Baluard para continuar",
+      notPaired: "Vincule este navegador ao app Baluard",
+    },
   };
   const t = (k) => {
-    const locale = (navigator.language || "en").toLowerCase().startsWith("es") ? "es" : "en";
+    const ui = (navigator.language || "en").toLowerCase();
+    const locale = ui.startsWith("es") ? "es" : ui.startsWith("fr") ? "fr" : ui.startsWith("pt") ? "pt" : "en";
     return (STRINGS[locale] || STRINGS.en)[k] || k;
   };
 

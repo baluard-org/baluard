@@ -4651,12 +4651,12 @@ async fn bridge_vault_get_returns_only_fill_fields() {
             &serde_json::json!({
                 "name": "B10 Bank",
                 "notes": "secret note body",
+                "custom_fields": [{"name": "api key", "value": "b10-custom-secret", "field_type": "Text"}],
                 "kind": {"type": "login", "data": {
                     "username": "alice",
                     "password": "b10-pass-xyz",
                     "uris": [{"uri": "https://bank.example", "matchStrategy": "domain"}],
                     "totp_uri": "otpauth://totp/Baluard:alice?secret=AAAABBBBCCCCDDDD",
-                    "custom_fields": [{"name": "api key", "value": "b10-custom-secret", "type": "text"}],
                     "fido2_credentials": null
                 }}
             })
@@ -4689,16 +4689,16 @@ async fn bridge_vault_get_returns_only_fill_fields() {
     assert!(resp.success, "err: {}", resp.error_message);
     let body: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
 
-    // Fill needs the credential pair; everything else stays behind the
-    // desktop (Decision 7: minimal, one credential, seed never crosses).
+    // Fill + expanded card view: credential pair, notes, and custom fields
+    // cross; totp seed, password_history, and fido2_credentials stay behind.
     assert_eq!(body["username"], "alice");
     assert_eq!(body["password"], "b10-pass-xyz");
-    for field in [
-        "notes",
-        "password_history",
-        "custom_fields",
-        "fido2_credentials",
-    ] {
+    assert!(body.get("notes").is_some(), "notes should cross for expanded view");
+    assert!(
+        body.get("custom_fields").is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty())),
+        "custom_fields should cross for expanded view"
+    );
+    for field in ["password_history", "fido2_credentials"] {
         assert!(
             body.get(field).is_none(),
             "bridge vault.get leaked '{field}'"
@@ -4713,10 +4713,6 @@ async fn bridge_vault_get_returns_only_fill_fields() {
         !resp.payload.contains(seed),
         "the totp seed crossed to the bridge"
     );
-    assert!(
-        !resp.payload.contains("b10-custom-secret"),
-        "custom fields crossed to the bridge"
-    );
     if let Some(kind) = body.get("kind") {
         let data = &kind["data"];
         for field in ["totp_uri", "custom_fields", "fido2_credentials"] {
@@ -4726,7 +4722,7 @@ async fn bridge_vault_get_returns_only_fill_fields() {
 }
 
 #[tokio::test]
-async fn bridge_vault_get_refuses_non_login_kinds() {
+async fn bridge_vault_get_supports_non_login_kinds() {
     let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
     let (_dir, path_b) = make_vault("b10getcard");
     let state = Arc::new(VaultState::new(path_b.clone()));
@@ -4766,12 +4762,11 @@ async fn bridge_vault_get_refuses_non_login_kinds() {
         ipc_version: 1,
     };
     let resp = route_host_request(req, &host).await;
-    assert!(
-        !resp.success && resp.error_message.contains("logins only"),
-        "bridge vault.get must refuse non-Login kinds, got success={} err={}",
-        resp.success,
-        resp.error_message
-    );
+    assert!(resp.success, "err: {}", resp.error_message);
+    let body: serde_json::Value = serde_json::from_str(&resp.payload).unwrap();
+    assert_eq!(body["cipher_type"], "card");
+    assert_eq!(body["kind"]["type"], "card");
+    assert_eq!(body["kind"]["data"]["number"], "4111111111111111");
 }
 
 #[tokio::test]

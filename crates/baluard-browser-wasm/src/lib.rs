@@ -35,6 +35,33 @@ fn default_strategy() -> String {
     "domain".to_string()
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+struct CustomFieldRecord {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default = "default_custom_field_type")]
+    field_type: serde_json::Value,
+}
+
+fn default_custom_field_type() -> serde_json::Value {
+    serde_json::Value::String("Text".to_string())
+}
+
+impl Zeroize for CustomFieldRecord {
+    fn zeroize(&mut self) {
+        self.name.zeroize();
+        self.value.zeroize();
+    }
+}
+
+impl Drop for CustomFieldRecord {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct CipherRecord {
     // CipherEnvelopeData omits `id` (filename UUID is truth, D6); #[serde(default)]
@@ -50,6 +77,8 @@ struct CipherRecord {
     kind: serde_json::Value,
     #[serde(default)]
     notes: Option<String>,
+    #[serde(default)]
+    custom_fields: Vec<CustomFieldRecord>,
     #[serde(default)]
     totp_uri: Option<String>,
     #[serde(default)]
@@ -92,6 +121,9 @@ impl Drop for DecryptedCipher {
         }
         for u in &mut self.record.uris {
             u.zeroize();
+        }
+        for cf in &mut self.record.custom_fields {
+            cf.zeroize();
         }
         if let Some(u) = self.username.as_mut() {
             u.zeroize();
@@ -523,6 +555,7 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
                 "totp": c.totp.is_some(),
                 "totp_period": totp_period_for(c.totp.as_deref()),
                 "notes": c.record.notes,
+                "custom_fields": c.record.custom_fields,
                 "kind": c.record.kind,
                 "vault_slug": session.slug,
             })

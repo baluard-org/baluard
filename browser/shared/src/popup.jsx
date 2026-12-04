@@ -4,6 +4,8 @@ import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.j
 import { supportsDeviceFlow } from "./git-provider.js";
 import { originOf } from "./url.js";
 import { probePasskeyPageState } from "./passkey-probe.js";
+import { extractEntryDetails } from "./entry-details.js";
+import { t } from "./i18n.js";
 // ?inline gives the raw CSS string. It is rendered as a DYNAMIC <style>
 // child on purpose: Solid bakes STATIC template children into an HTML
 // string and entity-escapes them, which turned every "&" nesting selector
@@ -28,311 +30,6 @@ import popupCss from "./popup.css?inline";
 //
 // Per Decision 2: popup holds NO secrets. The bridge token lives in the NMH.
 
-// i18n. The extension bundles its own strings (review: every error
-// code -> friendly actionable message, no hard tech terms). Mirrors the
-// desktop's en/es shape so the two can stay in sync.
-const STRINGS = {
-  en: {
-    title: "Baluard",
-    loading: "Loading…",
-    activeVault: "Vault",
-    retry: "Try again",
-    downloadApp: "Download the Baluard app",
-    // Welcome (first run)
-    welcome: "Welcome to Baluard",
-    welcomeDesc: "Baluard is a private password manager. This extension fills your saved logins into websites. Your passwords never leave your device.",
-    haveApp: "I have the Baluard app installed",
-    // Not paired (onboarding guide)
-    notPaired: "Connect to Baluard",
-    notPairedIntro: "Link this browser to the Baluard app to autofill your passwords.",
-    step1: "Open the Baluard app on this computer",
-    step2: "In Settings, add a new browser extension",
-    step3: "Type the pairing code shown in the app, then connect",
-    pairCodeLabel: "Pairing code",
-    pairCodePlaceholder: "8-character code",
-    wrongCode: "That code does not match. Check the Baluard app and try again.",
-    connectCta: "Connect to Baluard",
-    connect: "Waiting for approval",
-    connectDesc: "Tap Approve in the Baluard app.",
-    // Daemon states
-    appRequired: "Open the Baluard app",
-    appRequiredDesc: "The Baluard app must be running and unlocked for the extension to work.",
-    locked: "Vault locked",
-    lockedDesc: "Unlock the Baluard app to fill passwords.",
-    versionSkew: "Update required",
-    versionSkewDesc: "This extension needs a newer Baluard app. Please update.",
-    updateApp: "Update the Baluard app",
-    // Error / timeout
-    errorTitle: "Something went wrong",
-    errorTimeout: "Couldn't reach the Baluard app. Make sure it's running, then try again.",
-    pairExpired: "The connection request expired. Please try again.",
-    // Ready
-    noMatches: "No logins for this site",
-    searchPlaceholder: "Search all entries",
-    searchNoResults: "No entries match",
-    fill: "Fill",
-    copyUsername: "Copy username",
-    copyPassword: "Copy password",
-    copyTotp: "Copy code",
-    viewInApp: "View in Baluard app",
-    copied: "Copied",
-    refresh: "Refresh",
-    addEntry: "Add entry for this site",
-    // G24 merged surfaces
-    lockedChip: "is locked. Open Baluard.",
-    spaceRemoved: "You may no longer have access to this space.",
-    askUnlock: "Click to ask the Baluard app to unlock this vault",
-    unlockRequested: "Unlock requested.",
-    // Settings
-    settings: "Settings",
-    back: "Back",
-    inlineAutofillTitle: "Show fill suggestions on login forms",
-    inlineAutofillDesc: "Adds a small Baluard button next to login fields. Click it to pick a login and fill the form — no need to open this window. Your passwords still never fill on their own.",
-    copyTotpTitle: "Copy verification codes when filling",
-    copyTotpDesc: "After filling a login that has a verification code, the code is copied too, so you can paste it on the next screen. Cleared shortly after.",
-    clipboardClearTitle: "Clear clipboard after",
-    clipboardClearDesc: "Copied passwords and codes are wiped from the clipboard after this time.",
-    clear10: "10 seconds",
-    clear30: "30 seconds",
-    clear60: "1 minute",
-    clear120: "2 minutes",
-    clearNever: "Never",
-    // Passkey popout (WebAuthn ceremonies)
-    passkeyBadge: "Passkey",
-    passkeySaveTitle: "Save this passkey?",
-    passkeySaveDesc: "Baluard stores a passkey for this site in your vault.",
-    passkeySaveInto: "Add to an existing entry",
-    passkeyNewEntry: "Create a new entry",
-    passkeyPickTitle: "Sign in with Baluard?",
-    passkeyPickDesc: "Choose the passkey to use for this site.",
-    passkeyNotFoundTitle: "No passkey for this site",
-    passkeyNotFoundDesc: "Baluard has no stored passkey for this site. Try another sign-in method.",
-    passkeyExcludedTitle: "You already have a passkey here",
-    passkeyExcludedDesc: "This site already has a passkey in your vault. Use it to sign in.",
-    passkeyLockedTitle: "Unlock Baluard first",
-    passkeyLockedDesc: "Open the Baluard app and unlock your vault, then try again.",
-    passkeyRetry: "Retry",
-    passkeyCancel: "Use another method",
-    passkeyUvTitle: "Verify it's you",
-    passkeyUvDesc: "This site requests user verification. Type your master password to confirm this sign-in.",
-    passkeyUvPlaceholder: "Master password",
-    passkeyUvVerify: "Verify",
-    passkeyDone: "You can return to the site.",
-    // Settings
-    passkeysTitle: "Offer passkeys",
-    passkeysDesc: "Baluard fills sign-in requests with passkeys stored in your vault. Requires the Baluard app.",
-    passkeysUnsupported: "This browser cannot offer passkeys.",
-    pkDiagOk: "Intercepting passkeys on this tab",
-    pkDiagShadow: "Another password manager is claiming passkeys on this tab",
-    pkDiagInactive: "Not intercepting on this tab yet — reload the page",
-    pkDiagNoTab: "Open a website tab to check interception",
-    pkDiagScripts: "passkey scripts registered",
-    pkDiagTrail: "Recent passkey activity",
-    defaultMgrTitle: "Make Baluard the default password manager",
-    defaultMgrDesc: "Turns off the browser's offer to save passwords, so only Baluard asks to save your logins.",
-  },
-  es: {
-    title: "Baluard",
-    loading: "Cargando…",
-    activeVault: "Bóveda",
-    retry: "Reintentar",
-    downloadApp: "Descargar la app de Baluard",
-    // Welcome (first run)
-    welcome: "Te damos la bienvenida a Baluard",
-    welcomeDesc: "Baluard es un gestor de contraseñas privado. Esta extensión rellena tus accesos guardados en los sitios web. Tus contraseñas nunca salen de tu dispositivo.",
-    haveApp: "Tengo la app de Baluard instalada",
-    // Not paired (onboarding guide)
-    notPaired: "Conectar a Baluard",
-    notPairedIntro: "Vincula este navegador con la app de Baluard para autocompletar tus contraseñas.",
-    step1: "Abre la app de Baluard en este equipo",
-    step2: 'En Ajustes, abre la pestaña "Extensiones de navegador" y haz clic en "Agregar extensión de navegador"',
-    step3: "Escribe el código que muestra la app y conecta",
-    pairCodeLabel: "Código de emparejamiento",
-    pairCodePlaceholder: "Código de 8 caracteres",
-    wrongCode: "El código no coincide. Revisa la app de Baluard e inténtalo de nuevo.",
-    connectCta: "Conectar a Baluard",
-    connect: "Esperando aprobación",
-    connectDesc: "Haz clic en Aprobar en la app de Baluard.",
-    // Daemon states
-    appRequired: "Abre la app de Baluard",
-    appRequiredDesc: "La app de Baluard debe estar abierta y desbloqueada para que la extensión funcione.",
-    locked: "Bóveda bloqueada",
-    lockedDesc: "Desbloquea la app de Baluard para rellenar contraseñas.",
-    versionSkew: "Actualización necesaria",
-    versionSkewDesc: "Esta extensión necesita una versión más reciente de Baluard. Por favor, actualiza la app.",
-    updateApp: "Actualizar la app de Baluard",
-    // Error / timeout
-    errorTitle: "Algo salió mal",
-    errorTimeout: "No se pudo contactar con la app de Baluard. Asegúrate de que esté abierta e inténtalo de nuevo.",
-    pairExpired: "La solicitud de conexión expiró. Vuelve a intentarlo.",
-    // Ready
-    noMatches: "No hay inicios de sesión para este sitio",
-    searchPlaceholder: "Buscar en todas las entradas",
-    searchNoResults: "Ninguna entrada coincide",
-    fill: "Rellenar",
-    copyUsername: "Copiar usuario",
-    copyPassword: "Copiar contraseña",
-    copyTotp: "Copiar código",
-    viewInApp: "Ver en la app de Baluard",
-    copied: "Copiado",
-    refresh: "Actualizar",
-    addEntry: "A\u00f1adir entrada para este sitio",
-    lockedChip: "está bloqueada. Abre Baluard.",
-    spaceRemoved: "Es posible que ya no tengas acceso a este espacio.",
-    askUnlock: "Haz clic para pedirle a Baluard que desbloquee esta bóveda",
-    unlockRequested: "Desbloqueo solicitado.",
-    // Settings
-    settings: "Ajustes",
-    back: "Volver",
-    inlineAutofillTitle: "Mostrar sugerencias en formularios de inicio de sesión",
-    inlineAutofillDesc: "Agrega un pequeño botón de Baluard junto a los campos de inicio de sesión. Haz clic en él para elegir una cuenta y rellenar el formulario sin abrir esta ventana. Tus contraseñas nunca se rellenan solas.",
-    copyTotpTitle: "Copiar códigos de verificación al rellenar",
-    copyTotpDesc: "Al rellenar un inicio de sesión que tiene código de verificación, también se copia el código para que puedas pegarlo en el siguiente paso. Se borra poco después.",
-    clipboardClearTitle: "Vaciar el portapapeles después de",
-    clipboardClearDesc: "Las contraseñas y códigos copiados se borran del portapapeles después de este tiempo.",
-    clear10: "10 segundos",
-    clear30: "30 segundos",
-    clear60: "1 minuto",
-    clear120: "2 minutos",
-    clearNever: "Nunca",
-    // Passkey popout (ceremonias WebAuthn)
-    passkeyBadge: "Clave de acceso",
-    passkeySaveTitle: "¿Guardar esta clave de acceso?",
-    passkeySaveDesc: "Baluard guardará una clave de acceso para este sitio en tu bóveda.",
-    passkeySaveInto: "Agregar a una entrada existente",
-    passkeyNewEntry: "Crear una entrada nueva",
-    passkeyPickTitle: "¿Iniciar sesión con Baluard?",
-    passkeyPickDesc: "Elige la clave de acceso para este sitio.",
-    passkeyNotFoundTitle: "No hay clave de acceso para este sitio",
-    passkeyNotFoundDesc: "Baluard no tiene una clave de acceso guardada para este sitio. Prueba otro método para iniciar sesión.",
-    passkeyExcludedTitle: "Ya tienes una clave de acceso aquí",
-    passkeyExcludedDesc: "Este sitio ya tiene una clave de acceso en tu bóveda. Úsala para iniciar sesión.",
-    passkeyLockedTitle: "Desbloquea Baluard primero",
-    passkeyLockedDesc: "Abre la app de Baluard y desbloquea tu bóveda; después inténtalo de nuevo.",
-    passkeyRetry: "Reintentar",
-    passkeyCancel: "Usar otro método",
-    passkeyUvTitle: "Verifica que eres tú",
-    passkeyUvDesc: "Este sitio solicita verificación de usuario. Escribe tu contraseña maestra para confirmar este inicio de sesión.",
-    passkeyUvPlaceholder: "Contraseña maestra",
-    passkeyUvVerify: "Verificar",
-    passkeyDone: "Puedes volver al sitio.",
-    // Ajustes
-    passkeysTitle: "Ofrecer claves de acceso",
-    passkeysDesc: "Baluard completa inicios de sesión con claves de acceso guardadas en tu bóveda. Requiere la app de Baluard.",
-    passkeysUnsupported: "Este navegador no puede ofrecer claves de acceso.",
-    pkDiagOk: "Interceptando claves de acceso en esta pestaña",
-    pkDiagShadow: "Otro gestor de contraseñas está reclamando las claves de acceso en esta pestaña",
-    pkDiagInactive: "Aún no intercepta en esta pestaña — recarga la página",
-    pkDiagNoTab: "Abre una pestaña web para comprobar la intercepción",
-    pkDiagScripts: "scripts de claves de acceso registrados",
-    pkDiagTrail: "Actividad reciente de claves de acceso",
-    defaultMgrTitle: "Usar Baluard como gestor de contraseñas predeterminado",
-    defaultMgrDesc: "Desactiva el aviso del navegador para guardar contraseñas, de modo que solo Baluard te pregunte si quieres guardarlas.",
-  },
-  pt: {
-    title: "Baluard",
-    loading: "Carregando…",
-    activeVault: "Cofre",
-    retry: "Tentar novamente",
-    downloadApp: "Baixar o app Baluard",
-    // Welcome (first run)
-    welcome: "Boas-vindas ao Baluard",
-    welcomeDesc: "Baluard é um gerenciador de senhas privado. Esta extensão preenche seus logins salvos em sites. Suas senhas nunca saem do seu dispositivo.",
-    haveApp: "Já tenho o app Baluard instalado",
-    // Not paired (onboarding guide)
-    notPaired: "Conectar ao Baluard",
-    notPairedIntro: "Vincule este navegador ao app Baluard para preencher suas senhas automaticamente.",
-    step1: "Abra o app Baluard neste computador",
-    step2: 'Em Configurações, abra a aba "Extensões do navegador" e clique em "Adicionar extensão"',
-    step3: "Digite o código exibido no app e conecte",
-    pairCodeLabel: "Código de pareamento",
-    pairCodePlaceholder: "Código de 8 caracteres",
-    wrongCode: "Esse código não corresponde. Verifique o app Baluard e tente novamente.",
-    connectCta: "Conectar ao Baluard",
-    connect: "Aguardando aprovação",
-    connectDesc: "Toque em Aprovar no app Baluard.",
-    // Daemon states
-    appRequired: "Abra o app Baluard",
-    appRequiredDesc: "O app Baluard precisa estar aberto e desbloqueado para a extensão funcionar.",
-    locked: "Cofre bloqueado",
-    lockedDesc: "Desbloqueie o app Baluard para preencher senhas.",
-    versionSkew: "Atualização necessária",
-    versionSkewDesc: "Esta extensão precisa de um app Baluard mais recente. Atualize, por favor.",
-    updateApp: "Atualizar o app Baluard",
-    // Error / timeout
-    errorTitle: "Algo deu errado",
-    errorTimeout: "Não foi possível contatar o app Baluard. Verifique se ele está aberto e tente novamente.",
-    pairExpired: "A solicitação de conexão expirou. Tente novamente.",
-    // Ready
-    noMatches: "Nenhum login para este site",
-    searchPlaceholder: "Pesquisar todas as entradas",
-    searchNoResults: "Nenhuma entrada corresponde",
-    fill: "Preencher",
-    copyUsername: "Copiar usuário",
-    copyPassword: "Copiar senha",
-    copyTotp: "Copiar código",
-    viewInApp: "Ver no app Baluard",
-    copied: "Copiado",
-    refresh: "Atualizar",
-    addEntry: "Adicionar entrada para este site",
-    // G24 merged surfaces
-    lockedChip: "está bloqueado. Abra o Baluard.",
-    spaceRemoved: "Pode ser que você não tenha mais acesso a este espaço.",
-    askUnlock: "Clique para pedir ao app Baluard para desbloquear este cofre",
-    unlockRequested: "Desbloqueio solicitado.",
-    // Settings
-    settings: "Configurações",
-    back: "Voltar",
-    inlineAutofillTitle: "Mostrar sugestões de preenchimento em formulários de login",
-    inlineAutofillDesc: "Adiciona um pequeno botão Baluard ao lado dos campos de login. Clique nele para escolher um login e preencher o formulário — sem precisar abrir esta janela. Suas senhas nunca são preenchidas sozinhas.",
-    copyTotpTitle: "Copiar códigos de verificação ao preencher",
-    copyTotpDesc: "Após preencher um login que tem código de verificação, o código também é copiado, para você colar na próxima tela. É apagado pouco depois.",
-    clipboardClearTitle: "Limpar a área de transferência após",
-    clipboardClearDesc: "Senhas e códigos copiados são apagados da área de transferência após esse tempo.",
-    clear10: "10 segundos",
-    clear30: "30 segundos",
-    clear60: "1 minuto",
-    clear120: "2 minutos",
-    clearNever: "Nunca",
-    // Pop-up de passkey (cerimônias WebAuthn)
-    passkeyBadge: "Chave de acesso",
-    passkeySaveTitle: "Salvar esta chave de acesso?",
-    passkeySaveDesc: "O Baluard guardará uma chave de acesso para este site no seu cofre.",
-    passkeySaveInto: "Adicionar a uma entrada existente",
-    passkeyNewEntry: "Criar uma nova entrada",
-    passkeyPickTitle: "Entrar com o Baluard?",
-    passkeyPickDesc: "Escolha a chave de acesso para este site.",
-    passkeyNotFoundTitle: "Sem chave para este site",
-    passkeyNotFoundDesc: "O Baluard não tem uma chave de acesso guardada para este site. Tente outro método de login.",
-    passkeyExcludedTitle: "Você já tem uma chave aqui",
-    passkeyExcludedDesc: "Este site já tem uma chave de acesso no seu cofre. Use-a para entrar.",
-    passkeyLockedTitle: "Desbloqueie o Baluard antes",
-    passkeyLockedDesc: "Abra o app Baluard e desbloqueie seu cofre, depois tente novamente.",
-    passkeyRetry: "Tentar novamente",
-    passkeyCancel: "Usar outro método",
-    passkeyDone: "Você pode voltar ao site.",
-    // Configurações
-    passkeysTitle: "Oferecer chaves de acesso",
-    passkeysDesc: "O Baluard completa logins com chaves de acesso guardadas no seu cofre. Requer o app Baluard.",
-    passkeysUnsupported: "Este navegador não pode oferecer chaves de acesso.",
-    pkDiagOk: "Interceptando chaves de acesso nesta aba",
-    pkDiagShadow: "Outro gerenciador de senhas está reivindicando as chaves de acesso nesta aba",
-    pkDiagInactive: "Ainda não intercepta nesta aba — recarregue a página",
-    pkDiagNoTab: "Abra uma aba de site para verificar a interceptação",
-    pkDiagScripts: "scripts de chaves de acesso registrados",
-    pkDiagTrail: "Atividade recente de chaves de acesso",
-    defaultMgrTitle: "Usar o Baluard como gerenciador de senhas padrão",
-    defaultMgrDesc: "Desativa o aviso do navegador para salvar senhas, para que apenas o Baluard peça para salvar seus logins.",
-  },
-};
-
-function detectLocale() {
-  const ui = (chrome.i18n?.getUILanguage?.() || navigator.language || "en").toLowerCase();
-  if (ui.startsWith("es")) return "es";
-  if (ui.startsWith("pt")) return "pt";
-  return "en";
-}
-
 const [state, setState] = createSignal("loading");
 const [matches, setMatches] = createSignal([]);
 const [activeVault, setActiveVault] = createSignal("");
@@ -342,6 +39,8 @@ const [tabUrl, setTabUrl] = createSignal("");
 const [vaultChips, setVaultChips] = createSignal([]);
 const [error, setError] = createSignal(null);
 const [copied, setCopied] = createSignal("");
+const [expandedCards, setExpandedCards] = createSignal({});
+const [revealedValues, setRevealedValues] = createSignal({});
 // Settings view + inline autofill preference (chrome.storage.local).
 const [settingsOpen, setSettingsOpen] = createSignal(false);
 const [inlineAutofill, setInlineAutofill] = createSignal(true);
@@ -491,6 +190,29 @@ const [saError, setSaError] = createSignal("");
 const [saSkipped, setSaSkipped] = createSignal(0);
 const [saActiveRepo, setSaActiveRepo] = createSignal("");
 
+const SA_WIZARD_STATE_KEY = "standaloneWizardState";
+
+function getSaWizardState() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.storage?.session) return resolve(null);
+      chrome.storage.session.get([SA_WIZARD_STATE_KEY], (res) => {
+        resolve(res?.[SA_WIZARD_STATE_KEY] || null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function saveSaWizardState(wiz) {
+  try {
+    if (!chrome?.storage?.session) return;
+    if (!wiz) chrome.storage.session.remove([SA_WIZARD_STATE_KEY]);
+    else chrome.storage.session.set({ [SA_WIZARD_STATE_KEY]: wiz });
+  } catch {}
+}
+
 // First-run flag: persisted in chrome.storage.local. Onboarded users skip the
 // welcome screen on subsequent opens.
 const ONBOARDED_KEY = "onboarded";
@@ -608,24 +330,34 @@ async function refresh(silent = false) {
         setSaRemembered(list.find((v) => v.id === nextId) || st.remembered || null);
         if (typeof st.skipped === "number") setSaSkipped(st.skipped);
         setSaActiveRepo(st.unlocked && st.repo ? st.repo : "");
-        if (!st.unlocked && list.length === 0) {
-          const devPayload = await send("standalone.device_status", {});
-          const dev = JSON.parse(devPayload || "{}").session;
-          if (dev && dev.status === "authorized" && dev.token) {
-            setSaProvider(dev.provider || saProvider());
-            setSaBaseUrl(dev.baseUrl || "");
-            setSaToken(dev.token);
-            setSaRefreshToken(dev.refreshToken || "");
-            setSaAuthType("oauth");
-            setSaDeviceSession(null);
-            setSaStep(3);
-            void loadSaRepos(dev.token, "oauth");
-          } else if (dev && dev.status === "pending") {
-            setSaProvider(dev.provider || saProvider());
-            setSaBaseUrl(dev.baseUrl || "");
-            setSaDeviceSession(dev);
-            setSaStep(2);
-            watchSaDeviceStatus();
+        if (!st.unlocked) {
+          const wiz = await getSaWizardState();
+          if (list.length === 0 || (wiz && wiz.step === 4 && wiz.repo)) {
+            const devPayload = await send("standalone.device_status", {});
+            const dev = JSON.parse(devPayload || "{}").session;
+            if (dev && dev.status === "authorized" && dev.token) {
+              setSaProvider(dev.provider || saProvider());
+              setSaBaseUrl(dev.baseUrl || "");
+              setSaToken(dev.token);
+              setSaRefreshToken(dev.refreshToken || "");
+              setSaAuthType("oauth");
+              setSaDeviceSession(null);
+              if (wiz && wiz.step === 4 && wiz.repo) {
+                setSaRepo(wiz.repo);
+                setSaBranch(wiz.branch || "main");
+                if (list.length > 0) setSaAddingNew(true);
+                setSaStep(4);
+              } else {
+                setSaStep(3);
+                void loadSaRepos(dev.token, "oauth");
+              }
+            } else if (dev && dev.status === "pending" && list.length === 0) {
+              setSaProvider(dev.provider || saProvider());
+              setSaBaseUrl(dev.baseUrl || "");
+              setSaDeviceSession(dev);
+              setSaStep(2);
+              watchSaDeviceStatus();
+            }
           }
         }
       } catch {}
@@ -907,6 +639,68 @@ async function copyTotp(entry) {
   }
 }
 
+function cardKey(entry) {
+  return `${entry?.vault_slug || ""}:${entry?.id || ""}`;
+}
+
+async function toggleExpand(entry) {
+  const key = cardKey(entry);
+  if (expandedCards()[key]) {
+    setExpandedCards((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setRevealedValues((prev) => {
+      const prefix = `${key}:`;
+      const next = {};
+      for (const k of Object.keys(prev)) {
+        if (!k.startsWith(prefix)) next[k] = prev[k];
+      }
+      return next;
+    });
+    return;
+  }
+  setExpandedCards((prev) => ({ ...prev, [key]: { status: "loading" } }));
+  try {
+    const payload = await send("vault.get", {
+      id: entry.id,
+      url: entry.from_search ? "" : tabUrl(),
+      vault_slug: entry.vault_slug || "",
+    });
+    const cred = JSON.parse(payload || "{}");
+    const details = extractEntryDetails(cred, t);
+    setExpandedCards((prev) => {
+      if (!prev[key]) return prev;
+      return { ...prev, [key]: { status: "ready", details } };
+    });
+  } catch (e) {
+    if (e.code === "locked" || e.code === "no-daemon" || e.code === "version-skew") {
+      setStatePersisted(e.code);
+      return;
+    }
+    setExpandedCards((prev) => {
+      if (!prev[key]) return prev;
+      return { ...prev, [key]: { status: "error" } };
+    });
+  }
+}
+
+function toggleReveal(entry, fieldKey) {
+  const rk = `${cardKey(entry)}:${fieldKey}`;
+  setRevealedValues((prev) => ({ ...prev, [rk]: !prev[rk] }));
+}
+
+async function copyDetailValue(entry, fieldKey, val) {
+  try {
+    await clipboardCopy(val || "");
+    setCopied(`detail-${entry.id}-${fieldKey}`);
+    setTimeout(() => setCopied(""), 2000);
+  } catch (e) {
+    setError(e.message);
+  }
+}
+
 
 
 // Clipboard via an offscreen document (service worker has no DOM). The
@@ -1149,6 +943,54 @@ async function switchBackendMode(mode) {
   await refresh(false);
 }
 
+async function waitForStandaloneUnlock(unlockPromise) {
+  let done = false;
+  const wrapped = unlockPromise.finally(() => {
+    done = true;
+  });
+  wrapped.catch(() => {});
+
+  const poll = (async () => {
+    await new Promise((r) => setTimeout(r, 1500));
+    while (!done) {
+      try {
+        const stPayload = await Promise.race([
+          send("standalone.status", {}),
+          timeout(3000, "status-timeout"),
+        ]);
+        const st = JSON.parse(stPayload || "{}");
+        if (st.unlocked) {
+          done = true;
+          return JSON.stringify({
+            unlocked: true,
+            slug: st.slug,
+            loaded: st.count,
+            skipped: st.skipped,
+            readOnly: true,
+          });
+        }
+        if (!st.unlocking && st.unlockError) {
+          done = true;
+          throw new Error(st.unlockError);
+        }
+      } catch (err) {
+        if (err && err.message && err.code !== "timeout" && err.message !== "status-timeout") {
+          done = true;
+          throw err;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return wrapped;
+  })();
+
+  return Promise.race([
+    wrapped,
+    poll,
+    timeout(90000, "Unlock timed out. Please try again."),
+  ]);
+}
+
 async function unlockStandalone(ev) {
   ev?.preventDefault();
   stopSaDevicePoll();
@@ -1167,7 +1009,7 @@ async function unlockStandalone(ev) {
       },
     });
     setBackendMode("standalone");
-    const payload = await Promise.race([
+    const payload = await waitForStandaloneUnlock(
       send("standalone.unlock", {
         provider: saProvider(),
         repo: saRepo().trim(),
@@ -1179,9 +1021,8 @@ async function unlockStandalone(ev) {
         masterPassword: saPassword(),
         keepInSession: saKeepSession(),
         rememberVault: saRememberVault(),
-      }),
-      timeout(90000, "Unlock timed out. Please try again."),
-    ]);
+      })
+    );
     const parsed = JSON.parse(payload || "{}");
     setSaSkipped(Number(parsed.skipped || 0));
     setSaToken("");
@@ -1190,6 +1031,7 @@ async function unlockStandalone(ev) {
     setSaPassword("");
     setSaAddingNew(false);
     setSaStep(1);
+    saveSaWizardState(null);
     await refresh(false);
   } catch (e) {
     if (prevMode !== "standalone") {
@@ -1215,14 +1057,13 @@ async function unlockRemembered(ev) {
   setSaError("");
   try {
     const target = selectedRememberedVault();
-    const payload = await Promise.race([
+    const payload = await waitForStandaloneUnlock(
       send("standalone.unlock_remembered", {
         vaultId: target?.id || "",
         masterPassword: saPassword(),
         keepInSession: saKeepSession(),
-      }),
-      timeout(90000, "Unlock timed out. Please try again."),
-    ]);
+      })
+    );
     const parsed = JSON.parse(payload || "{}");
     setSaSkipped(Number(parsed.skipped || 0));
     setSaPassword("");
@@ -1318,7 +1159,6 @@ async function toggleDefaultMgr() {
 }
 
 function App() {
-  const t = (k) => (STRINGS[detectLocale()] || STRINGS.en)[k] || k;
   // Reads all three gates so boot-order and toggle flips re-probe.
   createEffect(
     () => [settingsOpen(), passkeysEnabled(), passkeysSupported()],
@@ -1355,10 +1195,10 @@ function App() {
         </div>
         <div class="header-actions">
           <Show when={backendMode() === "standalone"}>
-            <span class="vault-badge">View-fill only</span>
+            <span class="vault-badge">{t("saBadge")}</span>
           </Show>
           <Show when={backendMode() === "standalone" && state() === "ready"}>
-            <button class="btn-icon" onClick={lockStandalone} title="Lock and Wipe" aria-label="Lock and Wipe">
+            <button class="btn-icon" onClick={lockStandalone} title={t("saLockWipe")} aria-label={t("saLockWipe")}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                 <path d="M7 11V7a5 5 0 0 1 10 0v4" />
@@ -1379,23 +1219,31 @@ function App() {
         </div>
       </div>
 
-      {/* Settings view (replaces the state views; gear toggles back) */}
+      {/* Settings view (replaces the state views; back link returns home) */}
       <Show when={settingsOpen()}>
+        <div class="settings-header">
+          <button type="button" class="back-link" onClick={() => setSettingsOpen(false)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            <span>{t("back")}</span>
+          </button>
+        </div>
         <div class="state-block">
           <div class="state-title">{t("settings")}</div>
           <label class="setting-row stacked">
             <div class="setting-text">
-              <div class="setting-name">How Baluard connects</div>
-              <div class="state-desc">Use the Baluard app on this computer, or open your vault here on a borrowed computer.</div>
+              <div class="setting-name">{t("saConnectModeTitle")}</div>
+              <div class="state-desc">{t("saConnectModeDesc")}</div>
             </div>
             <select
               class="setting-select"
               value={backendMode()}
               onChange={(e) => switchBackendMode(e.currentTarget.value)}
-              aria-label="Connection mode"
+              aria-label={t("saConnectModeAria")}
             >
-              <option value="native">Baluard app (this computer)</option>
-              <option value="standalone">Browser only (view-fill only)</option>
+              <option value="native">{t("saConnectModeNative")}</option>
+              <option value="standalone">{t("saConnectModeStandalone")}</option>
             </select>
           </label>
           <label class="setting-row">
@@ -1537,7 +1385,7 @@ function App() {
           <div class="state-desc justified">{t("welcomeDesc")}</div>
         </div>
         <button onClick={dismissWelcome} class="btn-primary">{t("haveApp")}</button>
-        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">Use without the app (view-fill only)</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
         <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
       </Show>
 
@@ -1568,7 +1416,7 @@ function App() {
           />
         </div>
         <button onClick={connect} class="btn-primary" disabled={!pairCode()}>{t("connectCta")}</button>
-        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">Use without the app (view-fill only)</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
       </Show>
 
       <Show when={state() === "connecting"}>
@@ -1578,7 +1426,7 @@ function App() {
       {/* Daemon states: friendly + actionable */}
       <Show when={state() === "no-daemon"}>
         <StateBlock title={t("appRequired")} desc={t("appRequiredDesc")} class="danger" />
-        <button onClick={() => switchBackendMode("standalone")} class="btn-primary">Use without the app (view-fill only)</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-primary">{t("saUseWithoutApp")}</button>
         <button onClick={() => refresh(false)} class="btn-secondary">{t("retry")}</button>
         <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
       </Show>
@@ -1595,11 +1443,11 @@ function App() {
             const hostName = (p) => (p === "github" ? "GitHub" : p === "gitlab" ? "GitLab" : "Codeberg");
             return (
               <form class="state-block" onSubmit={unlockRemembered} style="display:flex;flex-direction:column;gap:8px;">
-                <div class="state-title">Unlock {current()?.slug || current()?.repo}</div>
+                <div class="state-title">{t("saRememberedTitle", { name: current()?.slug || current()?.repo })}</div>
                 <Show when={saRememberedList().length > 1}>
                   <select
                     class="search-input"
-                    aria-label="Choose remembered vault"
+                    aria-label={t("saRememberedChoose")}
                     value={current()?.id || ""}
                     onChange={(e) => {
                       setSaSelectedVaultId(e.currentTarget.value);
@@ -1617,12 +1465,12 @@ function App() {
                   </select>
                 </Show>
                 <div class="state-desc">
-                  {hostName(current()?.provider)} ({current()?.repo}) - View-fill only
+                  {t("saRememberedDesc", { host: hostName(current()?.provider), repo: current()?.repo })}
                 </div>
                 <input
                   class="search-input"
                   type="password"
-                  placeholder="Master password"
+                  placeholder={t("saMasterPasswordPlaceholder")}
                   value={saPassword()}
                   onInput={(e) => setSaPassword(e.currentTarget.value)}
                   required
@@ -1633,9 +1481,9 @@ function App() {
                   <div class="state-desc" style="color:#f87171;">{saError()}</div>
                 </Show>
                 <button type="submit" class="btn-primary" disabled={saBusy()}>
-                  <Show when={saBusy()} fallback="Unlock vault">
+                  <Show when={saBusy()} fallback={t("saUnlockVault")}>
                     <BaluardSpinner size={15} />
-                    <span>Unlocking...</span>
+                    <span>{t("saUnlocking")}</span>
                   </Show>
                 </button>
                 <button
@@ -1654,13 +1502,13 @@ function App() {
                     setSaAddingNew(true);
                   }}
                 >
-                  Add another vault
+                  {t("saAddAnotherVault")}
                 </button>
                 <button type="button" class="btn-secondary" onClick={forgetStandaloneVault} disabled={saBusy()}>
-                  Forget this vault
+                  {t("saForgetVault")}
                 </button>
                 <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
-                  Switch to Baluard app
+                  {t("saSwitchToApp")}
                 </button>
               </form>
             );
@@ -1670,31 +1518,49 @@ function App() {
         <Show when={saRememberedList().length === 0 || saAddingNew()}>
           <div class="state-block" style="display:flex;flex-direction:column;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div class="state-title">Connect vault (view-fill only)</div>
-              <span class="vault-badge">Step {saStep()} of 4</span>
+              <div class="state-title">{t("saConnectTitle")}</div>
+              <span class="vault-badge">{t("saStepOf", { step: saStep() })}</span>
             </div>
 
             <Show when={saStep() === 1}>
-              <div class="state-desc">Choose where your encrypted vault lives.</div>
-              <div style="display:flex;flex-direction:column;gap:6px;">
+              <div class="state-desc">{t("saStep1Desc")}</div>
+              <div class="sa-provider-list" role="radiogroup" aria-label={t("saProviderAria")}>
                 <For each={[
                   { id: "github", label: "GitHub" },
                   { id: "gitlab", label: "GitLab" },
                   { id: "codeberg", label: "Codeberg" },
                 ]}>
-                  {(host) => (
-                    <button
-                      type="button"
-                      class={saProvider() === host.id ? "btn-primary" : "btn-secondary"}
-                      onClick={() => {
-                        setSaProvider(host.id);
-                        setSaShowTokenInput(!supportsDeviceFlow(host.id));
-                        setSaError("");
-                      }}
-                    >
-                      {host.label}
-                    </button>
-                  )}
+                  {(host) => {
+                    const selected = () => saProvider() === host.id;
+                    return (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selected()}
+                        class={`sa-provider-option ${selected() ? "is-selected" : ""}`}
+                        onClick={() => {
+                          setSaProvider(host.id);
+                          setSaShowTokenInput(!supportsDeviceFlow(host.id));
+                          setSaError("");
+                        }}
+                      >
+                        <span>{host.label}</span>
+                        <span class="sa-provider-check" aria-hidden="true">
+                          <Show when={selected()}>
+                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
+                              <path
+                                d="M3.5 8.5L6.5 11.5L12.5 4.5"
+                                stroke="currentColor"
+                                stroke-width="2.2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            </svg>
+                          </Show>
+                        </span>
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
               <button
@@ -1703,13 +1569,13 @@ function App() {
                 style="font-size:11px;padding:4px 8px;align-self:flex-start;"
                 onClick={() => setSaAdvanced(!saAdvanced())}
               >
-                {saAdvanced() ? "Hide advanced" : "Advanced (custom server)"}
+                {saAdvanced() ? t("saHideAdvanced") : t("saShowAdvanced")}
               </button>
               <Show when={saAdvanced()}>
                 <input
                   class="search-input"
                   type="url"
-                  placeholder="Custom API URL (ex: https://git.example.com/api/v1)"
+                  placeholder={t("saCustomApiPlaceholder")}
                   value={saBaseUrl()}
                   onInput={(e) => setSaBaseUrl(e.currentTarget.value)}
                 />
@@ -1723,7 +1589,7 @@ function App() {
                   setSaStep(2);
                 }}
               >
-                Continue
+                {t("saContinue")}
               </button>
               <Show when={saRememberedList().length > 0}>
                 <button
@@ -1731,33 +1597,40 @@ function App() {
                   class="btn-secondary"
                   onClick={() => {
                     setSaError("");
+                    saveSaWizardState(null);
                     setSaAddingNew(false);
                   }}
                 >
-                  Back to saved vaults
+                  {t("saBackToSaved")}
                 </button>
               </Show>
               <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
-                Switch to Baluard app
+                {t("saSwitchToApp")}
               </button>
             </Show>
 
             <Show when={saStep() === 2}>
               <div class="state-desc">
-                Sign in to{" "}
-                {saProvider() === "github" ? "GitHub" : saProvider() === "gitlab" ? "GitLab" : "Codeberg"}{" "}
-                to see your vaults.
+                {t("saStep2Desc", {
+                  host: saProvider() === "github" ? "GitHub" : saProvider() === "gitlab" ? "GitLab" : "Codeberg",
+                })}
               </div>
               <Show when={supportsDeviceFlow(saProvider()) && !saDeviceSession()}>
                 <button type="button" class="btn-primary" onClick={startSaDeviceFlow} disabled={saBusy()}>
-                  {saBusy()
-                    ? "Starting sign-in..."
-                    : `Sign in with ${saProvider() === "github" ? "GitHub" : "GitLab"}`}
+                  <Show
+                    when={saBusy()}
+                    fallback={t("saSignInWith", {
+                      host: saProvider() === "github" ? "GitHub" : "GitLab",
+                    })}
+                  >
+                    <BaluardSpinner size={15} />
+                    <span>{t("saStartingSignIn")}</span>
+                  </Show>
                 </button>
               </Show>
               <Show when={saDeviceSession()}>
                 <div class="state-block" style="padding:10px;border:1px solid var(--border);border-radius:8px;text-align:center;display:flex;flex-direction:column;gap:6px;">
-                  <div class="state-desc">Enter this code in the opened browser tab:</div>
+                  <div class="state-desc">{t("saDeviceCodePrompt")}</div>
                   <div style="font-family:monospace;font-size:20px;font-weight:700;letter-spacing:2px;user-select:all;">
                     {saDeviceSession().userCode}
                   </div>
@@ -1769,9 +1642,12 @@ function App() {
                       navigator.clipboard?.writeText(saDeviceSession().userCode).catch(() => {});
                     }}
                   >
-                    Copy code
+                    {t("saCopyCode")}
                   </button>
-                  <div class="state-desc" style="font-size:11px;">Waiting for approval...</div>
+                  <div class="sa-waiting-approval" role="status" aria-live="polite">
+                    <BaluardSpinner size={14} />
+                    <span>{t("saWaitingApproval")}</span>
+                  </div>
                 </div>
               </Show>
               <Show when={supportsDeviceFlow(saProvider()) && !saDeviceSession()}>
@@ -1781,14 +1657,14 @@ function App() {
                   style="font-size:11px;padding:4px 8px;align-self:flex-start;"
                   onClick={() => setSaShowTokenInput(!saShowTokenInput())}
                 >
-                  {saShowTokenInput() ? "Hide token input" : "Or paste an access token"}
+                  {saShowTokenInput() ? t("saHideTokenInput") : t("saPasteToken")}
                 </button>
               </Show>
               <Show when={saShowTokenInput() || !supportsDeviceFlow(saProvider())}>
                 <input
                   class="search-input"
                   type="password"
-                  placeholder="Access token"
+                  placeholder={t("saTokenPlaceholder")}
                   value={saToken()}
                   onInput={(e) => setSaToken(e.currentTarget.value)}
                 />
@@ -1803,7 +1679,7 @@ function App() {
                     await loadSaRepos("", "pat");
                   }}
                 >
-                  Continue
+                  {t("saContinue")}
                 </button>
               </Show>
               <Show when={saError()}>
@@ -1820,20 +1696,20 @@ function App() {
                   setSaStep(1);
                 }}
               >
-                Back
+                {t("back")}
               </button>
             </Show>
 
             <Show when={saStep() === 3}>
-              <div class="state-desc">Pick your vault repository.</div>
+              <div class="state-desc">{t("saStep3Desc")}</div>
               <Show when={saReposLoading()}>
                 <div class="sa-repos-loading" role="status" aria-live="polite">
                   <BaluardSpinner size={18} />
-                  <span>Loading vaults...</span>
+                  <span>{t("saLoadingVaults")}</span>
                 </div>
               </Show>
               <Show when={!saReposLoading() && saRepos().length === 0 && !saError()}>
-                <div class="state-desc">No Baluard vaults found on this account. Enter a repository manually below.</div>
+                <div class="state-desc">{t("saNoVaultsFound")}</div>
               </Show>
               <Show when={!saReposLoading() && !saManualRepo() && saRepos().length > 0}>
                 <div class="matches-list" style="max-height:190px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;">
@@ -1844,15 +1720,17 @@ function App() {
                         class="btn-secondary"
                         style="display:flex;justify-content:space-between;align-items:center;text-align:left;padding:8px 10px;"
                         onClick={() => {
+                          const branch = r.defaultBranch || "main";
                           setSaRepo(r.fullName);
-                          setSaBranch(r.defaultBranch || "main");
+                          setSaBranch(branch);
                           setSaError("");
+                          saveSaWizardState({ step: 4, repo: r.fullName, branch });
                           setSaStep(4);
                         }}
                       >
                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{r.fullName}</span>
                         <Show when={r.isVault}>
-                          <span class="vault-badge" style="flex-shrink:0;">Vault</span>
+                          <span class="vault-badge" style="flex-shrink:0;">{t("saVaultChip")}</span>
                         </Show>
                       </button>
                     )}
@@ -1865,20 +1743,20 @@ function App() {
                 style="font-size:11px;padding:4px 8px;align-self:flex-start;"
                 onClick={() => setSaManualRepo(!saManualRepo())}
               >
-                {saManualRepo() ? "Choose from list" : "Enter repository manually (Advanced)"}
+                {saManualRepo() ? t("saChooseFromList") : t("saEnterRepoManually")}
               </button>
               <Show when={saManualRepo()}>
                 <input
                   class="search-input"
                   type="text"
-                  placeholder="Account and vault name (ex: john/my-vault)"
+                  placeholder={t("saManualRepoPlaceholder")}
                   value={saRepo()}
                   onInput={(e) => setSaRepo(e.currentTarget.value)}
                 />
                 <input
                   class="search-input"
                   type="text"
-                  placeholder="Branch (default: main)"
+                  placeholder={t("saManualBranchPlaceholder")}
                   value={saBranch()}
                   onInput={(e) => setSaBranch(e.currentTarget.value)}
                 />
@@ -1888,10 +1766,15 @@ function App() {
                   disabled={!saRepo().trim()}
                   onClick={() => {
                     setSaError("");
+                    saveSaWizardState({
+                      step: 4,
+                      repo: saRepo().trim(),
+                      branch: saBranch().trim() || "main",
+                    });
                     setSaStep(4);
                   }}
                 >
-                  Continue
+                  {t("saContinue")}
                 </button>
               </Show>
               <Show when={saError()}>
@@ -1902,22 +1785,23 @@ function App() {
                 class="btn-secondary"
                 onClick={() => {
                   setSaError("");
+                  saveSaWizardState(null);
                   setSaStep(2);
                 }}
               >
-                Back
+                {t("back")}
               </button>
             </Show>
 
             <Show when={saStep() === 4}>
               <form onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
                 <div class="state-desc">
-                  Unlock <strong>{saRepo()}</strong>
+                  {t("saStep4UnlockPrefix")} <strong>{saRepo()}</strong>
                 </div>
                 <input
                   class="search-input"
                   type="password"
-                  placeholder="24-word recovery phrase"
+                  placeholder={t("saPhrasePlaceholder")}
                   value={saPhrase()}
                   onInput={(e) => setSaPhrase(e.currentTarget.value)}
                   required
@@ -1925,26 +1809,26 @@ function App() {
                 <input
                   class="search-input"
                   type="password"
-                  placeholder="Master password"
+                  placeholder={t("saMasterPasswordPlaceholder")}
                   value={saPassword()}
                   onInput={(e) => setSaPassword(e.currentTarget.value)}
                   required
                 />
                 <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
                   <input type="checkbox" checked={saRememberVault()} onChange={(e) => setSaRememberVault(e.currentTarget.checked)} />
-                  Remember this vault on this browser
+                  {t("saRememberVaultLabel")}
                 </label>
                 <div class="state-desc" style="font-size:11px;margin-top:-4px;">
-                  Uncheck on a shared or borrowed computer.
+                  {t("saRememberVaultHint")}
                 </div>
 
                 <Show when={saError()}>
                   <div class="state-desc" style="color:#f87171;">{saError()}</div>
                 </Show>
                 <button type="submit" class="btn-primary" disabled={saBusy()}>
-                  <Show when={saBusy()} fallback="Unlock vault">
+                  <Show when={saBusy()} fallback={t("saUnlockVault")}>
                     <BaluardSpinner size={15} />
-                    <span>Unlocking...</span>
+                    <span>{t("saUnlocking")}</span>
                   </Show>
                 </button>
                 <button
@@ -1952,10 +1836,14 @@ function App() {
                   class="btn-secondary"
                   onClick={() => {
                     setSaError("");
+                    saveSaWizardState(null);
                     setSaStep(3);
+                    if (saRepos().length === 0 && saToken()) {
+                      void loadSaRepos(saToken(), saAuthType());
+                    }
                   }}
                 >
-                  Back
+                  {t("back")}
                 </button>
               </form>
             </Show>
@@ -1983,7 +1871,7 @@ function App() {
       <Show when={state() === "ready"}>
         <Show when={backendMode() === "standalone" && saSkipped() > 0}>
           <div class="state-desc" style="color:#fbbf24;margin-bottom:6px;">
-            {saSkipped()} {saSkipped() === 1 ? "entry was" : "entries were"} skipped (shared folders or unreadable blobs).
+            {saSkipped() === 1 ? t("saSkippedOne") : t("saSkippedMany", { count: saSkipped() })}
           </div>
         </Show>
         <Show when={backendMode() === "standalone" && saActiveRepo()}>
@@ -2037,16 +1925,32 @@ function App() {
         <Show when={(searchActive() ? searchResults() || [] : matches()).length > 0}>
           <div class="matches-list">
             <For each={searchActive() ? searchResults() || [] : matches()}>
-            {(m) => (
+            {(m) => {
+              const isLogin = () => !m.cipher_type || m.cipher_type === "login";
+              const expanded = () => expandedCards()[cardKey(m)];
+              return (
               <div class="match-card">
-                <div class="match-info">
-                  <div class="match-name">{m.name}</div>
-                  <Show when={m.username}>
-                    <div class="match-user">{m.username}</div>
-                  </Show>
-                  <Show when={multiVault() && m.vault_name}>
-                    <div class="match-vault">{m.vault_name}</div>
-                  </Show>
+                <div class="match-header">
+                  <div class="match-info">
+                    <div class="match-name">{m.name}</div>
+                    <Show when={m.username}>
+                      <div class="match-user">{m.username}</div>
+                    </Show>
+                    <Show when={multiVault() && m.vault_name}>
+                      <div class="match-vault">{m.vault_name}</div>
+                    </Show>
+                  </div>
+                  <button
+                    type="button"
+                    class={["btn-icon btn-icon--expand", { expanded: Boolean(expanded()) }]}
+                    aria-expanded={Boolean(expanded())}
+                    onClick={() => toggleExpand(m)}
+                    title={expanded() ? t("collapseDetails") : t("expandDetails")}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </button>
                 </div>
                 <div class="match-actions-row">
                   <div class="match-secondary-actions">
@@ -2058,24 +1962,26 @@ function App() {
                         </svg>
                       </button>
                     </Show>
-                    <button class="btn-icon" onClick={() => copyField(m, "password")} title={t("copyPassword")}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-                        <path d="M2,17h20v2H2V17z M3.15,12.95L4,11.47l0.85,1.48l1.3-0.75L5.3,10.72H7v-1.5H5.3l0.85-1.47L4.85,7L4,8.47L3.15,7l-1.3,0.75L2.7,9.22H1v1.5h1.7L1.85,12.2L3.15,12.95z M9.85,12.2l1.3,0.75L12,11.47l0.85,1.48l1.3-0.75l-0.85-1.48H15v-1.5h-1.7l0.85-1.47L12.85,7L12,8.47L11.15,7l-1.3,0.75l0.85,1.47H9v1.5h1.7L9.85,12.2z M23,9.22h-1.7l0.85-1.47L20.85,7L20,8.47L19.15,7l-1.3,0.75l0.85,1.47H17v1.5h1.7l-0.85,1.48l1.3,0.75L20,11.47l0.85,1.48l1.3-0.75l-0.85-1.48H23V9.22z" />
-                      </svg>
-                    </button>
-                    {/* A row without the flag comes from a daemon older than 0.1.7. */}
-                    <button
-                      class={["btn-icon", { "totp-ring": Boolean(m.totp && m.totp_period) }]}
-                      style={{ "--totp-sweep": totpSweepDeg(m) }}
-                      onClick={() => copyTotp(m)}
-                      disabled={m.totp === false}
-                      title={t("copyTotp")}
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10" />
-                        <polyline points="12 6 12 12 16 14" />
-                      </svg>
-                    </button>
+                    <Show when={isLogin()}>
+                      <button class="btn-icon" onClick={() => copyField(m, "password")} title={t("copyPassword")}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+                          <path d="M2,17h20v2H2V17z M3.15,12.95L4,11.47l0.85,1.48l1.3-0.75L5.3,10.72H7v-1.5H5.3l0.85-1.47L4.85,7L4,8.47L3.15,7l-1.3,0.75L2.7,9.22H1v1.5h1.7L1.85,12.2L3.15,12.95z M9.85,12.2l1.3,0.75L12,11.47l0.85,1.48l1.3-0.75l-0.85-1.48H15v-1.5h-1.7l0.85-1.47L12.85,7L12,8.47L11.15,7l-1.3,0.75l0.85,1.47H9v1.5h1.7L9.85,12.2z M23,9.22h-1.7l0.85-1.47L20.85,7L20,8.47L19.15,7l-1.3,0.75l0.85,1.47H17v1.5h1.7l-0.85,1.48l1.3,0.75L20,11.47l0.85,1.48l1.3-0.75l-0.85-1.48H23V9.22z" />
+                        </svg>
+                      </button>
+                      {/* A row without the flag comes from a daemon older than 0.1.7. */}
+                      <button
+                        class={["btn-icon", { "totp-ring": Boolean(m.totp && m.totp_period) }]}
+                        style={{ "--totp-sweep": totpSweepDeg(m) }}
+                        onClick={() => copyTotp(m)}
+                        disabled={m.totp === false}
+                        title={t("copyTotp")}
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <circle cx="12" cy="12" r="10" />
+                          <polyline points="12 6 12 12 16 14" />
+                        </svg>
+                      </button>
+                    </Show>
                     <button class="btn-icon btn-icon--view" onClick={() => viewInApp(m)} title={t("viewInApp")}>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
@@ -2083,17 +1989,156 @@ function App() {
                       </svg>
                     </button>
                   </div>
-                  <button class="btn-primary-mini" onClick={() => fill(m)}>
-                    <svg version="1.1" xmlns="http://www.w3.org/2000/svg" style="display: block; margin-right: 4px;" viewBox="398 241 1210 1186" width="12" height="12" fill="currentColor" aria-hidden="true">
-                      <path fill-rule="evenodd" d="M 1122.13 596.276 C 1165.63 593.389 1180.97 627.138 1210.25 652.948 C 1218.84 660.529 1225.32 672.212 1227.69 683.437 C 1234.94 717.702 1215.22 733.967 1193.57 755.648 L 1153.64 795.602 L 1001.65 947.544 L 693.63 1255.53 L 593.963 1355.23 C 576.65 1372.55 559.163 1390.32 541.54 1407.32 C 533.773 1414.81 523.021 1418.82 512.584 1421.01 C 499.334 1421.92 480.812 1420.85 470.686 1411.27 C 449.043 1390.77 409.712 1361.26 403.906 1331.16 C 397.263 1296.71 424.914 1276.08 446.213 1254.75 L 496.249 1204.71 L 672.873 1028.09 L 953.028 747.921 L 1044.14 656.732 C 1059.82 641.056 1075.75 624.734 1091.82 609.474 C 1099.99 601.726 1111.19 598.066 1122.13 596.276 z M 1127.27 639.072 C 1130.08 639.359 1133.73 639.84 1136.09 641.516 C 1147.37 649.832 1155.79 661.024 1166.09 670.677 C 1173.19 677.334 1186.13 687.382 1185.86 697.879 C 1185.8 700.277 1179.44 708.003 1177.59 709.874 C 1135.59 752.344 1093.09 794.372 1050.88 836.621 C 1049.09 838.417 1049.71 837.984 1047.35 837.845 L 985.97 776.392 L 1077.24 685.135 C 1086.67 675.699 1117.43 642.611 1127.27 639.072 z" />
-                      <path d="M 1396.34 246.061 C 1415.58 246.131 1417.04 267.793 1423.37 283.05 C 1433.88 308.337 1449 331.449 1467.97 351.207 C 1484.69 368.486 1504.13 382.909 1525.52 393.902 C 1535.33 398.917 1545.99 403.599 1556.82 406.98 C 1567.33 410.259 1583.55 416.818 1577.67 431.392 C 1573.25 442.334 1548.59 447.505 1537.14 452.668 C 1489.67 473.505 1451.21 510.625 1428.71 557.328 C 1423.12 568.834 1419.72 578.606 1415.42 590.607 C 1411.95 600.283 1410.44 602.096 1401.67 606.028 C 1383.08 606.308 1381.62 588.551 1376.13 574.016 C 1356.57 523.317 1318.83 481.721 1270.27 457.338 C 1256.26 450.31 1243.65 446.262 1229.2 440.652 C 1224.83 438.87 1220.84 435.445 1219.51 430.754 C 1213.7 410.268 1246.45 405.824 1261.4 399.009 C 1272.22 394.141 1282.64 388.429 1292.56 381.926 C 1327.75 358.649 1355.49 325.73 1372.47 287.106 C 1377.15 276.688 1379.78 265.978 1384.54 255.72 C 1387.43 249.495 1390.14 248.121 1396.34 246.061 z" />
-                      <path d="M 1337.16 766.908 C 1351.53 767.512 1351.28 780.746 1356.01 792.027 C 1362.89 808.446 1370.98 820.144 1382.33 833.568 C 1402.14 856.993 1427.55 867.761 1455.04 878.907 C 1458.61 880.359 1460.32 886.912 1458.83 890.343 C 1455.95 897.015 1442.66 900.7 1436.09 903.349 C 1403.1 916.286 1376.12 941.046 1360.4 972.801 C 1353.71 986.005 1352.51 1001.22 1342.05 1007.1 C 1327.26 1006.14 1328.21 993.532 1323.02 981.558 C 1307.57 945.944 1278.88 916.167 1241.95 902.994 C 1235.95 900.855 1225.79 897.004 1221.34 892.277 C 1218.39 887.574 1220.12 880.606 1225.55 878.335 C 1248.52 868.717 1267.98 861.436 1286.92 843.905 C 1296.9 834.558 1305.58 823.907 1312.71 812.241 C 1321.39 797.951 1325.03 785.518 1332.22 770.727 C 1332.71 769.731 1336.01 767.613 1337.16 766.908 z" />
-                      <path d="M 1521.99 624.782 C 1530.47 625.43 1532.59 633.197 1535.51 640.719 C 1544.59 664.175 1562 681.179 1584.91 691.266 C 1590.95 693.927 1599.44 695.162 1602.53 700.814 C 1600.99 709.141 1583.39 713.098 1575.66 717.526 C 1558.01 727.634 1546 740.866 1537.31 759.266 C 1534.2 765.849 1531.8 772.851 1528.22 779.067 L 1522.97 778.678 C 1516.44 774.937 1510.35 752.637 1503.81 744.321 C 1494.74 732.791 1491.08 729.246 1479.01 720.892 C 1469.47 714.297 1451.97 711.31 1447.99 702.843 C 1448.21 701.136 1448.54 697.681 1450.46 696.979 C 1478.98 686.558 1503.73 669.648 1514.23 639.736 C 1515.7 635.557 1518.83 628.333 1521.99 624.782 z" />
-                    </svg>
-                    {t("fill")}
-                  </button>
+                  <Show when={isLogin()}>
+                    <button class="btn-primary-mini" onClick={() => fill(m)}>
+                      <svg version="1.1" xmlns="http://www.w3.org/2000/svg" style="display: block; margin-right: 4px;" viewBox="398 241 1210 1186" width="12" height="12" fill="currentColor" aria-hidden="true">
+                        <path fill-rule="evenodd" d="M 1122.13 596.276 C 1165.63 593.389 1180.97 627.138 1210.25 652.948 C 1218.84 660.529 1225.32 672.212 1227.69 683.437 C 1234.94 717.702 1215.22 733.967 1193.57 755.648 L 1153.64 795.602 L 1001.65 947.544 L 693.63 1255.53 L 593.963 1355.23 C 576.65 1372.55 559.163 1390.32 541.54 1407.32 C 533.773 1414.81 523.021 1418.82 512.584 1421.01 C 499.334 1421.92 480.812 1420.85 470.686 1411.27 C 449.043 1390.77 409.712 1361.26 403.906 1331.16 C 397.263 1296.71 424.914 1276.08 446.213 1254.75 L 496.249 1204.71 L 672.873 1028.09 L 953.028 747.921 L 1044.14 656.732 C 1059.82 641.056 1075.75 624.734 1091.82 609.474 C 1099.99 601.726 1111.19 598.066 1122.13 596.276 z M 1127.27 639.072 C 1130.08 639.359 1133.73 639.84 1136.09 641.516 C 1147.37 649.832 1155.79 661.024 1166.09 670.677 C 1173.19 677.334 1186.13 687.382 1185.86 697.879 C 1185.8 700.277 1179.44 708.003 1177.59 709.874 C 1135.59 752.344 1093.09 794.372 1050.88 836.621 C 1049.09 838.417 1049.71 837.984 1047.35 837.845 L 985.97 776.392 L 1077.24 685.135 C 1086.67 675.699 1117.43 642.611 1127.27 639.072 z" />
+                        <path d="M 1396.34 246.061 C 1415.58 246.131 1417.04 267.793 1423.37 283.05 C 1433.88 308.337 1449 331.449 1467.97 351.207 C 1484.69 368.486 1504.13 382.909 1525.52 393.902 C 1535.33 398.917 1545.99 403.599 1556.82 406.98 C 1567.33 410.259 1583.55 416.818 1577.67 431.392 C 1573.25 442.334 1548.59 447.505 1537.14 452.668 C 1489.67 473.505 1451.21 510.625 1428.71 557.328 C 1423.12 568.834 1419.72 578.606 1415.42 590.607 C 1411.95 600.283 1410.44 602.096 1401.67 606.028 C 1383.08 606.308 1381.62 588.551 1376.13 574.016 C 1356.57 523.317 1318.83 481.721 1270.27 457.338 C 1256.26 450.31 1243.65 446.262 1229.2 440.652 C 1224.83 438.87 1220.84 435.445 1219.51 430.754 C 1213.7 410.268 1246.45 405.824 1261.4 399.009 C 1272.22 394.141 1282.64 388.429 1292.56 381.926 C 1327.75 358.649 1355.49 325.73 1372.47 287.106 C 1377.15 276.688 1379.78 265.978 1384.54 255.72 C 1387.43 249.495 1390.14 248.121 1396.34 246.061 z" />
+                        <path d="M 1337.16 766.908 C 1351.53 767.512 1351.28 780.746 1356.01 792.027 C 1362.89 808.446 1370.98 820.144 1382.33 833.568 C 1402.14 856.993 1427.55 867.761 1455.04 878.907 C 1458.61 880.359 1460.32 886.912 1458.83 890.343 C 1455.95 897.015 1442.66 900.7 1436.09 903.349 C 1403.1 916.286 1376.12 941.046 1360.4 972.801 C 1353.71 986.005 1352.51 1001.22 1342.05 1007.1 C 1327.26 1006.14 1328.21 993.532 1323.02 981.558 C 1307.57 945.944 1278.88 916.167 1241.95 902.994 C 1235.95 900.855 1225.79 897.004 1221.34 892.277 C 1218.39 887.574 1220.12 880.606 1225.55 878.335 C 1248.52 868.717 1267.98 861.436 1286.92 843.905 C 1296.9 834.558 1305.58 823.907 1312.71 812.241 C 1321.39 797.951 1325.03 785.518 1332.22 770.727 C 1332.71 769.731 1336.01 767.613 1337.16 766.908 z" />
+                        <path d="M 1521.99 624.782 C 1530.47 625.43 1532.59 633.197 1535.51 640.719 C 1544.59 664.175 1562 681.179 1584.91 691.266 C 1590.95 693.927 1599.44 695.162 1602.53 700.814 C 1600.99 709.141 1583.39 713.098 1575.66 717.526 C 1558.01 727.634 1546 740.866 1537.31 759.266 C 1534.2 765.849 1531.8 772.851 1528.22 779.067 L 1522.97 778.678 C 1516.44 774.937 1510.35 752.637 1503.81 744.321 C 1494.74 732.791 1491.08 729.246 1479.01 720.892 C 1469.47 714.297 1451.97 711.31 1447.99 702.843 C 1448.21 701.136 1448.54 697.681 1450.46 696.979 C 1478.98 686.558 1503.73 669.648 1514.23 639.736 C 1515.7 635.557 1518.83 628.333 1521.99 624.782 z" />
+                      </svg>
+                      {t("fill")}
+                    </button>
+                  </Show>
                 </div>
-                <Show when={copied().startsWith(`username-${m.id}`) || copied().startsWith(`password-${m.id}`) || copied().startsWith(`totp-${m.id}`)}>
+                <Show when={expanded()}>
+                  <div class="match-details">
+                    <Show when={expanded()?.status === "loading"}>
+                      <div class="match-details-status">
+                        <BaluardSpinner size={14} />
+                        <span>{t("detailsLoading")}</span>
+                      </div>
+                    </Show>
+                    <Show when={expanded()?.status === "error"}>
+                      <div class="match-details-status match-details-error">{t("detailsError")}</div>
+                    </Show>
+                    <Show when={expanded()?.status === "ready"}>
+                      {(() => {
+                        const d = expanded().details;
+                        const hasAny = d.fields.length > 0 || d.customFields.length > 0 || Boolean(d.notes);
+                        return (
+                          <Show
+                            when={hasAny}
+                            fallback={<div class="match-details-status">{t("detailsEmpty")}</div>}
+                          >
+                            <Show when={d.fields.length > 0}>
+                              <div class="match-details-section">
+                                <div class="match-details-heading">{t("detailsFieldsSection")}</div>
+                                <For each={d.fields}>
+                                  {(f) => {
+                                    const revealed = () => Boolean(revealedValues()[`${cardKey(m)}:${f.key}`]);
+                                    return (
+                                      <div class="match-detail-row">
+                                        <div class="match-detail-meta">
+                                          <div class="match-detail-label">{f.label}</div>
+                                          <div class="match-detail-value">
+                                            {f.sensitive && !revealed() ? "••••••••" : f.value}
+                                          </div>
+                                        </div>
+                                        <div class="match-detail-actions">
+                                          <Show when={f.sensitive}>
+                                            <button
+                                              type="button"
+                                              class="btn-icon btn-icon--xs"
+                                              onClick={() => toggleReveal(m, f.key)}
+                                              title={revealed() ? t("hideValue") : t("revealValue")}
+                                            >
+                                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                                <circle cx="12" cy="12" r="3" />
+                                              </svg>
+                                            </button>
+                                          </Show>
+                                          <button
+                                            type="button"
+                                            class="btn-icon btn-icon--xs"
+                                            onClick={() => copyDetailValue(m, f.key, f.value)}
+                                            title={t("copyValue", { label: f.label })}
+                                          >
+                                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                            </svg>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
+                            <Show when={d.customFields.length > 0}>
+                              <div class="match-details-section">
+                                <div class="match-details-heading">{t("detailsCustomFieldsSection")}</div>
+                                <For each={d.customFields}>
+                                  {(cf) => {
+                                    const revealed = () => Boolean(revealedValues()[`${cardKey(m)}:${cf.key}`]);
+                                    return (
+                                      <div class="match-detail-row">
+                                        <div class="match-detail-meta">
+                                          <div class="match-detail-label">{cf.label}</div>
+                                          <div class="match-detail-value">
+                                            {cf.sensitive && !revealed() ? "••••••••" : cf.value}
+                                          </div>
+                                        </div>
+                                        <div class="match-detail-actions">
+                                          <Show when={cf.sensitive}>
+                                            <button
+                                              type="button"
+                                              class="btn-icon btn-icon--xs"
+                                              onClick={() => toggleReveal(m, cf.key)}
+                                              title={revealed() ? t("hideValue") : t("revealValue")}
+                                            >
+                                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                                <circle cx="12" cy="12" r="3" />
+                                              </svg>
+                                            </button>
+                                          </Show>
+                                          <button
+                                            type="button"
+                                            class="btn-icon btn-icon--xs"
+                                            onClick={() => copyDetailValue(m, cf.key, cf.value)}
+                                            title={t("copyValue", { label: cf.label })}
+                                          >
+                                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                            </svg>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
+                            <Show when={d.notes}>
+                              <div class="match-details-section">
+                                <div class="match-details-notes-header">
+                                  <div class="match-details-heading">{t("detailsNotesSection")}</div>
+                                  <button
+                                    type="button"
+                                    class="btn-icon btn-icon--xs"
+                                    onClick={() => copyDetailValue(m, "notes", d.notes)}
+                                    title={t("copyNotes")}
+                                  >
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                    </svg>
+                                  </button>
+                                </div>
+                                <pre class="match-notes-body">{d.notes}</pre>
+                              </div>
+                            </Show>
+                          </Show>
+                        );
+                      })()}
+                    </Show>
+                  </div>
+                </Show>
+                <Show when={copied().startsWith(`username-${m.id}`) || copied().startsWith(`password-${m.id}`) || copied().startsWith(`totp-${m.id}`) || copied().startsWith(`detail-${m.id}-`)}>
                   <div class="toast-copied">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;">
                       <polyline points="20 6 9 17 4 12" />
@@ -2102,7 +2147,8 @@ function App() {
                   </div>
                 </Show>
               </div>
-            )}
+              );
+            }}
             </For>
           </div>
         </Show>
@@ -2169,7 +2215,6 @@ function BaluardLogo(props) {
 }
 
 function PasskeyPopout(props) {
-  const t = (k) => (STRINGS[detectLocale()] || STRINGS.en)[k] || k;
   const [view, setView] = createSignal(null); // uiState payload or {gone}
   const [busy, setBusy] = createSignal(false);
   const [uvPw, setUvPw] = createSignal("");

@@ -73,6 +73,8 @@ export function createStandaloneManager({
 } = {}) {
   let wasm = null;
   let unlocked = false;
+  let unlocking = false;
+  let unlockError = "";
   let slug = "";
   let repo = "";
   let provider = "";
@@ -372,6 +374,8 @@ export function createStandaloneManager({
     const core = wasm;
     wasm = null;
     unlocked = false;
+    unlocking = false;
+    unlockError = "";
     slug = "";
     repo = "";
     provider = "";
@@ -412,6 +416,9 @@ export function createStandaloneManager({
     }
 
     const myGen = ++generation;
+    unlocking = true;
+    unlockError = "";
+    try {
     const bundle = await fetchBundle({
       provider: prov,
       repo: repoName,
@@ -512,6 +519,12 @@ export function createStandaloneManager({
       skipped: skippedCount,
       readOnly: true,
     };
+    } catch (err) {
+      unlockError = err?.message || "Unlock failed.";
+      throw err;
+    } finally {
+      unlocking = false;
+    }
   }
 
   async function unlockRemembered(params) {
@@ -529,6 +542,9 @@ export function createStandaloneManager({
 
     const work = (async () => {
     const myGen = ++generation;
+    unlocking = true;
+    unlockError = "";
+    try {
     const core = await ensureWasm();
     if (generation !== myGen) {
       try { core.wipe(); } catch {}
@@ -660,6 +676,12 @@ export function createStandaloneManager({
       skipped: skippedCount,
       readOnly: true,
     };
+    } catch (err) {
+      unlockError = err?.message || "Unlock failed.";
+      throw err;
+    } finally {
+      unlocking = false;
+    }
     })();
     inflightRemembered.set(rem.id, work);
     try {
@@ -700,6 +722,8 @@ export function createStandaloneManager({
   function status() {
     return {
       unlocked,
+      unlocking,
+      unlockError,
       readOnly: true,
       slug,
       repo,

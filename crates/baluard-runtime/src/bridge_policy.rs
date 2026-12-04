@@ -425,10 +425,10 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
         "bridge.search" => handle_bridge_search(req, host, &vault_name, &pairing_id).await,
         "bridge.config" => handle_bridge_config(&state).await,
         "passkey.list" => handle_bridge_passkey_list(req, host, &active_slug).await,
-        // B10 + H1 (Decision 7 minimalism): a bridge read returns only the
-        // fill fields and only for Login entries; notes, history, custom
-        // fields, the totp seed, passkeys, and every other cipher kind
-        // stay behind the desktop.
+        // Allowlist-filtered bridge read: returns fill fields plus notes,
+        // custom_fields, and sanitized kind data for expanded card view,
+        // while keeping totp_uri, password_history, fido2_credentials, and
+        // SSH/signing private keys behind the desktop.
         "vault.get" => {
             let mut resp = dispatcher.dispatch(delegated, &state).await;
             if resp.success {
@@ -532,11 +532,12 @@ pub fn store_registered_args(
 // Decision 7 fill shaping + C21/C21v2/B3 gates.
 
 /// Decision 7: a bridge vault.get returns the fill fields only, and only
-/// for Login entries. Built as an allowlist: a denylist silently leaks
-/// every field a future cipher type adds (the D81 review's H1 — a
-/// SigningKey private key would have ridden the same path as an SshKey
-/// private key already does). The extension consumes username, password,
-/// and a totp presence flag; the derived code rides cipher.totp_code.
+/// Allowlist-shaped `vault.get` response for the browser bridge.
+///
+/// Returns fill fields (`username`, `password`, `totp` bool), `notes`,
+/// `custom_fields`, and a sanitized `kind` across all cipher types while
+/// stripping raw TOTP seeds, passkey private keys, password history, and
+/// SSH/signing private keys.
 pub fn bridge_fill_response(payload: &str) -> Result<String, String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else {
         // An allowlist fails closed: an unparseable success payload is not
@@ -548,8 +549,8 @@ pub fn bridge_fill_response(payload: &str) -> Result<String, String> {
         .and_then(|k| k.get("type"))
         .and_then(|t| t.as_str())
         .unwrap_or_default();
-    if kind_type != "login" {
-        return Err("bridge reads support logins only".into());
+    if kind_type.is_empty() {
+        return Err("bridge read returned an unexpected payload".into());
     }
     let data = v.get("kind").and_then(|k| k.get("data"));
     // Flat fields first (the daemon wire format flattens username and
@@ -561,22 +562,54 @@ pub fn bridge_fill_response(payload: &str) -> Result<String, String> {
             .cloned()
             .unwrap_or(serde_json::Value::Null)
     };
-    let totp_present = match v.get("totp") {
-        Some(serde_json::Value::String(s)) => !s.is_empty(),
-        Some(serde_json::Value::Bool(b)) => *b,
-        // An empty or cleared seed is "no TOTP", not "has TOTP".
-        _ => data
-            .and_then(|d| d.get("totp_uri"))
-            .and_then(|t| t.as_str())
-            .is_some_and(|s| !s.is_empty()),
+    let totp_present = if kind_type == "login" {
+        match v.get("totp") {
+            Some(serde_json::Value::String(s)) => !s.is_empty(),
+            Some(serde_json::Value::Bool(b)) => *b,
+            // An empty or cleared seed is "no TOTP", not "has TOTP".
+            _ => data
+                .and_then(|d| d.get("totp_uri"))
+                .and_then(|t| t.as_str())
+                .is_some_and(|s| !s.is_empty()),
+        }
+    } else {
+        false
     };
+    let mut sanitized_data = data.cloned().unwrap_or_else(|| serde_json::json!({}));
+    if let Some(obj) = sanitized_data.as_object_mut() {
+        match kind_type {
+            "login" => {
+                obj.remove("totp_uri");
+                obj.remove("fido2_credentials");
+                obj.remove("favicon");
+            }
+            "sshKey" | "signingKey" => {
+                obj.remove("private_key");
+                obj.remove("passphrase");
+            }
+            _ => {}
+        }
+    }
+    let custom_fields = v
+        .get("custom_fields")
+        .filter(|cf| cf.is_array())
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let notes = v.get("notes").cloned().unwrap_or(serde_json::Value::Null);
     let out = serde_json::json!({
         "id": field("id"),
         "name": field("name"),
-        "type": "login",
+        "type": kind_type,
+        "cipher_type": kind_type,
         "username": field("username"),
         "password": field("password"),
         "totp": totp_present,
+        "notes": notes,
+        "custom_fields": custom_fields,
+        "kind": {
+            "type": kind_type,
+            "data": sanitized_data,
+        },
     });
     Ok(out.to_string())
 }
