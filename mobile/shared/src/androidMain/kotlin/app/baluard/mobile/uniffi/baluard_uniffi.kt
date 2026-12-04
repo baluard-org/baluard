@@ -2999,7 +2999,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_status() and 0xFFFF) != 31845) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key() and 0xFFFF) != 17943) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key() and 0xFFFF) != 57348) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now() and 0xFFFF) != 32835) {
@@ -5637,7 +5637,8 @@ public interface MobileVaultInterface {
   suspend fun `spaceStatus`(): kotlin.String
 
   /**
-   * Generate an SSH keypair. `keyType`: "ed25519" (default) | "ecdsa256".
+   * Generate an SSH keypair. `keyType`: "mldsa44-ed25519" (post-quantum,
+   * default) | "ed25519" | "ecdsa256".
    * Returns JSON {public_key, fingerprint, private_key}; formatted OpenSSH
    * strings only, matching the desktop generator (RSA removed, L7).
    */
@@ -9260,7 +9261,8 @@ open class MobileVault :
     )
 
   /**
-   * Generate an SSH keypair. `keyType`: "ed25519" (default) | "ecdsa256".
+   * Generate an SSH keypair. `keyType`: "mldsa44-ed25519" (post-quantum,
+   * default) | "ed25519" | "ecdsa256".
    * Returns JSON {public_key, fingerprint, private_key}; formatted OpenSSH
    * strings only, matching the desktop generator (RSA removed, L7).
    */
