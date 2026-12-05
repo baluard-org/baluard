@@ -139,7 +139,7 @@ build: _sysdeps-core
 # Build optimized release binaries (daemon and CLI carry fido2 so a
 # locally installed daemon and --direct both manage security-key seals)
 build-release: _sysdeps-core
-	{{ linuxbrew_env }} cargo build --release --workspace --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
+	{{ linuxbrew_env }} cargo build --release --workspace --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
 
 # Build and install CLI + daemon to ~/.local/bin
 install-local: build-release
