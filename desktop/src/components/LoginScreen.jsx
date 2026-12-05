@@ -6,7 +6,7 @@ import { useVaultSwitcher } from "../context/VaultSwitcherContext.jsx";
 import { daemon, getRenderState, getPendingAgentSummary } from "../lib/daemon.js";
 import { biometryAvailable, biometryPrompt } from "../lib/biometry.js";
 import { toastError } from "../context/toastSignal.js";
-import { sanitizeError, isNonAuthUnlockError } from "../lib/utils.js";
+import { sanitizeError, isNonAuthUnlockError, isHardwareError } from "../lib/utils.js";
 import {
   IconLock,
   IconFingerprint,
@@ -26,6 +26,7 @@ export default function LoginScreen() {
   let passwordRef;
 
   const [wrongPassword, setWrongPassword] = createSignal(false);
+  const [chipLocked, setChipLocked] = createSignal(false);
 
   // A downloaded vault cannot password-unlock: the daemon refuses with
 
@@ -281,7 +282,13 @@ export default function LoginScreen() {
     if (!success) {
       // A hardware-seal, security-key, or transport failure is not a wrong
       // password: no red shake, no lockout timer, keep the typed password.
-      if (isNonAuthUnlockError(auth.lastUnlockError())) return;
+      if (isNonAuthUnlockError(auth.lastUnlockError())) {
+        // Chip failure specifically: the toast tells the user the phrase is
+        // the way back in; keep the affordance on the card so the pointer
+        // survives the toast.
+        if (isHardwareError(auth.lastUnlockError())) setChipLocked(true);
+        return;
+      }
       // Neither is a downloaded vault: the daemon's typed refusal means the
       // clone carries no device key (it never syncs), so the phrase flow
       // takes over. Retry loops would only burn attempts.
@@ -466,6 +473,23 @@ export default function LoginScreen() {
                     autofocus
                   />
                 </div>
+
+                <Show when={chipLocked()}>
+                  <div
+                    data-testid="login-chip-notice"
+                    class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-[var(--color-text)] space-y-2"
+                  >
+                    <p>{t("errors.hardwareUnavailable")}</p>
+                    <button
+                      type="button"
+                      data-testid="login-chip-recover"
+                      onClick={() => auth.setStatus("recover")}
+                      class="text-sm font-semibold text-amber-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                    >
+                      {t("recover.welcomeLink")}
+                    </button>
+                  </div>
+                </Show>
 
                 <button
                   type="submit"
