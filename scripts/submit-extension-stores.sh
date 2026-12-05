@@ -63,8 +63,10 @@ chmod 700 "$SEC"
 # verdict probe refuses on a positive in-review state and warns through a
 # network failure (the discipline in release-protocol.md, now enforced).
 # shellcheck disable=SC2317  # invoked via the || rc pattern below
-if ! "$ROOT/scripts/extension-verdicts.sh" --guard "$first_dist_version"; then
-  rc=$?
+verdicts_rc=0
+"$ROOT/scripts/extension-verdicts.sh" --guard "$first_dist_version" || verdicts_rc=$?
+if ((verdicts_rc != 0)); then
+  rc=$verdicts_rc
   if ((rc == 1)); then
     echo "store submissions aborted; clear the open review first (see above)" >&2
     exit 1
