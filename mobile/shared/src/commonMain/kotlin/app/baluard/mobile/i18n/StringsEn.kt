@@ -113,6 +113,7 @@ internal val EN: Map<String, String> = mapOf(
     "recovery.copyPhrase" to "Copy recovery phrase",
     "recovery.saveTxt" to "Save as text file",
     "recovery.savePdf" to "Save as PDF",
+    "recovery.saveMd" to "Save as Markdown",
     "recovery.sheetWarning" to "Anyone who can read these 24 words can open this vault. Store this file somewhere safe.",
     "recovery.fileRisk" to "The file is saved without encryption. Keep it only on an encrypted or offline drive.",
         "recovery.lostWords" to "The words were lost when the screen restarted.",

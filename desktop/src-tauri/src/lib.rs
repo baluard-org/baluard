@@ -887,6 +887,7 @@ async fn save_recovery_phrase(
     let phrase = zeroize::Zeroizing::new(phrase);
     let sheet_format = match format.as_str() {
         "txt" => baluard_core::recovery_sheet::SheetFormat::Txt,
+        "md" => baluard_core::recovery_sheet::SheetFormat::Md,
         "pdf" => baluard_core::recovery_sheet::SheetFormat::Pdf,
         other => return Err(format!("Unknown recovery sheet format: {other}")),
     };
@@ -911,6 +912,7 @@ async fn save_recovery_phrase(
     // String is no longer moved into (and copied across) the closure.
     let bytes = zeroize::Zeroizing::new(match sheet_format {
         baluard_core::recovery_sheet::SheetFormat::Txt => sheet.to_txt().into_bytes(),
+        baluard_core::recovery_sheet::SheetFormat::Md => sheet.to_md().into_bytes(),
         baluard_core::recovery_sheet::SheetFormat::Pdf => sheet.to_pdf(),
     });
     let default_stem = file_stem
@@ -919,6 +921,9 @@ async fn save_recovery_phrase(
     let (filter_name, ext, default_name) = match sheet_format {
         baluard_core::recovery_sheet::SheetFormat::Txt => {
             ("Text", "txt", format!("{default_stem}.txt"))
+        }
+        baluard_core::recovery_sheet::SheetFormat::Md => {
+            ("Markdown", "md", format!("{default_stem}.md"))
         }
         baluard_core::recovery_sheet::SheetFormat::Pdf => {
             ("PDF", "pdf", format!("{default_stem}.pdf"))

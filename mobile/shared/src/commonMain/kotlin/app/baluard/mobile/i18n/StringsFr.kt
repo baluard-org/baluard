@@ -108,6 +108,7 @@ internal val FR: Map<String, String> = mapOf(
     "recovery.copyPhrase" to "Copier la phrase",
     "recovery.saveTxt" to "Enregistrer en .txt",
     "recovery.savePdf" to "Enregistrer en .pdf",
+    "recovery.saveMd" to "Enregistrer en .md",
     "recovery.sheetWarning" to "Conservez cette phrase hors ligne dans un endroit sûr. Toute personne en possession de ces 24 mots peut déverrouiller l'ensemble de votre coffre.",
     "recovery.fileRisk" to "Avertissement : l'enregistrement de la phrase dans un fichier non chiffré sur cet appareil présente un risque de sécurité si votre téléphone est compromis.",
     "recovery.lostWords" to "Mots perdus ? Vous pouvez afficher à nouveau la phrase complète dans Paramètres tant que le coffre est déverrouillé.",

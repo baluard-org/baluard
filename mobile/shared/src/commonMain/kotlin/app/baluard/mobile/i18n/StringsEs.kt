@@ -113,6 +113,7 @@ internal val ES: Map<String, String> = mapOf(
     "recovery.copyPhrase" to "Copiar frase de recuperación",
     "recovery.saveTxt" to "Guardar como archivo de texto",
     "recovery.savePdf" to "Guardar como PDF",
+    "recovery.saveMd" to "Guardar como Markdown",
     "recovery.sheetWarning" to "Cualquiera que pueda leer estas 24 palabras puede abrir esta bóveda. Guarda este archivo en un lugar seguro.",
     "recovery.fileRisk" to "El archivo se guarda sin cifrar. Consérvalo solo en un disco cifrado o externo.",
         "recovery.lostWords" to "Las palabras se perdieron al reiniciar la pantalla.",

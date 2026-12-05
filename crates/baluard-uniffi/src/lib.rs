@@ -272,6 +272,7 @@ pub fn recovery_sheet_bytes(
 
     let sheet_format = match format.as_str() {
         "txt" => SheetFormat::Txt,
+        "md" => SheetFormat::Md,
         "pdf" => SheetFormat::Pdf,
         other => {
             return Err(BaluardError::InvalidInput {
@@ -297,6 +298,7 @@ pub fn recovery_sheet_bytes(
     };
     Ok(match sheet_format {
         SheetFormat::Txt => sheet.to_txt().into_bytes(),
+        SheetFormat::Md => sheet.to_md().into_bytes(),
         SheetFormat::Pdf => sheet.to_pdf(),
     })
 }
@@ -3125,10 +3127,22 @@ mod tests {
     }
 
     #[test]
+    fn recovery_sheet_md_routes_to_core() {
+        let phrase = generate_recovery_phrase().unwrap().phrase;
+        let bytes =
+            recovery_sheet_bytes("md".into(), "T".into(), "W".into(), phrase.clone()).unwrap();
+        let md = String::from_utf8(bytes).unwrap();
+        assert!(md.starts_with("# T\n"));
+        for word in phrase.split_whitespace() {
+            assert!(md.contains(word));
+        }
+    }
+
+    #[test]
     fn recovery_sheet_rejects_bad_format_and_word_count() {
         let phrase = generate_recovery_phrase().unwrap().phrase;
-        let err =
-            recovery_sheet_bytes("md".into(), "T".into(), "W".into(), phrase.clone()).unwrap_err();
+        let err = recovery_sheet_bytes("docx".into(), "T".into(), "W".into(), phrase.clone())
+            .unwrap_err();
         assert!(err.to_string().contains("unknown recovery sheet format"));
         let err =
             recovery_sheet_bytes("txt".into(), "T".into(), "W".into(), "one two three".into())
