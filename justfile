@@ -354,6 +354,55 @@ release-status tag packages-sha="":
 test: _sysdeps-core
 	BALUARD_DISABLE_KEYRING=1 BALUARD_DISABLE_HWKEY=1 {{ linuxbrew_env }} {{ cargo_cmd }} test
 
+# Run the hw-seal suite against a software TPM. Linux only; needs swtpm
+# (Fedora: swtpm swtpm-tools, Debian: swtpm swtpm-tools, plus the
+# libtss2-tcti-swtpm TCTI that ships with them). Starts a throwaway
+# swtpm socket, points tss-esapi at it via TEST_TCTI, and flips
+# BALUARD_HW_KEY_TEST=1 so the real-chip tests leave their gate. Every
+# other suite ignores that env var.
+test-hw-swtpm: _sysdeps-core
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [[ "$(uname -s)" != "Linux" ]]; then
+		echo "swtpm leg is Linux-only."; exit 1
+	fi
+	command -v swtpm >/dev/null 2>&1 || {
+		echo "swtpm missing:"
+		echo "  Fedora:        sudo dnf install swtpm swtpm-tools"
+		echo "  Debian/Ubuntu: sudo apt install swtpm swtpm-tools"
+		exit 1
+	}
+	PORT=""
+	for candidate in 23210 23211 23212 23213 23214; do
+		if ! (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null; then
+			PORT=$candidate
+			break
+		fi
+	done
+	[[ -n "$PORT" ]] || { echo "no free swtpm port in 23210-23214"; exit 1; }
+	DIR=$(mktemp -d)
+	SWTPM_PID=""
+	cleanup() {
+		[[ -n "$SWTPM_PID" ]] && kill "$SWTPM_PID" 2>/dev/null || true
+		wait "$SWTPM_PID" 2>/dev/null || true
+		rm -rf "$DIR"
+	}
+	trap cleanup EXIT
+	swtpm_setup --tpm2 --tpmstate "$DIR" --createek --display >/dev/null
+	swtpm socket --tpm2 --tpmstate "dir=$DIR" \
+		--server type=tcp,port=$PORT --ctrl type=tcp,port=$((PORT + 1)) \
+		--flags not-need-init,startup-clear &
+	SWTPM_PID=$!
+	up=0
+	for _ in $(seq 1 50); do
+		(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && up=1 && break
+		sleep 0.1
+	done
+	[[ "$up" == 1 ]] || { echo "swtpm never opened port $PORT"; exit 1; }
+	echo "swtpm ready on 127.0.0.1:$PORT (state: $DIR)"
+	TEST_TCTI="swtpm:host=127.0.0.1,port=$PORT" BALUARD_HW_KEY_TEST=1 \
+		BALUARD_DISABLE_KEYRING=1 {{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-core --features hw-seal
+
 # Run tests in release mode
 # See the BALUARD_DISABLE_KEYRING note on `test`.
 test-release:

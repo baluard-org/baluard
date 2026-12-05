@@ -85,7 +85,7 @@ A disk image plus a correct password guess is insufficient to open a hardware-se
 
 Loss of the chip requires recovery-phrase enrollment on that device, and disabling the feature requires a working chip. Users must understand both outcomes before enabling it, so the enable dialog states both together. Per-use consent is currently available only on the supported Secure Enclave path.
 
-The macOS implementation depends on stable code signing and provisioning. Linux builds require `tpm2-tss-devel` and appropriate TSS access. Real-hardware integration tests are gated by `BALUARD_HW_KEY_TEST=1`, and Linux CI can use `swtpm` (not yet wired). The release recipes enable the feature (`hw-seal`), so shipped builds carry the chip backends; `BALUARD_DISABLE_HWKEY=1` disables them at runtime. Mobile keystores are not implemented by this decision.
+The macOS implementation depends on stable code signing and provisioning. Linux builds require `tpm2-tss-devel` and appropriate TSS access. Real-hardware integration tests are gated by `BALUARD_HW_KEY_TEST=1`; `just test-hw-swtpm` runs them against a software TPM (swtpm socket + `TEST_TCTI`). The release recipes enable the feature (`hw-seal`), so shipped builds carry the chip backends; `BALUARD_DISABLE_HWKEY=1` disables them at runtime. Mobile keystores are not implemented by this decision.
 
 ## References
 
