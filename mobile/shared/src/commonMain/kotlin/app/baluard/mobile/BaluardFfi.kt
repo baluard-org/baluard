@@ -32,6 +32,7 @@ interface MobileVaultInterface {
     suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String
     suspend fun addCipher(payload: kotlin.String): kotlin.String
     suspend fun approvalsList(): kotlin.String
+    suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String
     suspend fun archiveCipher(id: kotlin.String)
     suspend fun attachAck(tip: kotlin.String): kotlin.String
     suspend fun attachCompact(payload: kotlin.String): kotlin.String
@@ -69,6 +70,7 @@ interface MobileVaultInterface {
     suspend fun deleteCipher(id: kotlin.String)
     suspend fun deleteFolder(id: kotlin.String)
     suspend fun deleteTag(name: kotlin.String): kotlin.String
+    suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     suspend fun deviceId(): kotlin.String
     suspend fun deviceName(): kotlin.String
     suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String
@@ -171,6 +173,7 @@ interface MobileVaultInterface {
     suspend fun spaceSettingsSet(inviteAuthority: kotlin.String?, allowViewerExport: kotlin.Boolean?, guestEnabled: kotlin.Boolean?, trashPolicy: kotlin.String?, joinApproval: kotlin.String?, quorumAdminOps: kotlin.ULong?, collectionCreateAuthority: kotlin.String?)
     suspend fun spaceStatus(): kotlin.String
     suspend fun sshGenerateKey(keyType: kotlin.String): kotlin.String
+    suspend fun standaloneRequests(): kotlin.String
     suspend fun syncNow(): SyncPullOutcome
     suspend fun syncOfflineTick()
     suspend fun syncOnBackground()
@@ -213,6 +216,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String
     override suspend fun addCipher(payload: kotlin.String): kotlin.String
     override suspend fun approvalsList(): kotlin.String
+    override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String
     override suspend fun archiveCipher(id: kotlin.String)
     override suspend fun attachAck(tip: kotlin.String): kotlin.String
     override suspend fun attachCompact(payload: kotlin.String): kotlin.String
@@ -250,6 +254,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun deleteCipher(id: kotlin.String)
     override suspend fun deleteFolder(id: kotlin.String)
     override suspend fun deleteTag(name: kotlin.String): kotlin.String
+    override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     override suspend fun deviceId(): kotlin.String
     override suspend fun deviceName(): kotlin.String
     override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String
@@ -352,6 +357,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun spaceSettingsSet(inviteAuthority: kotlin.String?, allowViewerExport: kotlin.Boolean?, guestEnabled: kotlin.Boolean?, trashPolicy: kotlin.String?, joinApproval: kotlin.String?, quorumAdminOps: kotlin.ULong?, collectionCreateAuthority: kotlin.String?)
     override suspend fun spaceStatus(): kotlin.String
     override suspend fun sshGenerateKey(keyType: kotlin.String): kotlin.String
+    override suspend fun standaloneRequests(): kotlin.String
     override suspend fun syncNow(): SyncPullOutcome
     override suspend fun syncOfflineTick()
     override suspend fun syncOnBackground()

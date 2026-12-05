@@ -9819,6 +9819,255 @@ impl VaultState {
         .to_string())
     }
 
+    fn access_seen_path(vault_id: uuid::Uuid) -> std::path::PathBuf {
+        baluard_core::paths::data_dir()
+            .join("msg-board")
+            .join(format!("{vault_id}-access-seen.json"))
+    }
+
+    fn filter_and_record_seen_requests(
+        vault_id: uuid::Uuid,
+        reqs: Vec<baluard_core::sync::msgbus::PendingAccessRequest>,
+        now: u64,
+    ) -> Vec<(baluard_core::sync::msgbus::PendingAccessRequest, u64)> {
+        use baluard_core::sync::msgbus::{
+            ACCESS_CLOCK_SKEW_SECS, ACCESS_PRUNE_SECS, MAX_PENDING_ACCESS_REQUESTS,
+        };
+        let path = Self::access_seen_path(vault_id);
+        let mut seen: std::collections::HashMap<String, u64> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let retention = ACCESS_PRUNE_SECS + ACCESS_CLOCK_SKEW_SECS;
+        seen.retain(|_, ts| now.saturating_sub(*ts) <= retention);
+
+        let mut out = Vec::new();
+        for req in reqs {
+            if req.at < now.saturating_sub(ACCESS_PRUNE_SECS)
+                || req.at > now.saturating_add(ACCESS_CLOCK_SKEW_SECS)
+            {
+                continue;
+            }
+            let first_seen = *seen.entry(req.req_id.clone()).or_insert(now);
+            let age = now.saturating_sub(first_seen);
+            if age <= 300 {
+                out.push((first_seen, req, 300u64.saturating_sub(age)));
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.req_id.cmp(&b.1.req_id)));
+        out.truncate(MAX_PENDING_ACCESS_REQUESTS);
+
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(raw) = serde_json::to_string(&seen) {
+            let _ = std::fs::write(&path, raw);
+        }
+        out.into_iter().map(|(_, r, ttl)| (r, ttl)).collect()
+    }
+
+    /// List pending standalone access requests from `refs/notes/baluard-msgs` (ADR 0119).
+    pub async fn standalone_requests(&self, _payload: &str) -> Result<String, String> {
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let can_approve = handle.unlocked().holds_root();
+        if !can_approve {
+            return Ok(serde_json::json!({
+                "can_approve": false,
+                "requests": [],
+            })
+            .to_string());
+        }
+        let vault_id = handle.vault_id;
+        let vault_path = handle.path.clone();
+        let device_id = handle.device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        drop(guard);
+
+        let reqs = tokio::task::spawn_blocking(
+            move || -> Result<
+                Vec<baluard_core::sync::msgbus::PendingAccessRequest>,
+                baluard_core::error::BaluardError,
+            > {
+                let engine = baluard_core::sync::engine::SyncEngine::new(
+                    &vault_path,
+                    &device_id,
+                    devkey_seal.as_deref(),
+                );
+                let repo = engine.open_repo()?;
+                engine.read_access_requests(&repo, "origin")
+            },
+        )
+        .await
+        .map_err(|e| format!("standalone requests task: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let active = Self::filter_and_record_seen_requests(vault_id, reqs, now);
+        let rows: Vec<serde_json::Value> = active
+            .into_iter()
+            .map(|(r, expires_in_secs)| {
+                serde_json::json!({
+                    "req_id": r.req_id,
+                    "epoch": r.epoch,
+                    "expires_in_secs": expires_in_secs,
+                })
+            })
+            .collect();
+
+        Ok(serde_json::json!({
+            "can_approve": true,
+            "requests": rows,
+        })
+        .to_string())
+    }
+
+    /// Approve a pending standalone access request using the 8-char code and master password (ADR 0119).
+    pub async fn approve_standalone(&self, payload: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        struct ApproveStandaloneReq {
+            code: String,
+            password: String,
+        }
+        impl Drop for ApproveStandaloneReq {
+            fn drop(&mut self) {
+                self.code.zeroize();
+                self.password.zeroize();
+            }
+        }
+        let mut req: ApproveStandaloneReq =
+            serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let code = zeroize::Zeroizing::new(std::mem::take(&mut req.code));
+        let password = zeroize::Zeroizing::new(std::mem::take(&mut req.password));
+        drop(req);
+
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let vault_id = handle.vault_id;
+        let vault_id_str = vault_id.to_string();
+        let vault_path = handle.path.clone();
+        let device_id = handle.device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        let unlocked = handle.unlocked();
+        let current_epoch = unlocked.sgk().map_err(|e| e.to_string())?.epoch();
+        let root_key =
+            zeroize::Zeroizing::new(*unlocked.root().map_err(|e| e.to_string())?.as_bytes());
+        drop(guard);
+
+        let kek = tokio::task::spawn_blocking({
+            let vault_path = vault_path.clone();
+            let password = zeroize::Zeroizing::new(password);
+            move || baluard_core::vault::canary::derive_verified_kek_at(&vault_path, &password)
+        })
+        .await
+        .map_err(|e| format!("verify task: {e}"))?
+        .map_err(|e| match e {
+            baluard_core::error::BaluardError::Crypto(
+                baluard_core::error::CryptoError::DecryptFailed(m),
+            ) if m == "master password incorrect" => "master password incorrect".to_string(),
+            other => other.to_string(),
+        })?;
+
+        let approved_id = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &vault_path,
+                &device_id,
+                devkey_seal.as_deref(),
+            );
+            let repo = engine.open_repo().map_err(|e| e.to_string())?;
+            let reqs = engine
+                .read_access_requests(&repo, "origin")
+                .map_err(|e| e.to_string())?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let active = Self::filter_and_record_seen_requests(vault_id, reqs, now);
+
+            for (cand, _) in active {
+                if cand.epoch != current_epoch {
+                    continue;
+                }
+                if baluard_core::crypto::standalone_access::verify_request_tag(
+                    &code,
+                    &vault_id_str,
+                    cand.epoch,
+                    cand.at,
+                    &cand.eph_pub,
+                    &cand.nonce,
+                    &cand.tag,
+                )
+                .map_err(|e| e.to_string())?
+                {
+                    let ok = engine
+                        .publish_access_grant(
+                            &repo,
+                            "origin",
+                            &cand,
+                            &root_key,
+                            &kek,
+                            &vault_id_str,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if !ok {
+                        return Err("Failed to publish approval to message board".into());
+                    }
+                    return Ok(cand.req_id);
+                }
+            }
+            Err("No pending request matched that verification code".into())
+        })
+        .await
+        .map_err(|e| format!("approve standalone task: {e}"))??;
+
+        Ok(serde_json::json!({
+            "approved": true,
+            "req_id": approved_id,
+        })
+        .to_string())
+    }
+
+    /// Deny a pending standalone access request (ADR 0119).
+    pub async fn deny_standalone(&self, payload: &str) -> Result<String, String> {
+        let req: serde_json::Value = serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let req_id = req["req_id"].as_str().ok_or("missing req_id")?.to_string();
+        let epoch = req["epoch"].as_u64().ok_or("missing epoch")?;
+
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let unlocked = handle.unlocked();
+        if !unlocked.holds_root() {
+            return Err("Only vault owners can deny standalone requests".into());
+        }
+        let vault_path = handle.path.clone();
+        let device_id = handle.device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        drop(guard);
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &vault_path,
+                &device_id,
+                devkey_seal.as_deref(),
+            );
+            let repo = engine.open_repo().map_err(|e| e.to_string())?;
+            let ok = engine
+                .publish_access_deny(&repo, "origin", &req_id, epoch)
+                .map_err(|e| e.to_string())?;
+            if !ok {
+                return Err("Failed to publish denial to message board".into());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("deny standalone task: {e}"))??;
+
+        Ok(serde_json::json!({ "denied": true }).to_string())
+    }
+
     /// Classify the shared attachments line for this device: does it
     /// still carry the tip this device last accepted, and does the
     /// current tip belong to this vault? Works on a locked vault — the

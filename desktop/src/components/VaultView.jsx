@@ -6,6 +6,7 @@ import { useVault } from "../context/VaultContext.jsx";
 import { toastError } from "../context/toastSignal.js";
 import { useI18n } from "../i18n/index.jsx";
 import BridgeUnlockBanner from "./BridgeUnlockBanner.jsx";
+import StandaloneApprovalsCard from "./StandaloneApprovalsCard.jsx";
 import { daemon } from "../lib/daemon.js";
 import { buildFolderCreatePayload, buildAttachUploadPayload, buildAttachDeletePayload } from "../lib/payload.js";
 import { categoriesCollapsed as readCategoriesCollapsed, setCategoriesCollapsed, visibleCategories } from "../lib/categories.js";
@@ -393,6 +394,9 @@ export default function VaultView() {
           <BridgeUnlockBanner onUnlock={(row) => {
             setSwitchUnlockTarget({ slug: row.slug, display_name: row.display_name });
           }} />
+
+          {/* Standalone ephemeral access approvals (ADR 0119) */}
+          <StandaloneApprovalsCard />
 
           {/* Active Vault Switcher Card */}
           <VaultSwitcher onLockedTarget={(row) => {

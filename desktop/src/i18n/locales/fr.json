@@ -1628,5 +1628,14 @@
   "mcp.durationMinutes": "{n} min",
   "mcp.expiresIn": "auto-approbation finie dans {n} min",
   "mcp.yoloEnabled": "Auto-approbation activée.",
-  "mcp.yoloDisabled": "Auto-approbation désactivée."
+  "mcp.yoloDisabled": "Auto-approbation désactivée.",
+  "standaloneApproval.title": "Demande d'accès navigateur ({n})",
+  "standaloneApproval.hint": "Saisissez le code à 8 caractères affiché dans le navigateur et votre mot de passe principal. L'approbation accorde un accès en lecture pour cette session.",
+  "standaloneApproval.codePlaceholder": "Code à 8 caractères",
+  "standaloneApproval.passwordPlaceholder": "Mot de passe principal",
+  "standaloneApproval.approve": "Approuver",
+  "standaloneApproval.deny": "Refuser",
+  "standaloneApproval.checkNow": "Vérifier",
+  "standaloneApproval.approved": "Accès navigateur approuvé.",
+  "standaloneApproval.failed": "Impossible d'approuver l'accès."
 }

@@ -65,12 +65,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.baluard.mobile.BaluardException
 import app.baluard.mobile.MobileVault
+import app.baluard.mobile.data.MobileStandaloneRequestsState
+import app.baluard.mobile.data.VaultRepository
 import app.baluard.mobile.detail.normalizeTypeTag
 import app.baluard.mobile.detail.typeLabelKey
 import app.baluard.mobile.i18n.t
 import app.baluard.mobile.platform.BaluardBrandLock
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
+import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.components.CipherRowCard
 import app.baluard.mobile.ui.components.SectionCard
@@ -681,6 +685,9 @@ fun VaultHomeScreen(
                 }
                 return@Column
             }
+
+            // ── Standalone ephemeral access approvals (ADR 0119) ──
+            StandaloneApprovalsCard(vault = vault, revision = revision)
 
             // ── TOTP ──
             SectionCard(
@@ -1417,4 +1424,124 @@ private fun AskAccessDialog(
             TextButton(onClick = onDismiss) { Text(t("common.close")) }
         },
     )
+}
+
+@Composable
+private fun StandaloneApprovalsCard(
+    vault: MobileVault,
+    revision: Int,
+) {
+    val repo = remember { VaultRepository() }
+    val scope = rememberCoroutineScope()
+    var state by remember(vault) {
+        mutableStateOf(MobileStandaloneRequestsState(canApprove = false, requests = emptyList()))
+    }
+    var code by remember(vault) { mutableStateOf("") }
+    var password by remember(vault) { mutableStateOf("") }
+    var busy by remember(vault) { mutableStateOf(false) }
+
+    suspend fun refresh() {
+        runCatching { repo.standaloneRequests(vault) }.onSuccess { state = it }
+    }
+
+    LaunchedEffect(vault, revision) {
+        while (true) {
+            refresh()
+            kotlinx.coroutines.delay(30_000L)
+        }
+    }
+
+    if (!state.canApprove || state.requests.isEmpty()) return
+
+    SectionCard(
+        title = t("standaloneApproval.title", state.requests.size),
+        modifier = Modifier.padding(horizontal = 16.dp),
+        trailing = {
+            TextButton(
+                onClick = { scope.launch { refresh() } },
+                enabled = !busy,
+            ) {
+                Text(
+                    text = t("standaloneApproval.checkNow"),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        },
+    ) {
+        Text(
+            text = t("standaloneApproval.hint"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+        BaluardTextField(
+            value = code,
+            onValueChange = { code = it },
+            label = t("standaloneApproval.codePlaceholder"),
+            mono = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        BaluardTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = t("standaloneApproval.passwordPlaceholder"),
+            isPassword = true,
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BaluardPrimaryButton(
+                text = t("standaloneApproval.approve"),
+                enabled = !busy && code.trim().isNotEmpty() && password.isNotEmpty(),
+                loading = busy,
+                onClick = {
+                    val trimmedCode = code.trim()
+                    val pw = password
+                    if (busy || trimmedCode.isEmpty() || pw.isEmpty()) return@BaluardPrimaryButton
+                    busy = true
+                    scope.launch {
+                        runCatching { repo.approveStandalone(vault, trimmedCode, pw) }
+                            .onSuccess {
+                                code = ""
+                                password = ""
+                                Toast.success(t("standaloneApproval.approved"))
+                                refresh()
+                            }
+                            .onFailure { err ->
+                                val msg = when (err) {
+                                    is BaluardException.WrongPassword -> t("login.wrongPassword")
+                                    else -> err.message ?: t("standaloneApproval.failed")
+                                }
+                                Toast.error(msg)
+                            }
+                        busy = false
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+            BaluardOutlinedButton(
+                text = t("standaloneApproval.deny"),
+                enabled = !busy,
+                onClick = {
+                    val first = state.requests.firstOrNull() ?: return@BaluardOutlinedButton
+                    busy = true
+                    scope.launch {
+                        runCatching { repo.denyStandalone(vault, first.reqId, first.epoch) }
+                            .onSuccess { refresh() }
+                            .onFailure { err ->
+                                Toast.error(err.message ?: t("standaloneApproval.failed"))
+                            }
+                        busy = false
+                    }
+                },
+            )
+        }
+    }
+    Spacer(Modifier.height(14.dp))
 }

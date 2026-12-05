@@ -70,12 +70,42 @@ function execCopy(text, cause) {
   return Promise.resolve();
 }
 
+let keepaliveTimer = null;
+let keepaliveStopTimer = null;
+
+function stopKeepalive() {
+  if (keepaliveTimer) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = null;
+  }
+  if (keepaliveStopTimer) {
+    clearTimeout(keepaliveStopTimer);
+    keepaliveStopTimer = null;
+  }
+}
+
 export function handleOffscreenMessage(msg, sender, sendResponse) {
   if (!msg || msg.target !== "offscreen") return;
   // B6: only this extension's own service worker may drive the clipboard.
   // Content scripts never legitimately send target:"offscreen"; fail
   // closed on anything that is not the extension itself without a tab.
   if (!sender || sender.id !== chrome.runtime.id || sender.tab) return;
+  if (msg.action === "offscreen-keepalive-start") {
+    stopKeepalive();
+    keepaliveTimer = setInterval(() => {
+      try {
+        chrome.runtime.sendMessage({ type: "offscreen-keepalive" }).catch?.(() => {});
+      } catch {}
+    }, 20_000);
+    keepaliveStopTimer = setTimeout(stopKeepalive, 310_000);
+    sendResponse({ ok: true });
+    return;
+  }
+  if (msg.action === "offscreen-keepalive-stop") {
+    stopKeepalive();
+    sendResponse({ ok: true });
+    return;
+  }
   if (msg.action === "offscreen-copy") {
     writeClipboard(msg.text || "")
       .then(() => {

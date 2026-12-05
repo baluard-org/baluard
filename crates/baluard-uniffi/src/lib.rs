@@ -1671,6 +1671,80 @@ impl MobileVault {
             .map_err(|e| BaluardError::Vault { detail: e })
     }
 
+    /// Pending standalone browser access requests from `refs/notes/baluard-msgs` (ADR 0119).
+    /// Returns `{can_approve, requests: [{req_id, epoch, expires_in_secs}]}`.
+    pub async fn standalone_requests(&self) -> Result<String, BaluardError> {
+        self.state
+            .standalone_requests("{}")
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
+    /// Approve a pending standalone browser access request using the 8-char code
+    /// and master password (ADR 0119). Returns `{approved: true, req_id}`.
+    pub async fn approve_standalone(
+        &self,
+        code: String,
+        password: String,
+    ) -> Result<String, BaluardError> {
+        use zeroize::{Zeroize, Zeroizing};
+        let code = Zeroizing::new(code);
+        let password = Zeroizing::new(password);
+        let vault_key = self.state.vault_path.to_string_lossy().into_owned();
+        let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
+            baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::Backoff(d)
+            | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
+                return Err(BaluardError::Vault {
+                    detail: format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ),
+                });
+            }
+        };
+        let mut payload = serde_json::json!({
+            "code": &*code,
+            "password": &*password,
+        })
+        .to_string();
+        let res = self.state.approve_standalone(&payload).await;
+        payload.zeroize();
+        match res {
+            Ok(json) => {
+                permit.commit_success();
+                Ok(json)
+            }
+            Err(e) => {
+                if e == "master password incorrect" {
+                    permit.commit_failure();
+                    Err(BaluardError::WrongPassword)
+                } else {
+                    permit.commit_neutral();
+                    Err(BaluardError::Vault { detail: e })
+                }
+            }
+        }
+    }
+
+    /// Deny a pending standalone browser access request (ADR 0119).
+    /// Returns `{denied: true, req_id}`.
+    pub async fn deny_standalone(
+        &self,
+        req_id: String,
+        epoch: u64,
+    ) -> Result<String, BaluardError> {
+        let payload = serde_json::json!({
+            "req_id": req_id,
+            "epoch": epoch,
+        })
+        .to_string();
+        self.state
+            .deny_standalone(&payload)
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
     /// Grant collection access. Payload: `{id, member_id, access:
     /// "read"|"write"|"manage", expires_at?}` (expires_at is an absolute
     /// epoch second; absent = never).
@@ -4471,5 +4545,26 @@ mod tests {
         assert!(hist.contains("secret_pass_123"));
         vault.generator_history_clear().await.unwrap();
         assert_eq!(vault.generator_history_list().await.unwrap(), "[]");
+    }
+
+    #[tokio::test]
+    async fn standalone_requests_and_wrong_password_surface() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v").to_string_lossy().into_owned();
+        let vault = create_vault(path, "pass123".to_string(), "Standalone Test".to_string())
+            .await
+            .unwrap();
+        vault.unlock("pass123".to_string()).await.unwrap();
+
+        // Without a configured `origin` remote, standalone_requests reports the missing remote cleanly.
+        let err = vault.standalone_requests().await.unwrap_err();
+        assert!(matches!(err, BaluardError::Vault { .. }));
+
+        // Master password verification runs before touching the remote and maps to WrongPassword.
+        let err = vault
+            .approve_standalone("ABCD-EFGH".to_string(), "wrong".to_string())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BaluardError::WrongPassword));
     }
 }

@@ -682,7 +682,7 @@ fn local_wrap_aad(
     aad
 }
 
-fn fill_random(buf: &mut [u8]) -> Result<(), String> {
+pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         #[link(wasm_import_module = "env")]

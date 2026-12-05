@@ -710,4 +710,86 @@ describe("wasm-core + standalone manager", () => {
       else delete globalThis.chrome.storage.session;
     }
   });
+
+  it("postGitHubMsgBusEntry refuses to create a rootless tree when refExists has no baseTreeSha", async () => {
+    const { postGitHubMsgBusEntry } = await import("../src/git-provider.js");
+    const fetchFn = vi.fn(async (url) => {
+      if (url.endsWith("/git/blobs")) {
+        return new Response(JSON.stringify({ sha: "blob1" }), { status: 201 });
+      }
+      if (url.includes("/git/ref/notes/baluard-msgs")) {
+        return new Response(JSON.stringify({ object: { sha: "commit1" } }), { status: 200 });
+      }
+      if (url.includes("/git/commits/commit1")) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    await expect(
+      postGitHubMsgBusEntry({
+        repo: "owner/vault",
+        token: "gho_test",
+        entryPath: "msgs/access/1-a.json",
+        entryJson: "{}",
+        fetchFn,
+      })
+    ).rejects.toThrow(/commit tree/i);
+  });
+
+  it("pollGitHubAccessResponse walks msgs/access, ignores access.deny, and caches seenShas", async () => {
+    const { pollGitHubAccessResponse } = await import("../src/git-provider.js");
+    const denyJson = JSON.stringify({ type: "access.deny", body: { req_id: "req1", epoch: 1 } });
+    const grantJson = JSON.stringify({ type: "access.grant", enc: "sealed_payload", body: { req_id: "req1", epoch: 1 } });
+    let grantVisible = false;
+    const blobFetches = [];
+    const fetchFn = vi.fn(async (url) => {
+      if (url.includes("/git/ref/notes/baluard-msgs")) {
+        return new Response(JSON.stringify({ object: { sha: "c1" } }), { status: 200 });
+      }
+      if (url.includes("/git/commits/c1")) {
+        return new Response(JSON.stringify({ tree: { sha: "t_root" } }), { status: 200 });
+      }
+      if (url.endsWith("/git/trees/t_root")) {
+        return new Response(JSON.stringify({ tree: [{ path: "msgs", type: "tree", sha: "t_msgs" }] }), { status: 200 });
+      }
+      if (url.endsWith("/git/trees/t_msgs")) {
+        return new Response(JSON.stringify({ tree: [{ path: "access", type: "tree", sha: "t_access" }] }), { status: 200 });
+      }
+      if (url.endsWith("/git/trees/t_access")) {
+        const entries = [{ path: "100-deny.json", type: "blob", sha: "b_deny" }];
+        if (grantVisible) entries.push({ path: "101-grant.json", type: "blob", sha: "b_grant" });
+        return new Response(JSON.stringify({ tree: entries }), { status: 200 });
+      }
+      if (url.endsWith("/git/blobs/b_deny")) {
+        blobFetches.push("b_deny");
+        return new Response(denyJson, { status: 200 });
+      }
+      if (url.endsWith("/git/blobs/b_grant")) {
+        blobFetches.push("b_grant");
+        return new Response(grantJson, { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    const seenShas = new Set();
+    const first = await pollGitHubAccessResponse({
+      repo: "owner/vault",
+      token: "gho_test",
+      reqId: "req1",
+      seenShas,
+      fetchFn,
+    });
+    expect(first).toBeNull();
+    expect(blobFetches).toEqual(["b_deny"]);
+
+    grantVisible = true;
+    const second = await pollGitHubAccessResponse({
+      repo: "owner/vault",
+      token: "gho_test",
+      reqId: "req1",
+      seenShas,
+      fetchFn,
+    });
+    expect(second).toEqual({ status: "granted", enc: "sealed_payload", epoch: 1, sha: "b_grant" });
+    expect(blobFetches).toEqual(["b_deny", "b_grant"]);
+  });
 });

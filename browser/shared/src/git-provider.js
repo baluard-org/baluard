@@ -631,3 +631,241 @@ export async function listVaultRepos({ provider, token, authType = "", baseUrl =
 
   return probed.filter((r) => r.isVault);
 }
+
+// ── GitHub Git Data API for refs/notes/baluard-msgs (ADR 0119) ─────────────
+
+async function ghJson(url, opts = {}) {
+  const { token, authType = "", fetchFn = fetch, method = "GET", body } = opts;
+  const resp = await fetchWithTimeout(fetchFn, url, {
+    method,
+    headers: authHeaders("github", token, body ? { "Content-Type": "application/json" } : {}, authType),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (resp.status === 404) return { status: 404, data: null, headers: resp.headers };
+  if (resp.status === 422) return { status: 422, data: await resp.json().catch(() => null), headers: resp.headers };
+  if (resp.status === 401 || resp.status === 403) {
+    if (resp.status === 403) {
+      const remaining = resp.headers?.get?.("x-ratelimit-remaining");
+      const errBody = await resp.text().catch(() => "");
+      if (remaining === "0" || /rate limit/i.test(errBody)) {
+        throw providerError("GitHub rate limit reached. Wait a moment and retry.", "rate-limited", 403);
+      }
+    }
+    throw providerError("GitHub authentication failed or token lacks repo write access.", "auth-failed", resp.status);
+  }
+  if (!resp.ok) {
+    throw providerError(`GitHub API error (${resp.status}).`, "provider-error");
+  }
+  return { status: resp.status, data: await resp.json(), headers: resp.headers };
+}
+
+export async function fetchGitHubRootCommitSha({ repo, branch = "main", token, baseUrl = "", authType = "", fetchFn = fetch }) {
+  const base = normalizeBase("github", baseUrl);
+  const cleanRepo = validateRepo(repo);
+  const first = await ghJson(
+    `${base}/repos/${cleanRepo}/commits?sha=${encodeURIComponent(branch)}&per_page=1`,
+    { token, authType, fetchFn }
+  );
+  if (!Array.isArray(first.data) || first.data.length === 0) {
+    throw providerError("Could not locate vault root commit.", "invalid-vault");
+  }
+  const link = first.headers?.get?.("link") || "";
+  const lastMatch = /<([^>]+)>;\s*rel="last"/.exec(link);
+  if (!lastMatch) {
+    return first.data[0].sha;
+  }
+  const last = await ghJson(lastMatch[1], { token, authType, fetchFn });
+  if (!Array.isArray(last.data) || last.data.length === 0) {
+    return first.data[0].sha;
+  }
+  return last.data[last.data.length - 1].sha;
+}
+
+export async function postGitHubMsgBusEntry({
+  repo,
+  branch = "main",
+  token,
+  baseUrl = "",
+  authType = "",
+  entryPath,
+  entryJson,
+  fetchFn = fetch,
+}) {
+  const base = normalizeBase("github", baseUrl);
+  const cleanRepo = validateRepo(repo);
+  const blobRes = await ghJson(`${base}/repos/${cleanRepo}/git/blobs`, {
+    token,
+    authType,
+    fetchFn,
+    method: "POST",
+    body: { content: entryJson, encoding: "utf-8" },
+  });
+  const blobSha = blobRes.data?.sha;
+  if (!blobSha) {
+    throw providerError("Failed to create message blob on GitHub.", "provider-error");
+  }
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const refRes = await ghJson(`${base}/repos/${cleanRepo}/git/ref/notes/baluard-msgs`, {
+      token,
+      authType,
+      fetchFn,
+    });
+    const refExists = refRes.status === 200 && refRes.data?.object?.sha;
+    let parentSha;
+    let baseTreeSha = null;
+    if (refExists) {
+      parentSha = refRes.data.object.sha;
+      const commitRes = await ghJson(`${base}/repos/${cleanRepo}/git/commits/${parentSha}`, {
+        token,
+        authType,
+        fetchFn,
+      });
+      baseTreeSha = commitRes.data?.tree?.sha || null;
+      if (!baseTreeSha) {
+        throw providerError("Failed to read message board commit tree.", "provider-error");
+      }
+    } else {
+      parentSha = await fetchGitHubRootCommitSha({ repo: cleanRepo, branch, token, baseUrl, authType, fetchFn });
+    }
+
+    const treeBody = {
+      tree: [{ path: entryPath, mode: "100644", type: "blob", sha: blobSha }],
+    };
+    if (baseTreeSha) treeBody.base_tree = baseTreeSha;
+    const treeRes = await ghJson(`${base}/repos/${cleanRepo}/git/trees`, {
+      token,
+      authType,
+      fetchFn,
+      method: "POST",
+      body: treeBody,
+    });
+    const treeSha = treeRes.data?.sha;
+    if (!treeSha) {
+      throw providerError("Failed to create message board tree on GitHub.", "provider-error");
+    }
+
+    const commitRes = await ghJson(`${base}/repos/${cleanRepo}/git/commits`, {
+      token,
+      authType,
+      fetchFn,
+      method: "POST",
+      body: {
+        message: "baluard-msgs: standalone access request",
+        tree: treeSha,
+        parents: [parentSha],
+      },
+    });
+    const newCommitSha = commitRes.data?.sha;
+    if (!newCommitSha) {
+      throw providerError("Failed to create message board commit on GitHub.", "provider-error");
+    }
+
+    if (refExists) {
+      const patchRes = await ghJson(`${base}/repos/${cleanRepo}/git/refs/notes/baluard-msgs`, {
+        token,
+        authType,
+        fetchFn,
+        method: "PATCH",
+        body: { sha: newCommitSha, force: false },
+      });
+      if (patchRes.status === 422) continue;
+      return newCommitSha;
+    } else {
+      const createRes = await ghJson(`${base}/repos/${cleanRepo}/git/refs`, {
+        token,
+        authType,
+        fetchFn,
+        method: "POST",
+        body: { ref: "refs/notes/baluard-msgs", sha: newCommitSha },
+      });
+      if (createRes.status === 422) continue;
+      return newCommitSha;
+    }
+  }
+  throw providerError("Concurrent update conflict on message board; retry.", "conflict");
+}
+
+export async function pollGitHubAccessResponse({
+  repo,
+  token,
+  baseUrl = "",
+  authType = "",
+  reqId,
+  seenShas = null,
+  fetchFn = fetch,
+}) {
+  const base = normalizeBase("github", baseUrl);
+  const cleanRepo = validateRepo(repo);
+  const refRes = await ghJson(`${base}/repos/${cleanRepo}/git/ref/notes/baluard-msgs`, {
+    token,
+    authType,
+    fetchFn,
+  });
+  if (refRes.status === 404 || !refRes.data?.object?.sha) return null;
+  const commitRes = await ghJson(`${base}/repos/${cleanRepo}/git/commits/${refRes.data.object.sha}`, {
+    token,
+    authType,
+    fetchFn,
+  });
+  const rootTreeSha = commitRes.data?.tree?.sha;
+  if (!rootTreeSha) return null;
+
+  // Walk msgs -> access non-recursively so large vaults never hit ?recursive=1 truncation.
+  const rootTreeRes = await ghJson(`${base}/repos/${cleanRepo}/git/trees/${rootTreeSha}`, {
+    token,
+    authType,
+    fetchFn,
+  });
+  const msgsEntry = (Array.isArray(rootTreeRes.data?.tree) ? rootTreeRes.data.tree : []).find(
+    (e) => e.type === "tree" && e.path === "msgs"
+  );
+  if (!msgsEntry?.sha) return null;
+
+  const msgsTreeRes = await ghJson(`${base}/repos/${cleanRepo}/git/trees/${msgsEntry.sha}`, {
+    token,
+    authType,
+    fetchFn,
+  });
+  const accessEntry = (Array.isArray(msgsTreeRes.data?.tree) ? msgsTreeRes.data.tree : []).find(
+    (e) => e.type === "tree" && e.path === "access"
+  );
+  if (!accessEntry?.sha) return null;
+
+  const accessTreeRes = await ghJson(`${base}/repos/${cleanRepo}/git/trees/${accessEntry.sha}`, {
+    token,
+    authType,
+    fetchFn,
+  });
+  const accessBlobs = (Array.isArray(accessTreeRes.data?.tree) ? accessTreeRes.data.tree : []).filter(
+    (e) => e.type === "blob" && typeof e.path === "string" && e.path.endsWith(".json")
+  );
+  // Check newest first by filename timestamp.
+  accessBlobs.sort((a, b) => (b.path > a.path ? 1 : -1));
+  const decoder = new TextDecoder();
+  for (const item of accessBlobs) {
+    if (seenShas?.has(item.sha)) continue;
+    const bytes = await fetchBlobBytes({
+      provider: "github",
+      baseUrl,
+      repo: cleanRepo,
+      sha: item.sha,
+      token,
+      authType,
+      fetchFn,
+    });
+    if (!bytes) continue;
+    seenShas?.add(item.sha);
+    let doc;
+    try {
+      doc = JSON.parse(decoder.decode(bytes));
+    } catch {
+      continue;
+    }
+    if (!doc || doc.body?.req_id !== reqId) continue;
+    if (doc.type === "access.grant" && typeof doc.enc === "string") {
+      return { status: "granted", enc: doc.enc, epoch: doc.body?.epoch, sha: item.sha };
+    }
+  }
+  return null;
+}

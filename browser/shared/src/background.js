@@ -152,10 +152,40 @@ function parsePayloadObj(payload) {
   return payload;
 }
 
+function setOffscreenKeepalive(active) {
+  if (!chrome.offscreen || !chrome.offscreen.createDocument) return;
+  if (active) {
+    ensureOffscreen()
+      .then(() =>
+        chrome.runtime.sendMessage({ target: "offscreen", action: "offscreen-keepalive-start" })
+      )
+      .catch(() => {});
+  } else {
+    hasOffscreenDocument()
+      .then((exists) => {
+        if (exists) {
+          return chrome.runtime.sendMessage({ target: "offscreen", action: "offscreen-keepalive-stop" });
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 function send(action, payload) {
   return (async () => {
     if ((await getBackendMode()) === "standalone") {
-      return standalone.handleAction(action, parsePayloadObj(payload));
+      const res = await standalone.handleAction(action, parsePayloadObj(payload));
+      if (action === "standalone.request_access") {
+        setOffscreenKeepalive(true);
+      } else if (action === "standalone.cancel_access") {
+        setOffscreenKeepalive(false);
+      } else if (action === "standalone.poll_access" || action === "standalone.access_status") {
+        try {
+          const parsed = JSON.parse(res?.payload || "{}");
+          if (parsed.status !== "pending") setOffscreenKeepalive(false);
+        } catch {}
+      }
+      return res;
     }
     return new Promise((resolve, reject) => {
       if (!port) {

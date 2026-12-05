@@ -103,6 +103,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String = mapUniffiErrors { inner.activityRefusals(limit) }
     actual override suspend fun addCipher(payload: kotlin.String): kotlin.String = mapUniffiErrors { inner.addCipher(payload) }
     actual override suspend fun approvalsList(): kotlin.String = mapUniffiErrors { inner.approvalsList() }
+    actual override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String = mapUniffiErrors { inner.approveStandalone(code, password) }
     actual override suspend fun archiveCipher(id: kotlin.String) = mapUniffiErrors { inner.archiveCipher(id) }
     actual override suspend fun attachAck(tip: kotlin.String): kotlin.String = mapUniffiErrors { inner.attachAck(tip) }
     actual override suspend fun attachCompact(payload: kotlin.String): kotlin.String = mapUniffiErrors { inner.attachCompact(payload) }
@@ -140,6 +141,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun deleteCipher(id: kotlin.String) = mapUniffiErrors { inner.deleteCipher(id) }
     actual override suspend fun deleteFolder(id: kotlin.String) = mapUniffiErrors { inner.deleteFolder(id) }
     actual override suspend fun deleteTag(name: kotlin.String): kotlin.String = mapUniffiErrors { inner.deleteTag(name) }
+    actual override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapUniffiErrors { inner.denyStandalone(reqId, epoch) }
     actual override suspend fun deviceId(): kotlin.String = mapUniffiErrors { inner.deviceId() }
     actual override suspend fun deviceName(): kotlin.String = mapUniffiErrors { inner.deviceName() }
     actual override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String = mapUniffiErrors { inner.deviceRevoke(deviceId) }
@@ -242,6 +244,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun spaceSettingsSet(inviteAuthority: kotlin.String?, allowViewerExport: kotlin.Boolean?, guestEnabled: kotlin.Boolean?, trashPolicy: kotlin.String?, joinApproval: kotlin.String?, quorumAdminOps: kotlin.ULong?, collectionCreateAuthority: kotlin.String?) = mapUniffiErrors { inner.spaceSettingsSet(inviteAuthority, allowViewerExport, guestEnabled, trashPolicy, joinApproval, quorumAdminOps, collectionCreateAuthority) }
     actual override suspend fun spaceStatus(): kotlin.String = mapUniffiErrors { inner.spaceStatus() }
     actual override suspend fun sshGenerateKey(keyType: kotlin.String): kotlin.String = mapUniffiErrors { inner.sshGenerateKey(keyType) }
+    actual override suspend fun standaloneRequests(): kotlin.String = mapUniffiErrors { inner.standaloneRequests() }
     actual override suspend fun syncNow(): SyncPullOutcome = mapUniffiErrors { inner.syncNow().toCommon() }
     actual override suspend fun syncOfflineTick() = mapUniffiErrors { inner.syncOfflineTick() }
     actual override suspend fun syncOnBackground() = mapUniffiErrors { inner.syncOnBackground() }

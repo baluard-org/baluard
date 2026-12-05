@@ -185,6 +185,9 @@ const [saShowTokenInput, setSaShowTokenInput] = createSignal(false);
 const [saRepos, setSaRepos] = createSignal([]);
 const [saReposLoading, setSaReposLoading] = createSignal(false);
 const [saManualRepo, setSaManualRepo] = createSignal(false);
+const [saUsePhrase, setSaUsePhrase] = createSignal(false);
+const [saAccessCode, setSaAccessCode] = createSignal("");
+let saAccessPollTimer = null;
 const [saBusy, setSaBusy] = createSignal(false);
 const [saError, setSaError] = createSignal("");
 const [saSkipped, setSaSkipped] = createSignal(0);
@@ -803,6 +806,20 @@ async function boot() {
     setError(strs.pairExpired);
     setStatePersisted("not-paired");
   }
+  if (backendMode() === "standalone") {
+    try {
+      const raw = await send("standalone.access_status", {});
+      const st = JSON.parse(raw || "{}");
+      if (st.status === "pending" && st.code) {
+        setSaAccessCode(String(st.code));
+        setSaStep(4);
+        setSaAddingNew(true);
+        setStatePersisted("standalone-setup");
+        startSaAccessUiPoll();
+        return;
+      }
+    } catch {}
+  }
   refresh(true);
 }
 
@@ -1041,6 +1058,113 @@ async function unlockStandalone(ev) {
     setSaPassword("");
     setSaError(e.message || "Unlock failed.");
   } finally {
+    setSaBusy(false);
+  }
+}
+
+function stopSaAccessPoll() {
+  if (saAccessPollTimer) {
+    clearInterval(saAccessPollTimer);
+    saAccessPollTimer = null;
+  }
+}
+
+async function cancelStandaloneApproval() {
+  stopSaAccessPoll();
+  setSaAccessCode("");
+  setSaBusy(false);
+  try { await send("standalone.cancel_access", {}); } catch {}
+}
+
+function startSaAccessUiPoll() {
+  stopSaAccessPoll();
+  let inFlight = false;
+  saAccessPollTimer = setInterval(async () => {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      const pollRaw = await send("standalone.access_status", {});
+      const res = JSON.parse(pollRaw || "{}");
+      if (res.status === "unlocked") {
+        stopSaAccessPoll();
+        setSaAccessCode("");
+        setSaToken("");
+        setSaRefreshToken("");
+        setSaPassword("");
+        setSaAddingNew(false);
+        setSaStep(1);
+        saveSaWizardState(null);
+        await refresh(false);
+      } else if (res.status === "expired") {
+        stopSaAccessPoll();
+        setSaAccessCode("");
+        setSaError(t("saAccessExpired"));
+      } else if (res.status === "denied") {
+        stopSaAccessPoll();
+        setSaAccessCode("");
+        setSaError(t("saAccessDenied"));
+      } else if (res.status === "error") {
+        stopSaAccessPoll();
+        setSaAccessCode("");
+        setSaError(res.error || t("saAccessEnded"));
+      } else if (res.status === "cancelled" || res.status === "none") {
+        stopSaAccessPoll();
+        setSaAccessCode("");
+        setSaError(t("saAccessEnded"));
+      }
+    } catch (err) {
+      stopSaAccessPoll();
+      setSaAccessCode("");
+      setSaError(err?.message || t("saAccessEnded"));
+    } finally {
+      inFlight = false;
+    }
+  }, 1500);
+}
+
+async function requestStandaloneApproval(ev) {
+  ev?.preventDefault();
+  stopSaDevicePoll();
+  stopSaAccessPoll();
+  setSaBusy(true);
+  setSaError("");
+  const prevMode = backendMode();
+  try {
+    await updateSettings({
+      backendMode: "standalone",
+      standaloneConfig: {
+        provider: saProvider(),
+        repo: saRepo().trim(),
+        branch: saBranch().trim() || "main",
+        baseUrl: saBaseUrl().trim(),
+        keepInSession: saKeepSession(),
+      },
+    });
+    setBackendMode("standalone");
+    const raw = await send("standalone.request_access", {
+      provider: saProvider(),
+      repo: saRepo().trim(),
+      branch: saBranch().trim() || "main",
+      baseUrl: saBaseUrl().trim(),
+      token: saToken(),
+      authType: saAuthType(),
+      masterPassword: saPassword(),
+      keepInSession: saKeepSession(),
+    });
+    const started = JSON.parse(raw || "{}");
+    const code = String(started.code || "");
+    setSaPassword("");
+    setSaAccessCode(code);
+    setSaBusy(false);
+    startSaAccessUiPoll();
+  } catch (e) {
+    if (prevMode !== "standalone") {
+      await updateSettings({ backendMode: prevMode }).catch(() => {});
+      setBackendMode(prevMode);
+    }
+    setSaAccessCode("");
+    setSaPassword("");
+    setSaError(e.message || "Could not send access request.");
     setSaBusy(false);
   }
 }
@@ -1794,58 +1918,145 @@ function App() {
             </Show>
 
             <Show when={saStep() === 4}>
-              <form onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
-                <div class="state-desc">
-                  {t("saStep4UnlockPrefix")} <strong>{saRepo()}</strong>
-                </div>
-                <input
-                  class="search-input"
-                  type="password"
-                  placeholder={t("saPhrasePlaceholder")}
-                  value={saPhrase()}
-                  onInput={(e) => setSaPhrase(e.currentTarget.value)}
-                  required
-                />
-                <input
-                  class="search-input"
-                  type="password"
-                  placeholder={t("saMasterPasswordPlaceholder")}
-                  value={saPassword()}
-                  onInput={(e) => setSaPassword(e.currentTarget.value)}
-                  required
-                />
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
-                  <input type="checkbox" checked={saRememberVault()} onChange={(e) => setSaRememberVault(e.currentTarget.checked)} />
-                  {t("saRememberVaultLabel")}
-                </label>
-                <div class="state-desc" style="font-size:11px;margin-top:-4px;">
-                  {t("saRememberVaultHint")}
-                </div>
+              <Show
+                when={saProvider() === "github" && !saUsePhrase()}
+                fallback={
+                  <form onSubmit={unlockStandalone} style="display:flex;flex-direction:column;gap:8px;">
+                    <div class="state-desc">
+                      {t("saStep4UnlockPrefix")} <strong>{saRepo()}</strong>
+                    </div>
+                    <input
+                      class="search-input"
+                      type="password"
+                      placeholder={t("saPhrasePlaceholder")}
+                      value={saPhrase()}
+                      onInput={(e) => setSaPhrase(e.currentTarget.value)}
+                      required
+                    />
+                    <input
+                      class="search-input"
+                      type="password"
+                      placeholder={t("saMasterPasswordPlaceholder")}
+                      value={saPassword()}
+                      onInput={(e) => setSaPassword(e.currentTarget.value)}
+                      required
+                    />
+                    <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+                      <input type="checkbox" checked={saRememberVault()} onChange={(e) => setSaRememberVault(e.currentTarget.checked)} />
+                      {t("saRememberVaultLabel")}
+                    </label>
+                    <div class="state-desc" style="font-size:11px;margin-top:-4px;">
+                      {t("saRememberVaultHint")}
+                    </div>
 
-                <Show when={saError()}>
-                  <div class="state-desc" style="color:#f87171;">{saError()}</div>
-                </Show>
-                <button type="submit" class="btn-primary" disabled={saBusy()}>
-                  <Show when={saBusy()} fallback={t("saUnlockVault")}>
-                    <BaluardSpinner size={15} />
-                    <span>{t("saUnlocking")}</span>
-                  </Show>
-                </button>
-                <button
-                  type="button"
-                  class="btn-secondary"
-                  onClick={() => {
-                    setSaError("");
-                    saveSaWizardState(null);
-                    setSaStep(3);
-                    if (saRepos().length === 0 && saToken()) {
-                      void loadSaRepos(saToken(), saAuthType());
-                    }
-                  }}
+                    <Show when={saError()}>
+                      <div class="state-desc" style="color:#f87171;">{saError()}</div>
+                    </Show>
+                    <button type="submit" class="btn-primary" disabled={saBusy()}>
+                      <Show when={saBusy()} fallback={t("saUnlockVault")}>
+                        <BaluardSpinner size={15} />
+                        <span>{t("saUnlocking")}</span>
+                      </Show>
+                    </button>
+                    <Show when={saProvider() === "github"}>
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        onClick={() => {
+                          setSaError("");
+                          setSaUsePhrase(false);
+                        }}
+                      >
+                        Approve from Desktop / Mobile instead
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="btn-secondary"
+                      onClick={() => {
+                        setSaError("");
+                        saveSaWizardState(null);
+                        setSaStep(3);
+                        if (saRepos().length === 0 && saToken()) {
+                          void loadSaRepos(saToken(), saAuthType());
+                        }
+                      }}
+                    >
+                      {t("back")}
+                    </button>
+                  </form>
+                }
+              >
+                <Show
+                  when={saAccessCode()}
+                  fallback={
+                    <form onSubmit={requestStandaloneApproval} style="display:flex;flex-direction:column;gap:8px;">
+                      <div class="state-desc">
+                        {t("saAccessDesc", { repo: saRepo() })}
+                      </div>
+                      <input
+                        class="search-input"
+                        type="password"
+                        placeholder={t("saMasterPasswordPlaceholder")}
+                        value={saPassword()}
+                        onInput={(e) => setSaPassword(e.currentTarget.value)}
+                        required
+                      />
+                      <div class="state-desc" style="font-size:11px;opacity:0.85;">
+                        {t("saAccessRiskNotice")}
+                      </div>
+                      <Show when={saError()}>
+                        <div class="state-desc" style="color:#f87171;">{saError()}</div>
+                      </Show>
+                      <button type="submit" class="btn-primary" disabled={saBusy()}>
+                        <Show when={saBusy()} fallback={t("saRequestApproval")}>
+                          <BaluardSpinner size={15} />
+                          <span>{t("saSendingRequest")}</span>
+                        </Show>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        onClick={() => {
+                          setSaError("");
+                          setSaUsePhrase(true);
+                        }}
+                      >
+                        {t("saUsePhraseInstead")}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        onClick={() => {
+                          setSaError("");
+                          saveSaWizardState(null);
+                          setSaStep(3);
+                          if (saRepos().length === 0 && saToken()) {
+                            void loadSaRepos(saToken(), saAuthType());
+                          }
+                        }}
+                      >
+                        {t("back")}
+                      </button>
+                    </form>
+                  }
                 >
-                  {t("back")}
-                </button>
-              </form>
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    <div class="state-desc">
+                      {t("saEnterCodeOnDevice")}
+                    </div>
+                    <div style="font-family:monospace;font-size:20px;font-weight:700;letter-spacing:0.15em;text-align:center;padding:10px;border-radius:8px;background:rgba(255,255,255,0.06);">
+                      {saAccessCode().slice(0, 4)}-{saAccessCode().slice(4)}
+                    </div>
+                    <div class="state-desc" style="font-size:11px;text-align:center;">
+                      {t("saWaitingApprovalExpires")}
+                    </div>
+                    <button type="button" class="btn-secondary" onClick={cancelStandaloneApproval}>
+                      {t("saCancel")}
+                    </button>
+                  </div>
+                </Show>
+              </Show>
             </Show>
           </div>
         </Show>

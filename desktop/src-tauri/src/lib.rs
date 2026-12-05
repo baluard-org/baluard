@@ -235,6 +235,9 @@ const DESKTOP_ALLOWED_ACTIONS: &[&str] = &[
     "vault.msg_status",
     "vault.msg_ack",
     "vault.msg_compact",
+    "vault.standalone_requests",
+    "vault.approve_standalone",
+    "vault.deny_standalone",
     "vault.attach_delete",
     "vault.attach_download",
     "vault.attach_upload",
@@ -2653,6 +2656,9 @@ mod tests {
         assert!(desktop_action_allowed("vault.msg_status"));
         assert!(desktop_action_allowed("vault.msg_ack"));
         assert!(desktop_action_allowed("vault.msg_compact"));
+        assert!(desktop_action_allowed("vault.standalone_requests"));
+        assert!(desktop_action_allowed("vault.approve_standalone"));
+        assert!(desktop_action_allowed("vault.deny_standalone"));
         assert!(desktop_action_allowed("vault.attach_compact"));
         assert!(!payload_has_desktop_forbidden_keys(
             "{\"slug\":\"a\",\"delete_from_disk\":true}"

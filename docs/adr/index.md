@@ -122,3 +122,4 @@ Numbered in design chronology. Each record carries its context, decision, and co
 | [0116](0116-mcp-agent-server.md) | MCP Agent Server (coding agents read logins and TOTP under per-read approval) |
 | [0117](0117-post-quantum-transition.md) | Post-Quantum Transition (hybrid X25519MLKEM768 keywrap now, ML-DSA track, TLS providers) |
 | [0118](0118-browser-standalone-git-mode.md) | Browser Extension Standalone Git Mode (read-only WASM + provider APIs for borrowed PCs) |
+| [0119](0119-standalone-ephemeral-access-requests.md) | Standalone Ephemeral Access Requests over the Side-Channel Message Bus |

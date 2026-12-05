@@ -1031,6 +1031,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approve_standalone(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_attach_ack(): Int
@@ -1104,6 +1106,8 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_folder(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_deny_standalone(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_id(): Int
 
@@ -1309,6 +1313,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_standalone_requests(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_sync_offline_tick(): Int
@@ -1450,6 +1456,12 @@ internal object UniffiLib {
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_approve_standalone(
+    `ptr`: Long,
+    `code`: RustBuffer.ByValue,
+    `password`: RustBuffer.ByValue,
+  ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_archive_cipher(
     `ptr`: Long,
@@ -1614,6 +1626,12 @@ internal object UniffiLib {
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
     `ptr`: Long,
     `name`: RustBuffer.ByValue,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_deny_standalone(
+    `ptr`: Long,
+    `reqId`: RustBuffer.ByValue,
+    `epoch`: Long,
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_device_id(`ptr`: Long): Long
@@ -2029,6 +2047,8 @@ internal object UniffiLib {
     `ptr`: Long,
     `keyType`: RustBuffer.ByValue,
   ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_standalone_requests(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_sync_now(`ptr`: Long): Long
 
@@ -2585,6 +2605,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list() and 0xFFFF) != 57380) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approve_standalone() and 0xFFFF) != 8506) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher() and 0xFFFF) != 61150) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
@@ -2694,6 +2717,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag() and 0xFFFF) != 16675) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_deny_standalone() and 0xFFFF) != 3288) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_device_id() and 0xFFFF) != 3249) {
@@ -3000,6 +3026,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_ssh_generate_key() and 0xFFFF) != 57348) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_standalone_requests() and 0xFFFF) != 12351) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_sync_now() and 0xFFFF) != 32835) {
@@ -4683,6 +4712,15 @@ public interface MobileVaultInterface {
   suspend fun `approvalsList`(): kotlin.String
 
   /**
+   * Approve a pending standalone browser access request using the 8-char code
+   * and master password (ADR 0119). Returns `{approved: true, req_id}`.
+   */
+  suspend fun `approveStandalone`(
+    `code`: kotlin.String,
+    `password`: kotlin.String,
+  ): kotlin.String
+
+  /**
    * Archive a cipher: hide from the main list, search, and suggestions.
    */
   suspend fun `archiveCipher`(`id`: kotlin.String)
@@ -4924,6 +4962,15 @@ public interface MobileVaultInterface {
    * Delete a tag by name.
    */
   suspend fun `deleteTag`(`name`: kotlin.String): kotlin.String
+
+  /**
+   * Deny a pending standalone browser access request (ADR 0119).
+   * Returns `{denied: true, req_id}`.
+   */
+  suspend fun `denyStandalone`(
+    `reqId`: kotlin.String,
+    `epoch`: kotlin.ULong,
+  ): kotlin.String
 
   /**
    * This device's UUID — feeds the autosync coordinator (C5: engine
@@ -5645,6 +5692,12 @@ public interface MobileVaultInterface {
   suspend fun `sshGenerateKey`(`keyType`: kotlin.String): kotlin.String
 
   /**
+   * Pending standalone browser access requests from `refs/notes/baluard-msgs` (ADR 0119).
+   * Returns `{can_approve, requests: [{req_id, epoch, expires_in_secs}]}`.
+   */
+  suspend fun `standaloneRequests`(): kotlin.String
+
+  /**
    * Manual full reconcile (the sync button): commit admitted dirty
    * paths, pull, push. Unlike the pull-only probe it converges local
    * pending content — the frozen-dot wedge — and honors the conflict
@@ -5988,6 +6041,33 @@ open class MobileVault :
       callWithHandle { uniffiHandle ->
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(
           uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Approve a pending standalone browser access request using the 8-char code
+   * and master password (ADR 0119). Returns `{approved: true, req_id}`.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `approveStandalone`(
+    `code`: kotlin.String,
+    `password`: kotlin.String,
+  ): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_approve_standalone(
+          uniffiHandle,
+          FfiConverterString.lower(`code`),
+          FfiConverterString.lower(`password`),
         )
       },
       { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -6854,6 +6934,33 @@ open class MobileVault :
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_delete_tag(
           uniffiHandle,
           FfiConverterString.lower(`name`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Deny a pending standalone browser access request (ADR 0119).
+   * Returns `{denied: true, req_id}`.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `denyStandalone`(
+    `reqId`: kotlin.String,
+    `epoch`: kotlin.ULong,
+  ): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_deny_standalone(
+          uniffiHandle,
+          FfiConverterString.lower(`reqId`),
+          FfiConverterULong.lower(`epoch`),
         )
       },
       { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -9274,6 +9381,28 @@ open class MobileVault :
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_ssh_generate_key(
           uniffiHandle,
           FfiConverterString.lower(`keyType`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Pending standalone browser access requests from `refs/notes/baluard-msgs` (ADR 0119).
+   * Returns `{can_approve, requests: [{req_id, epoch, expires_in_secs}]}`.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `standaloneRequests`(): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_standalone_requests(
+          uniffiHandle,
         )
       },
       { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },

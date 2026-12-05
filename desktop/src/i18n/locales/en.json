@@ -1628,5 +1628,14 @@
   "mcp.durationMinutes": "{n} min",
   "mcp.expiresIn": "auto-approve ends in {n} min",
   "mcp.yoloEnabled": "Auto-approve on.",
-  "mcp.yoloDisabled": "Auto-approve off."
+  "mcp.yoloDisabled": "Auto-approve off.",
+  "standaloneApproval.title": "Browser access request ({n})",
+  "standaloneApproval.hint": "Enter the 8-character code shown in the browser and your master password. Approving grants read access for that browser session.",
+  "standaloneApproval.codePlaceholder": "8-character code",
+  "standaloneApproval.passwordPlaceholder": "Master password",
+  "standaloneApproval.approve": "Approve",
+  "standaloneApproval.deny": "Deny",
+  "standaloneApproval.checkNow": "Check now",
+  "standaloneApproval.approved": "Browser access approved.",
+  "standaloneApproval.failed": "Could not approve browser access."
 }

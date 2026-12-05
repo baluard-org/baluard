@@ -10,6 +10,7 @@ pub mod kdf;
 pub mod pq_sig;
 pub mod signature;
 pub mod ssh_hybrid;
+pub mod standalone_access;
 pub mod totp;
 #[cfg(feature = "passkey-ceremony")]
 pub mod webauthn;

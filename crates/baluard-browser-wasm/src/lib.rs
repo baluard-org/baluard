@@ -1,3 +1,4 @@
+pub mod access;
 pub mod crypto;
 pub mod totp;
 pub mod uri_match;
@@ -354,6 +355,64 @@ impl Drop for VerifyUnlockedBundleReq {
     }
 }
 
+#[derive(Deserialize)]
+struct BeginAccessReq {
+    vault_id: String,
+    epoch: u64,
+    at: u64,
+    master_password: String,
+    kdf_params_json: String,
+    kek_canary_b64: String,
+}
+
+impl Drop for BeginAccessReq {
+    fn drop(&mut self) {
+        self.master_password.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+struct CompleteAccessGrantReq {
+    vault_id: String,
+    #[serde(default)]
+    slug: String,
+    epoch: u64,
+    req_id: String,
+    enc_b64: String,
+    rk_canary_b64: String,
+}
+
+fn install_unlocked_session(
+    vault_id: Uuid,
+    slug: String,
+    epoch: u64,
+    root_key: Zeroizing<[u8; 64]>,
+    rk_canary_b64: &str,
+) -> Result<String, String> {
+    let rk_bytes = base64::engine::general_purpose::STANDARD
+        .decode(rk_canary_b64)
+        .map_err(|e| format!("rk_canary base64: {e}"))?;
+    crypto::verify_rk_canary(&root_key, &rk_bytes)?;
+
+    let mut guard = SESSION.lock().map_err(|_| "session lock poisoned")?;
+    *guard = Some(SessionState {
+        vault_id,
+        slug: if slug.is_empty() {
+            "standalone".to_string()
+        } else {
+            slug
+        },
+        root_key,
+        ciphers: HashMap::new(),
+    });
+
+    Ok(serde_json::json!({
+        "vault_id": vault_id.to_string(),
+        "epoch": epoch,
+    })
+    .to_string())
+}
+
 pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
     match op {
         "unlock" => {
@@ -367,15 +426,6 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
             } else {
                 return Err("missing recovery-kit.json or recovery.json".into());
             };
-
-            let rk_b64 = req
-                .rk_canary_b64
-                .as_deref()
-                .ok_or("missing rk-canary.enc")?;
-            let rk_bytes = base64::engine::general_purpose::STANDARD
-                .decode(rk_b64)
-                .map_err(|e| format!("rk_canary base64: {e}"))?;
-            crypto::verify_rk_canary(&root_key, &rk_bytes)?;
 
             if let Some(pw) = req.master_password.as_deref().filter(|s| !s.is_empty()) {
                 let kdf = req
@@ -392,23 +442,46 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
                 crypto::verify_kek_canary(pw, kdf, &bytes)?;
             }
 
-            let mut guard = SESSION.lock().map_err(|_| "session lock poisoned")?;
-            *guard = Some(SessionState {
-                vault_id,
-                slug: if req.slug.is_empty() {
-                    "standalone".to_string()
-                } else {
-                    req.slug.clone()
-                },
-                root_key,
-                ciphers: HashMap::new(),
-            });
+            let rk_b64 = req
+                .rk_canary_b64
+                .as_deref()
+                .ok_or("missing rk-canary.enc")?;
+            access::clear_pending_access();
+            install_unlocked_session(vault_id, req.slug.clone(), req.epoch, root_key, rk_b64)
+        }
+        "begin_access_request" => {
+            let req: BeginAccessReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            if req.master_password.is_empty() {
+                return Err("master_password is required".into());
+            }
+            let kek = crypto::derive_kek(&req.master_password, &req.kdf_params_json)?;
+            let kek_bytes = base64::engine::general_purpose::STANDARD
+                .decode(&req.kek_canary_b64)
+                .map_err(|e| format!("kek_canary base64: {e}"))?;
+            crypto::verify_kek_canary_with_kek(&kek, &kek_bytes)?;
 
-            Ok(serde_json::json!({
-                "vault_id": vault_id.to_string(),
-                "epoch": req.epoch,
-            })
-            .to_string())
+            let resp = access::begin_access_request(&req.vault_id, req.epoch, req.at, kek)?;
+            serde_json::to_string(&resp).map_err(|e| e.to_string())
+        }
+        "complete_access_grant" => {
+            let req: CompleteAccessGrantReq =
+                serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            let vault_id = Uuid::parse_str(&req.vault_id).map_err(|e| format!("vault_id: {e}"))?;
+            let root_key =
+                access::open_pending_grant(vault_id, req.epoch, &req.req_id, &req.enc_b64)?;
+            let out = install_unlocked_session(
+                vault_id,
+                req.slug.clone(),
+                req.epoch,
+                root_key,
+                &req.rk_canary_b64,
+            )?;
+            access::clear_pending_access();
+            Ok(out)
+        }
+        "cancel_access_request" => {
+            access::clear_pending_access();
+            Ok("{\"cancelled\":true}".to_string())
         }
         "load_ciphers" => {
             let req: LoadCiphersReq = serde_json::from_str(req_json).map_err(|e| e.to_string())?;
@@ -670,6 +743,7 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
             .to_string())
         }
         "wipe" => {
+            access::clear_pending_access();
             if let Ok(mut guard) = SESSION.lock() {
                 *guard = None;
             }

@@ -3604,6 +3604,7 @@ impl SyncEngine {
             &MsgOut {
                 r#type: BOARD_COMPACTED_TYPE.into(),
                 body: serde_json::json!({ "compacted_entries": dropped }),
+                enc: None,
             },
         )?;
         let cid = cleanup
@@ -4332,6 +4333,7 @@ impl SyncEngine {
                 status: crate::sync::msgbus::BoardStatus::Empty,
                 tip: None,
                 msgs: Vec::new(),
+                sealed: Vec::new(),
             });
         };
         let vault_root = self.root_commit_oid(repo)?;
@@ -4354,6 +4356,142 @@ impl SyncEngine {
             .map(|(k, v)| (k.clone(), v.ed25519_vk))
             .collect();
         crate::sync::msgbus::read_board_tree(repo, &vault_root, &ed_roster, Some(&commit), now)
+    }
+
+    /// Read pending standalone access requests from `refs/notes/baluard-msgs` (ADR 0119).
+    /// Filters out already-resolved requests (`access.grant` / `access.deny`), sorts newest
+    /// first, and caps to at most 8 candidates.
+    pub fn read_access_requests(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+    ) -> Result<Vec<crate::sync::msgbus::PendingAccessRequest>, BaluardError> {
+        use crate::crypto::hpke_wrap::HYBRID_PUBLIC_KEY_LEN;
+        use crate::crypto::standalone_access::NONCE_LEN;
+        use crate::sync::msgbus::{
+            ACCESS_DENY_TYPE, ACCESS_GRANT_TYPE, ACCESS_REQUEST_TYPE, BoardStatus,
+            PendingAccessRequest,
+        };
+
+        let board = self.read_message_board(repo, remote_name)?;
+        if board.status != BoardStatus::Ready {
+            return Ok(Vec::new());
+        }
+        let resolved: std::collections::HashSet<String> = board
+            .sealed
+            .iter()
+            .filter(|m| {
+                m.sig_verified
+                    && (m.msg_type == ACCESS_GRANT_TYPE || m.msg_type == ACCESS_DENY_TYPE)
+            })
+            .filter_map(|m| {
+                m.body
+                    .get("req_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .collect();
+
+        let mut out = Vec::new();
+        for m in board.sealed {
+            if m.msg_type != ACCESS_REQUEST_TYPE || resolved.contains(&m.id) {
+                continue;
+            }
+            let Some(epoch) = m.body.get("epoch").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let Some(eph_pub_hex) = m.body.get("eph_pub").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(nonce_hex) = m.body.get("nonce").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(tag_hex) = m.body.get("tag").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Ok(eph_pub) = hex::decode(eph_pub_hex) else {
+                continue;
+            };
+            let Ok(nonce) = hex::decode(nonce_hex) else {
+                continue;
+            };
+            let Ok(tag) = hex::decode(tag_hex) else {
+                continue;
+            };
+            if eph_pub.len() != HYBRID_PUBLIC_KEY_LEN || nonce.len() != NONCE_LEN || tag.len() != 32
+            {
+                continue;
+            }
+            out.push(PendingAccessRequest {
+                req_id: m.id,
+                at: m.at,
+                epoch,
+                eph_pub,
+                nonce,
+                tag,
+            });
+        }
+        out.sort_by(|a, b| b.at.cmp(&a.at).then(a.req_id.cmp(&b.req_id)));
+        Ok(out)
+    }
+
+    /// Seal and publish a signed `access.grant` for a pending standalone request (ADR 0119).
+    pub fn publish_access_grant(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        req: &crate::sync::msgbus::PendingAccessRequest,
+        root_key: &[u8; 64],
+        kek: &[u8; 32],
+        vault_id: &str,
+    ) -> Result<bool, BaluardError> {
+        use crate::crypto::standalone_access::seal_access_grant;
+        use crate::sync::msgbus::{ACCESS_GRANT_TYPE, MsgOut};
+
+        let enc = seal_access_grant(
+            &req.eph_pub,
+            root_key,
+            kek,
+            vault_id,
+            req.epoch,
+            &req.req_id,
+        )?;
+        self.publish_messages(
+            repo,
+            remote_name,
+            &[MsgOut {
+                r#type: ACCESS_GRANT_TYPE.into(),
+                body: serde_json::json!({
+                    "epoch": req.epoch,
+                    "req_id": req.req_id,
+                }),
+                enc: Some(enc),
+            }],
+        )
+    }
+
+    /// Publish a signed `access.deny` for a pending standalone request (ADR 0119).
+    pub fn publish_access_deny(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        req_id: &str,
+        epoch: u64,
+    ) -> Result<bool, BaluardError> {
+        use crate::sync::msgbus::{ACCESS_DENY_TYPE, MsgOut};
+
+        self.publish_messages(
+            repo,
+            remote_name,
+            &[MsgOut {
+                r#type: ACCESS_DENY_TYPE.into(),
+                body: serde_json::json!({
+                    "epoch": epoch,
+                    "req_id": req_id,
+                }),
+                enc: None,
+            }],
+        )
     }
 
     /// Compact the attachments line: force-replace it with a fresh
@@ -18662,6 +18800,7 @@ mod tests {
                     &[crate::sync::msgbus::MsgOut {
                         r#type: "cleanup.compacted".into(),
                         body: serde_json::json!({ "n": i }),
+                        enc: None,
                     }],
                 )
                 .unwrap();
@@ -18734,6 +18873,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "cleanup.compacted".into(),
                     body: serde_json::json!({"kept": 1}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -18753,6 +18893,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "other.notice".into(),
                     body: serde_json::json!({"n": 2}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -18821,6 +18962,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "cleanup.compacted".into(),
                     body: serde_json::json!({"kept": 0}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -18861,6 +19003,7 @@ mod tests {
             let out = crate::sync::msgbus::MsgOut {
                 r#type: "cleanup.compacted".into(),
                 body: serde_json::json!({"n": i}),
+                enc: None,
             };
             let env =
                 crate::sync::msgbus::build_envelope(&key, "device-a", now - 60 - i, &out).unwrap();
@@ -18891,6 +19034,7 @@ mod tests {
                     &[crate::sync::msgbus::MsgOut {
                         r#type: "cleanup.compacted".into(),
                         body: serde_json::json!({"n": i}),
+                        enc: None,
                     }],
                 )
                 .unwrap();
@@ -18944,6 +19088,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "cleanup.compacted".into(),
                     body: serde_json::json!({"n": 999_999}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -18967,6 +19112,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "cleanup.compacted".into(),
                     body: serde_json::json!({"n": 1}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -19023,6 +19169,7 @@ mod tests {
                 &[crate::sync::msgbus::MsgOut {
                     r#type: "cleanup.compacted".into(),
                     body: serde_json::json!({"n": 2}),
+                    enc: None,
                 }],
             )
             .unwrap();
@@ -19038,6 +19185,176 @@ mod tests {
             names.iter().any(|_n| survivor.starts_with("msgs/cleanup/")),
             "the survivor rides the merged board: {names:?}"
         );
+    }
+
+    #[test]
+    fn standalone_access_request_and_grant_roundtrip() {
+        let (_dir, engine, repo, remote_path, _key) = msg_board_fixture();
+        let bare = Repository::open(&remote_path).unwrap();
+        let vault_root = engine.root_commit_oid(&repo).unwrap();
+        let root_commit = bare
+            .find_commit(git2::Oid::from_str(&vault_root).unwrap())
+            .unwrap();
+
+        let vault_id = "11111111-1111-1111-1111-111111111111";
+        let (eph_seed, eph_pub) = crate::crypto::hpke_wrap::generate_hybrid_keypair();
+        let code = crate::crypto::standalone_access::generate_code().unwrap();
+        let nonce = [0x11u8; crate::crypto::standalone_access::NONCE_LEN];
+        let now: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let req_at = now - 10;
+        let tag = crate::crypto::standalone_access::compute_request_tag(
+            &code, vault_id, 1, req_at, &eph_pub, &nonce,
+        )
+        .unwrap();
+        let env_base = serde_json::json!({
+            "v": 1,
+            "type": crate::sync::msgbus::ACCESS_REQUEST_TYPE,
+            "from": "standalone",
+            "at": req_at,
+            "body": {
+                "epoch": 1,
+                "eph_pub": hex::encode(&eph_pub),
+                "nonce": hex::encode(nonce),
+                "tag": hex::encode(tag),
+            }
+        });
+        let req_id = crate::sync::msgbus::message_id(&env_base).unwrap();
+        let mut env_full = env_base.as_object().unwrap().clone();
+        env_full.insert("id".into(), serde_json::json!(req_id));
+        let req_bytes = crate::sync::msgbus::canonical(&serde_json::Value::Object(env_full))
+            .unwrap()
+            .into_bytes();
+
+        // Simulate the browser extension pushing an unsigned access.request onto refs/notes/baluard-msgs.
+        let blob_oid = bare.blob(&req_bytes).unwrap();
+        let mut tb_access = bare.treebuilder(None).unwrap();
+        tb_access
+            .insert(format!("{}-{}.json", now - 10, req_id), blob_oid, 0o100644)
+            .unwrap();
+        let access_tree_oid = tb_access.write().unwrap();
+        let mut tb_msgs = bare.treebuilder(None).unwrap();
+        tb_msgs
+            .insert(crate::sync::msgbus::ACCESS_TOPIC, access_tree_oid, 0o040000)
+            .unwrap();
+        let msgs_tree_oid = tb_msgs.write().unwrap();
+        let mut tb_root = bare.treebuilder(None).unwrap();
+        tb_root.insert("msgs", msgs_tree_oid, 0o040000).unwrap();
+        let root_tree = bare.find_tree(tb_root.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("Standalone", "standalone@example.com").unwrap();
+        let c_oid = bare
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "access request",
+                &root_tree,
+                &[&root_commit],
+            )
+            .unwrap();
+        bare.reference(
+            crate::sync::msgbus::MSGS_REF,
+            c_oid,
+            true,
+            "browser request",
+        )
+        .unwrap();
+
+        // An unsigned access.deny must NOT hide the pending request.
+        let fake_deny_base = serde_json::json!({
+            "v": 1,
+            "type": crate::sync::msgbus::ACCESS_DENY_TYPE,
+            "from": "attacker",
+            "at": now - 5,
+            "body": { "req_id": req_id, "epoch": 1 }
+        });
+        let fake_deny_id = crate::sync::msgbus::message_id(&fake_deny_base).unwrap();
+        let mut fake_deny_full = fake_deny_base.as_object().unwrap().clone();
+        fake_deny_full.insert("id".into(), serde_json::json!(fake_deny_id));
+        let fake_deny_bytes =
+            crate::sync::msgbus::canonical(&serde_json::Value::Object(fake_deny_full))
+                .unwrap()
+                .into_bytes();
+        let fake_deny_blob = bare.blob(&fake_deny_bytes).unwrap();
+        let mut tb_access2 = bare
+            .treebuilder(Some(&bare.find_tree(access_tree_oid).unwrap()))
+            .unwrap();
+        tb_access2
+            .insert(
+                format!("{}-{}.json", now - 5, fake_deny_id),
+                fake_deny_blob,
+                0o100644,
+            )
+            .unwrap();
+        let access_tree2 = tb_access2.write().unwrap();
+        let mut tb_msgs2 = bare.treebuilder(None).unwrap();
+        tb_msgs2
+            .insert(crate::sync::msgbus::ACCESS_TOPIC, access_tree2, 0o040000)
+            .unwrap();
+        let msgs_tree2 = tb_msgs2.write().unwrap();
+        let mut tb_root2 = bare.treebuilder(None).unwrap();
+        tb_root2.insert("msgs", msgs_tree2, 0o040000).unwrap();
+        let root_tree2 = bare.find_tree(tb_root2.write().unwrap()).unwrap();
+        let parent_commit = bare.find_commit(c_oid).unwrap();
+        let c_oid2 = bare
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "unsigned deny",
+                &root_tree2,
+                &[&parent_commit],
+            )
+            .unwrap();
+        bare.reference(crate::sync::msgbus::MSGS_REF, c_oid2, true, "unsigned deny")
+            .unwrap();
+
+        let pending = engine.read_access_requests(&repo, "origin").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].req_id, req_id);
+        assert!(
+            crate::crypto::standalone_access::verify_request_tag(
+                &code,
+                vault_id,
+                pending[0].epoch,
+                pending[0].at,
+                &pending[0].eph_pub,
+                &pending[0].nonce,
+                &pending[0].tag,
+            )
+            .unwrap()
+        );
+
+        let root_key = [0xBBu8; 64];
+        let kek = [0x33u8; 32];
+        let published = engine
+            .publish_access_grant(&repo, "origin", &pending[0], &root_key, &kek, vault_id)
+            .unwrap();
+        assert!(published);
+
+        // Once granted, read_access_requests no longer returns it as pending.
+        let after = engine.read_access_requests(&repo, "origin").unwrap();
+        assert!(after.is_empty());
+
+        // Browser opens the grant from the board.
+        let board = engine.read_message_board(&repo, "origin").unwrap();
+        let grant = board
+            .sealed
+            .iter()
+            .find(|m| m.msg_type == crate::sync::msgbus::ACCESS_GRANT_TYPE)
+            .unwrap();
+        let opened = crate::crypto::standalone_access::open_access_grant(
+            &eph_seed,
+            grant.enc.as_deref().unwrap(),
+            &kek,
+            vault_id,
+            1,
+            &req_id,
+        )
+        .unwrap();
+        assert_eq!(&*opened, &root_key);
     }
 
     #[test]

@@ -76,6 +76,33 @@ pub const MAX_BODY_DEPTH: usize = 8;
 pub struct MsgOut {
     pub r#type: String,
     pub body: serde_json::Value,
+    pub enc: Option<String>,
+}
+
+/// Topic and types for standalone ephemeral access requests (ADR 0119).
+pub const ACCESS_TOPIC: &str = "access";
+pub const ACCESS_REQUEST_TYPE: &str = "access.request";
+pub const ACCESS_GRANT_TYPE: &str = "access.grant";
+pub const ACCESS_DENY_TYPE: &str = "access.deny";
+
+/// Path-only prune window for `msgs/access/*` entries (10 minutes, ADR 0119).
+pub const ACCESS_PRUNE_SECS: u64 = 10 * 60;
+
+/// Tight future clock-skew window for `msgs/access/*` entries (60 seconds, ADR 0119).
+pub const ACCESS_CLOCK_SKEW_SECS: u64 = 60;
+
+/// Maximum pending standalone access requests inspected per sync (ADR 0119).
+pub const MAX_PENDING_ACCESS_REQUESTS: usize = 8;
+
+/// Parsed pending standalone access request from `msgs/access/*` (ADR 0119).
+#[derive(Debug, Clone)]
+pub struct PendingAccessRequest {
+    pub req_id: String,
+    pub at: u64,
+    pub epoch: u64,
+    pub eph_pub: Vec<u8>,
+    pub nonce: Vec<u8>,
+    pub tag: Vec<u8>,
 }
 
 /// The board's own self-describing compaction message (ADR 0107).
@@ -286,6 +313,9 @@ pub fn build_envelope(
     envelope.insert("from".into(), Value::from(from_device.to_string()));
     envelope.insert("at".into(), Value::from(at));
     envelope.insert("body".into(), out.body.clone());
+    if let Some(enc) = &out.enc {
+        envelope.insert("enc".into(), Value::from(enc.clone()));
+    }
     let base = Value::Object(envelope);
     let id = message_id(&base)?;
     let sig = crate::crypto::signature::sign(signing_key, &signing_payload(&id))
@@ -309,7 +339,12 @@ pub fn prune_entries(entries: &[(String, git2::Oid)], now: u64) -> Vec<(String, 
         };
         // Saturating form: `at` comes from attacker-writable board
         // filenames and u64::MAX would overflow the add.
-        if at < now.saturating_sub(MSG_TTL_SECS) || at > now.saturating_add(CLOCK_SKEW_SECS) {
+        let ttl = if topic == ACCESS_TOPIC {
+            ACCESS_PRUNE_SECS
+        } else {
+            MSG_TTL_SECS
+        };
+        if at < now.saturating_sub(ttl) || at > now.saturating_add(CLOCK_SKEW_SECS) {
             continue;
         }
         kept.push((topic, at, id, *oid));
@@ -390,11 +425,25 @@ pub enum BoardStatus {
     Ready,
 }
 
+/// A sealed/ephemeral access-topic message (ADR 0119). Kept strictly
+/// separate from `ValidatedMsg` so unverified requests never enter `Board.msgs`.
+#[derive(Debug, Clone)]
+pub struct SealedMsg {
+    pub path: String,
+    pub at: u64,
+    pub id: String,
+    pub msg_type: String,
+    pub body: serde_json::Value,
+    pub enc: Option<String>,
+    pub sig_verified: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Board {
     pub status: BoardStatus,
     pub tip: Option<String>,
     pub msgs: Vec<ValidatedMsg>,
+    pub sealed: Vec<SealedMsg>,
 }
 
 /// Validate and read a fetched board tip against a roster. The
@@ -412,6 +461,7 @@ pub fn read_board_tree<'r>(
             status: BoardStatus::Empty,
             tip: None,
             msgs: Vec::new(),
+            sealed: Vec::new(),
         });
     };
     let tip_hex = commit.id().to_string();
@@ -423,6 +473,7 @@ pub fn read_board_tree<'r>(
             status: BoardStatus::Foreign,
             tip: Some(tip_hex),
             msgs: Vec::new(),
+            sealed: Vec::new(),
         });
     }
     let tree = commit
@@ -467,16 +518,23 @@ pub fn read_board_tree<'r>(
             status: BoardStatus::OverHardCap,
             tip: Some(tip_hex),
             msgs: Vec::new(),
+            sealed: Vec::new(),
         });
     }
     let mut msgs = Vec::new();
+    let mut sealed = Vec::new();
     for (path, oid) in &entries {
         let Some((topic, at, path_id)) = path_is_conforming(path) else {
             continue;
         };
         // Saturating form: `at` comes from attacker-writable board
         // filenames and u64::MAX would overflow the add.
-        if at < now.saturating_sub(MSG_TTL_SECS) || at > now.saturating_add(CLOCK_SKEW_SECS) {
+        let (ttl, skew) = if topic == ACCESS_TOPIC {
+            (ACCESS_PRUNE_SECS, ACCESS_CLOCK_SKEW_SECS)
+        } else {
+            (MSG_TTL_SECS, CLOCK_SKEW_SECS)
+        };
+        if at < now.saturating_sub(ttl) || at > now.saturating_add(skew) {
             continue;
         }
         let Ok(blob) = repo.find_blob(*oid) else {
@@ -494,9 +552,6 @@ pub fn read_board_tree<'r>(
         }
         let Some(obj) = doc.as_object() else { continue };
         if obj.get("v").and_then(|v| v.as_u64()) != Some(ENVELOPE_V) {
-            continue;
-        }
-        if obj.contains_key("enc") {
             continue;
         }
         let Some(t) = obj.get("type").and_then(|t| t.as_str()) else {
@@ -518,6 +573,26 @@ pub fn read_board_tree<'r>(
         if recomputed != path_id {
             continue;
         }
+        if topic == ACCESS_TOPIC {
+            let sig_verified = obj
+                .get("sig")
+                .and_then(|s| s.as_str())
+                .is_some_and(|sig_hex| verify_message_sig(roster, &recomputed, sig_hex));
+            let enc = obj.get("enc").and_then(|e| e.as_str()).map(String::from);
+            sealed.push(SealedMsg {
+                path: path.to_string(),
+                at,
+                id: recomputed,
+                msg_type: t.to_string(),
+                body: obj.get("body").cloned().unwrap_or(serde_json::Value::Null),
+                enc,
+                sig_verified,
+            });
+            continue;
+        }
+        if obj.contains_key("enc") {
+            continue;
+        }
         let Some(sig_hex) = obj.get("sig").and_then(|s| s.as_str()) else {
             continue;
         };
@@ -537,6 +612,7 @@ pub fn read_board_tree<'r>(
         status: BoardStatus::Ready,
         tip: Some(tip_hex),
         msgs,
+        sealed,
     })
 }
 
@@ -597,6 +673,7 @@ mod tests {
         let out = MsgOut {
             r#type: "cleanup.compacted".into(),
             body: serde_json::json!({"kept": 3}),
+            enc: None,
         };
         let env = build_envelope(&k, "device-a", 1_000, &out).unwrap();
         // The embedded id matches a recompute over the parsed generic
@@ -636,6 +713,7 @@ mod tests {
         let out = MsgOut {
             r#type: "cleanup.compacted".into(),
             body: serde_json::json!({"n": 1}),
+            enc: None,
         };
         let env = build_envelope(&k, "d", 5, &out).unwrap();
         let id = env.get("id").and_then(|v| v.as_str()).unwrap();
@@ -783,6 +861,7 @@ mod tests {
         let out = MsgOut {
             r#type: typ.into(),
             body: serde_json::json!({"n": n}),
+            enc: None,
         };
         let env = build_envelope(k, "device-a", at, &out).unwrap();
         let id = message_id(&env).unwrap();
@@ -918,5 +997,91 @@ mod tests {
             board.msgs.is_empty(),
             "a board over hard_cap is ignored whole"
         );
+    }
+
+    #[test]
+    fn access_topic_routes_unsigned_and_enc_to_sealed_only() {
+        let k = key();
+        let roster = roster_with(&k);
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let now: u64 = 1_800_000_000;
+        let at = now - 30;
+
+        // Unsigned access.request (no sig, no enc).
+        let req_base = serde_json::json!({
+            "v": 1,
+            "type": ACCESS_REQUEST_TYPE,
+            "from": "standalone",
+            "at": at,
+            "body": {"epoch": 1, "ttl": 300}
+        });
+        let req_id = message_id(&req_base).unwrap();
+        let req_path = mk_path(ACCESS_TOPIC, at, &req_id);
+        let mut req_full = req_base.as_object().unwrap().clone();
+        req_full.insert("id".into(), serde_json::json!(req_id));
+        let req_bytes = serde_json::to_vec(&req_full).unwrap();
+
+        // Signed access.grant with enc.
+        let grant_out = MsgOut {
+            r#type: ACCESS_GRANT_TYPE.into(),
+            body: serde_json::json!({"epoch": 1}),
+            enc: Some("deadbeef".into()),
+        };
+        let grant_env = build_envelope(&k, "device-a", at, &grant_out).unwrap();
+        let grant_id = message_id(&grant_env).unwrap();
+        let grant_path = mk_path(ACCESS_TOPIC, at, &grant_id);
+        let grant_bytes = serde_json::to_vec(&grant_env).unwrap();
+
+        let tree = scratch_board(
+            &repo,
+            &[
+                (req_path.trim_start_matches("msgs/"), &req_bytes),
+                (grant_path.trim_start_matches("msgs/"), &grant_bytes),
+            ],
+        );
+        let tip = tip_over(&repo, &tree);
+        let root = SyncEngine::root_commit_oid_from(&repo, tip.id()).unwrap();
+        let board = read_board_tree(&repo, &root, &roster, Some(&tip), now).unwrap();
+
+        assert_eq!(board.status, BoardStatus::Ready);
+        assert!(board.msgs.is_empty(), "access topic must never enter msgs");
+        assert_eq!(board.sealed.len(), 2);
+        let req = board
+            .sealed
+            .iter()
+            .find(|m| m.msg_type == ACCESS_REQUEST_TYPE)
+            .unwrap();
+        assert!(!req.sig_verified);
+        assert!(req.enc.is_none());
+        let grant = board
+            .sealed
+            .iter()
+            .find(|m| m.msg_type == ACCESS_GRANT_TYPE)
+            .unwrap();
+        assert!(grant.sig_verified);
+        assert_eq!(grant.enc.as_deref(), Some("deadbeef"));
+    }
+
+    #[test]
+    fn prune_entries_uses_short_ttl_for_access_topic() {
+        let now: u64 = 1_800_000_000;
+        let oid = git2::Oid::from_str("0000000000000000000000000000000000000001").unwrap();
+        let entries = vec![
+            (
+                mk_path(ACCESS_TOPIC, now - ACCESS_PRUNE_SECS - 1, &hex_id(1)),
+                oid,
+            ),
+            (mk_path(ACCESS_TOPIC, now - 60, &hex_id(2)), oid),
+            (
+                mk_path("cleanup", now - ACCESS_PRUNE_SECS - 1, &hex_id(3)),
+                oid,
+            ),
+        ];
+        let kept = prune_entries(&entries, now);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().any(|(p, _)| p.contains(&hex_id(2))));
+        assert!(kept.iter().any(|(p, _)| p.contains(&hex_id(3))));
+        assert!(!kept.iter().any(|(p, _)| p.contains(&hex_id(1))));
     }
 }

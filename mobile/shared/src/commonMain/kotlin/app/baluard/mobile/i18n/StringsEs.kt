@@ -1187,4 +1187,15 @@ internal val ES: Map<String, String> = mapOf(
     "outbox.copiedToast" to "Copiado",
     "outbox.notesLabel" to "Notas",
 
+    // Standalone ephemeral access approvals (ADR 0119)
+    "standaloneApproval.title" to "Solicitud de acceso desde navegador ({0})",
+    "standaloneApproval.hint" to "Ingresa el código de 8 caracteres que muestra el navegador y tu contraseña maestra. Aprobar otorga acceso de lectura para esa sesión.",
+    "standaloneApproval.codePlaceholder" to "Código de 8 caracteres",
+    "standaloneApproval.passwordPlaceholder" to "Contraseña maestra",
+    "standaloneApproval.approve" to "Aprobar",
+    "standaloneApproval.deny" to "Denegar",
+    "standaloneApproval.checkNow" to "Comprobar",
+    "standaloneApproval.approved" to "Acceso de navegador aprobado.",
+    "standaloneApproval.failed" to "No se pudo aprobar el acceso.",
+
 )

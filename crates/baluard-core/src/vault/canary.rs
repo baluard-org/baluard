@@ -134,6 +134,14 @@ pub fn verify_master_password_at(
     vault_path: &std::path::Path,
     master_password: &str,
 ) -> Result<(), BaluardError> {
+    derive_verified_kek_at(vault_path, master_password).map(|_| ())
+}
+
+/// Derive and verify the 256-bit KEK against `meta/kek-canary.enc`.
+pub fn derive_verified_kek_at(
+    vault_path: &std::path::Path,
+    master_password: &str,
+) -> Result<Zeroizing<[u8; 32]>, BaluardError> {
     let password = Zeroizing::new(master_password.to_string());
     let kdf_json =
         std::fs::read_to_string(vault_path.join("meta/kdf-params.json")).map_err(|e| {
@@ -143,8 +151,8 @@ pub fn verify_master_password_at(
             ))
         })?;
     let kdf_params = crate::crypto::kdf::parse_kdf_params(&kdf_json)?;
-    let kek = Zeroizing::new(crate::crypto::kdf::derive_kek(&password, &kdf_params)?);
-    let session_key = Zeroizing::new(crate::crypto::hkdf_derive::derive_session_key(&kek)?);
+    let kek = crate::crypto::kdf::derive_kek(&password, &kdf_params)?;
+    let session_key = crate::crypto::hkdf_derive::derive_session_key(&kek)?;
     let canary = std::fs::read(vault_path.join("meta/kek-canary.enc")).map_err(|e| {
         BaluardError::Io(std::io::Error::new(
             e.kind(),
@@ -155,7 +163,8 @@ pub fn verify_master_password_at(
         BaluardError::Crypto(crate::error::CryptoError::DecryptFailed(
             "master password incorrect".into(),
         ))
-    })
+    })?;
+    Ok(kek)
 }
 
 #[cfg(test)]

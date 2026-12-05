@@ -6,6 +6,8 @@ import {
   fetchVaultBundle,
   listVaultRepos,
   pollDeviceFlow,
+  pollGitHubAccessResponse,
+  postGitHubMsgBusEntry,
   refreshOAuthToken,
   startDeviceFlow,
 } from "./git-provider.js";
@@ -387,11 +389,291 @@ export function createStandaloneManager({
     lastActiveAt = 0;
     lastPersistedActiveAt = 0;
     keepSessionActive = false;
+    pendingAccess = null;
     await clearSessionStorage();
     if (core) {
       core.wipe();
     }
     return { wiped: true };
+  }
+
+  const ACCESS_TTL_MS = 5 * 60 * 1000;
+  let pendingAccess = null;
+  let accessPollTimer = null;
+  let accessExpiryTimer = null;
+  let accessPollInFlight = null;
+  let lastAccessOutcome = null;
+
+  function clearAccessTimers() {
+    if (accessPollTimer) {
+      clearTimeout(accessPollTimer);
+      accessPollTimer = null;
+    }
+    if (accessExpiryTimer) {
+      clearTimeout(accessExpiryTimer);
+      accessExpiryTimer = null;
+    }
+  }
+
+  function scheduleAccessPoll() {
+    if (accessPollTimer) clearTimeout(accessPollTimer);
+    if (!pendingAccess) return;
+    accessPollTimer = setTimeout(async () => {
+      accessPollTimer = null;
+      if (!pendingAccess) return;
+      try {
+        await pollAccessGrant();
+      } catch (err) {
+        lastAccessOutcome = { status: "error", error: err?.message || "Approval poll failed." };
+        clearAccessTimers();
+        pendingAccess = null;
+        try { wasm?.call("cancel_access_request", {}); } catch {}
+        return;
+      }
+      if (pendingAccess) {
+        scheduleAccessPoll();
+      }
+    }, 3500);
+  }
+
+  async function requestAccessFromParams(params) {
+    const {
+      provider: prov,
+      repo: repoName,
+      branch: br = "main",
+      baseUrl: customBase = "",
+      token: tok = "",
+      authType = "",
+      masterPassword = "",
+      keepInSession = false,
+    } = params || {};
+
+    if (prov !== "github") {
+      throw makeErr(
+        "Approval request is supported for GitHub vaults only in this version.",
+        "unsupported"
+      );
+    }
+    if (!repoName || !tok || !masterPassword) {
+      throw makeErr(
+        "GitHub repository, sign-in token, and master password are required.",
+        "invalid-config"
+      );
+    }
+
+    clearAccessTimers();
+    lastAccessOutcome = null;
+    const myGen = ++generation;
+    unlocking = true;
+    unlockError = "";
+    try {
+      const bundle = await fetchBundle({
+        provider: prov,
+        repo: repoName,
+        branch: br,
+        baseUrl: customBase,
+        token: tok,
+      });
+      if (!bundle.kdfParamsJson || !bundle.kekCanary) {
+        throw makeErr("Vault is missing master password parameters.", "invalid-vault");
+      }
+      if (generation !== myGen) {
+        throw makeErr("Unlock cancelled by lock.", "locked");
+      }
+      const core = await ensureWasm();
+      if (generation !== myGen) {
+        try { core.wipe(); } catch {}
+        if (wasm === core) wasm = null;
+        throw makeErr("Unlock cancelled by lock.", "locked");
+      }
+      const at = Math.floor(Date.now() / 1000);
+      const started = core.call("begin_access_request", {
+        vault_id: bundle.vaultId,
+        epoch: bundle.epoch,
+        at,
+        master_password: masterPassword,
+        kdf_params_json: bundle.kdfParamsJson,
+        kek_canary_b64: bytesToBase64(bundle.kekCanary),
+      });
+
+      await postGitHubMsgBusEntry({
+        repo: repoName,
+        branch: br,
+        token: tok,
+        baseUrl: customBase,
+        authType,
+        entryPath: started.path,
+        entryJson: started.envelope_json,
+        fetchFn,
+      });
+
+      pendingAccess = {
+        myGen,
+        bundle,
+        reqId: started.req_id,
+        code: started.code,
+        provider: prov,
+        repo: repoName,
+        branch: br,
+        baseUrl: customBase,
+        token: tok,
+        authType,
+        keepInSession,
+        expiresAt: nowMs() + ACCESS_TTL_MS,
+        seenShas: new Set(),
+      };
+      accessExpiryTimer = setTimeout(() => {
+        void cancelAccessRequest("expired");
+      }, ACCESS_TTL_MS);
+      scheduleAccessPoll();
+      unlocking = false;
+      return {
+        reqId: started.req_id,
+        code: started.code,
+        vaultId: bundle.vaultId,
+        expiresAt: pendingAccess.expiresAt,
+      };
+    } catch (err) {
+      unlocking = false;
+      clearAccessTimers();
+      pendingAccess = null;
+      try { wasm?.call("cancel_access_request", {}); } catch {}
+      unlockError = err?.message || "Failed to send access request.";
+      throw err;
+    }
+  }
+
+  async function pollAccessGrant() {
+    if (accessPollInFlight) {
+      return accessPollInFlight;
+    }
+    accessPollInFlight = (async () => {
+      const req = pendingAccess;
+      if (!req) {
+        if (lastAccessOutcome) return lastAccessOutcome;
+        return unlocked ? { status: "unlocked", slug, cipherCount, skippedCount, tokenDiscarded: true } : { status: "none" };
+      }
+      if (generation !== req.myGen) {
+        clearAccessTimers();
+        pendingAccess = null;
+        return { status: "cancelled" };
+      }
+      if (nowMs() >= req.expiresAt) {
+        return cancelAccessRequest("expired");
+      }
+      const resp = await pollGitHubAccessResponse({
+        repo: req.repo,
+        token: req.token,
+        baseUrl: req.baseUrl,
+        authType: req.authType,
+        reqId: req.reqId,
+        seenShas: req.seenShas,
+        fetchFn,
+      });
+      if (!resp) {
+        return {
+          status: "pending",
+          code: req.code,
+          expiresAt: req.expiresAt,
+          remainingSecs: Math.max(0, Math.ceil((req.expiresAt - nowMs()) / 1000)),
+        };
+      }
+      if (resp.status === "granted") {
+        const core = await ensureWasm();
+        try {
+          core.call("complete_access_grant", {
+            vault_id: req.bundle.vaultId,
+            slug: req.bundle.slug,
+            epoch: req.bundle.epoch,
+            req_id: req.reqId,
+            enc_b64: resp.enc,
+            rk_canary_b64: req.bundle.rkCanary ? bytesToBase64(req.bundle.rkCanary) : null,
+          });
+        } catch {
+          return {
+            status: "pending",
+            code: req.code,
+            expiresAt: req.expiresAt,
+            remainingSecs: Math.max(0, Math.ceil((req.expiresAt - nowMs()) / 1000)),
+          };
+        }
+
+      const loaded = core.call("load_ciphers", {
+        items: (req.bundle.ciphers || [])
+          .filter((c) => c && c.bytes)
+          .map((c) => ({ id: c.id, envelope_b64: bytesToBase64(c.bytes) })),
+      });
+
+      unlocked = true;
+      unlockError = "";
+      slug = req.bundle.slug || "standalone";
+      provider = req.provider;
+      repo = req.repo;
+      branch = req.branch;
+      baseUrl = req.baseUrl;
+      // ADR 0119: discard the Git token on unlock (no manual refresh in this mode).
+      token = "";
+      refreshToken = "";
+      cipherCount = loaded?.loaded ?? 0;
+      skippedCount = (loaded?.skipped ?? 0) + (req.bundle.skippedCollections || 0);
+        keepSessionActive = Boolean(req.keepInSession);
+        clearAccessTimers();
+        pendingAccess = null;
+        await clearSessionStorage();
+        touchActivity();
+
+        const outcome = {
+          status: "unlocked",
+          unlocked: true,
+          slug,
+          cipherCount,
+          skippedCount,
+          tokenDiscarded: true,
+        };
+        lastAccessOutcome = outcome;
+        return outcome;
+      }
+      return {
+        status: "pending",
+        code: req.code,
+        expiresAt: req.expiresAt,
+        remainingSecs: Math.max(0, Math.ceil((req.expiresAt - nowMs()) / 1000)),
+      };
+    })();
+    try {
+      return await accessPollInFlight;
+    } finally {
+      accessPollInFlight = null;
+    }
+  }
+
+  function getAccessStatus() {
+    if (pendingAccess) {
+      if (nowMs() >= pendingAccess.expiresAt) {
+        void cancelAccessRequest("expired");
+        return { status: "expired" };
+      }
+      return {
+        status: "pending",
+        code: pendingAccess.code,
+        expiresAt: pendingAccess.expiresAt,
+        remainingSecs: Math.max(0, Math.ceil((pendingAccess.expiresAt - nowMs()) / 1000)),
+      };
+    }
+    if (lastAccessOutcome) return lastAccessOutcome;
+    if (unlocked) {
+      return { status: "unlocked", unlocked: true, slug, cipherCount, skippedCount, tokenDiscarded: true };
+    }
+    return { status: "none" };
+  }
+
+  async function cancelAccessRequest(reason = "cancelled") {
+    clearAccessTimers();
+    pendingAccess = null;
+    unlocking = false;
+    lastAccessOutcome = reason === "expired" ? { status: "expired" } : { status: "cancelled" };
+    try { wasm?.call("cancel_access_request", {}); } catch {}
+    return { cancelled: true, status: lastAccessOutcome.status };
   }
 
   async function unlockFromParams(params) {
@@ -801,6 +1083,21 @@ export function createStandaloneManager({
     }
     if (action === "standalone.unlock") {
       const res = await unlockFromParams(payloadObj);
+      return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.request_access") {
+      const res = await requestAccessFromParams(payloadObj);
+      return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.poll_access") {
+      const res = await pollAccessGrant();
+      return { payload: JSON.stringify(res) };
+    }
+    if (action === "standalone.access_status") {
+      return { payload: JSON.stringify(getAccessStatus()) };
+    }
+    if (action === "standalone.cancel_access") {
+      const res = await cancelAccessRequest();
       return { payload: JSON.stringify(res) };
     }
     if (action === "standalone.unlock_remembered") {

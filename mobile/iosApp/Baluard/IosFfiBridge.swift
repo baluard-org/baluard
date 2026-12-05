@@ -641,6 +641,15 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
     func sshGenerateKey(keyType: String) async throws -> String {
         try await withMappedErrors { try await inner.sshGenerateKey(keyType: keyType) }
     }
+    func standaloneRequests() async throws -> String {
+        try await withMappedErrors { try await inner.standaloneRequests() }
+    }
+    func approveStandalone(code: String, password: String) async throws -> String {
+        try await withMappedErrors { try await inner.approveStandalone(code: code, password: password) }
+    }
+    func denyStandalone(reqId: String, epoch: UInt64) async throws -> String {
+        try await withMappedErrors { try await inner.denyStandalone(reqId: reqId, epoch: epoch) }
+    }
     func syncNow() async throws -> BaluardShared.SyncPullOutcome {
         try await withMappedErrors { toSharedSyncPullOutcome(try await inner.syncNow()) }
     }

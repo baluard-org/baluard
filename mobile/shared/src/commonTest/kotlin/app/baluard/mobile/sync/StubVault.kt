@@ -316,4 +316,7 @@ override suspend fun `myRole`(): String = err()
     override suspend fun `outboxRead`(outboxId: String, cipherId: String): String = err()
     override suspend fun `outboxEntries`(outboxId: String): String = err()
     override suspend fun `outboxResync`(): String = err()
+    override suspend fun `standaloneRequests`(): String = err()
+    override suspend fun `approveStandalone`(code: String, password: String): String = err()
+    override suspend fun `denyStandalone`(reqId: String, epoch: ULong): String = err()
 }

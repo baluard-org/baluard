@@ -6243,6 +6243,48 @@ async fn route_request_inner(
             Err(e) => err_response(e),
         },
 
+        // ── Standalone ephemeral access approvals (ADR 0119) ────────
+        "vault.standalone_requests" => match state.standalone_requests(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        "vault.approve_standalone" => {
+            let vault_key = state.vault_path.to_string_lossy().into_owned();
+            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
+                crate::rate_limit::ClaimResult::Allowed(p) => p,
+                crate::rate_limit::ClaimResult::Backoff(d)
+                | crate::rate_limit::ClaimResult::LockedOut(d) => {
+                    req.payload.zeroize();
+                    return err_response(format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ));
+                }
+            };
+            let res = state.approve_standalone(&req.payload).await;
+            req.payload.zeroize();
+            match res {
+                Ok(json) => {
+                    permit.commit_success();
+                    ok_resp(json, token_str)
+                }
+                Err(e) => {
+                    if e == "master password incorrect" {
+                        permit.commit_failure();
+                    } else {
+                        permit.commit_neutral();
+                    }
+                    err_response(e)
+                }
+            }
+        }
+
+        "vault.deny_standalone" => match state.deny_standalone(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
         // ── Biometric unlock (token NOT required for status/unlock) ──
         "vault.biometric_status" => match state.biometric_status().await {
             Ok(json) => ok_resp(json, token_str),

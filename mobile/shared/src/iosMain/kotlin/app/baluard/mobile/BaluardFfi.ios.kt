@@ -92,6 +92,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String = mapIosErrors { inner.activityRefusals(limit) }
     actual override suspend fun addCipher(payload: kotlin.String): kotlin.String = mapIosErrors { inner.addCipher(payload) }
     actual override suspend fun approvalsList(): kotlin.String = mapIosErrors { inner.approvalsList() }
+    actual override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String = mapIosErrors { inner.approveStandalone(code, password) }
     actual override suspend fun archiveCipher(id: kotlin.String) = mapIosErrors { inner.archiveCipher(id) }
     actual override suspend fun attachAck(tip: kotlin.String): kotlin.String = mapIosErrors { inner.attachAck(tip) }
     actual override suspend fun attachCompact(payload: kotlin.String): kotlin.String = mapIosErrors { inner.attachCompact(payload) }
@@ -129,6 +130,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun deleteCipher(id: kotlin.String) = mapIosErrors { inner.deleteCipher(id) }
     actual override suspend fun deleteFolder(id: kotlin.String) = mapIosErrors { inner.deleteFolder(id) }
     actual override suspend fun deleteTag(name: kotlin.String): kotlin.String = mapIosErrors { inner.deleteTag(name) }
+    actual override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapIosErrors { inner.denyStandalone(reqId, epoch) }
     actual override suspend fun deviceId(): kotlin.String = mapIosErrors { inner.deviceId() }
     actual override suspend fun deviceName(): kotlin.String = mapIosErrors { inner.deviceName() }
     actual override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String = mapIosErrors { inner.deviceRevoke(deviceId) }
@@ -231,6 +233,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun spaceSettingsSet(inviteAuthority: kotlin.String?, allowViewerExport: kotlin.Boolean?, guestEnabled: kotlin.Boolean?, trashPolicy: kotlin.String?, joinApproval: kotlin.String?, quorumAdminOps: kotlin.ULong?, collectionCreateAuthority: kotlin.String?) = mapIosErrors { inner.spaceSettingsSet(inviteAuthority, allowViewerExport, guestEnabled, trashPolicy, joinApproval, quorumAdminOps, collectionCreateAuthority) }
     actual override suspend fun spaceStatus(): kotlin.String = mapIosErrors { inner.spaceStatus() }
     actual override suspend fun sshGenerateKey(keyType: kotlin.String): kotlin.String = mapIosErrors { inner.sshGenerateKey(keyType) }
+    actual override suspend fun standaloneRequests(): kotlin.String = mapIosErrors { inner.standaloneRequests() }
     actual override suspend fun syncNow(): SyncPullOutcome = mapIosErrors { inner.syncNow() }
     actual override suspend fun syncOfflineTick() = mapIosErrors { inner.syncOfflineTick() }
     actual override suspend fun syncOnBackground() = mapIosErrors { inner.syncOnBackground() }

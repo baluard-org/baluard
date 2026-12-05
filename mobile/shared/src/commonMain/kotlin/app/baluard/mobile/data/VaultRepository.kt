@@ -689,6 +689,34 @@ class VaultRepository {
         vault.joinRequestsApprove("{\"req_id\":\"$reqId\"}")
     suspend fun joinRequestsDeny(vault: MobileVault, reqId: String): String =
         vault.joinRequestsDeny("{\"req_id\":\"$reqId\"}")
+
+    /** Pending standalone browser access requests (ADR 0119). */
+    suspend fun standaloneRequests(vault: MobileVault): MobileStandaloneRequestsState {
+        val raw = runCatching { vault.standaloneRequests() }.getOrNull()
+            ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
+        val obj = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+        }.getOrNull() ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
+        val canApprove = (obj["can_approve"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        val arr = obj["requests"] as? kotlinx.serialization.json.JsonArray ?: return MobileStandaloneRequestsState(
+            canApprove = canApprove,
+            requests = emptyList(),
+        )
+        val reqs = arr.mapNotNull { el ->
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val reqId = (o["req_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
+            val epoch = (o["epoch"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: return@mapNotNull null
+            val expiresInSecs = (o["expires_in_secs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+            MobileStandaloneRequest(reqId = reqId, epoch = epoch, expiresInSecs = expiresInSecs)
+        }
+        return MobileStandaloneRequestsState(canApprove = canApprove, requests = reqs)
+    }
+
+    suspend fun approveStandalone(vault: MobileVault, code: String, password: String): String =
+        vault.approveStandalone(code.trim(), password)
+
+    suspend fun denyStandalone(vault: MobileVault, reqId: String, epoch: Long): String =
+        vault.denyStandalone(reqId, epoch.toULong())
     /** Grant collection access: {id, member_id, access, expires_at?}.
      * expires_at is an absolute epoch second (client clock conversion,
      * desktop F4 parity); absent = never. */
@@ -1539,4 +1567,15 @@ data class MsgBoardStatus(
 
 data class AttachmentResolveReport(
     val discarded: Long,
+)
+
+data class MobileStandaloneRequest(
+    val reqId: String,
+    val epoch: Long,
+    val expiresInSecs: Long,
+)
+
+data class MobileStandaloneRequestsState(
+    val canApprove: Boolean,
+    val requests: List<MobileStandaloneRequest>,
 )
