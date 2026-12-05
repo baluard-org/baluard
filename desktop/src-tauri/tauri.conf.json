@@ -62,7 +62,11 @@
           "libwebkit2gtk-4.1-0",
           "libgtk-3-0t64",
           "libayatana-appindicator3-1",
-          "libssh2-1"
+          "libssh2-1",
+          "libtss2-esys-3.0.2-0",
+          "libtss2-mu-4.0.2-0",
+          "libtss2-rc-3.0.2-0",
+          "libtss2-tctildr0"
         ],
         "recommends": [
           "gnome-keyring",
@@ -84,7 +88,8 @@
           "webkit2gtk4.1",
           "gtk3",
           "libayatana-appindicator-gtk3",
-          "libssh2"
+          "libssh2",
+          "tpm2-tss"
         ],
         "recommends": [
           "gnome-keyring"

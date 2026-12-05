@@ -139,7 +139,7 @@ build: _sysdeps-core
 # Build optimized release binaries (daemon and CLI carry fido2 so a
 # locally installed daemon and --direct both manage security-key seals)
 build-release: _sysdeps-core
-	{{ linuxbrew_env }} cargo build --release --workspace --features baluard-daemon/fido2,baluard-cli/fido2
+	{{ linuxbrew_env }} cargo build --release --workspace --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
 
 # Build and install CLI + daemon to ~/.local/bin
 install-local: build-release
@@ -518,7 +518,7 @@ _sidecar-force:
 	set -euo pipefail
 	TRIPLE=$(rustc -vV | grep host | cut -d' ' -f2)
 	mkdir -p desktop/src-tauri/binaries
-	{{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2
+	{{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2,baluard-daemon/hw-seal
 	cp target/release/baluard-daemon "desktop/src-tauri/binaries/baluard-daemon-$TRIPLE"
 	cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 	cp target/release/baluard-nmh "desktop/src-tauri/binaries/baluard-nmh-$TRIPLE"
@@ -553,14 +553,14 @@ _sidecar:
 	  if [ -z "$NEWEST_SRC" ]; then
 	    echo "Sidecars up-to-date (no Rust changes detected)"
 	  else
-	    {{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2
+	    {{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2,baluard-daemon/hw-seal
 	    cp target/release/baluard-daemon "$SIDECAR"
 	    cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 	    cp target/release/baluard-nmh "desktop/src-tauri/binaries/baluard-nmh-$TRIPLE"
 	    echo "Sidecars rebuilt (stale): $SIDECAR, $NMH_BIN"
 	  fi
 	else
-	    {{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2
+	    {{ linuxbrew_env }} cargo build --release -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2,baluard-daemon/hw-seal
 	    cp target/release/baluard-daemon "$SIDECAR"
 	    cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 	    cp target/release/baluard-nmh "desktop/src-tauri/binaries/baluard-nmh-$TRIPLE"

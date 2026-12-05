@@ -19,6 +19,7 @@ depends=(
   'webkit2gtk-4.1'
   'libayatana-appindicator'
   'libssh2'
+  'tpm2-tss'
   'hicolor-icon-theme'
 )
 optdepends=(

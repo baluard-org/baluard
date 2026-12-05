@@ -9,6 +9,7 @@ pkgbase = baluard-bin
 	depends = webkit2gtk-4.1
 	depends = libayatana-appindicator
 	depends = libssh2
+	depends = tpm2-tss
 	depends = hicolor-icon-theme
 	optdepends = gnome-keyring: OS keyring storage and quick unlock (biometric/PIN)
 	provides = baluard

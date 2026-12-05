@@ -86,7 +86,7 @@ echo "FRONT_HASH=$FRONT_HASH"
 echo "== sidecars =="
 (cd "$ROOT" && cargo zigbuild --release --target aarch64-apple-darwin \
   -p baluard-daemon -p baluard-cli -p baluard-nmh \
-  --features baluard-daemon/fido2) > "$LOGDIR/macos-aarch64-sidecars.log" 2>&1 || fail "sidecar zigbuild (see $LOGDIR/macos-aarch64-sidecars.log)"
+  --features baluard-daemon/fido2,baluard-daemon/hw-seal) > "$LOGDIR/macos-aarch64-sidecars.log" 2>&1 || fail "sidecar zigbuild (see $LOGDIR/macos-aarch64-sidecars.log)"
 TW="$ROOT/target/aarch64-apple-darwin/release"
 for b in baluard baluard-daemon baluard-nmh; do
   file "$TW/$b" | grep -q "Mach-O 64-bit arm64" || fail "$b is not arm64 Mach-O"

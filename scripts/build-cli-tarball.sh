@@ -14,7 +14,7 @@ TARGET="$OUT/baluard-${VER}-linux-amd64.tar.gz"
 
 cd "$ROOT"
 cargo build --release -p baluard-daemon -p baluard-cli \
-  --features baluard-daemon/fido2,baluard-cli/fido2
+  --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
 
 cli_version="$(./target/release/baluard --version)"
 [[ "$cli_version" == "baluard $VER" ]] ||

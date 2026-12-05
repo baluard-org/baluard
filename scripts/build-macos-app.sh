@@ -84,7 +84,7 @@ mkdir -p "$BIN_DIR"
 
 echo "Cross-compiling macOS sidecars ($TRIPLE)..."
 if ! cargo zigbuild --release --target "$TARGET" \
-  -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2; then
+  -p baluard-daemon -p baluard-cli -p baluard-nmh --features baluard-daemon/fido2,baluard-daemon/hw-seal; then
   echo "cargo-zigbuild cross-compile failed for $TARGET" >&2
   exit 1
 fi
