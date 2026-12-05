@@ -1,6 +1,6 @@
 # ADR 0097. Hardware-Backed Device Key Seals
 
-> Status: Accepted (2026-10-21). The plan was drafted on 2026-10-18. Landed by 2026-10-21: the trait, probe, kill-switch, `vault.hw_status`, the v2-hw seal, the desktop toggle, the macOS Secure Enclave, Windows PCP, and Linux TPM backends, and per-use consent on the Secure Enclave. The macOS backend still needs on-device verification, the keychain-access-groups entitlement, and a provisioning profile. The Linux backend was verified against a real TPM (Intel PTT). The chip backends compile only under the non-default `hw-seal` feature, which no repository build recipe enables yet, so default and release builds currently install no chip backend. The FIDO2 security key backend (ADR 0096) extended this framework. Mobile platform keystores are not implemented.
+> Status: Accepted (2026-10-21). The plan was drafted on 2026-10-18. Landed by 2026-10-21: the trait, probe, kill-switch, `vault.hw_status`, the v2-hw seal, the desktop toggle, the macOS Secure Enclave, Windows PCP, and Linux TPM backends, and per-use consent on the Secure Enclave. The macOS backend still needs on-device verification, the keychain-access-groups entitlement on the daemon sidecar, and a provisioning profile. The Linux backend was verified against a real TPM (Intel PTT) and `swtpm`. Release and sidecar build recipes now enable `hw-seal` (`just build-release`, `_sidecar`, Windows/macOS installers); `BALUARD_DISABLE_HWKEY=1` disables it at runtime. The FIDO2 security key backend (ADR 0096) extended this framework. Mobile platform keystores are not implemented.
 
 ## Context
 
@@ -30,7 +30,7 @@ Opening requires both inputs: the hardware ECDH, which is impossible off-device 
 
 | Platform | Primitive | Constraints |
 |---|---|---|
-| macOS 15+ | Secure Enclave P-256 key agreement, keychain-persisted reference with an application-scoped ACL | Every qualifying Mac (T2 or Apple silicon) has one. Key material is generated inside the Secure Enclave and is non-exportable by construction. The keychain reference binds to the daemon's stable signing identifier `app.baluard.mobile.daemon`; ad-hoc re-signs re-prompt and can strand the reference. Persistent keys require the keychain-access-groups entitlement and a provisioning profile. |
+| macOS 15+ | Secure Enclave P-256 key agreement, keychain-persisted reference with an application-scoped ACL | Every qualifying Mac (T2 or Apple silicon) has one. Key material is generated inside the Secure Enclave and is non-exportable by construction. The keychain reference binds to the daemon's stable signing identifier `app.baluard.desktop.daemon`; ad-hoc re-signs re-prompt and can strand the reference. Persistent keys require the keychain-access-groups entitlement and a provisioning profile. |
 | Windows 11 | TPM 2.0 through the CNG Platform Crypto Provider | Keys are per-vault named TPM-resident keys, so there is no slot scarcity and deleting really deletes. Software-minted ephemerals are imported as the agreement peer (secrecy lives in the chip key). The raw CNG secret (`BCRYPT_KDF_RAW_SECRET`) is reversed from little-endian. |
 | Linux (Ubuntu 26.04, Fedora 43) | TPM 2.0 through TSS 2.0 ESAPI (`tss-esapi`) | One shared persistent chip key per TPM, because slot-constrained parts such as Intel PTT expose only a handful of persistent slots; vault separation rides the password-derived seal subkey. The key is identified by TPM name, since outside information never appears in the public area. A per-command session matrix is required because ESYS refuses sessionless hierarchy commands but misbehaves with sessions on TR open and key generation. Builds need `tpm2-tss-devel`, and the process needs TSS access (`tss` group membership where configured); `tabrmd` is a possible runtime service and `just sysdeps` needs a matching line. |
 
@@ -67,10 +67,10 @@ Hermetic unit tests, always run, use a mock `HardwareKeyStore` for seal and open
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Trait, probe, `vault.hw_status`, kill-switch, v2-hw seal with mock tests, desktop toggle | Landed 2026-10-20 |
-| 1 | macOS Secure Enclave backend | Committed behind `hw-seal`; needs on-device verification, entitlement, and provisioning profile |
-| 2 | Windows PCP backend | Landed 2026-10-21; real-hardware acceptance is not recorded |
+| 1 | macOS Secure Enclave backend | Committed behind `hw-seal`; blocked on Apple Development provisioning profile, entitled `baluard-daemon` sidecar, and on-device verification |
+| 2 | Windows PCP backend | Landed 2026-10-21; verified 2026-12-05 on `windows-11` VM (QEMU TPM -> PCP, `BALUARD_HW_KEY_TEST=1`; core seal lifecycle); physical retail TPM pass optional |
 | 3 | Linux `tss-esapi` backend with a `swtpm` leg | Landed 2026-10-21; verified on a real TPM; local swtpm leg `just test-hw-swtpm` added 2026-12-05 (CI runs no cargo tests yet) |
-| 4 | Surface polish: Security settings detail view, status in device-info surfaces, binding lifecycle strings in en, es, pt | No completion recorded |
+| 4 | Surface polish: Security settings detail view, status in device-info surfaces, binding lifecycle strings in en, es, pt | Landed 2026-12-05 (fleet chip-guard badge, phrase acknowledgment gate, chip-dead recovery routing) |
 | 5 | Per-use consent (Secure Enclave only) | Landed 2026-10-21 after a whole-feature review |
 
 The phases are independently shippable, and Phase 1 alone covers every macOS user, the largest hardware-capable share of the desktop fleet.

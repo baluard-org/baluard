@@ -22,11 +22,9 @@
 //! form the seal layer shares with the other backends.
 //!
 //! Verification boundary: this module is `cfg(windows)` and compiles out
-//! on every other host. It was type-checked against the real windows-sys
-//! signatures via a host-target harness (the full windows-msvc cargo
-//! target cannot link ring's build script without an MSVC toolchain) but
-//! has never executed; real-chip verification (`BALUARD_HW_KEY_TEST=1`)
-//! is on-device work.
+//! on every other host. Cross-compiled via `cargo xwin` and verified with
+//! `BALUARD_HW_KEY_TEST=1` on the `windows-11` VM (QEMU TPM -> PCP);
+//! retail-hardware pass on a physical Windows TPM remains optional.
 //!
 //! Silence: PCP key agreements perform no UI prompt - the seal runs on
 //! every unlock and password change. Consent-gated variants are plan
@@ -36,7 +34,6 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 use windows_sys::Win32::Security::Cryptography as nc;
-use windows_sys::core::PCWSTR;
 use zeroize::Zeroizing;
 
 use crate::error::{BaluardError, VaultError};
@@ -356,7 +353,7 @@ impl HardwareKeyStore for PcpStore {
         };
         let name = wide(&format!(
             "{KEY_NAME_PREFIX}probe-{:08x}",
-            rand::Rng::gen::<u32>(&mut rand::rng())
+            rand::random::<u32>()
         ));
         let mut key: usize = 0;
         // SAFETY: prov is live, key is a writable out-slot, and both names are NUL-terminated UTF-16.
@@ -496,8 +493,8 @@ mod real_chip_tests {
         std::env::var("BALUARD_HW_KEY_TEST").ok().as_deref() == Some("1")
     }
 
-    // These persist and delete keys in the real PCP store, so they never
-    // run in the default suite; Esteban-side on-device verification only.
+    // These persist and delete keys in the real PCP store and touch the global
+    // hwkey registry; run with `BALUARD_HW_KEY_TEST=1` and `--test-threads=1`.
     #[test]
     fn pcp_roundtrip_and_per_vault_keys() {
         if !chip_enabled() {
@@ -541,6 +538,73 @@ mod real_chip_tests {
         );
         store.delete_binding(&a).unwrap();
         store.delete_binding(&b).unwrap();
+    }
+
+    #[test]
+    fn pcp_vault_seal_lifecycle() {
+        if !chip_enabled() {
+            return;
+        }
+        use crate::vault::device_privkey::{
+            PrivkeyFileKind, disable_hw_seal, enable_hw_seal, file_kind, read_privkey_file,
+            rotate_seal_key, seal_file,
+        };
+
+        struct UninstallGuard;
+        impl Drop for UninstallGuard {
+            fn drop(&mut self) {
+                crate::hwkey::uninstall();
+            }
+        }
+        crate::hwkey::uninstall();
+        let _uninstall = UninstallGuard;
+        crate::hwkey::install(PcpStore::new());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("device_privkey.json");
+        let inner = "deadbeef01020304";
+        let pw1 = [7u8; 32];
+        let pw2 = [9u8; 32];
+        let vault_id = Uuid::new_v4();
+
+        // 1. Enable (v1 -> v2-hw).
+        seal_file(&p, inner, &pw1, None).unwrap();
+        assert!(enable_hw_seal(&p, &pw1, vault_id, None, false, None).unwrap());
+        assert_eq!(file_kind(&p), PrivkeyFileKind::SealedHw);
+
+        // 2. Unlock + wrong-password fail-closed.
+        assert_eq!(read_privkey_file(&p, Some(&pw1)).unwrap().as_str(), inner);
+        assert!(read_privkey_file(&p, Some(&[8u8; 32])).is_err());
+
+        // 3. Password change.
+        rotate_seal_key(&p, &pw1, &pw2, None).unwrap();
+        assert!(read_privkey_file(&p, Some(&pw1)).is_err());
+        assert_eq!(read_privkey_file(&p, Some(&pw2)).unwrap().as_str(), inner);
+
+        // 4. Simulated hardware death -> fail closed with typed chip error.
+        let binding = {
+            let raw = std::fs::read_to_string(&p).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            v["hw_binding"].as_str().unwrap().to_string()
+        };
+        crate::hwkey::store_for("tpm-pcp")
+            .unwrap()
+            .delete_binding(&binding)
+            .unwrap();
+        let err = read_privkey_file(&p, Some(&pw2)).unwrap_err();
+        assert!(
+            err.to_string().contains("security chip"),
+            "hw failure must be typed, got: {err}"
+        );
+
+        // 5. Re-enroll device key without dead chip (v1 seal_file), then re-enable and disable.
+        seal_file(&p, inner, &pw2, None).unwrap();
+        assert_eq!(file_kind(&p), PrivkeyFileKind::Sealed);
+        assert!(enable_hw_seal(&p, &pw2, vault_id, None, false, None).unwrap());
+        assert_eq!(file_kind(&p), PrivkeyFileKind::SealedHw);
+        assert!(disable_hw_seal(&p, &pw2, None).unwrap());
+        assert_eq!(file_kind(&p), PrivkeyFileKind::Sealed);
+        assert_eq!(read_privkey_file(&p, Some(&pw2)).unwrap().as_str(), inner);
     }
 
     #[test]

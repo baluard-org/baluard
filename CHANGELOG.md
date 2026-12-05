@@ -4,7 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
-No user-facing changes yet.
+- Desktop and CLI (Linux TPM 2.0 and Windows TPM/PCP): hardware-backed device key sealing now ships enabled in release builds, binding local vault unlock to the device's security chip alongside the master password, with a recovery-phrase acknowledgment gate, chip-unavailable rescue routing, and a chip-guard badge in the fleet panel. macOS Secure Enclave remains pending on-device verification and provisioning profile packaging.
 
 ## 0.15.1 - 2026-12-04
 

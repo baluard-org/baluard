@@ -215,3 +215,47 @@ fn derive(
         .map_err(|_| VaultError::Metadata("hwkey shared secret length".into()))?;
     Ok(Zeroizing::new(out))
 }
+
+#[cfg(all(test, target_os = "macos", feature = "hw-seal"))]
+mod real_chip_tests {
+    use super::*;
+
+    fn chip_enabled() -> bool {
+        std::env::var("BALUARD_HW_KEY_TEST").ok().as_deref() == Some("1")
+    }
+
+    // Persistent Secure Enclave keys require a code-signed binary with the
+    // keychain-access-groups entitlement and an embedded provisioning profile.
+    #[test]
+    fn se_roundtrip_and_cleanup() {
+        if !chip_enabled() {
+            return;
+        }
+        let store = SecureEnclaveStore::new();
+        assert!(matches!(
+            store.probe(),
+            HwCapability::Available { backend } if backend == "secure-enclave"
+        ));
+
+        let id = Uuid::new_v4();
+        let binding = store
+            .create_binding(id, crate::hwkey::HwConsent::Silent)
+            .unwrap()
+            .binding;
+        struct Guard<'a>(&'a SecureEnclaveStore, String);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.delete_binding(&self.1);
+            }
+        }
+        let _guard = Guard(&store, binding.clone());
+
+        let (peer, secret) = store
+            .derive_ephemeral(&binding, crate::hwkey::HwConsent::Silent)
+            .unwrap();
+        let again = store
+            .derive(&binding, &peer, crate::hwkey::HwConsent::Silent)
+            .unwrap();
+        assert_eq!(secret.as_ref(), again.as_ref());
+    }
+}

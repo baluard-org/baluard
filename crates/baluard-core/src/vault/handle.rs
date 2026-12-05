@@ -17269,6 +17269,7 @@ mod tests {
 
     /// Root bypasses file permission bits, so any test whose premise is
     /// "a chmod-denied write fails" is false under a root-run suite.
+    #[cfg(unix)]
     fn running_as_root() -> bool {
         let euid = unsafe { libc::geteuid() };
         euid == 0
