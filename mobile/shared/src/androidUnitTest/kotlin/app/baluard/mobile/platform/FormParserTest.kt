@@ -108,8 +108,18 @@ class FormParserTest {
     fun webDomainTargetBeatsPackageName() {
         val form = parse(
             field("p", hints = listOf("current-password"), webDomain = "accounts.example.com"),
+            browser = true,
         )
         assertEquals("https://accounts.example.com", form?.target)
+    }
+
+    @Test
+    fun nonBrowserIgnoresWebDomain() {
+        val form = parse(
+            field("p", hints = listOf("current-password"), webDomain = "accounts.example.com"),
+            browser = false,
+        )
+        assertEquals("androidapp://$pkg", form?.target)
     }
 
     @Test
