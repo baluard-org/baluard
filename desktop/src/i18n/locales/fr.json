@@ -888,6 +888,7 @@
     "emptyTitle": "Aucune activité d'appareil enregistrée pour l'instant.",
     "emptySubtitle": "Les appareils apparaîtront ici après la synchronisation.",
     "thisDevice": "Cet appareil",
+    "chipGuarded": "Protégé par puce",
     "lastSync": "Dernière synchro",
     "never": "Jamais",
     "revoke": "Révoquer",

@@ -847,6 +847,7 @@
     "emptyTitle": "Aún no se ha registrado actividad del dispositivo.",
     "emptySubtitle": "Los dispositivos aparecerán aquí después de sincronizarse.",
     "thisDevice": "Este dispositivo",
+    "chipGuarded": "Protegido por chip",
     "lastSync": "Última sincronización",
     "never": "Nunca",
     "revoke": "Revocar",

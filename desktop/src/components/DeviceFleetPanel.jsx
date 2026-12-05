@@ -11,8 +11,15 @@ export default function DeviceFleetPanel() {
   const vault = useVault();
   const { t } = useI18n();
 
+  // Seal state is per-device local (device-privkey.json is sync-ignored),
+  // so this badge can only ever describe THIS machine. A failure here is
+  // decorative-only: the fleet list renders without it.
+  const [chipGuarded, setChipGuarded] = createSignal(false);
   onSettled(() => {
     void vault.refreshDeviceFleet?.();
+    void daemon("vault.hw_status")
+      .then((raw) => { if (JSON.parse(raw)?.seal === "v2-hw") setChipGuarded(true); })
+      .catch(() => {});
   });
 
   const fleet = () => vault.deviceFleet() || [];
@@ -151,6 +158,9 @@ export default function DeviceFleetPanel() {
                     </div>
                   </div>
                   <div class="flex items-center gap-2">
+                    <Show when={device.id === vault.selfDeviceId() && chipGuarded()}>
+                      <span data-testid="chip-guard-badge" class="px-2 py-1 rounded-lg text-xs font-bold bg-emerald-900 text-emerald-200">{t("devices.chipGuarded")}</span>
+                    </Show>
                     <Show when={device.needs_pq_update}>
                       <span class="px-2 py-1 rounded-lg text-xs font-bold bg-amber-900 text-amber-200">{t("devices.needsUpdate")}</span>
                     </Show>

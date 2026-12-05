@@ -36,6 +36,49 @@ vi.mock("../context/toastSignal.js", () => ({
 
 import DeviceFleetPanel from "../components/DeviceFleetPanel.jsx";
 
+describe("DeviceFleetPanel chip-guard badge", () => {
+  beforeEach(() => {
+    cleanup();
+    daemonMock.mockReset();
+    setSelfSig("dev-1");
+    setFleetSig([
+      { id: "dev-1", name: "Primary Desktop", last_push: null, needs_pq_update: false },
+      { id: "dev-2", name: "Old Phone", last_push: null, needs_pq_update: false },
+    ]);
+  });
+
+  it("shows the chip-guard badge on this device only when the seal is v2-hw", async () => {
+    daemonMock.mockImplementation((action) => {
+      if (action === "vault.hw_status") {
+        return Promise.resolve(JSON.stringify({ seal: "v2-hw", enabled: true, backend: "secure_enclave" }));
+      }
+      return Promise.resolve("");
+    });
+    const rendered = render(() => <DeviceFleetPanel />);
+    await waitFor(() => expect(rendered.getByTestId("chip-guard-badge")).toBeTruthy());
+    // The badge must name only the self row: other devices' seal state is
+    // local to them (device-privkey.json never syncs).
+    expect(rendered.getAllByTestId("chip-guard-badge").length).toBe(1);
+    expect(rendered.getByText("devices.chipGuarded")).toBeTruthy();
+  });
+
+  it("shows no badge for v1 seals, unsealed vaults, or a failing hw_status", async () => {
+    daemonMock.mockImplementation((action) => {
+      if (action === "vault.hw_status") return Promise.resolve(JSON.stringify({ seal: "v1" }));
+      return Promise.resolve("");
+    });
+    const rendered = render(() => <DeviceFleetPanel />);
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled());
+    expect(rendered.queryByTestId("chip-guard-badge")).toBeNull();
+
+    cleanup();
+    daemonMock.mockImplementation(() => Promise.reject(new Error("daemon gone")));
+    const second = render(() => <DeviceFleetPanel />);
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(2));
+    expect(second.queryByTestId("chip-guard-badge")).toBeNull();
+  });
+});
+
 describe("DeviceFleetPanel PQ rollout UI", () => {
   beforeEach(() => {
     cleanup();

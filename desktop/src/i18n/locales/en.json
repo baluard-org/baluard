@@ -888,6 +888,7 @@
     "emptyTitle": "No device activity recorded yet.",
     "emptySubtitle": "Devices will appear here after syncing.",
     "thisDevice": "This device",
+    "chipGuarded": "Chip-guarded",
     "lastSync": "Last sync",
     "never": "Never",
     "revoke": "Revoke",
