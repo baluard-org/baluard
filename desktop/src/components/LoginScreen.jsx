@@ -27,6 +27,12 @@ export default function LoginScreen() {
 
   const [wrongPassword, setWrongPassword] = createSignal(false);
   const [chipLocked, setChipLocked] = createSignal(false);
+  // The notice names THIS device's chip; drop it when the vault under the
+  // card changes so a stale pointer never offers the wrong vault's rescue.
+  createEffect(
+    () => effectiveSlug(),
+    () => { untrack(() => setChipLocked(false)); },
+  );
 
   // A downloaded vault cannot password-unlock: the daemon refuses with
 
@@ -278,6 +284,7 @@ export default function LoginScreen() {
 
   async function handleUnlock() {
     if (bruteLock() || auth.status() === "unlocking") return;
+    setChipLocked(false);
     const success = await auth.unlock(t);
     if (!success) {
       // A hardware-seal, security-key, or transport failure is not a wrong
@@ -285,8 +292,11 @@ export default function LoginScreen() {
       if (isNonAuthUnlockError(auth.lastUnlockError())) {
         // Chip failure specifically: the toast tells the user the phrase is
         // the way back in; keep the affordance on the card so the pointer
-        // survives the toast.
-        if (isHardwareError(auth.lastUnlockError())) setChipLocked(true);
+        // survives the toast. Security-key errors are NOT chip failures
+        // (their copy says plug the key in), so they never open this.
+        if (/hardware unavailable|hardware seal|security chip|secure enclave|\btpm\b/i.test(auth.lastUnlockError() || "")) {
+          setChipLocked(true);
+        }
         return;
       }
       // Neither is a downloaded vault: the daemon's typed refusal means the
@@ -477,14 +487,15 @@ export default function LoginScreen() {
                 <Show when={chipLocked()}>
                   <div
                     data-testid="login-chip-notice"
+                    role="status"
                     class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-[var(--color-text)] space-y-2"
                   >
                     <p>{t("errors.hardwareUnavailable")}</p>
                     <button
                       type="button"
                       data-testid="login-chip-recover"
-                      onClick={() => auth.setStatus("recover")}
-                      class="text-sm font-semibold text-amber-400 hover:text-amber-300 underline underline-offset-2 cursor-pointer"
+                      onClick={() => { auth.setSwitchTarget(effectiveSlug()); auth.setStatus("recover"); }}
+                      class="text-sm font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
                     >
                       {t("recover.welcomeLink")}
                     </button>

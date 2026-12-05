@@ -55,7 +55,7 @@ TOTP only adds real security if the shared secret is stored behind a **different
 
 ---
 
-## Status: The Second Factor Is Shipped, Not Roadmapped
+## Status: The Hardware Seal Is Shipped (At-Rest, Not 2FA)
 
 The analysis above stood, and ADR 0097 (hardware-backed device key seals) implemented the
 conclusion. ADR 0096 added the FIDO2 security-key backend on the same framework. The tier
@@ -70,16 +70,17 @@ private key and a fresh ephemeral key, HKDF-combined with the KEK subkey, AES-25
 envelope. Unlock is AND: master password plus chip. A disk image plus a correct password
 guess is no longer sufficient, which closes adversary D's offline brute-force path for
 sealed vaults. The master password stays the single user-facing credential; the chip is a
-silent second factor of the at-rest seal.
+silent second lock on the at-rest seal.
 
-Every mainstream device already carries the chip, so no YubiKey is required: Secure
-Enclave on macOS, TPM 2.0 through PCP on Windows, TPM 2.0 through `tss-esapi` on Linux,
-and the FIDO2 backend for users who prefer a physical key. Per-use consent (a biometric
-gate on every unlock) exists on Secure Enclave only.
+The chips ship on mainstream hardware, so no YubiKey is required: Secure Enclave on
+macOS, TPM 2.0 through PCP on Windows, TPM 2.0 through `tss-esapi` on Linux (needs
+`/dev/tpmrm0` access, absent on many desktops and VMs), and the FIDO2 backend for users
+who prefer a physical key. Per-use consent (a biometric gate on every unlock) exists on
+Secure Enclave only. Machines without a usable chip simply hide the guard card.
 
 `crates/baluard-core/src/hwkey/` holds the `HardwareKeyStore` trait and all backends. The
-chip backends compile under the non-default `hw-seal` feature; until a build recipe
-enables it, shipped builds carry no chip backend.
+chip backends compile under the `hw-seal` feature, which every release recipe now enables;
+`BALUARD_DISABLE_HWKEY=1` remains the kill-switch.
 
 ### Honest limits (also in the ADR)
 
@@ -95,8 +96,8 @@ device. The test `phrase_rescue_after_simulated_hardware_death` pins this contra
 
 | Work | Effort | Status |
 |---|---|---|
-| Enable `hw-seal` in build recipes so shipped builds install chip backends | Days | In progress |
-| Binding-gone detection ("sealed file present, chip binding gone") routed to phrase rescue | Days | In progress |
+| Enable `hw-seal` in build recipes so shipped builds install chip backends | Days | Done (release recipes + deb/rpm/aur deps) |
+| Binding-gone detection ("sealed file present, chip binding gone") routed to phrase rescue | Days | Done (typed error + login-screen routing + phrase ack gate) |
 | Windows PCP real-hardware acceptance, macOS on-device verification + entitlement | Weeks | Pending |
 | `swtpm` leg in Linux CI | Days | Pending |
 | OS keychain sync gate (former Tier 3): separate auth for git sync | Days | Planned |

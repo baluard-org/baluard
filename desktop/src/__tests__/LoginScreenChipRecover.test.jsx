@@ -114,6 +114,22 @@ describe("LoginScreen hardware-seal recovery routing", () => {
     expect(authMock.setStatus).toHaveBeenCalledWith("recover");
   });
 
+  test("a security-key error never shows the chip notice (its copy says plug the key in)", async () => {
+    // The daemon's Display for a missing tap key; isNonAuthUnlockError
+    // keeps the typed password, but the chip notice must not open.
+    authMock.unlock.mockImplementation(async () => {
+      authState.lastUnlockError = "vault error: no security key is plugged in";
+      return false;
+    });
+
+    render(() => <LoginScreen />);
+
+    fireEvent.click(screen.getByTestId("login-unlock"));
+
+    await waitFor(() => expect(authMock.unlock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("login-chip-notice")).toBeNull();
+  });
+
   test("a wrong password never shows the chip notice", async () => {
     authMock.unlock.mockImplementation(async () => {
       authState.lastUnlockError = "vault error: authentication tag mismatch";

@@ -1,12 +1,13 @@
 // ConfirmModal confirmDisabled + children reactivity regression.
 //
-// Guards two behaviors at once: the optional confirmDisabled gate must
-// react to signal changes after the dialog is visible, and children passed
-// into the dialog must keep their reactive effects alive (a double read of
+// Guards three behaviors: the optional confirmDisabled gate must react to
+// signal changes after the dialog is visible, children passed into the
+// dialog must keep their reactive effects alive (a double read of
 // props.children — e.g. as a Show condition — detaches the subtree's owner
-// and freezes it at first paint).
+// and freezes it at first paint), and a disabled confirm must never fire
+// onConfirm.
 import { describe, test, expect, vi } from "vitest";
-import { render, fireEvent } from "@solidjs/testing-library";
+import { render, fireEvent, cleanup } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import ConfirmModal from "../components/ConfirmModal.jsx";
 
@@ -40,7 +41,18 @@ describe("ConfirmModal confirmDisabled reactivity", () => {
     fireEvent.click(box);
     await Promise.resolve();
     await Promise.resolve();
-    console.log("FINAL_BTN_DISABLED:", btn.disabled);
     expect(btn.disabled).toBe(false);
+    cleanup();
+  });
+
+  test("a disabled confirm never fires onConfirm", async () => {
+    const onConfirm = vi.fn();
+    render(() => (
+      <ConfirmModal show idPrefix="d" title="T" body="B" confirmLabel="go" confirmDisabled onConfirm={onConfirm} />
+    ));
+    fireEvent.click(document.querySelector('[data-testid="confirm-accept"]'));
+    await Promise.resolve();
+    expect(onConfirm).not.toHaveBeenCalled();
+    cleanup();
   });
 });

@@ -47,6 +47,10 @@ try {
   await toggle.click();
   const accept = await browser.$('[data-testid="confirm-accept"]');
   await accept.waitForDisplayed({ timeout: 15000 });
+  // Arming requires the explicit phrase acknowledgment.
+  const ack = await browser.$('[data-testid="hw-guard-phrase-ack"]');
+  await ack.waitForDisplayed({ timeout: 15000 });
+  await ack.click();
   await accept.click();
 
   // The card reloads hw_status; the button now offers the off label

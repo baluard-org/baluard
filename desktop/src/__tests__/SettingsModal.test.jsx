@@ -330,6 +330,44 @@ describe("SettingsModal security-key guard flow", () => {
     await waitFor(() => expect(rendered.getByTestId("hw-guard-card")).toBeTruthy());
   }
 
+  it("the enable dialog stays confirm-disabled until the phrase ack, and the disable dialog never shows it", async () => {
+    const hwEnable = vi.fn(() => Promise.resolve(JSON.stringify({ enabled: true, backend: "fido2" })));
+    mockBase(fidoStatus(), hwEnable);
+    const rendered = render(() => <SettingsModal />);
+    await openDataTab(rendered);
+
+    fireEvent.click(rendered.getByTestId("hw-toggle"));
+    await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+    // No ack yet: confirm is disabled and hw_enable is unreachable.
+    expect(rendered.getByTestId("confirm-accept").disabled).toBe(true);
+    fireEvent.click(rendered.getByTestId("confirm-accept"));
+    expect(hwEnable).not.toHaveBeenCalled();
+    // Ack arms the confirm.
+    fireEvent.click(rendered.getByTestId("hw-guard-phrase-ack"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rendered.getByTestId("confirm-accept").disabled).toBe(false);
+
+    // Closing and reopening resets the ack.
+    fireEvent.click(rendered.getByText("entry.cancel"));
+    fireEvent.click(rendered.getByTestId("hw-toggle"));
+    await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+    expect((rendered.getByTestId("hw-guard-phrase-ack")).checked).toBe(false);
+
+  });
+
+  it("the disable dialog has no phrase ack and its confirm is armed immediately", async () => {
+    const hwEnable = vi.fn(() => Promise.resolve(JSON.stringify({ enabled: true, backend: "fido2" })));
+    mockBase(fidoStatus({ enabled: true, seal: "v2-hw" }), hwEnable);
+    const rendered = render(() => <SettingsModal />);
+    await openDataTab(rendered);
+
+    fireEvent.click(rendered.getByTestId("hw-toggle"));
+    await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+    expect(rendered.queryByTestId("hw-guard-phrase-ack")).toBeNull();
+    expect(rendered.getByTestId("confirm-accept").disabled).toBe(false);
+  });
+
   it("enabling on a tap key shows the touch panel naming the vault, cancel hides it, and the finish still toasts", async () => {
     let resolveEnable;
     mockBase(fidoStatus(), () => new Promise((res) => { resolveEnable = res; }));

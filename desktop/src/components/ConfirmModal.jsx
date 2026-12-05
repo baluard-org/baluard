@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { Show, createMemo } from "solid-js";
 import { Transition } from "../lib/transition";
 import { useI18n } from "../i18n/index.jsx";
 import FocusTrap from "./FocusTrap.jsx";
@@ -18,6 +18,7 @@ import { Button } from "./Primitives.jsx";
  *   confirmClass    — extra classes on the confirm Button (e.g. amber/red)
  */
 export default function ConfirmModal(props) {
+  const childrenSlot = createMemo(() => props.children);
   const { t } = useI18n();
   let dialogRef;
 
@@ -44,10 +45,10 @@ export default function ConfirmModal(props) {
             <p id={`${props.idPrefix}-desc`} class="text-sm text-[var(--color-muted)] mb-6">
               {props.body}
             </p>
-            {/* Children are inserted exactly once: re-reading props.children
-                (e.g. as a Show condition) detaches the subtree's reactive
-                owner, freezing it at first paint. */}
-            <div class={props.children ? "mb-6" : undefined}>{props.children}</div>
+            {/* The memo reads props.children once: re-reading the getter
+                detaches the subtree's reactive owner, freezing it at first
+                paint. */}
+            <div class={childrenSlot() ? "mb-6" : undefined}>{childrenSlot()}</div>
             <div class="flex gap-3">
               <Button onClick={() => props.onClose?.()} class="flex-1 py-2.5">
                 {props.cancelLabel || t("entry.cancel")}

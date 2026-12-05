@@ -82,6 +82,7 @@ jobs:
             patchelf \
             protobuf-compiler \
             libudev-dev \
+            libtss2-dev \
             rpm \
             libfuse2
 
@@ -95,11 +96,11 @@ jobs:
         run: |
           TRIPLE=$(rustc -vV | grep host | cut -d' ' -f2)
           mkdir -p desktop/src-tauri/binaries
-          # B3: release binaries must carry fido2, or shipped daemons
-          # cannot manage security-key seals and --direct fails closed
-          # on every SealedHw vault.
+          # B3: release binaries must carry fido2 + hw-seal, or shipped
+          # daemons cannot manage seals and --direct fails closed on
+          # every sealed vault.
           cargo build --release -p baluard-daemon -p baluard-cli \
-            --features baluard-daemon/fido2,baluard-cli/fido2
+            --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
           cp target/release/baluard-daemon "desktop/src-tauri/binaries/baluard-daemon-$TRIPLE"
           cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 
@@ -182,11 +183,11 @@ jobs:
         run: |
           TRIPLE=$(rustc -vV | grep host | cut -d' ' -f2)
           mkdir -p desktop/src-tauri/binaries
-          # B3: release binaries must carry fido2, or shipped daemons
-          # cannot manage security-key seals and --direct fails closed
-          # on every SealedHw vault.
+          # B3: release binaries must carry fido2 + hw-seal, or shipped
+          # daemons cannot manage seals and --direct fails closed on
+          # every sealed vault.
           cargo build --release -p baluard-daemon -p baluard-cli \
-            --features baluard-daemon/fido2,baluard-cli/fido2
+            --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
           cp target/release/baluard-daemon "desktop/src-tauri/binaries/baluard-daemon-$TRIPLE"
           cp target/release/baluard "desktop/src-tauri/binaries/baluard-$TRIPLE"
 
