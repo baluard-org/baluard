@@ -148,9 +148,6 @@ export default function RecoveryPhraseCard() {
                   <Button onClick={() => download("pdf")} class="text-xs py-2 px-3 font-mono uppercase">
                     {t("recovery.downloadPdf")}
                   </Button>
-                  <Button onClick={() => download("md")} class="text-xs py-2 px-3 font-mono uppercase">
-                    {t("recovery.downloadMd")}
-                  </Button>
                 </div>
                 <p class="text-[10px] text-[var(--color-muted)]">{t("recovery.fileRisk")}</p>
                 <label class="flex items-center gap-2 text-xs text-[var(--color-text)] cursor-pointer">

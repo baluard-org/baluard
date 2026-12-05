@@ -1,5 +1,5 @@
-//! Recovery-key sheet export: TXT, Markdown, and one-page PDF renderings of
-//! the 24-word phrase (D77, finishes the parked "Recovery key export" item).
+//! Recovery-key sheet export: TXT and one-page PDF renderings of the 24-word
+//! phrase (D77, finishes the parked "Recovery key export" item).
 //!
 //! Design constraints:
 //! * Zero new dependencies. A text-only PDF 1.4 with base-14 fonts is plain
@@ -17,7 +17,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetFormat {
     Txt,
-    Md,
     Pdf,
 }
 
@@ -39,32 +38,6 @@ impl RecoverySheet<'_> {
         out.push_str("\n\n");
         for (i, word) in self.words.iter().enumerate() {
             out.push_str(&format!("{}. {}\n", i + 1, word));
-        }
-        out
-    }
-
-    /// Markdown rendering: the same 2x12 grid the PDF prints (words 1-12 in
-    /// the left column pair, 13-24 in the right) as a GitHub-flavored table.
-    /// BIP-39 words are lowercase ASCII letters, so no table-cell escaping is
-    /// needed; a future word source must keep that property or escape here.
-    pub fn to_md(&self) -> String {
-        let mut out = String::new();
-        out.push_str("# ");
-        out.push_str(self.title.trim());
-        out.push_str("\n\n> ");
-        out.push_str(self.warning.trim());
-        out.push_str("\n\n| # | Word | # | Word |\n");
-        out.push_str("| --- | --- | --- | --- |\n");
-        for row in 0..12 {
-            let left = row;
-            let right = row + 12;
-            out.push_str(&format!(
-                "| {} | {} | {} | {} |\n",
-                left + 1,
-                self.words[left],
-                right + 1,
-                self.words[right]
-            ));
         }
         out
     }
@@ -275,26 +248,6 @@ mod tests {
                 .count(),
             24
         );
-    }
-
-    #[test]
-    fn md_carries_title_warning_and_grid_words() {
-        let md = sheet().to_md();
-        assert!(md.starts_with("# Recovery Phrase\n"));
-        assert!(md.contains("> Write this down."));
-        // The grid mirrors the PDF's 2x12 layout: words 1-12 left, 13-24 right.
-        assert!(md.contains("| 1 | abandon | 13 | account |"));
-        assert!(md.contains("| 12 | accident | 24 | admit |"));
-        let body_rows = md
-            .lines()
-            .filter(|l| l.starts_with("| ") && l[2..].starts_with(|c: char| c.is_ascii_digit()))
-            .count();
-        assert_eq!(body_rows, 12);
-    }
-
-    #[test]
-    fn md_is_deterministic() {
-        assert_eq!(sheet().to_md(), sheet().to_md());
     }
 
     #[test]

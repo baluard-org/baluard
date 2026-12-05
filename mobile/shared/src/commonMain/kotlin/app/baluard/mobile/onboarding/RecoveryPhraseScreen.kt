@@ -199,16 +199,6 @@ fun RecoveryPhraseScreen(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                BaluardOutlinedButton(
-                    text = t("recovery.saveMd"),
-                    onClick = { exportSheet("text/markdown", "$fileStem.md", "md") },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
             Spacer(Modifier.height(8.dp))
             Text(
                 text = t("recovery.fileRisk"),

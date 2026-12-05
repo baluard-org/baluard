@@ -81,7 +81,7 @@ export default function RecoveryScreen() {
       // D1/D77: dialog AND file write both run Rust-side. The webview passes
       // the phrase + the localized sheet strings — it never holds a
       // filesystem path, and no arbitrary-path write command exists anymore.
-      // All formats (txt, md, pdf) render in baluard-core; the file lands 0600.
+      // Both formats (txt, pdf) render in baluard-core; the file lands 0600.
       // Returns false on cancel.
       const saved = await invoke("save_recovery_phrase", {
         format,
@@ -208,14 +208,6 @@ export default function RecoveryScreen() {
             <IconDownload class="w-4 h-4" />
             {t("recovery.downloadPdf")}
           </button>
-          <button
-            type="button"
-            onClick={() => handleDownload("md")}
-            class="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] text-sm font-medium text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)] transition-all cursor-pointer"
-          >
-            <IconDownload class="w-4 h-4" />
-            {t("recovery.downloadMd")}
-          </button>
         </div>
         <p class="text-xs text-[var(--color-muted)] text-center mb-5">{t("recovery.fileRisk")}</p>
 
@@ -255,14 +247,6 @@ export default function RecoveryScreen() {
               >
                 <IconDownload class="w-3.5 h-3.5" />
                 {t("recovery.downloadPdf")}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKitDownload("md")}
-                class="flex-1 flex items-center justify-center gap-2 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)] transition-all cursor-pointer"
-              >
-                <IconDownload class="w-3.5 h-3.5" />
-                {t("recovery.downloadMd")}
               </button>
             </div>
             <label class="flex items-start gap-2 text-xs text-[var(--color-text)] cursor-pointer">
