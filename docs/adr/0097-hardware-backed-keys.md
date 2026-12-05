@@ -69,7 +69,7 @@ Hermetic unit tests, always run, use a mock `HardwareKeyStore` for seal and open
 | 0 | Trait, probe, `vault.hw_status`, kill-switch, v2-hw seal with mock tests, desktop toggle | Landed 2026-10-20 |
 | 1 | macOS Secure Enclave backend | Committed behind `hw-seal`; needs on-device verification, entitlement, and provisioning profile |
 | 2 | Windows PCP backend | Landed 2026-10-21; real-hardware acceptance is not recorded |
-| 3 | Linux `tss-esapi` backend with `swtpm` CI | Landed 2026-10-21; verified on a real TPM |
+| 3 | Linux `tss-esapi` backend with a `swtpm` leg | Landed 2026-10-21; verified on a real TPM; local swtpm leg `just test-hw-swtpm` added 2026-12-05 (CI runs no cargo tests yet) |
 | 4 | Surface polish: Security settings detail view, status in device-info surfaces, binding lifecycle strings in en, es, pt | No completion recorded |
 | 5 | Per-use consent (Secure Enclave only) | Landed 2026-10-21 after a whole-feature review |
 

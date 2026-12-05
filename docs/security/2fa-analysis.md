@@ -99,7 +99,7 @@ device. The test `phrase_rescue_after_simulated_hardware_death` pins this contra
 | Enable `hw-seal` in build recipes so shipped builds install chip backends | Days | Done (release recipes + deb/rpm/aur deps) |
 | Binding-gone detection ("sealed file present, chip binding gone") routed to phrase rescue | Days | Done (typed error + login-screen routing + phrase ack gate) |
 | Windows PCP real-hardware acceptance, macOS on-device verification + entitlement | Weeks | Pending |
-| `swtpm` leg for the real-chip TPM tests | Days | Done (`just test-hw-swtpm`) |
+| `swtpm` leg in CI | Days | Pending (local leg done: `just test-hw-swtpm`) |
 | OS keychain sync gate (former Tier 3): separate auth for git sync | Days | Planned |
 | TOTP for device enrollment (former Tier 4): ephemeral secret, liveness check only | Days | With multi-device work |
 | FIDO2-only unlock, no master password (former Tier 5) | Weeks | Orgs era |

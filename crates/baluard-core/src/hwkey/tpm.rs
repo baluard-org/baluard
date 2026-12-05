@@ -400,26 +400,15 @@ impl HardwareKeyStore for TpmStore {
         let peer_point = Self::point_from_x962(&handshake.0)?;
         let mut ctx = self.ctx.lock().unwrap_or_else(|p| p.into_inner());
         let key = Self::load_key(&mut ctx, handle)?;
-        // Sessionless first: the key carries no auth and some firmware
-        // rejects a needless auth session here. esys + swtpm demand one
-        // ("Missing authorization session"), so retry under a Password
-        // session; the empty auth makes that session always valid.
-        let sessionless =
-            ctx.execute_without_session(|ctx| ctx.ecdh_z_gen(key, peer_point).map(Some));
-        let z = match sessionless {
-            Ok(Some(z)) => z,
-            _ => {
-                // Reload both operands: neither type is Clone, and the
-                // retry is rare enough that two cheap ops beat keeping
-                // clones alive on the hot path.
-                let key = Self::load_key(&mut ctx, handle)?;
-                let peer_point = Self::point_from_x962(&handshake.0)?;
-                ctx.execute_with_session(Some(AuthSession::Password), |ctx| {
-                    ctx.ecdh_z_gen(key, peer_point)
-                        .map_err(|_| crate::hwkey::hw_unavailable_error())
-                })?
-            }
-        };
+        // tss-esapi 7.7 requires an auth session for ecdh_z_gen at the
+        // crate level (required_session_1; 7.6 sent it sessionless and
+        // TPMs rejected that). Verified on Intel PTT and swtpm under the
+        // 7.7 lock. Password session: the key auth is empty by design
+        // (silence requirement), so it is always valid.
+        let z = ctx.execute_with_session(Some(AuthSession::Password), |ctx| {
+            ctx.ecdh_z_gen(key, peer_point)
+                .map_err(|_| crate::hwkey::hw_unavailable_error())
+        })?;
         Self::secret_from_z(&z)
     }
 

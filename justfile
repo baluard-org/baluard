@@ -61,18 +61,18 @@ sysdeps scope="all":
 	if [[ -z "${PROTOC:-}" ]] && ! command -v protoc >/dev/null 2>&1; then
 		miss_protoc=1
 	fi
+	# Release/sidecar recipes enable hw-seal: the tss2-esys headers
+	# must exist even on chipless dev machines (the feature is
+	# target-gated, so Linux builds always compile the backend).
+	pkg-config --exists tss2-esys 2>/dev/null || miss_tss2=1
 	if (( want_desktop )); then
 		if command -v pkg-config >/dev/null 2>&1; then
 			pkg-config --exists webkit2gtk-4.1 2>/dev/null || miss_webkit=1
 			pkg-config --exists gtk+-3.0 2>/dev/null || miss_gtk=1
 			pkg-config --exists ayatana-appindicator3-0.1 2>/dev/null || miss_tray=1
 		pkg-config --exists libudev 2>/dev/null || miss_udev=1
-		# Release/sidecar recipes enable hw-seal: the tss2-esys headers
-		# must exist even on chipless dev machines (the feature is
-		# target-gated, so Linux builds always compile the backend).
-		pkg-config --exists tss2-esys 2>/dev/null || miss_tss2=1
 		else
-			miss_webkit=1; miss_gtk=1; miss_tray=1; miss_udev=1; miss_tss2=1
+			miss_webkit=1; miss_gtk=1; miss_tray=1; miss_udev=1
 		fi
 		# systemd's 60-fido-id.rules already grants uaccess on Fedora and
 		# current Ubuntu; libu2f-udev is only a deb-era fallback.
@@ -366,20 +366,27 @@ test-hw-swtpm: _sysdeps-core
 	if [[ "$(uname -s)" != "Linux" ]]; then
 		echo "swtpm leg is Linux-only."; exit 1
 	fi
-	command -v swtpm >/dev/null 2>&1 || {
-		echo "swtpm missing:"
-		echo "  Fedora:        sudo dnf install swtpm swtpm-tools"
-		echo "  Debian/Ubuntu: sudo apt install swtpm swtpm-tools"
+	if ! command -v swtpm >/dev/null 2>&1 \
+		|| ! command -v swtpm_setup >/dev/null 2>&1 \
+		|| ! ldconfig -p 2>/dev/null | grep libtss2-tcti-swtpm >/dev/null; then
+		echo "swtpm stack missing:"
+		echo "  Fedora:        sudo dnf install swtpm swtpm-tools  # TCTI ships in tpm2-tss"
+		echo "  Debian/Ubuntu: sudo apt install swtpm swtpm-tools libtss2-tcti-swtpm0"
 		exit 1
-	}
+	fi
+	# The swtpm TCTI dials the data port and ctrl=data+1 over TCP, so a
+	# candidate is only usable when BOTH ports are free (pair-probe).
 	PORT=""
-	for candidate in 23210 23211 23212 23213 23214; do
-		if ! (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null; then
+	CTRL_PORT=""
+	for candidate in 23210 23212 23214; do
+		if ! (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null \
+			&& ! (exec 3<>"/dev/tcp/127.0.0.1/$((candidate + 1))") 2>/dev/null; then
 			PORT=$candidate
+			CTRL_PORT=$((candidate + 1))
 			break
 		fi
 	done
-	[[ -n "$PORT" ]] || { echo "no free swtpm port in 23210-23214"; exit 1; }
+	[[ -n "$PORT" ]] || { echo "no free swtpm port pair in 23210-23215"; exit 1; }
 	DIR=$(mktemp -d)
 	SWTPM_PID=""
 	cleanup() {
@@ -388,20 +395,26 @@ test-hw-swtpm: _sysdeps-core
 		rm -rf "$DIR"
 	}
 	trap cleanup EXIT
+	# --createek: the state dir needs the endorsement seed initialized
+	# or the real-chip tests fail at connect (proven: without it they
+	# die in 0.01s).
 	swtpm_setup --tpm2 --tpmstate "$DIR" --createek --display >/dev/null
 	swtpm socket --tpm2 --tpmstate "dir=$DIR" \
-		--server type=tcp,port=$PORT --ctrl type=tcp,port=$((PORT + 1)) \
-		--flags not-need-init,startup-clear &
+		--server type=tcp,bindaddr=127.0.0.1,port=$PORT \
+		--ctrl type=tcp,bindaddr=127.0.0.1,port=$CTRL_PORT \
+	--flags not-need-init,startup-clear &
 	SWTPM_PID=$!
 	up=0
 	for _ in $(seq 1 50); do
 		(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && up=1 && break
 		sleep 0.1
 	done
-	[[ "$up" == 1 ]] || { echo "swtpm never opened port $PORT"; exit 1; }
+	if [[ "$up" != 1 ]] || ! kill -0 "$SWTPM_PID" 2>/dev/null; then
+		echo "swtpm never opened port $PORT"; exit 1
+	fi
 	echo "swtpm ready on 127.0.0.1:$PORT (state: $DIR)"
 	TEST_TCTI="swtpm:host=127.0.0.1,port=$PORT" BALUARD_HW_KEY_TEST=1 \
-		BALUARD_DISABLE_KEYRING=1 {{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-core --features hw-seal
+	BALUARD_DISABLE_KEYRING=1 {{ linuxbrew_env }} {{ cargo_cmd }} test -p baluard-core --features hw-seal hwkey::tpm
 
 # Run tests in release mode
 # See the BALUARD_DISABLE_KEYRING note on `test`.
