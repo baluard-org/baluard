@@ -23,7 +23,7 @@ See [the ADR index](adr/index.md) for the full numbered list.
 | [Security White Paper](security/security-white-paper.md) | The public trust document: architecture as security model, key hierarchy, hardware sealing, sync verification, threat residuals, assurance status |
 | [Threat Model](security/threat-model.md) | Adversaries, attack surfaces, mitigations (incl. T15 multi-vault key material, T10 biometric) |
 | [Cover Commit Policy](security/threat-model.md#t14-cover-commit-correlation) | Timing-noise scheduling rules and rationale |
-| [2FA Analysis](security/2fa-analysis.md) | TOTP implementation, RFC 6238/4226 compliance, second-factor roadmap |
+| [2FA Analysis](security/2fa-analysis.md) | TOTP implementation, RFC 6238/4226 compliance, second-factor analysis (roadmap superseded by ADR 0097) |
 | [Forward Secrecy Model](security/forward-secrecy-model.md) | Tradeoff documentation for post-revocation ciphertext (audit finding L8) |
 | [Post-Quantum Readiness](security/post-quantum-readiness.md) | Cryptographic assessment and transition roadmap for quantum safety |
 | [Legacy Contact](security/legacy-contact.md) | The trusted-contact recovery feature: arming, silence windows, the contact's read-only view, and its honest limits (shipped 2026-10-26) |

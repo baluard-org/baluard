@@ -1,7 +1,7 @@
 # 2FA / Second Factor Analysis
 
-**Status**: Design exploration, NOT for immediate implementation
-**Last updated**: 2026-05-30
+**Status**: Threat analysis. The second-factor roadmap this file once carried is superseded by ADR 0097 and ADR 0096; the remaining-work table lives at the bottom
+**Last updated**: 2026-12-04
 **Reviewers**: Peer review (analysis + synthesis)
 
 ---
@@ -55,180 +55,83 @@ TOTP only adds real security if the shared secret is stored behind a **different
 
 ---
 
-## What Actually Works
+## Status: The Second Factor Is Shipped, Not Roadmapped
 
-### Tier 1: Correct Framing (zero cost, do now)
+The analysis above stood, and ADR 0097 (hardware-backed device key seals) implemented the
+conclusion. ADR 0096 added the FIDO2 security-key backend on the same framework. The tier
+roadmap that used to live in this file is retired; the sections below record what exists,
+what remains, and what was deliberately not built.
 
-Baluard is already 2FA by design:
+### What shipped (ADR 0097 / 0096)
 
-- **Something you know**: master password
-- **Something you have**: the encrypted vault files on your physical device(s)
+The vault's device key at `meta/device-privkey.json` is sealed under
+`baluard-devkey-seal-v2-hw`: an ECDH between the device security chip's non-exportable
+private key and a fresh ephemeral key, HKDF-combined with the KEK subkey, AES-256-GCM
+envelope. Unlock is AND: master password plus chip. A disk image plus a correct password
+guess is no longer sufficient, which closes adversary D's offline brute-force path for
+sealed vaults. The master password stays the single user-facing credential; the chip is a
+silent second factor of the at-rest seal.
 
-Document this explicitly in UX. Make it a feature, not an apology. "Your vault only exists on your devices. No server can be breached because there is no server."
+Every mainstream device already carries the chip, so no YubiKey is required: Secure
+Enclave on macOS, TPM 2.0 through PCP on Windows, TPM 2.0 through `tss-esapi` on Linux,
+and the FIDO2 backend for users who prefer a physical key. Per-use consent (a biometric
+gate on every unlock) exists on Secure Enclave only.
 
-### Tier 2: FIDO2 for Vault Unlock (real second factor)
+`crates/baluard-core/src/hwkey/` holds the `HardwareKeyStore` trait and all backends. The
+chip backends compile under the non-default `hw-seal` feature; until a build recipe
+enables it, shipped builds carry no chip backend.
 
-```
-unlock(vault_path, master_password):
-  1. master_password → Argon2id → KEK
-  2. KEK → decrypt root key (as today)
-  3. FIDO2 challenge: Baluard generates random nonce
-  4. Platform authenticator signs nonce with hardware-bound private key
-  5. Verify Ed25519 signature against stored public key (in vault header)
-  6. Only then: root key used for vault operations
-```
+### Honest limits (also in the ADR)
 
-**Why this is real**: The FIDO2 private key never leaves the TPM/Secure Enclave/YubiKey. Full disk access + master password does NOT give the attacker the signing key. The hardware IS the second factor.
+The chip guards data at rest, not an open session. Same-user malware can ask the chip
+silently on Windows and Linux, where the chosen primitives have no per-use gate; only
+Secure Enclave ACL consent or a FIDO tap prove user presence. Calling the silent chip key
+"2FA" would overclaim: the promise is "the device is part of the lock", not "a person
+approved this unlock". Recovery runs through the existing 24-word phrase path, which never
+consults hardware; losing the chip routes the device through phrase rescue like any new
+device. The test `phrase_rescue_after_simulated_hardware_death` pins this contract.
 
-**Platform authenticator availability**:
+### What remains open
 
-| Platform | Authenticator | Rust crate |
+| Work | Effort | Status |
 |---|---|---|
-| macOS | Touch ID / Secure Enclave | `libfido2` bindings |
-| Windows | Windows Hello (PIN + biometric) | `webauthn` crate |
-| Linux | TPM2 via `libfido2` | `libfido2` crate |
-| Android | Fingerprint / biometric prompt | UniFFI → Rust `libfido2` |
-| iOS | Face ID / Touch ID | UniFFI → Rust `libfido2` |
-| Physical | YubiKey (CTAP2) | `libfido2` |
+| Enable `hw-seal` in build recipes so shipped builds install chip backends | Days | In progress |
+| Binding-gone detection ("sealed file present, chip binding gone") routed to phrase rescue | Days | In progress |
+| Windows PCP real-hardware acceptance, macOS on-device verification + entitlement | Weeks | Pending |
+| `swtpm` leg in Linux CI | Days | Pending |
+| OS keychain sync gate (former Tier 3): separate auth for git sync | Days | Planned |
+| TOTP for device enrollment (former Tier 4): ephemeral secret, liveness check only | Days | With multi-device work |
+| FIDO2-only unlock, no master password (former Tier 5) | Weeks | Orgs era |
+| Mobile platform keystores (Android Keystore, iOS Secure Enclave) | Weeks | Post-1.0 |
 
-**Storage**: FIDO2 credential public key in vault header (plaintext is fine, it's public). Private key stays in hardware.
+### Why TOTP for vault unlock stays rejected
 
-**Registration flow**:
-```
-1. User enables "Hardware unlock" in settings
-2. Baluard calls FIDO2 make_credential() on platform authenticator
-3. User authenticates via biometric (Touch ID, Windows Hello, fingerprint)
-4. Baluard stores credential_id + public_key in vault header
-5. From now on, vault unlock requires both master password + FIDO2 assertion
-```
-
-**Fallback**: Devices without FIDO2 hardware fall back to master-password-only. Explicit UX warning: "This device has no hardware second factor. Enable on a device with biometric support for maximum protection."
-
-**Impact on existing code**: Minimal. FIDO2 check is a gate after KEK derivation, before root key use. Add `fido2_public_key: Option<Ed25519PublicKey>` to vault header. `Option` = feature is opt-in, vaultes created before this feature work unchanged.
-
-### Tier 3: Git Sync Gate (compartmentalization)
-
-Protect the git sync channel independently of vault unlock.
-
-**Problem**: Attacker gains access to a running session (malware, unattended machine). Daemon has vault unlocked in memory. Attacker can `git push` to exfiltrate or tamper.
-
-**Solution**: Separate auth for sync operations.
-
-```
-sync_authorization:
-  sync_key = HKDF(root_key, "git-sync-v1")
-
-  storage (NOT in vault files):
-    macOS:    Security.framework Keychain
-    Linux:    GNOME Keyring / libsecret
-    Windows:  Credential Manager
-
-  re-auth cadence: every N hours (configurable, default 4h)
-
-  re-auth method: platform biometric (Touch ID, Windows Hello)
-                  or FIDO2 assertion
-                  or master password re-entry (weakest)
-```
-
-**Why this is real**: The sync key lives in the OS keychain, which has its own security boundary (user login, biometric unlock). Compromising the vault process memory does NOT compromise the OS keychain. These are separate attack surfaces.
-
-**PAT protection**: Git PAT is encrypted with the sync key. Even if attacker dumps process memory, PAT is not in it. PAT only decrypted on-demand during push/pull, after re-auth.
-
-**Value**: Narrows blast radius of a compromised session from "full vault + sync" to "full vault, no sync." Attacker can read secrets in memory but cannot push tampered data to remote or pull from remote without re-auth.
-
-### Tier 4: TOTP for Device Enrollment (correct use case)
-
-This is the one scenario where TOTP is genuinely the right tool.
-
-```
-Device enrollment with TOTP confirmation:
-
-Existing device:
-  1. Generate ephemeral TOTP secret (random 160-bit)
-  2. Display QR code containing the secret (standard otpauth:// URI)
-  3. User scans QR in any authenticator app (Google Auth, Authy, etc.)
-  4. Display 6-digit TOTP code on screen (from the same secret)
-  5. Wait for new device to enter the code within 60 seconds
-
-New device:
-  1. Scan enrollment QR from existing device
-  2. Prompt: "Enter confirmation code from existing device"
-  3. User reads 6-digit code from existing device screen, types it on new device
-  4. Verify TOTP code matches
-  5. If valid: proceed with pairing bundle exchange
-  6. Ephemeral secret deleted from both devices
-
-Why this works:
-  - Secret is ephemeral (exists for <60 seconds)
-  - Not stored alongside vault encryption keys
-  - Proves physical proximity / user presence on both devices
-  - Standard TOTP = works with any authenticator app
-```
-
-**Why this is NOT theater**: The TOTP secret is transient and never stored in the vault. Its purpose is to confirm the user physically possesses both devices during enrollment. It's a liveness check, not a persistent second factor.
-
-### Tier 5: FIDO2-Only Mode (future consideration)
-
-For maximum security: vault unlock via FIDO2 only, no master password.
-
-```
-unlock(vault_path):
-  1. FIDO2 assertion → signs challenge
-  2. Signature used as key material via HKDF
-  3. HKDF(FIDO2_signature, vault_salt) → KEK
-  4. KEK decrypts root key
-```
-
-Requires hardware token or platform authenticator. No password to remember. No password to phish. But: lose the hardware → lose the vault (unless BIP-39 recovery).
-
-**Status**: Not recommended for now. Too much friction for mainstream users. Reserve for high-security org/team vaults.
-
----
-
-## What NOT To Do
-
-| Approach | Why it fails |
-|---|---|
-| TOTP secret encrypted with KEK | Same master password decrypts both. Theater. |
-| Derived TOTP from master password + salt | Salt is on disk. Derivable. Theater. |
-| TOTP for vault unlock (any storage in vault) | Attacker with master password extracts secret. Theater. |
-| SMS-based 2FA | Requires phone number + server. Violates no-server constraint. |
-| Email-based 2FA | Requires email server. Violates no-server constraint. |
-| Push notification 2FA | Requires push service. Violates no-server constraint. |
-| "Remember this device for 30 days" | Defeats the purpose. No server to enforce revocation. |
-
----
-
-## Implementation Priority
-
-| Tier | Description | Effort | Value | When |
-|---|---|---|---|---|
-| 1 | Document local-only = 2FA | Hours | Framing | Now |
-| 2 | FIDO2 vault unlock | Weeks | Real second factor | After mobile MVP |
-| 3 | OS keychain sync gate | Days | Compartmentalization | After Tier 2 |
-| 4 | TOTP enrollment confirmation | Days | Enrollment liveness | With multi-device |
-| 5 | FIDO2-only mode | Weeks | Max security | Future (orgs) |
+Everything in "Why TOTP Is Theater Here" still holds. A TOTP secret stored in the vault,
+or derived from the master password plus a disk salt, collapses into the first factor. The
+one legitimate TOTP use is device-enrollment confirmation: an ephemeral secret, a QR scan,
+a 6-digit code that dies in 60 seconds, proving both devices are physically present. That
+is a liveness check, not a second factor, and it is not a persistent vault credential.
 
 ---
 
 ## Open Questions
 
-1. **FIDO2 crate maturity**: `libfido2` bindings in Rust, how stable? Audit status? Need to evaluate before Tier 2 commitment.
+1. **Signing identity stability on macOS**: does the daemon's stable signing identity
+   survive local install rebuilds without stranding Secure Enclave references? (ADR 0097
+   open question; blocks on-device verification.)
 
-2. **Android/iOS FIDO2 via UniFFI**: Can `libfido2` build for mobile targets? Or do we need platform-specific FFI (Android SafetyNet, iOS LAContext)? This affects UniFFI API surface.
+2. **`tss-esapi` packaging**: build dependencies and minimum Rust version on Fedora 43
+   and Ubuntu 26.04, and runtime `libtss2` availability across deb/rpm targets.
 
-3. **Keychain availability in CI/testing**: OS keychain requires a user session. How do we test Tier 3 in headless CI? Mock keychain trait?
-
-4. **Multiple FIDO2 credentials**: User has YubiKey at home, platform authenticator on laptop. Store multiple public keys? Rotate between them?
-
-5. **Recovery after FIDO2 credential loss**: User enables FIDO2, loses hardware token. Fallback to master password only? Or BIP-39 recovery required? UX tension between security and lockout risk.
-
-6. **Org/team vaults**: Different threat model (multiple users, not just multiple devices). 2FA requirements may differ. Deferred to org feature design.
+3. **Org/team vaults**: different threat model (multiple users, not just multiple
+   devices). Deferred to org feature design.
 
 ---
 
 ## Cross-References
 
+- [ADR 0097 hardware-backed device key seals](../adr/0097-hardware-backed-keys.md), the seal design and phase status
+- [ADR 0096 YubiKey seal](../adr/0096-yubikey-seal.md), the FIDO2 backend
 - [the ADR index](../adr/index.md), device lifecycle, enrollment, epoch rotation (ADR 0101)
 - [threat-model.md](threat-model.md), formal threat model
 - [software-architecture.md](../dev/software-architecture.md), key hierarchy, derivation, and cryptographic ceremonies
