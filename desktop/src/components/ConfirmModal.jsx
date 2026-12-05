@@ -44,6 +44,10 @@ export default function ConfirmModal(props) {
             <p id={`${props.idPrefix}-desc`} class="text-sm text-[var(--color-muted)] mb-6">
               {props.body}
             </p>
+            {/* Children are inserted exactly once: re-reading props.children
+                (e.g. as a Show condition) detaches the subtree's reactive
+                owner, freezing it at first paint. */}
+            <div class={props.children ? "mb-6" : undefined}>{props.children}</div>
             <div class="flex gap-3">
               <Button onClick={() => props.onClose?.()} class="flex-1 py-2.5">
                 {props.cancelLabel || t("entry.cancel")}
@@ -52,7 +56,8 @@ export default function ConfirmModal(props) {
                 data-testid="confirm-accept"
                 onClick={() => { props.onConfirm?.(); props.onClose?.(); }}
                 variant={props.confirmVariant}
-                class={`flex-1 py-2.5 ${props.confirmClass || ""}`}
+                disabled={props.confirmDisabled}
+                class={`flex-1 py-2.5 disabled:opacity-50 disabled:cursor-not-allowed ${props.confirmClass || ""}`}
               >
                 {props.confirmLabel}
               </Button>

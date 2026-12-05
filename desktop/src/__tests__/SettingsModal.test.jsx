@@ -338,6 +338,11 @@ describe("SettingsModal security-key guard flow", () => {
 
     fireEvent.click(rendered.getByTestId("hw-toggle"));
     await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+    fireEvent.click(rendered.getByTestId("hw-guard-phrase-ack"));
+    // Solid 2.0 defers DOM updates to microtasks; let the ack land before
+    // the confirm click reads disabled state.
+    await Promise.resolve();
+    await Promise.resolve();
     fireEvent.click(rendered.getByTestId("confirm-accept"));
 
     // The request is pending on the physical touch: the panel names the
@@ -398,6 +403,8 @@ describe("SettingsModal security-key guard flow", () => {
       await vi.advanceTimersByTimeAsync(50);
       fireEvent.click(rendered.getByTestId("hw-toggle"));
       await vi.advanceTimersByTimeAsync(50);
+      fireEvent.click(rendered.getByTestId("hw-guard-phrase-ack"));
+      await vi.advanceTimersByTimeAsync(1);
       fireEvent.click(rendered.getByTestId("confirm-accept"));
       await vi.advanceTimersByTimeAsync(50);
       const before = statusCalls;
@@ -419,6 +426,11 @@ describe("SettingsModal security-key guard flow", () => {
     await openDataTab(rendered);
     fireEvent.click(rendered.getByTestId("hw-toggle"));
     await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+    fireEvent.click(rendered.getByTestId("hw-guard-phrase-ack"));
+    // Solid 2.0 defers DOM updates to microtasks; let the ack land before
+    // the confirm click reads disabled state.
+    await Promise.resolve();
+    await Promise.resolve();
     fireEvent.click(rendered.getByTestId("confirm-accept"));
 
     await waitFor(() => expect(toastWarningMock).toHaveBeenCalledWith("settings.hwAttestUnknownToast"));
@@ -486,6 +498,9 @@ describe("SettingsModal security-key guard flow", () => {
       await openDataTab(rendered);
       fireEvent.click(rendered.getByTestId("hw-toggle"));
       await waitFor(() => expect(rendered.getByTestId("confirm-accept")).toBeTruthy());
+      fireEvent.click(rendered.getByTestId("hw-guard-phrase-ack"));
+      await Promise.resolve();
+      await Promise.resolve();
       fireEvent.click(rendered.getByTestId("confirm-accept"));
       flush();
       await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith("settings.hwKeyEnabledToast"));

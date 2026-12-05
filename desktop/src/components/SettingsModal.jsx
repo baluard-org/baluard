@@ -312,6 +312,10 @@ export default function SettingsModal() {
   const [hwStatus, setHwStatus] = createSignal(null);
   const [hwBusy, setHwBusy] = createSignal(false);
   const [hwConfirm, setHwConfirm] = createSignal(null); // "enable" | "disable" | null
+  // Arming the seal demands an explicit phrase acknowledgment: the enable
+  // dialog's copy names the phrase as the rescue, and the checkbox makes
+  // claiming it a deliberate act instead of a skimmed paragraph.
+  const [hwPhraseAck, setHwPhraseAck] = createSignal(false);
   // The touch panel is dismissed with its cancel button while the daemon
   // request keeps waiting on the physical tap; the completion toast still
   // fires when the key answers (or times out) later.
@@ -1468,7 +1472,7 @@ export default function SettingsModal() {
                       </div>
                       <button
                         data-testid="hw-toggle"
-                        onClick={() => setHwConfirm(hwStatus()?.enabled ? "disable" : "enable")}
+                        onClick={() => { setHwPhraseAck(false); setHwConfirm(hwStatus()?.enabled ? "disable" : "enable") }}
                         disabled={hwBusy()}
                         class="px-5 py-2.5 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] text-xs font-bold transition-all cursor-pointer shadow-md disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                       >
@@ -1533,9 +1537,22 @@ export default function SettingsModal() {
                   body={hwText(hwConfirm() === "enable" ? "settings.hwEnableBody" : hwConfirm() === "disable" ? "settings.hwDisableBody" : hwConfirm() === "consent-on" ? "settings.hwConsentOnBody" : "settings.hwConsentOffBody")}
                   confirmLabel={t(hwConfirm() === "enable" ? "settings.hwEnable" : hwConfirm() === "disable" ? "settings.hwDisable" : hwConfirm() === "consent-on" ? "settings.hwConsentOn" : "settings.hwConsentOff")}
                   confirmVariant={hwConfirm() === "disable" || hwConfirm() === "consent-off" ? "danger" : "primary"}
+                  confirmDisabled={hwConfirm() === "enable" && !hwPhraseAck()}
                   onConfirm={hwToggle}
-                  onClose={() => setHwConfirm(null)}
-                />
+                  onClose={() => { setHwPhraseAck(false); setHwConfirm(null) }}
+                >
+                  <Show when={hwConfirm() === "enable"}>
+                    <label class="flex items-center gap-2 text-sm text-[var(--color-text)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-testid="hw-guard-phrase-ack"
+                        checked={hwPhraseAck()}
+                        onChange={(e) => setHwPhraseAck(e.currentTarget.checked)}
+                      />
+                      {t("settings.hwPhraseAck")}
+                    </label>
+                  </Show>
+                </ConfirmModal>
 
                 {/* Security check: whole-vault password analysis, run on demand. */}
                 <div class="space-y-3 mb-6">
