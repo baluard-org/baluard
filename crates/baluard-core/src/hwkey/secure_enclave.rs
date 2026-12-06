@@ -190,7 +190,7 @@ impl HardwareKeyStore for SecureEnclaveStore {
         // NotFound is the idempotent success case (crate semantics).
         match SecureEnclaveKey::remove_by_tag(binding.as_bytes()) {
             Ok(()) => Ok(()),
-            Err(e) if e.is_not_found() => Ok(()),
+            Err(secure_enclave_rs::Error::NotFound) => Ok(()),
             Err(e) => Err(VaultError::Metadata(format!("hwkey SE delete: {e}")).into()),
         }
     }
