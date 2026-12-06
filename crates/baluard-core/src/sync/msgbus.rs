@@ -94,6 +94,25 @@ pub const ACCESS_CLOCK_SKEW_SECS: u64 = 60;
 /// Maximum pending standalone access requests inspected per sync (ADR 0119).
 pub const MAX_PENDING_ACCESS_REQUESTS: usize = 8;
 
+/// Topic and types for persistent device enrollment over the message bus (ADR 0120).
+pub const ENROLL_TOPIC: &str = "enroll";
+pub const ENROLL_REQUEST_TYPE: &str = "enroll.request";
+pub const ENROLL_ACK_TYPE: &str = "enroll.ack";
+pub const ENROLL_DENY_TYPE: &str = "enroll.deny";
+
+/// Path-only prune window for `msgs/enroll/*` entries (10 minutes, ADR 0120).
+pub const ENROLL_PRUNE_SECS: u64 = ACCESS_PRUNE_SECS;
+
+/// Tight future clock-skew window for `msgs/enroll/*` entries (60 seconds, ADR 0120).
+pub const ENROLL_CLOCK_SKEW_SECS: u64 = ACCESS_CLOCK_SKEW_SECS;
+
+/// Maximum pending enrollment requests inspected per sync (ADR 0120).
+pub const MAX_PENDING_ENROLL_REQUESTS: usize = MAX_PENDING_ACCESS_REQUESTS;
+
+fn is_sealed_topic(topic: &str) -> bool {
+    topic == ACCESS_TOPIC || topic == ENROLL_TOPIC
+}
+
 /// Parsed pending standalone access request from `msgs/access/*` (ADR 0119).
 #[derive(Debug, Clone)]
 pub struct PendingAccessRequest {
@@ -102,6 +121,15 @@ pub struct PendingAccessRequest {
     pub epoch: u64,
     pub eph_pub: Vec<u8>,
     pub nonce: Vec<u8>,
+    pub tag: Vec<u8>,
+}
+
+/// Parsed pending persistent device enrollment request from `msgs/enroll/*` (ADR 0120).
+#[derive(Debug, Clone)]
+pub struct PendingEnrollRequest {
+    pub req_id: String,
+    pub at: u64,
+    pub payload: crate::device_manager::EnrollmentPayload,
     pub tag: Vec<u8>,
 }
 
@@ -339,7 +367,7 @@ pub fn prune_entries(entries: &[(String, git2::Oid)], now: u64) -> Vec<(String, 
         };
         // Saturating form: `at` comes from attacker-writable board
         // filenames and u64::MAX would overflow the add.
-        let ttl = if topic == ACCESS_TOPIC {
+        let ttl = if is_sealed_topic(&topic) {
             ACCESS_PRUNE_SECS
         } else {
             MSG_TTL_SECS
@@ -529,7 +557,7 @@ pub fn read_board_tree<'r>(
         };
         // Saturating form: `at` comes from attacker-writable board
         // filenames and u64::MAX would overflow the add.
-        let (ttl, skew) = if topic == ACCESS_TOPIC {
+        let (ttl, skew) = if is_sealed_topic(&topic) {
             (ACCESS_PRUNE_SECS, ACCESS_CLOCK_SKEW_SECS)
         } else {
             (MSG_TTL_SECS, CLOCK_SKEW_SECS)
@@ -573,7 +601,7 @@ pub fn read_board_tree<'r>(
         if recomputed != path_id {
             continue;
         }
-        if topic == ACCESS_TOPIC {
+        if is_sealed_topic(&topic) {
             let sig_verified = obj
                 .get("sig")
                 .and_then(|s| s.as_str())
@@ -1083,5 +1111,24 @@ mod tests {
         assert!(kept.iter().any(|(p, _)| p.contains(&hex_id(2))));
         assert!(kept.iter().any(|(p, _)| p.contains(&hex_id(3))));
         assert!(!kept.iter().any(|(p, _)| p.contains(&hex_id(1))));
+    }
+
+    #[test]
+    fn enroll_topic_routes_to_sealed_and_prunes_at_600s() {
+        let now: u64 = 1_800_000_000;
+        let oid = git2::Oid::from_str("0000000000000000000000000000000000000001").unwrap();
+        let entries = vec![
+            (
+                mk_path(ENROLL_TOPIC, now - ENROLL_PRUNE_SECS - 1, &hex_id(1)),
+                oid,
+            ),
+            (mk_path(ENROLL_TOPIC, now - 30, &hex_id(2)), oid),
+        ];
+        let kept = prune_entries(&entries, now);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].0.contains(&hex_id(2)));
+        assert_eq!(topic_of(ENROLL_REQUEST_TYPE), Some(ENROLL_TOPIC));
+        assert_eq!(topic_of(ENROLL_ACK_TYPE), Some(ENROLL_TOPIC));
+        assert_eq!(topic_of(ENROLL_DENY_TYPE), Some(ENROLL_TOPIC));
     }
 }

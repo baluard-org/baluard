@@ -1159,5 +1159,13 @@ internal val PT: Map<String, String> = mapOf(
     "standaloneApproval.checkNow" to "Verificar",
     "standaloneApproval.approved" to "Acesso do navegador aprovado.",
     "standaloneApproval.failed" to "Não foi possível aprovar o acesso.",
+    "deviceApproval.title" to "Cadastro de novo dispositivo ({0})",
+    "deviceApproval.hint" to "Um novo dispositivo está solicitando acesso permanente completo até ser removido. Digite o código de 8 caracteres e sua senha mestra.",
+    "deviceApproval.approved" to "Dispositivo cadastrado.",
+    "deviceApproval.failed" to "Não foi possível aprovar o dispositivo.",
+    "deviceApproval.requestButton" to "Aprovar em outro dispositivo (sem 24 palavras)",
+    "deviceApproval.waitingHint" to "Digite este código e sua senha mestra em um dispositivo já cadastrado:",
+    "deviceApproval.denied" to "O cadastro do dispositivo foi negado.",
+    "deviceApproval.expired" to "A solicitação de cadastro expirou.",
 
 )

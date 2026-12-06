@@ -32,6 +32,7 @@ interface MobileVaultInterface {
     suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String
     suspend fun addCipher(payload: kotlin.String): kotlin.String
     suspend fun approvalsList(): kotlin.String
+    suspend fun approveEnroll(code: kotlin.String, password: kotlin.String): kotlin.String
     suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String
     suspend fun archiveCipher(id: kotlin.String)
     suspend fun attachAck(tip: kotlin.String): kotlin.String
@@ -47,6 +48,8 @@ interface MobileVaultInterface {
     suspend fun autofillQuery(target: kotlin.String): kotlin.String
     suspend fun avatarGet(): kotlin.String
     suspend fun avatarSet(payload: kotlin.String)
+    suspend fun beginRemoteEnroll(password: kotlin.String, deviceName: kotlin.String): kotlin.String
+    suspend fun cancelRemoteEnroll(): kotlin.String
     suspend fun collectionCatalogList(): kotlin.String
     suspend fun collectionCatalogSet(entries: List<MobileCatalogInput>): kotlin.String
     suspend fun collectionCreate(name: kotlin.String): kotlin.String
@@ -70,11 +73,13 @@ interface MobileVaultInterface {
     suspend fun deleteCipher(id: kotlin.String)
     suspend fun deleteFolder(id: kotlin.String)
     suspend fun deleteTag(name: kotlin.String): kotlin.String
+    suspend fun denyEnroll(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     suspend fun deviceId(): kotlin.String
     suspend fun deviceName(): kotlin.String
     suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String
     suspend fun devicesList(): kotlin.String
+    suspend fun enrollRequests(): kotlin.String
     suspend fun exportData(format: kotlin.String): kotlin.String
     suspend fun exportEncryptedBackup(passphrase: kotlin.String): EncryptedBackup
     suspend fun exportGuestReveal(cipherId: kotlin.String, expiresAt: kotlin.ULong, includeTotp: kotlin.Boolean): kotlin.String
@@ -151,6 +156,7 @@ interface MobileVaultInterface {
     suspend fun passkeyProviderRegister(requestJson: kotlin.String, origin: kotlin.String, clientDataJson: kotlin.String?, clientDataHash: kotlin.String?, userVerified: kotlin.Boolean): kotlin.String
     suspend fun passkeyStoreRegistered(ceremonyId: kotlin.String, cipherId: kotlin.String?, newLogin: kotlin.String?): kotlin.String
     suspend fun policiesList(): kotlin.String
+    suspend fun pollRemoteEnroll(): kotlin.String
     suspend fun renameFolder(payload: kotlin.String)
     suspend fun repromptVerify(masterPassword: kotlin.String): kotlin.ULong
     suspend fun resolveConflict(verdict: kotlin.String): kotlin.String
@@ -216,6 +222,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String
     override suspend fun addCipher(payload: kotlin.String): kotlin.String
     override suspend fun approvalsList(): kotlin.String
+    override suspend fun approveEnroll(code: kotlin.String, password: kotlin.String): kotlin.String
     override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String
     override suspend fun archiveCipher(id: kotlin.String)
     override suspend fun attachAck(tip: kotlin.String): kotlin.String
@@ -231,6 +238,8 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun autofillQuery(target: kotlin.String): kotlin.String
     override suspend fun avatarGet(): kotlin.String
     override suspend fun avatarSet(payload: kotlin.String)
+    override suspend fun beginRemoteEnroll(password: kotlin.String, deviceName: kotlin.String): kotlin.String
+    override suspend fun cancelRemoteEnroll(): kotlin.String
     override suspend fun collectionCatalogList(): kotlin.String
     override suspend fun collectionCatalogSet(entries: List<MobileCatalogInput>): kotlin.String
     override suspend fun collectionCreate(name: kotlin.String): kotlin.String
@@ -254,11 +263,13 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun deleteCipher(id: kotlin.String)
     override suspend fun deleteFolder(id: kotlin.String)
     override suspend fun deleteTag(name: kotlin.String): kotlin.String
+    override suspend fun denyEnroll(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String
     override suspend fun deviceId(): kotlin.String
     override suspend fun deviceName(): kotlin.String
     override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String
     override suspend fun devicesList(): kotlin.String
+    override suspend fun enrollRequests(): kotlin.String
     override suspend fun exportData(format: kotlin.String): kotlin.String
     override suspend fun exportEncryptedBackup(passphrase: kotlin.String): EncryptedBackup
     override suspend fun exportGuestReveal(cipherId: kotlin.String, expiresAt: kotlin.ULong, includeTotp: kotlin.Boolean): kotlin.String
@@ -335,6 +346,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun passkeyProviderRegister(requestJson: kotlin.String, origin: kotlin.String, clientDataJson: kotlin.String?, clientDataHash: kotlin.String?, userVerified: kotlin.Boolean): kotlin.String
     override suspend fun passkeyStoreRegistered(ceremonyId: kotlin.String, cipherId: kotlin.String?, newLogin: kotlin.String?): kotlin.String
     override suspend fun policiesList(): kotlin.String
+    override suspend fun pollRemoteEnroll(): kotlin.String
     override suspend fun renameFolder(payload: kotlin.String)
     override suspend fun repromptVerify(masterPassword: kotlin.String): kotlin.ULong
     override suspend fun resolveConflict(verdict: kotlin.String): kotlin.String

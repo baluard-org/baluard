@@ -92,6 +92,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String = mapIosErrors { inner.activityRefusals(limit) }
     actual override suspend fun addCipher(payload: kotlin.String): kotlin.String = mapIosErrors { inner.addCipher(payload) }
     actual override suspend fun approvalsList(): kotlin.String = mapIosErrors { inner.approvalsList() }
+    actual override suspend fun approveEnroll(code: kotlin.String, password: kotlin.String): kotlin.String = mapIosErrors { inner.approveEnroll(code, password) }
     actual override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String = mapIosErrors { inner.approveStandalone(code, password) }
     actual override suspend fun archiveCipher(id: kotlin.String) = mapIosErrors { inner.archiveCipher(id) }
     actual override suspend fun attachAck(tip: kotlin.String): kotlin.String = mapIosErrors { inner.attachAck(tip) }
@@ -107,6 +108,8 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun autofillQuery(target: kotlin.String): kotlin.String = mapIosErrors { inner.autofillQuery(target) }
     actual override suspend fun avatarGet(): kotlin.String = mapIosErrors { inner.avatarGet() }
     actual override suspend fun avatarSet(payload: kotlin.String) = mapIosErrors { inner.avatarSet(payload) }
+    actual override suspend fun beginRemoteEnroll(password: kotlin.String, deviceName: kotlin.String): kotlin.String = mapIosErrors { inner.beginRemoteEnroll(password, deviceName) }
+    actual override suspend fun cancelRemoteEnroll(): kotlin.String = mapIosErrors { inner.cancelRemoteEnroll() }
     actual override suspend fun collectionCatalogList(): kotlin.String = mapIosErrors { inner.collectionCatalogList() }
     actual override suspend fun collectionCatalogSet(entries: List<MobileCatalogInput>): kotlin.String = mapIosErrors { inner.collectionCatalogSet(entries) }
     actual override suspend fun collectionCreate(name: kotlin.String): kotlin.String = mapIosErrors { inner.collectionCreate(name) }
@@ -130,11 +133,13 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun deleteCipher(id: kotlin.String) = mapIosErrors { inner.deleteCipher(id) }
     actual override suspend fun deleteFolder(id: kotlin.String) = mapIosErrors { inner.deleteFolder(id) }
     actual override suspend fun deleteTag(name: kotlin.String): kotlin.String = mapIosErrors { inner.deleteTag(name) }
+    actual override suspend fun denyEnroll(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapIosErrors { inner.denyEnroll(reqId, epoch) }
     actual override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapIosErrors { inner.denyStandalone(reqId, epoch) }
     actual override suspend fun deviceId(): kotlin.String = mapIosErrors { inner.deviceId() }
     actual override suspend fun deviceName(): kotlin.String = mapIosErrors { inner.deviceName() }
     actual override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String = mapIosErrors { inner.deviceRevoke(deviceId) }
     actual override suspend fun devicesList(): kotlin.String = mapIosErrors { inner.devicesList() }
+    actual override suspend fun enrollRequests(): kotlin.String = mapIosErrors { inner.enrollRequests() }
     actual override suspend fun exportData(format: kotlin.String): kotlin.String = mapIosErrors { inner.exportData(format) }
     actual override suspend fun exportEncryptedBackup(passphrase: kotlin.String): EncryptedBackup = mapIosErrors { inner.exportEncryptedBackup(passphrase) }
     actual override suspend fun exportGuestReveal(cipherId: kotlin.String, expiresAt: kotlin.ULong, includeTotp: kotlin.Boolean): kotlin.String = mapIosErrors { inner.exportGuestReveal(cipherId, expiresAt, includeTotp) }
@@ -211,6 +216,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun passkeyProviderRegister(requestJson: kotlin.String, origin: kotlin.String, clientDataJson: kotlin.String?, clientDataHash: kotlin.String?, userVerified: kotlin.Boolean): kotlin.String = mapIosErrors { inner.passkeyProviderRegister(requestJson, origin, clientDataJson, clientDataHash, userVerified) }
     actual override suspend fun passkeyStoreRegistered(ceremonyId: kotlin.String, cipherId: kotlin.String?, newLogin: kotlin.String?): kotlin.String = mapIosErrors { inner.passkeyStoreRegistered(ceremonyId, cipherId, newLogin) }
     actual override suspend fun policiesList(): kotlin.String = mapIosErrors { inner.policiesList() }
+    actual override suspend fun pollRemoteEnroll(): kotlin.String = mapIosErrors { inner.pollRemoteEnroll() }
     actual override suspend fun renameFolder(payload: kotlin.String) = mapIosErrors { inner.renameFolder(payload) }
     actual override suspend fun repromptVerify(masterPassword: kotlin.String): kotlin.ULong = mapIosErrors { inner.repromptVerify(masterPassword) }
     actual override suspend fun resolveConflict(verdict: kotlin.String): kotlin.String = mapIosErrors { inner.resolveConflict(verdict) }

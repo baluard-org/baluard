@@ -103,6 +103,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun activityRefusals(limit: kotlin.ULong): kotlin.String = mapUniffiErrors { inner.activityRefusals(limit) }
     actual override suspend fun addCipher(payload: kotlin.String): kotlin.String = mapUniffiErrors { inner.addCipher(payload) }
     actual override suspend fun approvalsList(): kotlin.String = mapUniffiErrors { inner.approvalsList() }
+    actual override suspend fun approveEnroll(code: kotlin.String, password: kotlin.String): kotlin.String = mapUniffiErrors { inner.approveEnroll(code, password) }
     actual override suspend fun approveStandalone(code: kotlin.String, password: kotlin.String): kotlin.String = mapUniffiErrors { inner.approveStandalone(code, password) }
     actual override suspend fun archiveCipher(id: kotlin.String) = mapUniffiErrors { inner.archiveCipher(id) }
     actual override suspend fun attachAck(tip: kotlin.String): kotlin.String = mapUniffiErrors { inner.attachAck(tip) }
@@ -118,6 +119,8 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun autofillQuery(target: kotlin.String): kotlin.String = mapUniffiErrors { inner.autofillQuery(target) }
     actual override suspend fun avatarGet(): kotlin.String = mapUniffiErrors { inner.avatarGet() }
     actual override suspend fun avatarSet(payload: kotlin.String) = mapUniffiErrors { inner.avatarSet(payload) }
+    actual override suspend fun beginRemoteEnroll(password: kotlin.String, deviceName: kotlin.String): kotlin.String = mapUniffiErrors { inner.beginRemoteEnroll(password, deviceName) }
+    actual override suspend fun cancelRemoteEnroll(): kotlin.String = mapUniffiErrors { inner.cancelRemoteEnroll() }
     actual override suspend fun collectionCatalogList(): kotlin.String = mapUniffiErrors { inner.collectionCatalogList() }
     actual override suspend fun collectionCatalogSet(entries: List<MobileCatalogInput>): kotlin.String = mapUniffiErrors { inner.collectionCatalogSet(entries.map { it.toUniffi() }) }
     actual override suspend fun collectionCreate(name: kotlin.String): kotlin.String = mapUniffiErrors { inner.collectionCreate(name) }
@@ -141,11 +144,13 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun deleteCipher(id: kotlin.String) = mapUniffiErrors { inner.deleteCipher(id) }
     actual override suspend fun deleteFolder(id: kotlin.String) = mapUniffiErrors { inner.deleteFolder(id) }
     actual override suspend fun deleteTag(name: kotlin.String): kotlin.String = mapUniffiErrors { inner.deleteTag(name) }
+    actual override suspend fun denyEnroll(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapUniffiErrors { inner.denyEnroll(reqId, epoch) }
     actual override suspend fun denyStandalone(reqId: kotlin.String, epoch: kotlin.ULong): kotlin.String = mapUniffiErrors { inner.denyStandalone(reqId, epoch) }
     actual override suspend fun deviceId(): kotlin.String = mapUniffiErrors { inner.deviceId() }
     actual override suspend fun deviceName(): kotlin.String = mapUniffiErrors { inner.deviceName() }
     actual override suspend fun deviceRevoke(deviceId: kotlin.String): kotlin.String = mapUniffiErrors { inner.deviceRevoke(deviceId) }
     actual override suspend fun devicesList(): kotlin.String = mapUniffiErrors { inner.devicesList() }
+    actual override suspend fun enrollRequests(): kotlin.String = mapUniffiErrors { inner.enrollRequests() }
     actual override suspend fun exportData(format: kotlin.String): kotlin.String = mapUniffiErrors { inner.exportData(format) }
     actual override suspend fun exportEncryptedBackup(passphrase: kotlin.String): EncryptedBackup = mapUniffiErrors { inner.exportEncryptedBackup(passphrase).toCommon() }
     actual override suspend fun exportGuestReveal(cipherId: kotlin.String, expiresAt: kotlin.ULong, includeTotp: kotlin.Boolean): kotlin.String = mapUniffiErrors { inner.exportGuestReveal(cipherId, expiresAt, includeTotp) }
@@ -222,6 +227,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun passkeyProviderRegister(requestJson: kotlin.String, origin: kotlin.String, clientDataJson: kotlin.String?, clientDataHash: kotlin.String?, userVerified: kotlin.Boolean): kotlin.String = mapUniffiErrors { inner.passkeyProviderRegister(requestJson, origin, clientDataJson, clientDataHash, userVerified) }
     actual override suspend fun passkeyStoreRegistered(ceremonyId: kotlin.String, cipherId: kotlin.String?, newLogin: kotlin.String?): kotlin.String = mapUniffiErrors { inner.passkeyStoreRegistered(ceremonyId, cipherId, newLogin) }
     actual override suspend fun policiesList(): kotlin.String = mapUniffiErrors { inner.policiesList() }
+    actual override suspend fun pollRemoteEnroll(): kotlin.String = mapUniffiErrors { inner.pollRemoteEnroll() }
     actual override suspend fun renameFolder(payload: kotlin.String) = mapUniffiErrors { inner.renameFolder(payload) }
     actual override suspend fun repromptVerify(masterPassword: kotlin.String): kotlin.ULong = mapUniffiErrors { inner.repromptVerify(masterPassword) }
     actual override suspend fun resolveConflict(verdict: kotlin.String): kotlin.String = mapUniffiErrors { inner.resolveConflict(verdict) }

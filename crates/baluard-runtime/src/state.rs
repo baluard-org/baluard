@@ -79,6 +79,18 @@ fn mask_conflict(
     }
 }
 
+/// In-memory state for a new device awaiting Owner approval over the message bus (ADR 0120).
+struct PendingRemoteEnrollState {
+    req_id: String,
+    device_id: uuid::Uuid,
+    epoch: u64,
+    kek: zeroize::Zeroizing<[u8; 32]>,
+    x25519_secret_bytes: zeroize::Zeroizing<[u8; 32]>,
+    ed25519_signing_bytes: zeroize::Zeroizing<[u8; 32]>,
+    hybrid_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+    started_at: u64,
+}
+
 /// Window in which a daemon-observed master-password proof legitimizes a
 /// bridge `user_verified: true` claim. A ceremony window, not a session.
 pub const UV_VERIFICATION_TTL_SECONDS: u64 = 300;
@@ -145,6 +157,8 @@ pub struct VaultState {
     /// session. Survives soft-lock (separate from `inner`); dies on close /
     /// daemon restart. See `pin::PinEscrow` for the security model.
     pin: tokio::sync::Mutex<Option<crate::pin::PinEscrow>>,
+    /// In-memory pending remote device-enrollment ceremony (ADR 0120).
+    pending_enroll: tokio::sync::Mutex<Option<PendingRemoteEnrollState>>,
     /// Wrong-PIN attempt counter. On reaching `pin::MAX_PIN_FAILURES` the
     /// escrow is destroyed (master password becomes mandatory again).
     pin_failures: std::sync::atomic::AtomicU32,
@@ -276,6 +290,7 @@ impl VaultState {
             cover_session: AtomicU64::new(0),
             ceremony_cache: baluard_core::crypto::webauthn::CeremonyCache::new(),
             pin: tokio::sync::Mutex::new(None),
+            pending_enroll: tokio::sync::Mutex::new(None),
             devkey_ops: tokio::sync::Mutex::new(()),
             pin_failures: std::sync::atomic::AtomicU32::new(0),
             agent_grants: crate::agents::AgentGrants::new(),
@@ -10068,6 +10083,794 @@ impl VaultState {
         Ok(serde_json::json!({ "denied": true }).to_string())
     }
 
+    fn enroll_seen_path(vault_id: uuid::Uuid) -> PathBuf {
+        baluard_core::paths::data_dir()
+            .join("runtime")
+            .join(format!("{vault_id}-enroll-seen.json"))
+    }
+
+    fn filter_and_record_seen_enroll_requests(
+        vault_id: uuid::Uuid,
+        reqs: Vec<baluard_core::sync::msgbus::PendingEnrollRequest>,
+        now: u64,
+        limit: Option<usize>,
+    ) -> (
+        Vec<(baluard_core::sync::msgbus::PendingEnrollRequest, u64)>,
+        bool,
+    ) {
+        use baluard_core::sync::msgbus::{ENROLL_CLOCK_SKEW_SECS, ENROLL_PRUNE_SECS};
+        let path = Self::enroll_seen_path(vault_id);
+        let mut seen: std::collections::HashMap<String, u64> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let retention = ENROLL_PRUNE_SECS + ENROLL_CLOCK_SKEW_SECS;
+        seen.retain(|_, ts| now.saturating_sub(*ts) <= retention);
+
+        let mut out = Vec::new();
+        let mut had_clock_skewed = false;
+        for req in reqs {
+            if req.at < now.saturating_sub(ENROLL_PRUNE_SECS)
+                || req.at > now.saturating_add(ENROLL_CLOCK_SKEW_SECS)
+                || (req.payload.timestamp as i64 - req.at as i64).abs() > 60
+            {
+                had_clock_skewed = true;
+                continue;
+            }
+            let first_seen = *seen.entry(req.req_id.clone()).or_insert(now);
+            let age = now.saturating_sub(first_seen);
+            if age <= 300 {
+                out.push((first_seen, req, 300u64.saturating_sub(age)));
+            } else {
+                had_clock_skewed = true;
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.req_id.cmp(&b.1.req_id)));
+        if let Some(max) = limit {
+            out.truncate(max);
+        }
+
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(raw) = serde_json::to_string(&seen) {
+            let _ = std::fs::write(&path, raw);
+        }
+        (
+            out.into_iter().map(|(_, r, ttl)| (r, ttl)).collect(),
+            had_clock_skewed,
+        )
+    }
+
+    /// List pending persistent device enrollment requests from `refs/notes/baluard-msgs` (ADR 0120).
+    /// Fails closed on non-Owner devices and team-shape vaults.
+    pub async fn enroll_requests(&self, _payload: &str) -> Result<String, String> {
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let vault_path = handle.path.clone();
+        let can_approve = handle.unlocked().holds_root()
+            && !baluard_core::vault::space_meta::shape_flipped(&vault_path);
+        if !can_approve {
+            return Ok(serde_json::json!({
+                "can_approve": false,
+                "requests": [],
+            })
+            .to_string());
+        }
+        let vault_id = handle.vault_id;
+        let device_id = handle.device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        drop(guard);
+
+        let reqs = tokio::task::spawn_blocking(
+            move || -> Result<
+                Vec<baluard_core::sync::msgbus::PendingEnrollRequest>,
+                baluard_core::error::BaluardError,
+            > {
+                let engine = baluard_core::sync::engine::SyncEngine::new(
+                    &vault_path,
+                    &device_id,
+                    devkey_seal.as_deref(),
+                );
+                let repo = engine.open_repo()?;
+                engine.read_enroll_requests(&repo, "origin")
+            },
+        )
+        .await
+        .map_err(|e| format!("enroll requests task: {e}"))?
+        .map_err(|e| e.to_string())?;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (active, _) = Self::filter_and_record_seen_enroll_requests(
+            vault_id,
+            reqs,
+            now,
+            Some(baluard_core::sync::msgbus::MAX_PENDING_ENROLL_REQUESTS),
+        );
+        let rows: Vec<serde_json::Value> = active
+            .into_iter()
+            .map(|(r, expires_in_secs)| {
+                serde_json::json!({
+                    "req_id": r.req_id,
+                    "epoch": r.payload.epoch.unwrap_or(0),
+                    "expires_in_secs": expires_in_secs,
+                })
+            })
+            .collect();
+
+        Ok(serde_json::json!({
+            "can_approve": true,
+            "requests": rows,
+        })
+        .to_string())
+    }
+
+    /// Approve a pending persistent device enrollment request using the 8-char code and master password (ADR 0120).
+    pub async fn approve_enroll(&self, payload: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        struct ApproveEnrollReq {
+            code: String,
+            password: String,
+        }
+        impl Drop for ApproveEnrollReq {
+            fn drop(&mut self) {
+                self.code.zeroize();
+                self.password.zeroize();
+            }
+        }
+        let mut req: ApproveEnrollReq =
+            serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let code = zeroize::Zeroizing::new(std::mem::take(&mut req.code));
+        let password = zeroize::Zeroizing::new(std::mem::take(&mut req.password));
+        drop(req);
+
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let vault_id = handle.vault_id;
+        let vault_id_str = vault_id.to_string();
+        let vault_path = handle.path.clone();
+        if baluard_core::vault::space_meta::shape_flipped(&vault_path) {
+            return Err("Remote device enrollment is not available for team vaults".into());
+        }
+        let approver_device_id = handle.device_id;
+        let device_id_str = approver_device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        let unlocked = handle.unlocked();
+        if !unlocked.holds_root() {
+            return Err("Only vault owners can approve enrollment requests".into());
+        }
+        let current_epoch = unlocked.sgk().map_err(|e| e.to_string())?.epoch();
+        let root_key_bytes =
+            zeroize::Zeroizing::new(*unlocked.root().map_err(|e| e.to_string())?.as_bytes());
+        drop(guard);
+
+        let kek = tokio::task::spawn_blocking({
+            let vault_path = vault_path.clone();
+            let password = password.clone();
+            move || baluard_core::vault::canary::derive_verified_kek_at(&vault_path, &password)
+        })
+        .await
+        .map_err(|e| format!("verify task: {e}"))?
+        .map_err(|e| match e {
+            baluard_core::error::BaluardError::Crypto(
+                baluard_core::error::CryptoError::DecryptFailed(m),
+            ) if m == "master password incorrect" => "master password incorrect".to_string(),
+            other => other.to_string(),
+        })?;
+
+        let (approved_id, enrolled_device_id, enrolled_name) =
+            tokio::task::spawn_blocking(move || -> Result<(String, String, String), String> {
+                let engine = baluard_core::sync::engine::SyncEngine::new(
+                    &vault_path,
+                    &device_id_str,
+                    devkey_seal.as_deref(),
+                );
+                let repo = engine.open_repo().map_err(|e| e.to_string())?;
+                engine.pull(&repo, "origin").map_err(|e| e.to_string())?;
+
+                let reqs = engine
+                    .read_enroll_requests(&repo, "origin")
+                    .map_err(|e| e.to_string())?;
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let (active, had_clock_skewed) =
+                    Self::filter_and_record_seen_enroll_requests(vault_id, reqs, now, None);
+
+                let mut matches = Vec::new();
+                for (cand, _) in active {
+                    if cand.payload.epoch != Some(current_epoch)
+                        || cand.payload.vault_id.as_deref() != Some(vault_id_str.as_str())
+                    {
+                        continue;
+                    }
+                    if baluard_core::crypto::device_enroll::verify_enroll_request_tag(
+                        &kek,
+                        &code,
+                        &cand.payload,
+                        cand.at,
+                        &cand.tag,
+                    )
+                    .unwrap_or(false)
+                    {
+                        matches.push(cand);
+                    }
+                }
+                if matches.len() > 1 {
+                    return Err(
+                        "Multiple pending requests matched that code; cancel and try again".into(),
+                    );
+                }
+                let Some(cand) = matches.pop() else {
+                    if had_clock_skewed {
+                        return Err(
+                            "No pending enrollment request matched that verification code. Check that both devices' clocks are accurate within 5 minutes."
+                                .into(),
+                        );
+                    }
+                    return Err("No pending enrollment request matched that verification code".into());
+                };
+                if cand.payload.name.chars().any(|c| c.is_control())
+                    || cand.payload.name.chars().count() > 128
+                {
+                    return Err("Enrollment request carries an invalid device name".into());
+                }
+
+                // Refuse dirty tracked worktrees so commit_all and rollback
+                // never sweep or discard unrelated local edits.
+                let mut status_opts = git2::StatusOptions::new();
+                status_opts.include_untracked(false);
+                if let Ok(statuses) = repo.statuses(Some(&mut status_opts))
+                    && !statuses.is_empty()
+                {
+                    return Err(
+                        "Vault has uncommitted changes; sync or commit before approving device enrollment"
+                            .into(),
+                    );
+                }
+
+                let signing_key = engine
+                    .effective_signing_key(&repo)
+                    .ok_or_else(|| "Approver signing key not available".to_string())?;
+                let sign_input =
+                    baluard_core::device_manager::build_enroll_sign_input(&cand.payload)
+                        .map_err(|e| e.to_string())?;
+                let sig = baluard_core::crypto::signature::sign(&signing_key, &sign_input)
+                    .map_err(|e| e.to_string())?;
+                let approval = baluard_core::device_manager::ApprovalSignature {
+                    approver_device_id,
+                    signature: sig.to_bytes().to_vec(),
+                };
+
+                let pre_head_oid = repo
+                    .head()
+                    .and_then(|r| r.target().ok_or_else(|| git2::Error::from_str("no head")))
+                    .map_err(|e| format!("git head: {e}"))?;
+                let keywrap_rel = format!("meta/keywrap/{}.json", cand.payload.device_id);
+                let approval_rel = format!("meta/enrollments/{}.approval", cand.payload.device_id);
+                let keywrap_path = vault_path.join(&keywrap_rel);
+                let approval_path = vault_path.join(&approval_rel);
+                let device_state_path = vault_path.join("meta/device-state.json");
+                let seen_nonces_path = vault_path.join("meta/seen-nonces.json");
+                let pre_device_state = std::fs::read(&device_state_path).ok();
+                let pre_seen_nonces = std::fs::read(&seen_nonces_path).ok();
+
+                let rollback = || {
+                    if let Ok(commit) = repo.find_commit(pre_head_oid) {
+                        let _ = repo.reset(commit.as_object(), git2::ResetType::Hard, None);
+                    }
+                    let _ = std::fs::remove_file(&keywrap_path);
+                    let _ = std::fs::remove_file(&approval_path);
+                    match &pre_device_state {
+                        Some(bytes) => {
+                            let _ = std::fs::write(&device_state_path, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&device_state_path);
+                        }
+                    }
+                    match &pre_seen_nonces {
+                        Some(bytes) => {
+                            let _ = std::fs::write(&seen_nonces_path, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&seen_nonces_path);
+                        }
+                    }
+                };
+
+                let enroll_res = (|| -> Result<baluard_core::vault::manifest::DeviceEntry, String> {
+                    let mut dm = baluard_core::device_manager::DeviceManager::load_from_vault(
+                        &vault_path,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let entry = dm
+                        .enroll(&cand.payload, Some(&approval))
+                        .map_err(|e| e.to_string())?;
+                    dm.save_to_vault().map_err(|e| e.to_string())?;
+                    baluard_core::vault::members::bind_to_owner(&vault_path, entry.device_id)
+                        .map_err(|e| e.to_string())?;
+
+                    let root_key = baluard_core::keys::RootKey::from_bytes(*root_key_bytes);
+                    baluard_core::crypto::device_enroll::write_remote_device_keywrap(
+                        &vault_path,
+                        entry.device_id,
+                        &root_key,
+                        &cand.payload.encryption_public_key,
+                        cand.payload.hybrid_encryption_public_key.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())?;
+
+                    let kw_bytes =
+                        std::fs::read(&keywrap_path).map_err(|e| format!("read keywrap: {e}"))?;
+                    let rk_canary_bytes = std::fs::read(vault_path.join("meta/rk-canary.enc"))
+                        .map_err(|e| format!("read rk canary: {e}"))?;
+                    let artifact =
+                        baluard_core::crypto::device_enroll::build_enroll_approval_artifact(
+                            &kek,
+                            &vault_id_str,
+                            current_epoch,
+                            entry.device_id,
+                            &kw_bytes,
+                            &rk_canary_bytes,
+                            &entry,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if let Some(parent) = approval_path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("create enrollments dir: {e}"))?;
+                    }
+                    let art_json =
+                        serde_json::to_string_pretty(&artifact).map_err(|e| e.to_string())?;
+                    std::fs::write(&approval_path, art_json.as_bytes())
+                        .map_err(|e| format!("write approval artifact: {e}"))?;
+
+                    engine
+                        .commit_all(&repo, &format!("enroll: {}", entry.device_id))
+                        .map_err(|e| e.to_string())?;
+                    engine.pull(&repo, "origin").map_err(|e| e.to_string())?;
+                    engine.push(&repo, "origin").map_err(|e| e.to_string())?;
+                    Ok(entry)
+                })();
+
+                let entry = match enroll_res {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        rollback();
+                        return Err(e);
+                    }
+                };
+
+                if let Err(ack_err) = engine.publish_enroll_ack(
+                    &repo,
+                    "origin",
+                    &cand.req_id,
+                    current_epoch,
+                    entry.device_id,
+                ) {
+                    log::warn!(
+                        "[enroll] main push succeeded, but enroll.ack publish failed for {}: {}",
+                        cand.req_id,
+                        ack_err
+                    );
+                }
+                Ok((cand.req_id, entry.device_id.to_string(), entry.name))
+            })
+            .await
+            .map_err(|e| format!("approve enroll task: {e}"))??;
+
+        Ok(serde_json::json!({
+            "approved": true,
+            "req_id": approved_id,
+            "device_id": enrolled_device_id,
+            "device_name": enrolled_name,
+        })
+        .to_string())
+    }
+
+    /// Deny a pending persistent device enrollment request (ADR 0120).
+    pub async fn deny_enroll(&self, payload: &str) -> Result<String, String> {
+        let req: serde_json::Value = serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let req_id = req["req_id"].as_str().ok_or("missing req_id")?.to_string();
+
+        let guard = self.inner.read().await;
+        let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let vault_path = handle.path.clone();
+        if baluard_core::vault::space_meta::shape_flipped(&vault_path) {
+            return Err("Remote device enrollment is not available for team vaults".into());
+        }
+        let unlocked = handle.unlocked();
+        if !unlocked.holds_root() {
+            return Err("Only vault owners can deny enrollment requests".into());
+        }
+        let device_id = handle.device_id.to_string();
+        let devkey_seal = handle.devkey_seal();
+        drop(guard);
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &vault_path,
+                &device_id,
+                devkey_seal.as_deref(),
+            );
+            let repo = engine.open_repo().map_err(|e| e.to_string())?;
+            let pending = engine
+                .read_enroll_requests(&repo, "origin")
+                .map_err(|e| e.to_string())?;
+            let target = pending
+                .into_iter()
+                .find(|r| r.req_id == req_id)
+                .ok_or_else(|| "Enrollment request is no longer pending".to_string())?;
+            let epoch = target.payload.epoch.unwrap_or(0);
+            let ok = engine
+                .publish_enroll_deny(&repo, "origin", &req_id, epoch)
+                .map_err(|e| e.to_string())?;
+            if !ok {
+                return Err("Failed to publish denial to message board".into());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("deny enroll task: {e}"))??;
+
+        Ok(serde_json::json!({ "denied": true }).to_string())
+    }
+
+    /// Begin a remote enrollment request from an un-enrolled device (ADR 0120).
+    pub async fn begin_remote_enroll(&self, payload: &str) -> Result<String, String> {
+        #[derive(serde::Deserialize)]
+        struct BeginEnrollReq {
+            password: String,
+            #[serde(default)]
+            device_name: String,
+        }
+        impl Drop for BeginEnrollReq {
+            fn drop(&mut self) {
+                self.password.zeroize();
+            }
+        }
+        let mut req: BeginEnrollReq =
+            serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let password = zeroize::Zeroizing::new(std::mem::take(&mut req.password));
+        let device_name = std::mem::take(&mut req.device_name);
+        drop(req);
+
+        let vault_path = self.vault_path.clone();
+        if baluard_core::vault::space_meta::shape_flipped(&vault_path) {
+            return Err("Remote device enrollment is not available for team vaults".into());
+        }
+        if vault_path.join("meta/device-privkey.json").exists() {
+            return Err("This device is already enrolled in this vault".into());
+        }
+
+        let (req_id, code, state_entry) = tokio::task::spawn_blocking(move || -> Result<(String, zeroize::Zeroizing<String>, PendingRemoteEnrollState), String> {
+            let kek = baluard_core::vault::canary::derive_verified_kek_at(&vault_path, &password)
+                .map_err(|e| match e {
+                    baluard_core::error::BaluardError::Crypto(
+                        baluard_core::error::CryptoError::DecryptFailed(m),
+                    ) if m == "master password incorrect" => {
+                        "master password incorrect".to_string()
+                    }
+                    other => other.to_string(),
+                })?;
+
+            let vault_id = baluard_core::vault::VaultHandle::vault_id_for_path(&vault_path)
+                .map_err(|e| e.to_string())?;
+            let dm = baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path)
+                .map_err(|e| e.to_string())?;
+            let epoch = dm.current_epoch();
+            let registry_version = dm.registry().version as u64;
+
+            let (x25519_secret, x25519_public) =
+                baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
+            let (ed25519_signing, ed25519_verifying) =
+                baluard_core::crypto::signature::generate_ed25519_keypair();
+            let (hybrid_seed, hybrid_public) =
+                baluard_core::crypto::hpke_wrap::generate_hybrid_keypair();
+
+            let mut nonce_bytes = [0u8; 32];
+            getrandom::fill(&mut nonce_bytes).map_err(|e| format!("os entropy: {e}"))?;
+
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let device_id = uuid::Uuid::new_v4();
+            let raw_name = if device_name.trim().is_empty() {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| std::env::var("COMPUTERNAME"))
+                    .or_else(|_| {
+                        std::fs::read_to_string("/etc/hostname")
+                            .map(|s| s.trim().to_string())
+                            .map_err(|_| std::env::VarError::NotPresent)
+                    })
+                    .unwrap_or_else(|_| "Baluard Device".to_string())
+            } else {
+                device_name
+            };
+            let resolved_name =
+                baluard_core::crypto::device_enroll::sanitize_device_name(&raw_name);
+
+            let enroll_payload = baluard_core::device_manager::EnrollmentPayload {
+                device_id,
+                encryption_public_key: hex::encode(x25519_public.to_bytes()),
+                signing_public_key: hex::encode(
+                    baluard_core::crypto::signature::verifying_key_bytes(&ed25519_verifying),
+                ),
+                timestamp: now,
+                nonce: hex::encode(nonce_bytes),
+                name: resolved_name,
+                vault_id: Some(vault_id.to_string()),
+                epoch: Some(epoch),
+                registry_version: Some(registry_version),
+                hybrid_encryption_public_key: Some(hex::encode(&hybrid_public)),
+                pq_signing_public_key: None,
+                sig_algo: 0,
+            };
+
+            let code = baluard_core::crypto::standalone_access::generate_code()
+                .map_err(|e| e.to_string())?;
+            let tag = baluard_core::crypto::device_enroll::compute_enroll_request_tag(
+                &kek,
+                &code,
+                &enroll_payload,
+                now,
+            )
+            .map_err(|e| e.to_string())?;
+
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &vault_path,
+                &device_id.to_string(),
+                None,
+            )
+            .with_signing_key_bytes(&ed25519_signing.to_bytes());
+            let repo = engine.open_repo().map_err(|e| e.to_string())?;
+            let req_id = engine
+                .publish_enroll_request(&repo, "origin", &enroll_payload, &tag, now)
+                .map_err(|e| e.to_string())?;
+
+            let state_entry = PendingRemoteEnrollState {
+                req_id: req_id.clone(),
+                device_id,
+                epoch,
+                kek,
+                x25519_secret_bytes: zeroize::Zeroizing::new(x25519_secret.to_bytes()),
+                ed25519_signing_bytes: zeroize::Zeroizing::new(ed25519_signing.to_bytes()),
+                hybrid_seed: Some(hybrid_seed),
+                started_at: now,
+            };
+            Ok((req_id, code, state_entry))
+        })
+        .await
+        .map_err(|e| format!("begin remote enroll task: {e}"))??;
+
+        let mut pending = self.pending_enroll.lock().await;
+        *pending = Some(state_entry);
+
+        Ok(serde_json::json!({
+            "req_id": req_id,
+            "code": *code,
+            "expires_in_secs": 300,
+        })
+        .to_string())
+    }
+
+    /// Poll `main` (and `refs/notes/baluard-msgs` for denial) for remote enrollment completion (ADR 0120).
+    pub async fn poll_remote_enroll(self: &Arc<Self>, _payload: &str) -> Result<String, String> {
+        enum PollOutcome {
+            Approved(Box<baluard_core::vault::handle::VaultHandle>),
+            Denied,
+            Pending,
+            TransientErr(String),
+            TerminalErr(String),
+        }
+
+        let mut pending_guard = self.pending_enroll.lock().await;
+        let Some(state) = pending_guard.as_ref() else {
+            return Ok(serde_json::json!({ "status": "idle" }).to_string());
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let age = now.saturating_sub(state.started_at);
+        if age > 300 {
+            *pending_guard = None;
+            return Ok(serde_json::json!({ "status": "expired" }).to_string());
+        }
+
+        let vault_path = self.vault_path.clone();
+        let req_id = state.req_id.clone();
+        let device_id = state.device_id;
+        let epoch = state.epoch;
+        let kek = zeroize::Zeroizing::new(*state.kek);
+        let x25519_secret_bytes = zeroize::Zeroizing::new(*state.x25519_secret_bytes);
+        let ed25519_signing_bytes = zeroize::Zeroizing::new(*state.ed25519_signing_bytes);
+        let hybrid_seed = state
+            .hybrid_seed
+            .as_ref()
+            .map(|s| zeroize::Zeroizing::new(**s));
+        let remaining = 300u64.saturating_sub(age);
+        drop(pending_guard);
+
+        let outcome = tokio::task::spawn_blocking(move || -> PollOutcome {
+            if vault_path.join("meta/device-privkey.json").exists() {
+                return PollOutcome::TerminalErr(
+                    "This device is already enrolled in this vault".into(),
+                );
+            }
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &vault_path,
+                &device_id.to_string(),
+                None,
+            )
+            .with_signing_key_bytes(&ed25519_signing_bytes);
+            let repo = match engine.open_repo() {
+                Ok(r) => r,
+                Err(e) => return PollOutcome::TransientErr(e.to_string()),
+            };
+            if let Err(e) = engine.pull(&repo, "origin") {
+                return PollOutcome::TransientErr(e.to_string());
+            }
+
+            let keywrap_path = vault_path.join(format!("meta/keywrap/{device_id}.json"));
+            let approval_path = vault_path.join(format!("meta/enrollments/{device_id}.approval"));
+            if keywrap_path.exists() && approval_path.exists() {
+                let vault_id = match baluard_core::vault::VaultHandle::vault_id_for_path(&vault_path) {
+                    Ok(v) => v,
+                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                };
+                let dm = match baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path) {
+                    Ok(d) => d,
+                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                };
+                let Some(entry) = dm.registry().devices.get(&device_id).cloned() else {
+                    return PollOutcome::TerminalErr("Device missing from meta/devices.json".into());
+                };
+
+                let kw_bytes = match std::fs::read(&keywrap_path) {
+                    Ok(b) => b,
+                    Err(e) => return PollOutcome::TerminalErr(format!("read keywrap: {e}")),
+                };
+                let rk_canary_bytes = match std::fs::read(vault_path.join("meta/rk-canary.enc")) {
+                    Ok(b) => b,
+                    Err(e) => return PollOutcome::TerminalErr(format!("read rk canary: {e}")),
+                };
+                let art_bytes = match std::fs::read(&approval_path) {
+                    Ok(b) => b,
+                    Err(e) => return PollOutcome::TerminalErr(format!("read approval: {e}")),
+                };
+                let artifact: baluard_core::crypto::device_enroll::EnrollApprovalArtifact =
+                    match serde_json::from_slice(&art_bytes) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            return PollOutcome::TerminalErr(format!("parse approval artifact: {e}"));
+                        }
+                    };
+
+                let mac_ok = match baluard_core::crypto::device_enroll::verify_enroll_approval_artifact(
+                    &kek,
+                    &artifact,
+                    &vault_id.to_string(),
+                    epoch,
+                    device_id,
+                    &kw_bytes,
+                    &rk_canary_bytes,
+                    &entry,
+                ) {
+                    Ok(ok) => ok,
+                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                };
+                if !mac_ok {
+                    return PollOutcome::TerminalErr(
+                        "Enrollment verification failed: approval MAC mismatch".into(),
+                    );
+                }
+
+                let root_key = match baluard_core::crypto::device_enroll::unwrap_device_keywrap(
+                    &kw_bytes,
+                    &x25519_secret_bytes,
+                    hybrid_seed.as_deref().map(|s| s.as_slice()),
+                ) {
+                    Ok(rk) => rk,
+                    Err(e) => return PollOutcome::TerminalErr(format!("unwrap root key: {e}")),
+                };
+                if baluard_core::vault::canary::verify_rk_canary(&root_key, &rk_canary_bytes).is_err() {
+                    return PollOutcome::TerminalErr(
+                        "Root key canary verification failed".into(),
+                    );
+                }
+
+                let devkey_seal = match baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek) {
+                    Ok(s) => s,
+                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                };
+                let mut privkey_data = serde_json::json!({
+                    "device_id": device_id.to_string(),
+                    "x25519_private": hex::encode(*x25519_secret_bytes),
+                    "ed25519_private": hex::encode(*ed25519_signing_bytes),
+                });
+                if let Some(h) = hybrid_seed.as_ref() {
+                    privkey_data["hybrid_private"] = serde_json::json!(hex::encode(**h));
+                }
+                let privkey_json = match serde_json::to_string_pretty(&privkey_data) {
+                    Ok(s) => zeroize::Zeroizing::new(s),
+                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                };
+                if let Err(e) = baluard_core::vault::device_privkey::seal_file(
+                    &vault_path.join("meta/device-privkey.json"),
+                    &privkey_json,
+                    &devkey_seal,
+                    Some(device_id),
+                ) {
+                    return PollOutcome::TerminalErr(format!("seal privkey: {e}"));
+                }
+                let mut handle = match baluard_core::vault::handle::VaultHandle::open(&vault_path) {
+                    Ok(h) => h,
+                    Err(e) => return PollOutcome::TerminalErr(format!("open enrolled vault: {e}")),
+                };
+                if let Err(e) = handle.unlock_with_kek(&kek) {
+                    return PollOutcome::TerminalErr(format!("unlock enrolled vault: {e}"));
+                }
+                return PollOutcome::Approved(Box::new(handle));
+            }
+
+            match engine.check_enroll_board_status(&repo, "origin", &req_id) {
+                Ok(Some(false)) => PollOutcome::Denied,
+                Ok(_) => PollOutcome::Pending,
+                Err(e) => PollOutcome::TransientErr(e.to_string()),
+            }
+        })
+        .await
+        .map_err(|e| format!("poll remote enroll task: {e}"))?;
+
+        match outcome {
+            PollOutcome::Approved(handle) => {
+                *self.pending_enroll.lock().await = None;
+                self.finish_unlock(*handle)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({
+                    "status": "approved",
+                    "device_id": device_id.to_string(),
+                    "unlocked": true,
+                })
+                .to_string())
+            }
+            PollOutcome::Denied => {
+                *self.pending_enroll.lock().await = None;
+                Ok(serde_json::json!({ "status": "denied" }).to_string())
+            }
+            PollOutcome::Pending => Ok(serde_json::json!({
+                "status": "pending",
+                "expires_in_secs": remaining,
+            })
+            .to_string()),
+            PollOutcome::TransientErr(e) => {
+                log::debug!("[enroll] transient poll_remote_enroll error; keeping pending state: {e}");
+                Ok(serde_json::json!({
+                    "status": "pending",
+                    "expires_in_secs": remaining,
+                })
+                .to_string())
+            }
+            PollOutcome::TerminalErr(e) => {
+                *self.pending_enroll.lock().await = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// Cancel an in-flight remote enrollment request and zeroize held secrets (ADR 0120).
+    pub async fn cancel_remote_enroll(&self, _payload: &str) -> Result<String, String> {
+        *self.pending_enroll.lock().await = None;
+        Ok(serde_json::json!({ "cancelled": true }).to_string())
+    }
+
     /// Classify the shared attachments line for this device: does it
     /// still carry the tip this device last accepted, and does the
     /// current tip belong to this vault? Works on a locked vault — the
@@ -13487,5 +14290,462 @@ mod list_snapshot_tests {
         let env: Value =
             serde_json::from_str(&state.list_full_batch(&payload).await.unwrap()).unwrap();
         assert_eq!(env["ciphers"].as_array().unwrap().len(), snap_ids.len());
+    }
+
+    #[tokio::test]
+    async fn remote_enroll_end_to_end_and_security_guards() {
+        if !baluard_core::keyring_disabled() {
+            return;
+        }
+        let dir_a = tempfile::tempdir().unwrap();
+        let bare_dir = tempfile::tempdir().unwrap();
+        let bare_url = bare_dir.path().to_str().unwrap().to_string();
+        let bare_repo = git2::Repository::init_bare(bare_dir.path()).unwrap();
+        let _ = bare_repo.set_head("refs/heads/main");
+
+        let state_a = VaultState::new(dir_a.path().to_path_buf());
+        state_a
+            .create_vault(r#"{"password":"Master-Pass-99","profile":"desktop_std"}"#)
+            .await
+            .unwrap();
+        {
+            let guard = state_a.inner.read().await;
+            let h = guard.as_ref().unwrap();
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &h.path,
+                &h.device_id.to_string(),
+                h.devkey_seal().as_deref(),
+            );
+            let repo = engine.init_repo().unwrap();
+            repo.remote("origin", &bare_url).unwrap();
+            engine.commit_all(&repo, "init").unwrap();
+            engine.push(&repo, "origin").unwrap();
+        }
+
+        // Device B clones the bare repo (no local device-privkey.json).
+        let dir_b = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
+
+        let begin_res: Value = serde_json::from_str(
+            &state_b
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code = begin_res["code"].as_str().unwrap().to_string();
+
+        // Device A lists pending enroll requests (without leaking device_name).
+        let list_res: Value =
+            serde_json::from_str(&state_a.enroll_requests("{}").await.unwrap()).unwrap();
+        assert_eq!(list_res["can_approve"], true);
+        assert_eq!(list_res["requests"].as_array().unwrap().len(), 1);
+        assert!(list_res["requests"][0].get("device_name").is_none());
+
+        // Device A approves with code + master password.
+        let approve_payload = serde_json::json!({
+            "code": code,
+            "password": "Master-Pass-99",
+        })
+        .to_string();
+        let approve_res: Value =
+            serde_json::from_str(&state_a.approve_enroll(&approve_payload).await.unwrap()).unwrap();
+        assert_eq!(approve_res["approved"], true);
+        let b_device_id = approve_res["device_id"].as_str().unwrap().to_string();
+
+        // Device B polls, verifies KEK-MAC + rk-canary, seals privkey, and unlocks!
+        let poll_res: Value =
+            serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
+        assert_eq!(poll_res["status"], "approved");
+        assert_eq!(poll_res["unlocked"], true);
+        assert_eq!(poll_res["device_id"], b_device_id);
+        assert!(dir_b.path().join("meta/device-privkey.json").exists());
+        assert!(state_b.inner.read().await.is_some());
+
+        // Already-enrolled device refuses begin_remote_enroll.
+        let re_err = state_b
+            .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+            .await
+            .unwrap_err();
+        assert!(re_err.contains("already enrolled"), "got {re_err}");
+    }
+
+    #[tokio::test]
+    async fn remote_enroll_refuses_wrong_code_and_rejects_replay() {
+        if !baluard_core::keyring_disabled() {
+            return;
+        }
+        let dir_a = tempfile::tempdir().unwrap();
+        let bare_dir = tempfile::tempdir().unwrap();
+        let bare_url = bare_dir.path().to_str().unwrap().to_string();
+        let bare_repo = git2::Repository::init_bare(bare_dir.path()).unwrap();
+        let _ = bare_repo.set_head("refs/heads/main");
+
+        let state_a = VaultState::new(dir_a.path().to_path_buf());
+        state_a
+            .create_vault(r#"{"password":"Master-Pass-99","profile":"desktop_std"}"#)
+            .await
+            .unwrap();
+        {
+            let guard = state_a.inner.read().await;
+            let h = guard.as_ref().unwrap();
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &h.path,
+                &h.device_id.to_string(),
+                h.devkey_seal().as_deref(),
+            );
+            let repo = engine.init_repo().unwrap();
+            repo.remote("origin", &bare_url).unwrap();
+            engine.commit_all(&repo, "init").unwrap();
+            engine.push(&repo, "origin").unwrap();
+        }
+
+        let dir_b = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
+        let begin_res: Value = serde_json::from_str(
+            &state_b
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code = begin_res["code"].as_str().unwrap().to_string();
+        let req_id = begin_res["req_id"].as_str().unwrap().to_string();
+        let epoch = {
+            let guard = state_a.inner.read().await;
+            guard.as_ref().unwrap().unlocked().sgk().unwrap().epoch()
+        };
+
+        // Wrong code must fail.
+        let wrong = state_a
+            .approve_enroll(
+                &serde_json::json!({ "code": "00000000", "password": "Master-Pass-99" })
+                    .to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(wrong.contains("No pending enrollment request matched"));
+
+        // Deny clears the request and Device B sees status: denied.
+        state_a
+            .deny_enroll(&serde_json::json!({ "req_id": req_id, "epoch": epoch }).to_string())
+            .await
+            .unwrap();
+        let list_after: Value =
+            serde_json::from_str(&state_a.enroll_requests("{}").await.unwrap()).unwrap();
+        assert!(list_after["requests"].as_array().unwrap().is_empty());
+
+        // Replaying the denied request's code must fail.
+        let replay_err = state_a
+            .approve_enroll(
+                &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(replay_err.contains("No pending enrollment request matched"));
+
+        let poll_denied: Value =
+            serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
+        assert_eq!(poll_denied["status"], "denied");
+    }
+
+    #[tokio::test]
+    async fn remote_enroll_rejects_forged_keywrap_substitution() {
+        if !baluard_core::keyring_disabled() {
+            return;
+        }
+        let dir_a = tempfile::tempdir().unwrap();
+        let bare_dir = tempfile::tempdir().unwrap();
+        let bare_url = bare_dir.path().to_str().unwrap().to_string();
+        let bare_repo = git2::Repository::init_bare(bare_dir.path()).unwrap();
+        let _ = bare_repo.set_head("refs/heads/main");
+
+        let state_a = VaultState::new(dir_a.path().to_path_buf());
+        state_a
+            .create_vault(r#"{"password":"Master-Pass-99","profile":"desktop_std"}"#)
+            .await
+            .unwrap();
+        let (a_dev, a_seal) = {
+            let guard = state_a.inner.read().await;
+            let h = guard.as_ref().unwrap();
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &h.path,
+                &h.device_id.to_string(),
+                h.devkey_seal().as_deref(),
+            );
+            let repo = engine.init_repo().unwrap();
+            repo.remote("origin", &bare_url).unwrap();
+            engine.commit_all(&repo, "init").unwrap();
+            engine.push(&repo, "origin").unwrap();
+            (h.device_id.to_string(), h.devkey_seal())
+        };
+
+        let dir_b = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
+        let begin_res: Value = serde_json::from_str(
+            &state_b
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code = begin_res["code"].as_str().unwrap().to_string();
+
+        let approve_res: Value = serde_json::from_str(
+            &state_a
+                .approve_enroll(
+                    &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let b_dev = approve_res["device_id"].as_str().unwrap();
+
+        // Attacker tampers with Device B's keywrap on main after approval.
+        std::fs::write(
+            dir_a.path().join(format!("meta/keywrap/{b_dev}.json")),
+            b"{}",
+        )
+        .unwrap();
+        let engine_a =
+            baluard_core::sync::engine::SyncEngine::new(dir_a.path(), &a_dev, a_seal.as_deref());
+        let repo_a = engine_a.open_repo().unwrap();
+        engine_a.commit_all(&repo_a, "tamper keywrap").unwrap();
+        engine_a.push(&repo_a, "origin").unwrap();
+
+        let err = state_b.poll_remote_enroll("{}").await.unwrap_err();
+        assert!(err.contains("approval MAC mismatch"), "got {err}");
+    }
+
+    #[tokio::test]
+    async fn remote_enroll_flood_collision_team_and_rollback_guards() {
+        if !baluard_core::keyring_disabled() {
+            return;
+        }
+        let dir_a = tempfile::tempdir().unwrap();
+        let bare_dir = tempfile::tempdir().unwrap();
+        let bare_url = bare_dir.path().to_str().unwrap().to_string();
+        let bare_repo = git2::Repository::init_bare(bare_dir.path()).unwrap();
+        let _ = bare_repo.set_head("refs/heads/main");
+
+        let state_a = VaultState::new(dir_a.path().to_path_buf());
+        state_a
+            .create_vault(r#"{"password":"Master-Pass-99","profile":"desktop_std"}"#)
+            .await
+            .unwrap();
+        let (a_dev, a_seal, vault_id, epoch, reg_ver) = {
+            let guard = state_a.inner.read().await;
+            let h = guard.as_ref().unwrap();
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &h.path,
+                &h.device_id.to_string(),
+                h.devkey_seal().as_deref(),
+            );
+            let repo = engine.init_repo().unwrap();
+            repo.remote("origin", &bare_url).unwrap();
+            engine.commit_all(&repo, "init").unwrap();
+            engine.push(&repo, "origin").unwrap();
+            (
+                h.device_id.to_string(),
+                h.devkey_seal(),
+                h.vault_id.to_string(),
+                h.unlocked().sgk().unwrap().epoch(),
+                h.device_manager.registry().version as u64,
+            )
+        };
+
+        // Flood with 8 junk requests before the real request.
+        let kek = baluard_core::vault::canary::derive_verified_kek_at(
+            dir_a.path(),
+            "Master-Pass-99",
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let dir_junk = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_junk.path()).unwrap();
+        for i in 0..8u8 {
+            let (_xs, xp) = baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
+            let (es, ev) = baluard_core::crypto::signature::generate_ed25519_keypair();
+            let did = uuid::Uuid::new_v4();
+            let payload = baluard_core::device_manager::EnrollmentPayload {
+                device_id: did,
+                encryption_public_key: hex::encode(xp.to_bytes()),
+                signing_public_key: hex::encode(
+                    baluard_core::crypto::signature::verifying_key_bytes(&ev),
+                ),
+                timestamp: now,
+                nonce: hex::encode([i + 1; 32]),
+                name: format!("Junk {i}"),
+                vault_id: Some(vault_id.clone()),
+                epoch: Some(epoch),
+                registry_version: Some(reg_ver),
+                hybrid_encryption_public_key: None,
+                pq_signing_public_key: None,
+                sig_algo: 0,
+            };
+            let tag = baluard_core::crypto::device_enroll::compute_enroll_request_tag(
+                &kek,
+                "JKMN-2345",
+                &payload,
+                now,
+            )
+            .unwrap();
+            let eng = baluard_core::sync::engine::SyncEngine::new(
+                dir_junk.path(),
+                &did.to_string(),
+                None,
+            )
+            .with_signing_key_bytes(&es.to_bytes());
+            let r = eng.open_repo().unwrap();
+            eng.publish_enroll_request(&r, "origin", &payload, &tag, now)
+                .unwrap();
+        }
+
+        // Now Device B sends the real request AFTER the 8 junk requests.
+        let dir_b = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
+        let begin_res: Value = serde_json::from_str(
+            &state_b
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Real B"}"#)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code = begin_res["code"].as_str().unwrap().to_string();
+
+        // Break Device B's origin temporarily -> transient poll error keeps pending_enroll.
+        {
+            let repo_b = git2::Repository::open(dir_b.path()).unwrap();
+            repo_b.remote_set_url("origin", "/nonexistent/bare.git").unwrap();
+            let transient: Value =
+                serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
+            assert_eq!(transient["status"], "pending");
+            repo_b.remote_set_url("origin", &bare_url).unwrap();
+        }
+
+        // Break Device A's origin to test rollback on push failure.
+        let pre_devices = std::fs::read(dir_a.path().join("meta/devices.json")).unwrap();
+        let pre_dev_state = std::fs::read(dir_a.path().join("meta/device-state.json")).ok();
+        {
+            let repo_a = git2::Repository::open(dir_a.path()).unwrap();
+            repo_a.remote_set_url("origin", "/nonexistent/bare.git").unwrap();
+            let push_err = state_a
+                .approve_enroll(
+                    &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
+                )
+                .await
+                .unwrap_err();
+            assert!(!push_err.is_empty());
+            assert_eq!(
+                std::fs::read(dir_a.path().join("meta/devices.json")).unwrap(),
+                pre_devices
+            );
+            assert_eq!(
+                std::fs::read(dir_a.path().join("meta/device-state.json")).ok(),
+                pre_dev_state
+            );
+            assert!(
+                std::fs::read_dir(dir_a.path().join("meta/enrollments"))
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(true)
+            );
+            repo_a.remote_set_url("origin", &bare_url).unwrap();
+        }
+
+        // Approve succeeds even behind 8 junk requests.
+        let approve_res: Value = serde_json::from_str(
+            &state_a
+                .approve_enroll(
+                    &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(approve_res["approved"], true);
+
+        // Device B recovers from transient poll error and completes enrollment + unlock.
+        let poll_res: Value =
+            serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
+        assert_eq!(poll_res["status"], "approved");
+        assert_eq!(poll_res["unlocked"], true);
+
+        // Collision refusal: two pending requests with the same code must fail.
+        for j in 0..2u8 {
+            let (_xs, xp) = baluard_core::crypto::hpke_wrap::generate_x25519_keypair();
+            let (es, ev) = baluard_core::crypto::signature::generate_ed25519_keypair();
+            let did = uuid::Uuid::new_v4();
+            let payload = baluard_core::device_manager::EnrollmentPayload {
+                device_id: did,
+                encryption_public_key: hex::encode(xp.to_bytes()),
+                signing_public_key: hex::encode(
+                    baluard_core::crypto::signature::verifying_key_bytes(&ev),
+                ),
+                timestamp: now,
+                nonce: hex::encode([j + 50; 32]),
+                name: format!("Dup {j}"),
+                vault_id: Some(vault_id.clone()),
+                epoch: Some(epoch),
+                registry_version: Some(reg_ver),
+                hybrid_encryption_public_key: None,
+                pq_signing_public_key: None,
+                sig_algo: 0,
+            };
+            let tag = baluard_core::crypto::device_enroll::compute_enroll_request_tag(
+                &kek,
+                "VWXY-6789",
+                &payload,
+                now,
+            )
+            .unwrap();
+            let eng = baluard_core::sync::engine::SyncEngine::new(
+                dir_junk.path(),
+                &did.to_string(),
+                None,
+            )
+            .with_signing_key_bytes(&es.to_bytes());
+            let r = eng.open_repo().unwrap();
+            eng.publish_enroll_request(&r, "origin", &payload, &tag, now)
+                .unwrap();
+        }
+        let dup_err = state_a
+            .approve_enroll(
+                &serde_json::json!({ "code": "VWXY-6789", "password": "Master-Pass-99" })
+                    .to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            dup_err.contains("Multiple pending requests matched"),
+            "got {dup_err}"
+        );
+
+        // Team-shape fail-closed check on all paths.
+        baluard_core::vault::space_meta::write_shape_marker(dir_a.path(), epoch).unwrap();
+        let list_team: Value =
+            serde_json::from_str(&state_a.enroll_requests("{}").await.unwrap()).unwrap();
+        assert_eq!(list_team["can_approve"], false);
+        let app_team = state_a
+            .approve_enroll(
+                &serde_json::json!({ "code": "VWXY-6789", "password": "Master-Pass-99" })
+                    .to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(app_team.contains("team vaults"), "got {app_team}");
+        let deny_team = state_a
+            .deny_enroll(r#"{"req_id":"x"}"#)
+            .await
+            .unwrap_err();
+        assert!(deny_team.contains("team vaults"), "got {deny_team}");
+        let _ = (a_dev, a_seal);
     }
 }

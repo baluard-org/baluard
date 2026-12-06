@@ -650,6 +650,24 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
     func denyStandalone(reqId: String, epoch: UInt64) async throws -> String {
         try await withMappedErrors { try await inner.denyStandalone(reqId: reqId, epoch: epoch) }
     }
+    func enrollRequests() async throws -> String {
+        try await withMappedErrors { try await inner.enrollRequests() }
+    }
+    func approveEnroll(code: String, password: String) async throws -> String {
+        try await withMappedErrors { try await inner.approveEnroll(code: code, password: password) }
+    }
+    func denyEnroll(reqId: String, epoch: UInt64) async throws -> String {
+        try await withMappedErrors { try await inner.denyEnroll(reqId: reqId, epoch: epoch) }
+    }
+    func beginRemoteEnroll(password: String, deviceName: String) async throws -> String {
+        try await withMappedErrors { try await inner.beginRemoteEnroll(password: password, deviceName: deviceName) }
+    }
+    func pollRemoteEnroll() async throws -> String {
+        try await withMappedErrors { try await inner.pollRemoteEnroll() }
+    }
+    func cancelRemoteEnroll() async throws -> String {
+        try await withMappedErrors { try await inner.cancelRemoteEnroll() }
+    }
     func syncNow() async throws -> BaluardShared.SyncPullOutcome {
         try await withMappedErrors { toSharedSyncPullOutcome(try await inner.syncNow()) }
     }

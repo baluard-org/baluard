@@ -68,6 +68,35 @@ fun EnrollDeviceScreen(
     // the invite code is this clone's only way in.
     var showJoin by remember { mutableStateOf(false) }
 
+    val remoteVault = vm.remoteVault
+    val remoteCode = vm.remoteCode
+
+    androidx.compose.runtime.LaunchedEffect(remoteVault, remoteCode) {
+        if (remoteVault == null || remoteCode == null) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(3_000L)
+            val outcome = runCatching { vm.pollRemoteEnroll(vaultPath) }
+            outcome.onSuccess { status ->
+                when (status) {
+                    "approved" -> {
+                        onEnrolled()
+                        return@LaunchedEffect
+                    }
+                    "denied", "expired" -> {
+                        error = t("deviceApproval.$status")
+                        return@LaunchedEffect
+                    }
+                    "idle" -> {
+                        return@LaunchedEffect
+                    }
+                }
+            }.onFailure {
+                error = t("deviceApproval.failed")
+                return@LaunchedEffect
+            }
+        }
+    }
+
     val wordCount = phrase.trim().split(Regex("\\s+")).count { it.isNotBlank() }
     val phraseValid = wordCount == 24
 
@@ -149,21 +178,68 @@ fun EnrollDeviceScreen(
 
                 Spacer(Modifier.height(20.dp))
 
-                BaluardPrimaryButton(
-                    text = t("enroll.button"),
-                    onClick = {
-                        enrolling = true
-                        error = null
-                        scope.launch {
-                            val ok = vm.enroll(vaultPath, password, phrase.trim(), deviceName)
-                            enrolling = false
-                            if (ok) onEnrolled() else error = vm.error
-                        }
-                    },
-                    enabled = phraseValid && password.isNotEmpty() && deviceName.isNotBlank(),
-                    loading = enrolling,
-                    leadingIcon = Icons.Default.Key,
-                )
+                if (remoteCode != null) {
+                    val displayCode = remoteCode.let {
+                        if (it.length == 8) "${it.substring(0, 4)}-${it.substring(4)}" else it
+                    }
+                    Text(
+                        text = t("deviceApproval.waitingHint"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(
+                            text = displayCode,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    BaluardOutlinedButton(
+                        text = t("common.cancel"),
+                        onClick = {
+                            scope.launch { vm.cancelRemoteEnroll() }
+                        },
+                    )
+                } else {
+                    BaluardPrimaryButton(
+                        text = t("enroll.button"),
+                        onClick = {
+                            enrolling = true
+                            error = null
+                            scope.launch {
+                                val ok = vm.enroll(vaultPath, password, phrase.trim(), deviceName)
+                                enrolling = false
+                                if (ok) onEnrolled() else error = vm.error
+                            }
+                        },
+                        enabled = phraseValid && password.isNotEmpty() && deviceName.isNotBlank(),
+                        loading = enrolling,
+                        leadingIcon = Icons.Default.Key,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    BaluardOutlinedButton(
+                        text = t("deviceApproval.requestButton"),
+                        onClick = {
+                            enrolling = true
+                            error = null
+                            val pw = password
+                            scope.launch {
+                                val ok = vm.beginRemoteEnroll(vaultPath, pw, deviceName)
+                                enrolling = false
+                                if (ok) {
+                                    password = ""
+                                } else {
+                                    error = t("deviceApproval.failed")
+                                }
+                            }
+                        },
+                        enabled = !enrolling && password.isNotEmpty() && deviceName.isNotBlank(),
+                    )
+                }
 
                 Spacer(Modifier.height(10.dp))
 
@@ -178,7 +254,16 @@ fun EnrollDeviceScreen(
 
                 BaluardOutlinedButton(
                     text = t("common.back"),
-                    onClick = onCancelled,
+                    onClick = {
+                        if (remoteVault != null) {
+                            scope.launch {
+                                vm.cancelRemoteEnroll()
+                                onCancelled()
+                            }
+                        } else {
+                            onCancelled()
+                        }
+                    },
                     enabled = !enrolling,
                 )
             }

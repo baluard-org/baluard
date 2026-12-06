@@ -1637,5 +1637,13 @@
   "standaloneApproval.deny": "Negar",
   "standaloneApproval.checkNow": "Verificar",
   "standaloneApproval.approved": "Acesso do navegador aprovado.",
-  "standaloneApproval.failed": "Não foi possível aprovar o acesso."
+  "standaloneApproval.failed": "Não foi possível aprovar o acesso.",
+  "deviceApproval.title": "Cadastro de novo dispositivo ({n})",
+  "deviceApproval.hint": "Um novo dispositivo está solicitando acesso permanente completo até ser removido. Digite o código de 8 caracteres e sua senha mestra.",
+  "deviceApproval.approved": "Dispositivo cadastrado.",
+  "deviceApproval.failed": "Não foi possível aprovar o dispositivo.",
+  "deviceApproval.requestButton": "Aprovar em outro dispositivo (sem 24 palavras)",
+  "deviceApproval.waitingHint": "Digite este código e sua senha mestra em um dispositivo já cadastrado:",
+  "deviceApproval.denied": "O cadastro do dispositivo foi negado.",
+  "deviceApproval.expired": "A solicitação de cadastro expirou."
 }

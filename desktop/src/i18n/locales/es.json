@@ -1637,5 +1637,13 @@
   "standaloneApproval.deny": "Denegar",
   "standaloneApproval.checkNow": "Comprobar",
   "standaloneApproval.approved": "Acceso de navegador aprobado.",
-  "standaloneApproval.failed": "No se pudo aprobar el acceso."
+  "standaloneApproval.failed": "No se pudo aprobar el acceso.",
+  "deviceApproval.title": "Registro de nuevo dispositivo ({n})",
+  "deviceApproval.hint": "Un nuevo dispositivo solicita acceso completo permanente hasta que sea eliminado. Ingresa su código de 8 caracteres y tu contraseña maestra.",
+  "deviceApproval.approved": "Dispositivo registrado.",
+  "deviceApproval.failed": "No se pudo aprobar el dispositivo.",
+  "deviceApproval.requestButton": "Aprobar desde otro dispositivo (sin 24 palabras)",
+  "deviceApproval.waitingHint": "Ingresa este código y tu contraseña maestra en un dispositivo ya registrado:",
+  "deviceApproval.denied": "El registro del dispositivo fue rechazado.",
+  "deviceApproval.expired": "La solicitud de registro expiró."
 }

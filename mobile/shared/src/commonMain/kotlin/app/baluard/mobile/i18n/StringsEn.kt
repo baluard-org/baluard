@@ -1192,5 +1192,13 @@ internal val EN: Map<String, String> = mapOf(
     "standaloneApproval.checkNow" to "Check now",
     "standaloneApproval.approved" to "Browser access approved.",
     "standaloneApproval.failed" to "Could not approve browser access.",
+    "deviceApproval.title" to "New device enrollment ({0})",
+    "deviceApproval.hint" to "A new device is requesting full permanent access until removed. Enter its 8-character code and your master password.",
+    "deviceApproval.approved" to "Device enrolled.",
+    "deviceApproval.failed" to "Could not approve device.",
+    "deviceApproval.requestButton" to "Approve from another device (no 24 words)",
+    "deviceApproval.waitingHint" to "Enter this code and your master password on an already-enrolled device:",
+    "deviceApproval.denied" to "Device enrollment was denied.",
+    "deviceApproval.expired" to "Device enrollment request expired.",
 
 )

@@ -1432,6 +1432,42 @@ private fun StandaloneApprovalsCard(
     revision: Int,
 ) {
     val repo = remember { VaultRepository() }
+    ApprovalRequestsCard(
+        vault = vault,
+        revision = revision,
+        titleKey = "deviceApproval.title",
+        hintKey = "deviceApproval.hint",
+        approvedKey = "deviceApproval.approved",
+        failedKey = "deviceApproval.failed",
+        fetch = { repo.enrollRequests(vault) },
+        approve = { code, pw -> repo.approveEnroll(vault, code, pw) },
+        deny = { reqId, epoch -> repo.denyEnroll(vault, reqId, epoch) },
+    )
+    ApprovalRequestsCard(
+        vault = vault,
+        revision = revision,
+        titleKey = "standaloneApproval.title",
+        hintKey = "standaloneApproval.hint",
+        approvedKey = "standaloneApproval.approved",
+        failedKey = "standaloneApproval.failed",
+        fetch = { repo.standaloneRequests(vault) },
+        approve = { code, pw -> repo.approveStandalone(vault, code, pw) },
+        deny = { reqId, epoch -> repo.denyStandalone(vault, reqId, epoch) },
+    )
+}
+
+@Composable
+private fun ApprovalRequestsCard(
+    vault: MobileVault,
+    revision: Int,
+    titleKey: String,
+    hintKey: String,
+    approvedKey: String,
+    failedKey: String,
+    fetch: suspend () -> MobileStandaloneRequestsState,
+    approve: suspend (String, String) -> String,
+    deny: suspend (String, Long) -> String,
+) {
     val scope = rememberCoroutineScope()
     var state by remember(vault) {
         mutableStateOf(MobileStandaloneRequestsState(canApprove = false, requests = emptyList()))
@@ -1441,7 +1477,7 @@ private fun StandaloneApprovalsCard(
     var busy by remember(vault) { mutableStateOf(false) }
 
     suspend fun refresh() {
-        runCatching { repo.standaloneRequests(vault) }.onSuccess { state = it }
+        runCatching { fetch() }.onSuccess { state = it }
     }
 
     LaunchedEffect(vault, revision) {
@@ -1454,7 +1490,7 @@ private fun StandaloneApprovalsCard(
     if (!state.canApprove || state.requests.isEmpty()) return
 
     SectionCard(
-        title = t("standaloneApproval.title", state.requests.size),
+        title = t(titleKey, state.requests.size),
         modifier = Modifier.padding(horizontal = 16.dp),
         trailing = {
             TextButton(
@@ -1469,7 +1505,7 @@ private fun StandaloneApprovalsCard(
         },
     ) {
         Text(
-            text = t("standaloneApproval.hint"),
+            text = t(hintKey),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1506,17 +1542,17 @@ private fun StandaloneApprovalsCard(
                     if (busy || trimmedCode.isEmpty() || pw.isEmpty()) return@BaluardPrimaryButton
                     busy = true
                     scope.launch {
-                        runCatching { repo.approveStandalone(vault, trimmedCode, pw) }
+                        runCatching { approve(trimmedCode, pw) }
                             .onSuccess {
                                 code = ""
                                 password = ""
-                                Toast.success(t("standaloneApproval.approved"))
+                                Toast.success(t(approvedKey))
                                 refresh()
                             }
                             .onFailure { err ->
                                 val msg = when (err) {
                                     is BaluardException.WrongPassword -> t("login.wrongPassword")
-                                    else -> err.message ?: t("standaloneApproval.failed")
+                                    else -> err.message ?: t(failedKey)
                                 }
                                 Toast.error(msg)
                             }
@@ -1525,22 +1561,49 @@ private fun StandaloneApprovalsCard(
                 },
                 modifier = Modifier.weight(1f),
             )
-            BaluardOutlinedButton(
-                text = t("standaloneApproval.deny"),
-                enabled = !busy,
-                onClick = {
-                    val first = state.requests.firstOrNull() ?: return@BaluardOutlinedButton
-                    busy = true
-                    scope.launch {
-                        runCatching { repo.denyStandalone(vault, first.reqId, first.epoch) }
-                            .onSuccess { refresh() }
-                            .onFailure { err ->
-                                Toast.error(err.message ?: t("standaloneApproval.failed"))
+            if (state.requests.size == 1) {
+                BaluardOutlinedButton(
+                    text = t("standaloneApproval.deny"),
+                    enabled = !busy,
+                    onClick = {
+                        val first = state.requests.firstOrNull() ?: return@BaluardOutlinedButton
+                        busy = true
+                        scope.launch {
+                            runCatching { deny(first.reqId, first.epoch) }
+                                .onSuccess { refresh() }
+                                .onFailure { err ->
+                                    Toast.error(err.message ?: t(failedKey))
+                                }
+                            busy = false
+                        }
+                    },
+                )
+            }
+        }
+        if (state.requests.size > 1) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                state.requests.forEachIndexed { idx, item ->
+                    BaluardOutlinedButton(
+                        text = "${t("standaloneApproval.deny")} #${idx + 1}",
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                runCatching { deny(item.reqId, item.epoch) }
+                                    .onSuccess { refresh() }
+                                    .onFailure { err ->
+                                        Toast.error(err.message ?: t(failedKey))
+                                    }
+                                busy = false
                             }
-                        busy = false
-                    }
-                },
-            )
+                        },
+                    )
+                }
+            }
         }
     }
     Spacer(Modifier.height(14.dp))

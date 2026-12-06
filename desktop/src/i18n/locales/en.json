@@ -1637,5 +1637,13 @@
   "standaloneApproval.deny": "Deny",
   "standaloneApproval.checkNow": "Check now",
   "standaloneApproval.approved": "Browser access approved.",
-  "standaloneApproval.failed": "Could not approve browser access."
+  "standaloneApproval.failed": "Could not approve browser access.",
+  "deviceApproval.title": "New device enrollment ({n})",
+  "deviceApproval.hint": "A new device is requesting full permanent access until removed. Enter its 8-character code and your master password.",
+  "deviceApproval.approved": "Device enrolled.",
+  "deviceApproval.failed": "Could not approve device.",
+  "deviceApproval.requestButton": "Approve from another device (no 24 words)",
+  "deviceApproval.waitingHint": "Enter this code and your master password on an already-enrolled device:",
+  "deviceApproval.denied": "Device enrollment was denied.",
+  "deviceApproval.expired": "Device enrollment request expired."
 }

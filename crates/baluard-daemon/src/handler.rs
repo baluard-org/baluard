@@ -449,6 +449,9 @@ const HOST_ONLY_ACTIONS: &[&str] = &[
     // enforcement happens in core against settings.enc decrypted with
     // the phrase-recovered Root Key.
     "vault.enroll_with_phrase",
+    "vault.begin_remote_enroll",
+    "vault.poll_remote_enroll",
+    "vault.cancel_remote_enroll",
     // Custom-remote SSH host-key trust: device-level, pre-unlock (no vault
     // exists during a first clone). Commits only daemon-observed keys.
     "git.git_hostkey_trust",
@@ -6281,6 +6284,89 @@ async fn route_request_inner(
         }
 
         "vault.deny_standalone" => match state.deny_standalone(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        // ── Persistent device enrollment over message bus (ADR 0120) ──
+        "vault.enroll_requests" => match state.enroll_requests(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        "vault.approve_enroll" => {
+            let vault_key = state.vault_path.to_string_lossy().into_owned();
+            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
+                crate::rate_limit::ClaimResult::Allowed(p) => p,
+                crate::rate_limit::ClaimResult::Backoff(d)
+                | crate::rate_limit::ClaimResult::LockedOut(d) => {
+                    req.payload.zeroize();
+                    return err_response(format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ));
+                }
+            };
+            let res = state.approve_enroll(&req.payload).await;
+            req.payload.zeroize();
+            match res {
+                Ok(json) => {
+                    permit.commit_success();
+                    ok_resp(json, token_str)
+                }
+                Err(e) => {
+                    if e == "master password incorrect" {
+                        permit.commit_failure();
+                    } else {
+                        permit.commit_neutral();
+                    }
+                    err_response(e)
+                }
+            }
+        }
+
+        "vault.deny_enroll" => match state.deny_enroll(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        "vault.begin_remote_enroll" => {
+            let vault_key = state.vault_path.to_string_lossy().into_owned();
+            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
+                crate::rate_limit::ClaimResult::Allowed(p) => p,
+                crate::rate_limit::ClaimResult::Backoff(d)
+                | crate::rate_limit::ClaimResult::LockedOut(d) => {
+                    req.payload.zeroize();
+                    return err_response(format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ));
+                }
+            };
+            let res = state.begin_remote_enroll(&req.payload).await;
+            req.payload.zeroize();
+            match res {
+                Ok(json) => {
+                    permit.commit_success();
+                    ok_resp(json, token_str)
+                }
+                Err(e) => {
+                    if e == "master password incorrect" {
+                        permit.commit_failure();
+                    } else {
+                        permit.commit_neutral();
+                    }
+                    err_response(e)
+                }
+            }
+        }
+
+        "vault.poll_remote_enroll" => match state.poll_remote_enroll(&req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+
+        "vault.cancel_remote_enroll" => match state.cancel_remote_enroll(&req.payload).await {
             Ok(json) => ok_resp(json, token_str),
             Err(e) => err_response(e),
         },

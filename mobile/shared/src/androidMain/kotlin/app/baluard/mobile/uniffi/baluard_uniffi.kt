@@ -1031,6 +1031,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approve_enroll(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_approve_standalone(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_archive_cipher(): Int
@@ -1060,6 +1062,10 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_get(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_begin_remote_enroll(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_cancel_remote_enroll(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list(): Int
 
@@ -1107,6 +1113,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_deny_enroll(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_deny_standalone(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_id(): Int
@@ -1116,6 +1124,8 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_device_revoke(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_enroll_requests(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_export_data(): Int
 
@@ -1268,6 +1278,8 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_passkey_store_registered(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_poll_remote_enroll(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder(): Int
 
@@ -1457,6 +1469,12 @@ internal object UniffiLib {
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_approvals_list(`ptr`: Long): Long
 
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_approve_enroll(
+    `ptr`: Long,
+    `code`: RustBuffer.ByValue,
+    `password`: RustBuffer.ByValue,
+  ): Long
+
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_approve_standalone(
     `ptr`: Long,
     `code`: RustBuffer.ByValue,
@@ -1526,6 +1544,14 @@ internal object UniffiLib {
     `ptr`: Long,
     `payload`: RustBuffer.ByValue,
   ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_begin_remote_enroll(
+    `ptr`: Long,
+    `password`: RustBuffer.ByValue,
+    `deviceName`: RustBuffer.ByValue,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_cancel_remote_enroll(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_collection_catalog_list(`ptr`: Long): Long
 
@@ -1628,6 +1654,12 @@ internal object UniffiLib {
     `name`: RustBuffer.ByValue,
   ): Long
 
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_deny_enroll(
+    `ptr`: Long,
+    `reqId`: RustBuffer.ByValue,
+    `epoch`: Long,
+  ): Long
+
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_deny_standalone(
     `ptr`: Long,
     `reqId`: RustBuffer.ByValue,
@@ -1644,6 +1676,8 @@ internal object UniffiLib {
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_enroll_requests(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_export_data(
     `ptr`: Long,
@@ -1955,6 +1989,8 @@ internal object UniffiLib {
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_poll_remote_enroll(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_rename_folder(
     `ptr`: Long,
@@ -2605,6 +2641,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approvals_list() and 0xFFFF) != 57380) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approve_enroll() and 0xFFFF) != 4119) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_approve_standalone() and 0xFFFF) != 8506) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
@@ -2648,6 +2687,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_avatar_set() and 0xFFFF) != 45147) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_begin_remote_enroll() and 0xFFFF) != 56569) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_cancel_remote_enroll() and 0xFFFF) != 4523) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_collection_catalog_list() and 0xFFFF) != 10793) {
@@ -2719,6 +2764,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_delete_tag() and 0xFFFF) != 16675) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_deny_enroll() and 0xFFFF) != 28406) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_deny_standalone() and 0xFFFF) != 3288) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
@@ -2732,6 +2780,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_devices_list() and 0xFFFF) != 18265) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_enroll_requests() and 0xFFFF) != 45846) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_export_data() and 0xFFFF) != 36995) {
@@ -2960,6 +3011,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_policies_list() and 0xFFFF) != 64090) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_poll_remote_enroll() and 0xFFFF) != 49753) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_rename_folder() and 0xFFFF) != 21150) {
@@ -4712,6 +4766,14 @@ public interface MobileVaultInterface {
   suspend fun `approvalsList`(): kotlin.String
 
   /**
+   * Approve a pending persistent device enrollment request (ADR 0120).
+   */
+  suspend fun `approveEnroll`(
+    `code`: kotlin.String,
+    `password`: kotlin.String,
+  ): kotlin.String
+
+  /**
    * Approve a pending standalone browser access request using the 8-char code
    * and master password (ADR 0119). Returns `{approved: true, req_id}`.
    */
@@ -4828,6 +4890,19 @@ public interface MobileVaultInterface {
    * empty data removes it. Managing devices only; ~256KB decoded cap.
    */
   suspend fun `avatarSet`(`payload`: kotlin.String)
+
+  /**
+   * Begin a remote device enrollment request from an un-enrolled device (ADR 0120).
+   */
+  suspend fun `beginRemoteEnroll`(
+    `password`: kotlin.String,
+    `deviceName`: kotlin.String,
+  ): kotlin.String
+
+  /**
+   * Cancel an in-flight remote device enrollment request (ADR 0120).
+   */
+  suspend fun `cancelRemoteEnroll`(): kotlin.String
 
   /**
    * Optional plaintext catalog (admin-curated collection names):
@@ -4964,6 +5039,14 @@ public interface MobileVaultInterface {
   suspend fun `deleteTag`(`name`: kotlin.String): kotlin.String
 
   /**
+   * Deny a pending persistent device enrollment request (ADR 0120).
+   */
+  suspend fun `denyEnroll`(
+    `reqId`: kotlin.String,
+    `epoch`: kotlin.ULong,
+  ): kotlin.String
+
+  /**
    * Deny a pending standalone browser access request (ADR 0119).
    * Returns `{denied: true, req_id}`.
    */
@@ -4992,6 +5075,11 @@ public interface MobileVaultInterface {
    * total}. Key material is masked daemon-side.
    */
   suspend fun `devicesList`(): kotlin.String
+
+  /**
+   * List pending persistent device enrollment requests (ADR 0120).
+   */
+  suspend fun `enrollRequests`(): kotlin.String
 
   /**
    * Export the vault in one of three shapes: "baluard" (the Baluard
@@ -5526,6 +5614,11 @@ public interface MobileVaultInterface {
   suspend fun `policiesList`(): kotlin.String
 
   /**
+   * Poll for remote device enrollment completion (ADR 0120).
+   */
+  suspend fun `pollRemoteEnroll`(): kotlin.String
+
+  /**
    * Rename an existing folder (JSON payload `{"id": "...", "name": "..."}`).
    */
   suspend fun `renameFolder`(`payload`: kotlin.String)
@@ -6053,6 +6146,32 @@ open class MobileVault :
     )
 
   /**
+   * Approve a pending persistent device enrollment request (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `approveEnroll`(
+    `code`: kotlin.String,
+    `password`: kotlin.String,
+  ): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_approve_enroll(
+          uniffiHandle,
+          FfiConverterString.lower(`code`),
+          FfiConverterString.lower(`password`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
    * Approve a pending standalone browser access request using the 8-char code
    * and master password (ADR 0119). Returns `{approved: true, req_id}`.
    */
@@ -6420,6 +6539,53 @@ open class MobileVault :
       { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
       // lift function
       { },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Begin a remote device enrollment request from an un-enrolled device (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `beginRemoteEnroll`(
+    `password`: kotlin.String,
+    `deviceName`: kotlin.String,
+  ): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_begin_remote_enroll(
+          uniffiHandle,
+          FfiConverterString.lower(`password`),
+          FfiConverterString.lower(`deviceName`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Cancel an in-flight remote device enrollment request (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `cancelRemoteEnroll`(): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_cancel_remote_enroll(
+          uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
       // Error FFI converter
       BaluardException.ErrorHandler,
     )
@@ -6946,6 +7112,32 @@ open class MobileVault :
     )
 
   /**
+   * Deny a pending persistent device enrollment request (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `denyEnroll`(
+    `reqId`: kotlin.String,
+    `epoch`: kotlin.ULong,
+  ): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_deny_enroll(
+          uniffiHandle,
+          FfiConverterString.lower(`reqId`),
+          FfiConverterULong.lower(`epoch`),
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
    * Deny a pending standalone browser access request (ADR 0119).
    * Returns `{denied: true, req_id}`.
    */
@@ -7044,6 +7236,27 @@ open class MobileVault :
     uniffiRustCallAsync(
       callWithHandle { uniffiHandle ->
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_devices_list(
+          uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * List pending persistent device enrollment requests (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `enrollRequests`(): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_enroll_requests(
           uniffiHandle,
         )
       },
@@ -8844,6 +9057,27 @@ open class MobileVault :
     uniffiRustCallAsync(
       callWithHandle { uniffiHandle ->
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_policies_list(
+          uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Poll for remote device enrollment completion (ADR 0120).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `pollRemoteEnroll`(): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_poll_remote_enroll(
           uniffiHandle,
         )
       },

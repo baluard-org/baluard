@@ -1197,5 +1197,13 @@ internal val ES: Map<String, String> = mapOf(
     "standaloneApproval.checkNow" to "Comprobar",
     "standaloneApproval.approved" to "Acceso de navegador aprobado.",
     "standaloneApproval.failed" to "No se pudo aprobar el acceso.",
+    "deviceApproval.title" to "Registro de nuevo dispositivo ({0})",
+    "deviceApproval.hint" to "Un nuevo dispositivo solicita acceso completo permanente hasta que sea eliminado. Ingresa su código de 8 caracteres y tu contraseña maestra.",
+    "deviceApproval.approved" to "Dispositivo registrado.",
+    "deviceApproval.failed" to "No se pudo aprobar el dispositivo.",
+    "deviceApproval.requestButton" to "Aprobar desde otro dispositivo (sin 24 palabras)",
+    "deviceApproval.waitingHint" to "Ingresa este código y tu contraseña maestra en un dispositivo ya registrado:",
+    "deviceApproval.denied" to "El registro del dispositivo fue rechazado.",
+    "deviceApproval.expired" to "La solicitud de registro expiró.",
 
 )

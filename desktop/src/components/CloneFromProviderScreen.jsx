@@ -43,6 +43,23 @@ export default function CloneFromProviderScreen(props) {
   const [provider, setProvider] = createSignal(null);
   const [repos, setRepos] = createSignal([]);
   const [loading, setLoading] = createSignal(false);
+  const [remoteEnroll, setRemoteEnroll] = createSignal(null); // { code, status }
+  let remotePollTimer = null;
+  let remotePollInFlight = false;
+
+  onCleanup(() => {
+    if (remotePollTimer) {
+      clearInterval(remotePollTimer);
+      remotePollTimer = null;
+    }
+    const active = remoteEnroll();
+    if (active) {
+      const slug = chosenRepo()?.vault_slug || chosenRepo()?.name;
+      if (slug) {
+        void daemon("vault.cancel_remote_enroll", "{}", slug).catch(() => {});
+      }
+    }
+  });
   const [error, setError] = createSignal(null);
   const [authInfo, setAuthInfo] = createSignal(null); // { user_code, verification_uri, url }
   const [progress, setProgress] = createSignal({
@@ -257,6 +274,69 @@ export default function CloneFromProviderScreen(props) {
     } catch (e) {
       toastError(sanitizeError(e, t));
     }
+  }
+
+  async function startRemoteEnroll() {
+    const password = passwordRef?.value || "";
+    if (!password) return;
+    const slug = chosenRepo()?.vault_slug || chosenRepo()?.name;
+    try {
+      const raw = await daemon(
+        "vault.begin_remote_enroll",
+        JSON.stringify({ slug, password, device_name: "" }),
+        slug,
+      );
+      const data = JSON.parse(raw || "{}");
+      if (passwordRef) passwordRef.value = "";
+      setRemoteEnroll({ code: data.code || "", status: "pending" });
+      if (remotePollTimer) clearInterval(remotePollTimer);
+      remotePollInFlight = false;
+      remotePollTimer = setInterval(async () => {
+        if (remotePollInFlight) return;
+        remotePollInFlight = true;
+        try {
+          const pollRaw = await daemon("vault.poll_remote_enroll", "{}", slug);
+          const poll = JSON.parse(pollRaw || "{}");
+          if (poll.status === "approved") {
+            clearInterval(remotePollTimer);
+            remotePollTimer = null;
+            setRemoteEnroll(null);
+            await auth.refreshActiveVault();
+            if (switcher) await switcher.refresh();
+            auth.setStatus("unlocked");
+          } else if (poll.status === "denied" || poll.status === "expired" || poll.status === "idle") {
+            clearInterval(remotePollTimer);
+            remotePollTimer = null;
+            setRemoteEnroll(null);
+            if (poll.status !== "idle") {
+              toastError(t(`deviceApproval.${poll.status}`));
+            }
+          }
+        } catch (err) {
+          clearInterval(remotePollTimer);
+          remotePollTimer = null;
+          setRemoteEnroll(null);
+          toastError(sanitizeError(err, t));
+        } finally {
+          remotePollInFlight = false;
+        }
+      }, 3000);
+    } catch (e) {
+      toastError(sanitizeError(e, t));
+    }
+  }
+
+  async function cancelRemoteEnroll() {
+    if (remotePollTimer) {
+      clearInterval(remotePollTimer);
+      remotePollTimer = null;
+    }
+    remotePollInFlight = false;
+    const slug = chosenRepo()?.vault_slug || chosenRepo()?.name;
+    setRemoteEnroll(null);
+    try {
+      await daemon("vault.cancel_remote_enroll", "{}", slug);
+    } catch {}
   }
 
   // Step 5: unlock the freshly cloned vault.
@@ -505,22 +585,52 @@ export default function CloneFromProviderScreen(props) {
                 autofocus
                 class="w-full px-4 py-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] focus:ring-1 focus:ring-[var(--color-primary)]"
               />
-              <textarea
-                ref={(el) => {
-                  phraseRef = el;
-                }}
-                rows={3}
-                autocomplete="off"
-                spellcheck={false}
-                placeholder={t("clone.phrasePlaceholder")}
-                class="w-full px-4 py-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] focus:ring-1 focus:ring-[var(--color-primary)] resize-none text-sm"
-              />
-              <button
-                type="submit"
-                class="w-full py-3.5 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-semibold cursor-pointer"
+              <Show
+                when={remoteEnroll()}
+                fallback={
+                  <>
+                    <textarea
+                      ref={(el) => {
+                        phraseRef = el;
+                      }}
+                      rows={3}
+                      autocomplete="off"
+                      spellcheck={false}
+                      placeholder={t("clone.phrasePlaceholder")}
+                      class="w-full px-4 py-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] focus:ring-1 focus:ring-[var(--color-primary)] resize-none text-sm"
+                    />
+                    <button
+                      type="submit"
+                      class="w-full py-3.5 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-semibold cursor-pointer"
+                    >
+                      {t("login.enrollAction")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startRemoteEnroll()}
+                      class="w-full py-2.5 rounded-xl border border-[var(--color-border)] text-sm text-[var(--color-text)] hover:bg-[var(--color-bg)] cursor-pointer"
+                    >
+                      {t("deviceApproval.requestButton")}
+                    </button>
+                  </>
+                }
               >
-                {t("login.enrollAction")}
-              </button>
+                <div class="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] space-y-3 text-center">
+                  <p class="text-xs text-[var(--color-muted)]">
+                    {t("deviceApproval.waitingHint")}
+                  </p>
+                  <div class="text-2xl font-mono font-bold tracking-widest text-[var(--color-text)]">
+                    {remoteEnroll()?.code?.slice(0, 4)}-{remoteEnroll()?.code?.slice(4)}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void cancelRemoteEnroll()}
+                    class="w-full py-2 rounded-lg border border-[var(--color-border)] text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer"
+                  >
+                    {t("common.cancel")}
+                  </button>
+                </div>
+              </Show>
             </form>
           </div>
         </Show>

@@ -717,6 +717,58 @@ class VaultRepository {
 
     suspend fun denyStandalone(vault: MobileVault, reqId: String, epoch: Long): String =
         vault.denyStandalone(reqId, epoch.toULong())
+
+    /** Pending persistent device enrollment requests (ADR 0120). */
+    suspend fun enrollRequests(vault: MobileVault): MobileStandaloneRequestsState {
+        val raw = runCatching { vault.enrollRequests() }.getOrNull()
+            ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
+        val obj = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+        }.getOrNull() ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
+        val canApprove = (obj["can_approve"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        val arr = obj["requests"] as? kotlinx.serialization.json.JsonArray ?: return MobileStandaloneRequestsState(
+            canApprove = canApprove,
+            requests = emptyList(),
+        )
+        val reqs = arr.mapNotNull { el ->
+            val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            val reqId = (o["req_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
+            val epoch = (o["epoch"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: return@mapNotNull null
+            val expiresInSecs = (o["expires_in_secs"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+            MobileStandaloneRequest(reqId = reqId, epoch = epoch, expiresInSecs = expiresInSecs)
+        }
+        return MobileStandaloneRequestsState(canApprove = canApprove, requests = reqs)
+    }
+
+    suspend fun approveEnroll(vault: MobileVault, code: String, password: String): String =
+        vault.approveEnroll(code.trim(), password)
+
+    suspend fun denyEnroll(vault: MobileVault, reqId: String, epoch: Long): String =
+        vault.denyEnroll(reqId, epoch.toULong())
+
+    suspend fun beginRemoteEnroll(vaultPath: String, password: String, deviceName: String): Pair<MobileVault, String> {
+        val vault = openVault(vaultPath)
+        return try {
+            val raw = vault.beginRemoteEnroll(password, deviceName)
+            val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+            val code = (obj["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+            vault to code
+        } catch (e: Throwable) {
+            runCatching { vault.close() }
+            throw e
+        }
+    }
+
+    suspend fun pollRemoteEnroll(vault: MobileVault): String {
+        val raw = vault.pollRemoteEnroll()
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+        return (obj["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "pending"
+    }
+
+    suspend fun cancelRemoteEnroll(vault: MobileVault) {
+        runCatching { vault.cancelRemoteEnroll() }
+        runCatching { vault.close() }
+    }
     /** Grant collection access: {id, member_id, access, expires_at?}.
      * expires_at is an absolute epoch second (client clock conversion,
      * desktop F4 parity); absent = never. */

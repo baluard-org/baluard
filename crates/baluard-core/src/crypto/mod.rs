@@ -4,6 +4,7 @@
 
 pub mod aead;
 pub mod cert;
+pub mod device_enroll;
 pub mod hkdf_derive;
 pub mod hpke_wrap;
 pub mod kdf;

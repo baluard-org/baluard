@@ -210,6 +210,13 @@ impl SyncEngine {
         self
     }
 
+    /// Attach an in-memory Ed25519 signing key (used by an un-enrolled
+    /// device publishing `enroll.request` before `meta/device-privkey.json` exists).
+    pub fn with_signing_key_bytes(mut self, bytes: &[u8; 32]) -> Self {
+        self.signing_key = Some(ed25519_dalek::SigningKey::from_bytes(bytes));
+        self
+    }
+
     pub fn new(vault_path: &Path, device_id: &str, devkey_seal: Option<&[u8; 32]>) -> Self {
         let credential_config = CredentialConfig::load(vault_path);
         let state_machine = RefCell::new(SyncStateMachine::load_from_file(vault_path));
@@ -3947,23 +3954,48 @@ impl SyncEngine {
         remote_name: &str,
         msgs: &[crate::sync::msgbus::MsgOut],
     ) -> Result<bool, BaluardError> {
+        let now: u64 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.publish_messages_at(repo, remote_name, msgs, now)
+    }
+
+    /// Publish messages with an explicit `at` timestamp (used when a tag
+    /// inside the message body binds to the exact envelope `at`, ADR 0120).
+    pub fn publish_messages_at(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        msgs: &[crate::sync::msgbus::MsgOut],
+        now: u64,
+    ) -> Result<bool, BaluardError> {
+        Ok(self
+            .publish_messages_at_with_ids(repo, remote_name, msgs, now)?
+            .0)
+    }
+
+    /// Publish messages with an explicit `at` timestamp and return `(published, ids)`.
+    pub fn publish_messages_at_with_ids(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        msgs: &[crate::sync::msgbus::MsgOut],
+        now: u64,
+    ) -> Result<(bool, Vec<String>), BaluardError> {
         use crate::sync::msgbus::{
             HARD_CAP, MAX_CHAIN, MSGS_REF, MSGS_TRACKING, build_envelope, canonical, prune_entries,
         };
         if msgs.is_empty() {
-            return Ok(true);
+            return Ok((true, Vec::new()));
         }
         let Some(signing_key) = self.effective_signing_key(repo) else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
         let tracking = format!("refs/remotes/{remote_name}/{MSGS_TRACKING}");
         let fetch_spec = format!("+{MSGS_REF}:{tracking}");
         let push_spec = format!("{MSGS_REF}:{MSGS_REF}");
         let vault_root = self.root_commit_oid(repo)?;
-        let now: u64 = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
 
         let mut remote = repo
             .find_remote(remote_name)
@@ -4007,6 +4039,7 @@ impl SyncEngine {
         // signed-but-unpublishable message must not leave the board
         // half-mutated.
         let mut pending: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut ids: Vec<String> = Vec::with_capacity(msgs.len());
         for out in msgs {
             let envelope = build_envelope(&signing_key, &self.device_id, now, out)?;
             let id = envelope
@@ -4021,6 +4054,7 @@ impl SyncEngine {
             let topic = crate::sync::msgbus::topic_of(&out.r#type)
                 .ok_or_else(|| SyncError::Git("envelope lost its topic".into()))?;
             let bytes = canonical(&envelope)?.into_bytes();
+            ids.push(id.clone());
             pending.push((format!("msgs/{topic}/{at}-{id}.json"), bytes));
         }
 
@@ -4085,7 +4119,7 @@ impl SyncEngine {
             fresh.push((path.clone(), bytes.clone()));
         }
         if fresh.is_empty() && !compacting {
-            return Ok(true);
+            return Ok((true, ids));
         }
         let pruned = prune_entries(&merged, now);
         // Nothing new and the prune changed nothing: no commit, no push.
@@ -4094,7 +4128,7 @@ impl SyncEngine {
         let base_names: std::collections::HashSet<String> =
             base_entries.iter().map(|(p, _)| p.clone()).collect();
         if pruned_names == base_names && fresh.is_empty() {
-            return Ok(true);
+            return Ok((true, ids));
         }
 
         // The commit parent depends on the shape: a normal publish
@@ -4209,7 +4243,7 @@ impl SyncEngine {
 
         repo.reference(&tracking, oid, true, "board tracking")
             .map_err(|e| SyncError::Git(format!("board tracking: {e}")))?;
-        Ok(true)
+        Ok((true, ids))
     }
 
     /// Build one board commit over `entries` (full `msgs/...` paths and
@@ -4492,6 +4526,179 @@ impl SyncEngine {
                 enc: None,
             }],
         )
+    }
+
+    /// Publish an `enroll.request` from an un-enrolled device onto `refs/notes/baluard-msgs` (ADR 0120).
+    /// Returns the deterministic `req_id` of the published message.
+    pub fn publish_enroll_request(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        payload: &crate::device_manager::EnrollmentPayload,
+        tag: &[u8; 32],
+        at: u64,
+    ) -> Result<String, BaluardError> {
+        use crate::sync::msgbus::{ENROLL_REQUEST_TYPE, MsgOut};
+
+        let msg = MsgOut {
+            r#type: ENROLL_REQUEST_TYPE.into(),
+            body: serde_json::json!({
+                "payload": payload,
+                "tag": hex::encode(tag),
+            }),
+            enc: None,
+        };
+        let (published, ids) = self.publish_messages_at_with_ids(repo, remote_name, &[msg], at)?;
+        if !published {
+            return Err(SyncError::Git("missing local signing key for enroll.request".into()).into());
+        }
+        ids.into_iter()
+            .next()
+            .ok_or_else(|| SyncError::Git("enroll envelope lost its id".into()).into())
+    }
+
+    /// Read pending persistent device enrollment requests from `refs/notes/baluard-msgs` (ADR 0120).
+    /// Filters out requests resolved by a `sig_verified` `enroll.ack` or `enroll.deny`.
+    pub fn read_enroll_requests(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+    ) -> Result<Vec<crate::sync::msgbus::PendingEnrollRequest>, BaluardError> {
+        use crate::device_manager::EnrollmentPayload;
+        use crate::sync::msgbus::{
+            BoardStatus, ENROLL_ACK_TYPE, ENROLL_DENY_TYPE, ENROLL_REQUEST_TYPE,
+            PendingEnrollRequest,
+        };
+
+        let board = self.read_message_board(repo, remote_name)?;
+        if board.status != BoardStatus::Ready {
+            return Ok(Vec::new());
+        }
+        let resolved: std::collections::HashSet<String> = board
+            .sealed
+            .iter()
+            .filter(|m| {
+                m.sig_verified && (m.msg_type == ENROLL_ACK_TYPE || m.msg_type == ENROLL_DENY_TYPE)
+            })
+            .filter_map(|m| {
+                m.body
+                    .get("req_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
+            .collect();
+
+        let mut out = Vec::new();
+        for m in board.sealed {
+            if m.msg_type != ENROLL_REQUEST_TYPE || resolved.contains(&m.id) {
+                continue;
+            }
+            let Some(payload_val) = m.body.get("payload") else {
+                continue;
+            };
+            let Ok(payload) = serde_json::from_value::<EnrollmentPayload>(payload_val.clone())
+            else {
+                continue;
+            };
+            let Some(tag_hex) = m.body.get("tag").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Ok(tag) = hex::decode(tag_hex) else {
+                continue;
+            };
+            if tag.len() != 32 {
+                continue;
+            }
+            out.push(PendingEnrollRequest {
+                req_id: m.id,
+                at: m.at,
+                payload,
+                tag,
+            });
+        }
+        out.sort_by(|a, b| b.at.cmp(&a.at).then(a.req_id.cmp(&b.req_id)));
+        Ok(out)
+    }
+
+    /// Publish a signed `enroll.ack` hint after `main` enrollment push succeeds (ADR 0120).
+    pub fn publish_enroll_ack(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        req_id: &str,
+        epoch: u64,
+        device_id: uuid::Uuid,
+    ) -> Result<bool, BaluardError> {
+        use crate::sync::msgbus::{ENROLL_ACK_TYPE, MsgOut};
+
+        self.publish_messages(
+            repo,
+            remote_name,
+            &[MsgOut {
+                r#type: ENROLL_ACK_TYPE.into(),
+                body: serde_json::json!({
+                    "epoch": epoch,
+                    "req_id": req_id,
+                    "device_id": device_id.to_string(),
+                }),
+                enc: None,
+            }],
+        )
+    }
+
+    /// Publish a signed `enroll.deny` for a pending enrollment request (ADR 0120).
+    pub fn publish_enroll_deny(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        req_id: &str,
+        epoch: u64,
+    ) -> Result<bool, BaluardError> {
+        use crate::sync::msgbus::{ENROLL_DENY_TYPE, MsgOut};
+
+        self.publish_messages(
+            repo,
+            remote_name,
+            &[MsgOut {
+                r#type: ENROLL_DENY_TYPE.into(),
+                body: serde_json::json!({
+                    "epoch": epoch,
+                    "req_id": req_id,
+                }),
+                enc: None,
+            }],
+        )
+    }
+
+    /// Check `refs/notes/baluard-msgs` for a `sig_verified` `enroll.deny` (`Some(false)`)
+    /// or `enroll.ack` (`Some(true)`) for `req_id`.
+    pub fn check_enroll_board_status(
+        &self,
+        repo: &Repository,
+        remote_name: &str,
+        req_id: &str,
+    ) -> Result<Option<bool>, BaluardError> {
+        use crate::sync::msgbus::{BoardStatus, ENROLL_ACK_TYPE, ENROLL_DENY_TYPE};
+
+        let board = self.read_message_board(repo, remote_name)?;
+        if board.status != BoardStatus::Ready {
+            return Ok(None);
+        }
+        for m in board.sealed {
+            if !m.sig_verified {
+                continue;
+            }
+            if m.body.get("req_id").and_then(|v| v.as_str()) != Some(req_id) {
+                continue;
+            }
+            if m.msg_type == ENROLL_DENY_TYPE {
+                return Ok(Some(false));
+            }
+            if m.msg_type == ENROLL_ACK_TYPE {
+                return Ok(Some(true));
+            }
+        }
+        Ok(None)
     }
 
     /// Compact the attachments line: force-replace it with a fresh
@@ -7634,7 +7841,7 @@ impl SyncEngine {
     /// push cleared it (family-spaces §7). `&self` cannot drop the
     /// stale in-memory kit key, so the cleared-file check re-derives
     /// from the retained seal at every signing site.
-    fn effective_signing_key(&self, repo: &Repository) -> Option<ed25519_dalek::SigningKey> {
+    pub fn effective_signing_key(&self, repo: &Repository) -> Option<ed25519_dalek::SigningKey> {
         if self.signing_is_recovery && !self.vault_path.join("meta/recovery-signer.key").exists() {
             let seal = self.devkey_seal.as_ref()?;
             return Self::load_signing_key(&self.vault_path, Some(seal), Some(&self.device_id))
@@ -9797,6 +10004,18 @@ impl SyncEngine {
         if path.starts_with("meta/enrollments/")
             && path.ends_with(".proof")
             && delta.status() != git2::Delta::Deleted
+        {
+            return Err(SyncError::PolicyViolation {
+                device: signer.to_string(),
+                path,
+            }
+            .into());
+        }
+        // ADR 0120: KEK-MAC enrollment approval artifacts may only be
+        // authored or deleted by an Admin (Owner) device.
+        if path.starts_with("meta/enrollments/")
+            && path.ends_with(".approval")
+            && role.rank() < crate::sync::policy::CommitRole::Admin.rank()
         {
             return Err(SyncError::PolicyViolation {
                 device: signer.to_string(),
@@ -19355,6 +19574,95 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&*opened, &root_key);
+    }
+
+    #[test]
+    fn enroll_request_roundtrip_ignores_unsigned_deny_and_clears_on_signed_ack() {
+        let (_dir, engine_a, repo_a, remote_path, _key_a) = msg_board_fixture();
+        let bare_url = remote_path.to_str().unwrap().to_string();
+
+        // Device B clones the repo and publishes an enroll.request signed by its own
+        // (not-yet-in-roster) Ed25519 key.
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_b = uuid::Uuid::new_v4();
+        let engine_b =
+            SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let payload = crate::device_manager::EnrollmentPayload {
+            device_id: id_b,
+            encryption_public_key: hex::encode([0x11u8; 32]),
+            signing_public_key: hex::encode([0x22u8; 32]),
+            timestamp: now,
+            nonce: hex::encode([0x33u8; 32]),
+            name: "Mobile B".into(),
+            vault_id: Some("vault-1".into()),
+            epoch: Some(1),
+            registry_version: Some(1),
+            hybrid_encryption_public_key: None,
+            pq_signing_public_key: None,
+            sig_algo: 0,
+        };
+        let kek = [0x44u8; 32];
+        let code = "ABCD-2345";
+        let tag =
+            crate::crypto::device_enroll::compute_enroll_request_tag(&kek, code, &payload, now)
+                .unwrap();
+        let req_id = engine_b
+            .publish_enroll_request(&repo_b, "origin", &payload, &tag, now)
+            .unwrap();
+
+        // Device A sees the pending request and verifies its KEK+code tag.
+        let pending = engine_a.read_enroll_requests(&repo_a, "origin").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].req_id, req_id);
+        assert_eq!(pending[0].payload.device_id, id_b);
+        assert!(
+            crate::crypto::device_enroll::verify_enroll_request_tag(
+                &kek,
+                code,
+                &pending[0].payload,
+                pending[0].at,
+                &pending[0].tag,
+            )
+            .unwrap()
+        );
+
+        // Unsigned enroll.deny from Device B (not in roster) must be ignored.
+        engine_b
+            .publish_enroll_deny(&repo_b, "origin", &req_id, 1)
+            .unwrap();
+        let still_pending = engine_a.read_enroll_requests(&repo_a, "origin").unwrap();
+        assert_eq!(still_pending.len(), 1);
+        assert_eq!(
+            engine_b
+                .check_enroll_board_status(&repo_b, "origin", &req_id)
+                .unwrap(),
+            None
+        );
+
+        // Signed enroll.ack from Device A clears it and surfaces Some(true).
+        assert!(
+            engine_a
+                .publish_enroll_ack(&repo_a, "origin", &req_id, 1, id_b)
+                .unwrap()
+        );
+        assert!(
+            engine_a
+                .read_enroll_requests(&repo_a, "origin")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            engine_b
+                .check_enroll_board_status(&repo_b, "origin", &req_id)
+                .unwrap(),
+            Some(true)
+        );
     }
 
     #[test]

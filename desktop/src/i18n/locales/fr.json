@@ -1637,5 +1637,13 @@
   "standaloneApproval.deny": "Refuser",
   "standaloneApproval.checkNow": "Vérifier",
   "standaloneApproval.approved": "Accès navigateur approuvé.",
-  "standaloneApproval.failed": "Impossible d'approuver l'accès."
+  "standaloneApproval.failed": "Impossible d'approuver l'accès.",
+  "deviceApproval.title": "Enrôlement d'un nouvel appareil ({n})",
+  "deviceApproval.hint": "Un nouvel appareil demande un accès permanent complet jusqu'à sa suppression. Saisissez son code à 8 caractères et votre mot de passe maître.",
+  "deviceApproval.approved": "Appareil enrôlé.",
+  "deviceApproval.failed": "Impossible d'approuver l'appareil.",
+  "deviceApproval.requestButton": "Approuver depuis un autre appareil (sans 24 mots)",
+  "deviceApproval.waitingHint": "Saisissez ce code et votre mot de passe maître sur un appareil déjà enrôlé :",
+  "deviceApproval.denied": "L'enrôlement de l'appareil a été refusé.",
+  "deviceApproval.expired": "La demande d'enrôlement a expiré."
 }

@@ -1745,6 +1745,134 @@ impl MobileVault {
             .map_err(|e| BaluardError::Vault { detail: e })
     }
 
+    /// List pending persistent device enrollment requests (ADR 0120).
+    pub async fn enroll_requests(&self) -> Result<String, BaluardError> {
+        self.state
+            .enroll_requests("{}")
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
+    /// Approve a pending persistent device enrollment request (ADR 0120).
+    pub async fn approve_enroll(
+        &self,
+        code: String,
+        password: String,
+    ) -> Result<String, BaluardError> {
+        use zeroize::{Zeroize, Zeroizing};
+        let code = Zeroizing::new(code);
+        let password = Zeroizing::new(password);
+        let vault_key = self.state.vault_path.to_string_lossy().into_owned();
+        let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
+            baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::Backoff(d)
+            | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
+                return Err(BaluardError::Vault {
+                    detail: format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ),
+                });
+            }
+        };
+        let mut payload = serde_json::json!({
+            "code": &*code,
+            "password": &*password,
+        })
+        .to_string();
+        let res = self.state.approve_enroll(&payload).await;
+        payload.zeroize();
+        match res {
+            Ok(json) => {
+                permit.commit_success();
+                Ok(json)
+            }
+            Err(e) => {
+                if e == "master password incorrect" {
+                    permit.commit_failure();
+                    Err(BaluardError::WrongPassword)
+                } else {
+                    permit.commit_neutral();
+                    Err(BaluardError::Vault { detail: e })
+                }
+            }
+        }
+    }
+
+    /// Deny a pending persistent device enrollment request (ADR 0120).
+    pub async fn deny_enroll(&self, req_id: String, epoch: u64) -> Result<String, BaluardError> {
+        let payload = serde_json::json!({
+            "req_id": req_id,
+            "epoch": epoch,
+        })
+        .to_string();
+        self.state
+            .deny_enroll(&payload)
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
+    /// Begin a remote device enrollment request from an un-enrolled device (ADR 0120).
+    pub async fn begin_remote_enroll(
+        &self,
+        password: String,
+        device_name: String,
+    ) -> Result<String, BaluardError> {
+        use zeroize::{Zeroize, Zeroizing};
+        let password = Zeroizing::new(password);
+        let vault_key = self.state.vault_path.to_string_lossy().into_owned();
+        let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
+            baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::Backoff(d)
+            | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
+                return Err(BaluardError::Vault {
+                    detail: format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ),
+                });
+            }
+        };
+        let mut payload = serde_json::json!({
+            "password": &*password,
+            "device_name": device_name,
+        })
+        .to_string();
+        let res = self.state.begin_remote_enroll(&payload).await;
+        payload.zeroize();
+        match res {
+            Ok(json) => {
+                permit.commit_success();
+                Ok(json)
+            }
+            Err(e) => {
+                if e == "master password incorrect" {
+                    permit.commit_failure();
+                    Err(BaluardError::WrongPassword)
+                } else {
+                    permit.commit_neutral();
+                    Err(BaluardError::Vault { detail: e })
+                }
+            }
+        }
+    }
+
+    /// Poll for remote device enrollment completion (ADR 0120).
+    pub async fn poll_remote_enroll(&self) -> Result<String, BaluardError> {
+        self.state
+            .poll_remote_enroll("{}")
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
+    /// Cancel an in-flight remote device enrollment request (ADR 0120).
+    pub async fn cancel_remote_enroll(&self) -> Result<String, BaluardError> {
+        self.state
+            .cancel_remote_enroll("{}")
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
     /// Grant collection access. Payload: `{id, member_id, access:
     /// "read"|"write"|"manage", expires_at?}` (expires_at is an absolute
     /// epoch second; absent = never).

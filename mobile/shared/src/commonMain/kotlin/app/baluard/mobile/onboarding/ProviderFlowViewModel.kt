@@ -57,6 +57,10 @@ class ProviderFlowViewModel(
         private set
     var error: String? by mutableStateOf(null)
         private set
+    var remoteVault: app.baluard.mobile.MobileVault? by mutableStateOf(null)
+        private set
+    var remoteCode: String? by mutableStateOf(null)
+        private set
 
     /** RFC 8628 poll interval; grows on SlowDown. */
     private var pollIntervalMs: Long = 5_000
@@ -324,6 +328,68 @@ class ProviderFlowViewModel(
         } finally {
             busy = false
         }
+    }
+
+    suspend fun beginRemoteEnroll(
+        vaultPath: String,
+        masterPassword: String,
+        deviceName: String,
+    ): Boolean {
+        if (busy) return false
+        busy = true
+        error = null
+        remoteVault?.let { prev ->
+            remoteVault = null
+            remoteCode = null
+            repo.cancelRemoteEnroll(prev)
+        }
+        return try {
+            val (vault, code) = repo.beginRemoteEnroll(vaultPath, masterPassword, deviceName)
+            remoteVault = vault
+            remoteCode = code
+            true
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            fail("remoteEnroll", e, "Enrollment request failed")
+            false
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun pollRemoteEnroll(vaultPath: String): String {
+        val vault = remoteVault ?: return "idle"
+        return try {
+            val status = repo.pollRemoteEnroll(vault)
+            when (status) {
+                "approved" -> {
+                    remoteVault = null
+                    remoteCode = null
+                    if (auth.vault() != null) runCatching { auth.lock() }
+                    auth.adopt(vaultPath, vault)
+                }
+                "denied", "expired", "idle" -> {
+                    remoteVault = null
+                    remoteCode = null
+                    runCatching { vault.close() }
+                }
+            }
+            status
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            platformLogE(TAG, "pollRemoteEnroll failed", e)
+            remoteVault = null
+            remoteCode = null
+            runCatching { vault.close() }
+            throw e
+        }
+    }
+
+    suspend fun cancelRemoteEnroll() {
+        val vault = remoteVault
+        remoteVault = null
+        remoteCode = null
+        if (vault != null) repo.cancelRemoteEnroll(vault)
     }
 
     /**
