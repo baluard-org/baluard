@@ -52,7 +52,7 @@ export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
 echo "Cross-compiling Windows sidecars ($TRIPLE)..."
 cargo xwin build --release --target "$TARGET" \
   -p baluard-daemon -p baluard-cli -p baluard-nmh -p baluard-portable-launcher \
-  --features baluard-daemon/fido2,baluard-daemon/hw-seal
+  --features baluard-daemon/fido2,baluard-daemon/hw-seal,baluard-cli/fido2,baluard-cli/hw-seal
 
 # The tauri build resolves externalBin from this directory; keep it in sync
 # with the freshly built sidecars (the installer leg does the same).

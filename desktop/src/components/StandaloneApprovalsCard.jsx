@@ -76,7 +76,7 @@ function ApprovalSection(props) {
           value={password()}
           onInput={(e) => setPassword(e.currentTarget.value)}
           placeholder={t("standaloneApproval.passwordPlaceholder")}
-          autocomplete="current-password"
+          autocomplete="off"
           class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] text-[var(--color-text)]"
         />
         <div class="flex items-center gap-2">
@@ -108,7 +108,7 @@ function ApprovalSection(props) {
                   disabled={busy()}
                   class="px-2 py-1 text-[11px] rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer"
                 >
-                  {t("standaloneApproval.deny")} #{idx() + 1}
+                  {t("standaloneApproval.deny")} #{idx() + 1} ({(req.req_id || "").slice(0, 6)})
                 </button>
               )}
             </For>

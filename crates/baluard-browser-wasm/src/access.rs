@@ -28,6 +28,7 @@ const HYBRID_ENCAPPED_LEN: usize = 1120;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const GRANT_INFO_PREFIX: &[u8] = b"baluard-access-grant-v1";
 const CODE_SALT_PREFIX: &[u8] = b"baluard-access-code-v1";
+const CODE_KEK_INFO: &[u8] = b"baluard-access-code-kek-v1";
 const REQ_TAG_PREFIX: &[u8] = b"baluard-access-req-v1";
 
 static PENDING_ACCESS: Mutex<Option<PendingAccessState>> = Mutex::new(None);
@@ -139,6 +140,7 @@ pub fn compute_message_id(envelope: &serde_json::Value) -> Result<String, String
 }
 
 fn compute_request_tag(
+    kek: &[u8; 32],
     code: &str,
     vault_id: &str,
     epoch: u64,
@@ -146,17 +148,26 @@ fn compute_request_tag(
     eph_pub: &[u8],
     nonce: &[u8],
 ) -> Result<[u8; 32], String> {
+    let hk = Hkdf::<Sha256>::new(None, kek);
+    let mut kek_subkey = Zeroizing::new([0u8; 32]);
+    hk.expand(CODE_KEK_INFO, kek_subkey.as_mut())
+        .map_err(|e| format!("hkdf access code kek: {e}"))?;
+
     let mut hasher = Sha256::new();
     hasher.update(CODE_SALT_PREFIX);
     hasher.update(vault_id.as_bytes());
     hasher.update(nonce);
     let salt: [u8; 32] = hasher.finalize().into();
 
+    let mut ikm = Zeroizing::new(Vec::with_capacity(code.len() + 32));
+    ikm.extend_from_slice(code.as_bytes());
+    ikm.extend_from_slice(kek_subkey.as_ref());
+
     let params = Params::new(19_456, 2, 1, Some(32)).map_err(|e| format!("argon2: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(code.as_bytes(), &salt, key.as_mut())
+        .hash_password_into(&ikm, &salt, key.as_mut())
         .map_err(|e| format!("argon2 code kdf: {e}"))?;
 
     let mut mac =
@@ -189,7 +200,7 @@ pub fn begin_access_request(
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce)?;
     let code = generate_code()?;
-    let tag = compute_request_tag(&code, &canonical_vault_id, epoch, at, &eph_pub, &nonce)?;
+    let tag = compute_request_tag(&kek, &code, &canonical_vault_id, epoch, at, &eph_pub, &nonce)?;
 
     let base = serde_json::json!({
         "v": 1,
@@ -270,19 +281,25 @@ fn open_grant_with_state(
         .map_err(|e| format!("hybrid seed import: {e}"))?;
 
     let vault_id_str = vault_id.to_string();
-    let mut info =
-        Vec::with_capacity(GRANT_INFO_PREFIX.len() + vault_id_str.len() + 8 + req_id.len() + 32);
+    let mut info = Vec::with_capacity(
+        GRANT_INFO_PREFIX.len() + 4 + vault_id_str.len() + 8 + 4 + req_id.len() + 32,
+    );
     info.extend_from_slice(GRANT_INFO_PREFIX);
+    info.extend_from_slice(&(vault_id_str.len() as u32).to_be_bytes());
     info.extend_from_slice(vault_id_str.as_bytes());
     info.extend_from_slice(&epoch.to_be_bytes());
+    info.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
     info.extend_from_slice(req_id.as_bytes());
     info.extend_from_slice(&state.eph_pub_hash);
 
-    let mut aad =
-        Vec::with_capacity(GRANT_INFO_PREFIX.len() + vault_id_str.len() + 8 + req_id.len());
+    let mut aad = Vec::with_capacity(
+        GRANT_INFO_PREFIX.len() + 4 + vault_id_str.len() + 8 + 4 + req_id.len(),
+    );
     aad.extend_from_slice(GRANT_INFO_PREFIX);
+    aad.extend_from_slice(&(vault_id_str.len() as u32).to_be_bytes());
     aad.extend_from_slice(vault_id_str.as_bytes());
     aad.extend_from_slice(&epoch.to_be_bytes());
+    aad.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
     aad.extend_from_slice(req_id.as_bytes());
 
     let plaintext = Zeroizing::new(
@@ -310,8 +327,10 @@ fn open_grant_with_state(
 
     let mut mac =
         <HmacSha256 as KeyInit>::new_from_slice(mac_key.as_ref()).map_err(|e| e.to_string())?;
+    mac.update(&(vault_id_str.len() as u32).to_be_bytes());
     mac.update(vault_id_str.as_bytes());
     mac.update(&epoch.to_be_bytes());
+    mac.update(&(req_id.len() as u32).to_be_bytes());
     mac.update(req_id.as_bytes());
     mac.update(&state.eph_pub_hash);
     mac.update(&*root_key);
@@ -337,7 +356,9 @@ mod tests {
         let nonce = [0x11u8; NONCE_LEN];
         let code = "ABCDEF23";
         let at = 1_800_000_000u64;
-        let tag = compute_request_tag(code, vault_id, 2, at, &eph_pub, &nonce).unwrap();
+        let root_key = [0xCCu8; 64];
+        let kek = Zeroizing::new([0x44u8; 32]);
+        let tag = compute_request_tag(&kek, code, vault_id, 2, at, &eph_pub, &nonce).unwrap();
         let base = serde_json::json!({
             "v": 1,
             "type": "access.request",
@@ -351,8 +372,6 @@ mod tests {
             }
         });
         let req_id = compute_message_id(&base).unwrap();
-        let root_key = [0xCCu8; 64];
-        let kek = Zeroizing::new([0x44u8; 32]);
         let state = PendingAccessState {
             vault_id: Uuid::parse_str(vault_id).unwrap(),
             epoch: 2,
@@ -366,8 +385,10 @@ mod tests {
         let mut mac_key = [0u8; 32];
         hk.expand(GRANT_INFO_PREFIX, &mut mac_key).unwrap();
         let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&mac_key).unwrap();
+        mac.update(&(vault_id.len() as u32).to_be_bytes());
         mac.update(vault_id.as_bytes());
         mac.update(&2u64.to_be_bytes());
+        mac.update(&(req_id.len() as u32).to_be_bytes());
         mac.update(req_id.as_bytes());
         mac.update(&eph_pub_hash);
         mac.update(&root_key);
@@ -381,14 +402,18 @@ mod tests {
             <XWingRejectNonContrib as hpke::kem::Kem>::PublicKey::from_bytes(&eph_pub).unwrap();
         let mut info = Vec::new();
         info.extend_from_slice(GRANT_INFO_PREFIX);
+        info.extend_from_slice(&(vault_id.len() as u32).to_be_bytes());
         info.extend_from_slice(vault_id.as_bytes());
         info.extend_from_slice(&2u64.to_be_bytes());
+        info.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
         info.extend_from_slice(req_id.as_bytes());
         info.extend_from_slice(&eph_pub_hash);
         let mut aad = Vec::new();
         aad.extend_from_slice(GRANT_INFO_PREFIX);
+        aad.extend_from_slice(&(vault_id.len() as u32).to_be_bytes());
         aad.extend_from_slice(vault_id.as_bytes());
         aad.extend_from_slice(&2u64.to_be_bytes());
+        aad.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
         aad.extend_from_slice(req_id.as_bytes());
 
         let (encapped, ct_with_tag) = hpke::single_shot_seal::<

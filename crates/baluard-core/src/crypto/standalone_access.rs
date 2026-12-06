@@ -32,6 +32,7 @@ pub const NONCE_LEN: usize = 16;
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const GRANT_INFO_PREFIX: &[u8] = b"baluard-access-grant-v1";
 const CODE_SALT_PREFIX: &[u8] = b"baluard-access-code-v1";
+const CODE_KEK_INFO: &[u8] = b"baluard-access-code-kek-v1";
 const REQ_TAG_PREFIX: &[u8] = b"baluard-access-req-v1";
 
 /// Generate a random 8-character Crockford base32 code (40 bits).
@@ -77,30 +78,45 @@ pub fn normalize_code(raw: &str) -> Result<Zeroizing<String>, CryptoError> {
     Ok(Zeroizing::new(out))
 }
 
+fn derive_code_kek_subkey(kek: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let hk = Hkdf::<Sha256>::new(None, kek);
+    let mut subkey = Zeroizing::new([0u8; 32]);
+    hk.expand(CODE_KEK_INFO, subkey.as_mut())
+        .map_err(|e| CryptoError::KdfFailed(format!("hkdf access code kek: {e}")))?;
+    Ok(subkey)
+}
+
 fn derive_code_key(
+    kek: &[u8; 32],
     code: &str,
     vault_id: &str,
     nonce: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
     let normalized = normalize_code(code)?;
+    let kek_subkey = derive_code_kek_subkey(kek)?;
     let mut hasher = Sha256::new();
     hasher.update(CODE_SALT_PREFIX);
     hasher.update(vault_id.as_bytes());
     hasher.update(nonce);
     let salt: [u8; 32] = hasher.finalize().into();
 
+    let mut ikm = Zeroizing::new(Vec::with_capacity(normalized.len() + 32));
+    ikm.extend_from_slice(normalized.as_bytes());
+    ikm.extend_from_slice(kek_subkey.as_ref());
+
     let params = Params::new(19_456, 2, 1, Some(32))
         .map_err(|e| CryptoError::KdfFailed(format!("argon2 params: {e}")))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(normalized.as_bytes(), &salt, key.as_mut())
+        .hash_password_into(&ikm, &salt, key.as_mut())
         .map_err(|e| CryptoError::KdfFailed(format!("argon2 code kdf: {e}")))?;
     Ok(key)
 }
 
-/// Compute the 32-byte Argon2id+HMAC tag binding an `access.request` to `code`.
+/// Compute the 32-byte KEK+Argon2id+HMAC tag binding an `access.request` to `code`.
 pub fn compute_request_tag(
+    kek: &[u8; 32],
     code: &str,
     vault_id: &str,
     epoch: u64,
@@ -120,7 +136,7 @@ pub fn compute_request_tag(
             actual: nonce.len(),
         });
     }
-    let key = derive_code_key(code, vault_id, nonce)?;
+    let key = derive_code_key(kek, code, vault_id, nonce)?;
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.as_ref())
         .map_err(|e| CryptoError::KdfFailed(format!("hmac init: {e}")))?;
     mac.update(REQ_TAG_PREFIX);
@@ -132,8 +148,9 @@ pub fn compute_request_tag(
     Ok(mac.finalize().into_bytes().into())
 }
 
-/// Constant-time verification of an `access.request` tag against a typed code.
+/// Constant-time verification of an `access.request` tag against a typed code and KEK.
 pub fn verify_request_tag(
+    kek: &[u8; 32],
     code: &str,
     vault_id: &str,
     epoch: u64,
@@ -145,7 +162,7 @@ pub fn verify_request_tag(
     if expected_tag.len() != 32 {
         return Ok(false);
     }
-    let key = derive_code_key(code, vault_id, nonce)?;
+    let key = derive_code_key(kek, code, vault_id, nonce)?;
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(key.as_ref())
         .map_err(|e| CryptoError::KdfFailed(format!("hmac init: {e}")))?;
     mac.update(REQ_TAG_PREFIX);
@@ -166,20 +183,26 @@ fn derive_grant_mac_key(kek: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, CryptoErr
 }
 
 fn grant_aad(vault_id: &str, epoch: u64, req_id: &str) -> Vec<u8> {
-    let mut aad = Vec::with_capacity(GRANT_INFO_PREFIX.len() + vault_id.len() + 8 + req_id.len());
+    let mut aad =
+        Vec::with_capacity(GRANT_INFO_PREFIX.len() + 4 + vault_id.len() + 8 + 4 + req_id.len());
     aad.extend_from_slice(GRANT_INFO_PREFIX);
+    aad.extend_from_slice(&(vault_id.len() as u32).to_be_bytes());
     aad.extend_from_slice(vault_id.as_bytes());
     aad.extend_from_slice(&epoch.to_be_bytes());
+    aad.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
     aad.extend_from_slice(req_id.as_bytes());
     aad
 }
 
 fn grant_info(vault_id: &str, epoch: u64, req_id: &str, eph_pub_hash: &[u8; 32]) -> Vec<u8> {
-    let mut info =
-        Vec::with_capacity(GRANT_INFO_PREFIX.len() + vault_id.len() + 8 + req_id.len() + 32);
+    let mut info = Vec::with_capacity(
+        GRANT_INFO_PREFIX.len() + 4 + vault_id.len() + 8 + 4 + req_id.len() + 32,
+    );
     info.extend_from_slice(GRANT_INFO_PREFIX);
+    info.extend_from_slice(&(vault_id.len() as u32).to_be_bytes());
     info.extend_from_slice(vault_id.as_bytes());
     info.extend_from_slice(&epoch.to_be_bytes());
+    info.extend_from_slice(&(req_id.len() as u32).to_be_bytes());
     info.extend_from_slice(req_id.as_bytes());
     info.extend_from_slice(eph_pub_hash);
     info
@@ -196,8 +219,10 @@ fn compute_grant_mac(
     let mac_key = derive_grant_mac_key(kek)?;
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(mac_key.as_ref())
         .map_err(|e| CryptoError::KdfFailed(format!("grant mac init: {e}")))?;
+    mac.update(&(vault_id.len() as u32).to_be_bytes());
     mac.update(vault_id.as_bytes());
     mac.update(&epoch.to_be_bytes());
+    mac.update(&(req_id.len() as u32).to_be_bytes());
     mac.update(req_id.as_bytes());
     mac.update(eph_pub_hash);
     mac.update(root_key);
@@ -294,8 +319,10 @@ pub fn open_access_grant(
     let mac_key = derive_grant_mac_key(kek)?;
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(mac_key.as_ref())
         .map_err(|e| CryptoError::KdfFailed(format!("grant mac init: {e}")))?;
+    mac.update(&(vault_id.len() as u32).to_be_bytes());
     mac.update(vault_id.as_bytes());
     mac.update(&epoch.to_be_bytes());
+    mac.update(&(req_id.len() as u32).to_be_bytes());
     mac.update(req_id.as_bytes());
     mac.update(&eph_pub_hash);
     mac.update(&*root_key);
@@ -318,13 +345,16 @@ mod tests {
         let formatted = format!("{}-{}", &code[..4], &code[4..]).to_lowercase();
         let (_seed, eph_pub) = generate_hybrid_keypair();
         let nonce = [0x42u8; NONCE_LEN];
+        let kek = [0x55u8; 32];
+        let wrong_kek = [0x56u8; 32];
         let at = 1_700_000_000;
-        let tag = compute_request_tag(&code, "vault-1", 3, at, &eph_pub, &nonce).unwrap();
-        assert!(verify_request_tag(&formatted, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag("00000000", "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&code, "vault-2", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&code, "vault-1", 4, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&code, "vault-1", 3, at + 1, &eph_pub, &nonce, &tag).unwrap());
+        let tag = compute_request_tag(&kek, &code, "vault-1", 3, at, &eph_pub, &nonce).unwrap();
+        assert!(verify_request_tag(&kek, &formatted, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
+        assert!(!verify_request_tag(&wrong_kek, &code, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
+        assert!(!verify_request_tag(&kek, "00000000", "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
+        assert!(!verify_request_tag(&kek, &code, "vault-2", 3, at, &eph_pub, &nonce, &tag).unwrap());
+        assert!(!verify_request_tag(&kek, &code, "vault-1", 4, at, &eph_pub, &nonce, &tag).unwrap());
+        assert!(!verify_request_tag(&kek, &code, "vault-1", 3, at + 1, &eph_pub, &nonce, &tag).unwrap());
     }
 
     #[test]

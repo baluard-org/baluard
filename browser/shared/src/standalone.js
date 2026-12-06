@@ -423,12 +423,8 @@ export function createStandaloneManager({
       if (!pendingAccess) return;
       try {
         await pollAccessGrant();
-      } catch (err) {
-        lastAccessOutcome = { status: "error", error: err?.message || "Approval poll failed." };
-        clearAccessTimers();
-        pendingAccess = null;
-        try { wasm?.call("cancel_access_request", {}); } catch {}
-        return;
+      } catch {
+        // Keep polling on transient network errors until the request expires.
       }
       if (pendingAccess) {
         scheduleAccessPoll();

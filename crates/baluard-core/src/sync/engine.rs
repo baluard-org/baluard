@@ -19424,8 +19424,10 @@ mod tests {
             .unwrap()
             .as_secs();
         let req_at = now - 10;
+        let root_key = [0xBBu8; 64];
+        let kek = [0x33u8; 32];
         let tag = crate::crypto::standalone_access::compute_request_tag(
-            &code, vault_id, 1, req_at, &eph_pub, &nonce,
+            &kek, &code, vault_id, 1, req_at, &eph_pub, &nonce,
         )
         .unwrap();
         let env_base = serde_json::json!({
@@ -19535,6 +19537,7 @@ mod tests {
         assert_eq!(pending[0].req_id, req_id);
         assert!(
             crate::crypto::standalone_access::verify_request_tag(
+                &kek,
                 &code,
                 vault_id,
                 pending[0].epoch,
@@ -19546,8 +19549,6 @@ mod tests {
             .unwrap()
         );
 
-        let root_key = [0xBBu8; 64];
-        let kek = [0x33u8; 32];
         let published = engine
             .publish_access_grant(&repo, "origin", &pending[0], &root_key, &kek, vault_id)
             .unwrap();

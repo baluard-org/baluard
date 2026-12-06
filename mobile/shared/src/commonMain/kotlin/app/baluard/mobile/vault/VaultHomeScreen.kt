@@ -1588,7 +1588,7 @@ private fun ApprovalRequestsCard(
             ) {
                 state.requests.forEachIndexed { idx, item ->
                     BaluardOutlinedButton(
-                        text = "${t("standaloneApproval.deny")} #${idx + 1}",
+                        text = "${t("standaloneApproval.deny")} #${idx + 1} (${item.reqId.take(6)})",
                         enabled = !busy,
                         onClick = {
                             busy = true

@@ -9834,20 +9834,57 @@ impl VaultState {
         .to_string())
     }
 
-    fn access_seen_path(vault_id: uuid::Uuid) -> std::path::PathBuf {
+    fn seen_base_dir() -> PathBuf {
+        #[cfg(test)]
+        if std::env::var_os("BALUARD_DATA_DIR").is_none() {
+            return std::env::temp_dir().join(format!("baluard-test-seen-{}", std::process::id()));
+        }
         baluard_core::paths::data_dir()
+    }
+
+    fn access_seen_path(vault_id: uuid::Uuid) -> std::path::PathBuf {
+        Self::seen_base_dir()
             .join("msg-board")
             .join(format!("{vault_id}-access-seen.json"))
+    }
+
+    fn cap_oldest_and_newest<T>(mut out: Vec<T>, max: usize) -> Vec<T> {
+        if out.len() <= max {
+            return out;
+        }
+        let oldest = max / 2;
+        let newest = max - oldest;
+        let tail_start = out.len() - newest;
+        let mut capped = Vec::with_capacity(max);
+        capped.extend(out.drain(..oldest));
+        let skip = tail_start - oldest;
+        capped.extend(out.into_iter().skip(skip));
+        capped
+    }
+
+    fn write_seen_atomic(path: &std::path::Path, seen: &std::collections::HashMap<String, u64>) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(raw) = serde_json::to_string(seen) {
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("seen.json");
+            let tmp = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, raw).is_ok() {
+                let _ = std::fs::rename(&tmp, path);
+            }
+        }
     }
 
     fn filter_and_record_seen_requests(
         vault_id: uuid::Uuid,
         reqs: Vec<baluard_core::sync::msgbus::PendingAccessRequest>,
         now: u64,
+        limit: Option<usize>,
     ) -> Vec<(baluard_core::sync::msgbus::PendingAccessRequest, u64)> {
-        use baluard_core::sync::msgbus::{
-            ACCESS_CLOCK_SKEW_SECS, ACCESS_PRUNE_SECS, MAX_PENDING_ACCESS_REQUESTS,
-        };
+        use baluard_core::sync::msgbus::{ACCESS_CLOCK_SKEW_SECS, ACCESS_PRUNE_SECS};
         let path = Self::access_seen_path(vault_id);
         let mut seen: std::collections::HashMap<String, u64> = std::fs::read_to_string(&path)
             .ok()
@@ -9870,14 +9907,11 @@ impl VaultState {
             }
         }
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.req_id.cmp(&b.1.req_id)));
-        out.truncate(MAX_PENDING_ACCESS_REQUESTS);
+        if let Some(max) = limit {
+            out = Self::cap_oldest_and_newest(out, max);
+        }
 
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(raw) = serde_json::to_string(&seen) {
-            let _ = std::fs::write(&path, raw);
-        }
+        Self::write_seen_atomic(&path, &seen);
         out.into_iter().map(|(_, r, ttl)| (r, ttl)).collect()
     }
 
@@ -9885,7 +9919,9 @@ impl VaultState {
     pub async fn standalone_requests(&self, _payload: &str) -> Result<String, String> {
         let guard = self.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened")?;
-        let can_approve = handle.unlocked().holds_root();
+        let vault_path = handle.path.clone();
+        let can_approve = handle.unlocked().holds_root()
+            && !baluard_core::vault::space_meta::shape_flipped(&vault_path);
         if !can_approve {
             return Ok(serde_json::json!({
                 "can_approve": false,
@@ -9894,7 +9930,6 @@ impl VaultState {
             .to_string());
         }
         let vault_id = handle.vault_id;
-        let vault_path = handle.path.clone();
         let device_id = handle.device_id.to_string();
         let devkey_seal = handle.devkey_seal();
         drop(guard);
@@ -9921,7 +9956,12 @@ impl VaultState {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let active = Self::filter_and_record_seen_requests(vault_id, reqs, now);
+        let active = Self::filter_and_record_seen_requests(
+            vault_id,
+            reqs,
+            now,
+            Some(baluard_core::sync::msgbus::MAX_PENDING_ACCESS_REQUESTS),
+        );
         let rows: Vec<serde_json::Value> = active
             .into_iter()
             .map(|(r, expires_in_secs)| {
@@ -9964,9 +10004,15 @@ impl VaultState {
         let vault_id = handle.vault_id;
         let vault_id_str = vault_id.to_string();
         let vault_path = handle.path.clone();
+        if baluard_core::vault::space_meta::shape_flipped(&vault_path) {
+            return Err("Standalone browser access is not available for team vaults".into());
+        }
         let device_id = handle.device_id.to_string();
         let devkey_seal = handle.devkey_seal();
         let unlocked = handle.unlocked();
+        if !unlocked.holds_root() {
+            return Err("Only vault owners can approve standalone requests".into());
+        }
         let current_epoch = unlocked.sgk().map_err(|e| e.to_string())?.epoch();
         let root_key =
             zeroize::Zeroizing::new(*unlocked.root().map_err(|e| e.to_string())?.as_bytes());
@@ -10000,13 +10046,14 @@ impl VaultState {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let active = Self::filter_and_record_seen_requests(vault_id, reqs, now);
+            let active = Self::filter_and_record_seen_requests(vault_id, reqs, now, Some(24));
 
             for (cand, _) in active {
                 if cand.epoch != current_epoch {
                     continue;
                 }
                 if baluard_core::crypto::standalone_access::verify_request_tag(
+                    &kek,
                     &code,
                     &vault_id_str,
                     cand.epoch,
@@ -10053,11 +10100,14 @@ impl VaultState {
 
         let guard = self.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened")?;
+        let vault_path = handle.path.clone();
+        if baluard_core::vault::space_meta::shape_flipped(&vault_path) {
+            return Err("Standalone browser access is not available for team vaults".into());
+        }
         let unlocked = handle.unlocked();
         if !unlocked.holds_root() {
             return Err("Only vault owners can deny standalone requests".into());
         }
-        let vault_path = handle.path.clone();
         let device_id = handle.device_id.to_string();
         let devkey_seal = handle.devkey_seal();
         drop(guard);
@@ -10084,7 +10134,7 @@ impl VaultState {
     }
 
     fn enroll_seen_path(vault_id: uuid::Uuid) -> PathBuf {
-        baluard_core::paths::data_dir()
+        Self::seen_base_dir()
             .join("runtime")
             .join(format!("{vault_id}-enroll-seen.json"))
     }
@@ -10127,15 +10177,10 @@ impl VaultState {
         }
         out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.req_id.cmp(&b.1.req_id)));
         if let Some(max) = limit {
-            out.truncate(max);
+            out = Self::cap_oldest_and_newest(out, max);
         }
 
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(raw) = serde_json::to_string(&seen) {
-            let _ = std::fs::write(&path, raw);
-        }
+        Self::write_seen_atomic(&path, &seen);
         (
             out.into_iter().map(|(_, r, ttl)| (r, ttl)).collect(),
             had_clock_skewed,
@@ -10261,7 +10306,13 @@ impl VaultState {
             other => other.to_string(),
         })?;
 
-        let (approved_id, enrolled_device_id, enrolled_name) =
+        let was_autosync_active = self.autosync.is_active().await;
+        if was_autosync_active {
+            self.autosync.deactivate().await;
+        }
+        let write_guard = self.inner.write().await;
+
+        let enroll_task_res =
             tokio::task::spawn_blocking(move || -> Result<(String, String, String), String> {
                 let engine = baluard_core::sync::engine::SyncEngine::new(
                     &vault_path,
@@ -10279,7 +10330,7 @@ impl VaultState {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let (active, had_clock_skewed) =
-                    Self::filter_and_record_seen_enroll_requests(vault_id, reqs, now, None);
+                    Self::filter_and_record_seen_enroll_requests(vault_id, reqs, now, Some(24));
 
                 let mut matches = Vec::new();
                 for (cand, _) in active {
@@ -10350,18 +10401,64 @@ impl VaultState {
                     .head()
                     .and_then(|r| r.target().ok_or_else(|| git2::Error::from_str("no head")))
                     .map_err(|e| format!("git head: {e}"))?;
+                let devices_path = vault_path.join("meta/devices.json");
+                let members_dir = vault_path.join("meta/members");
                 let keywrap_rel = format!("meta/keywrap/{}.json", cand.payload.device_id);
                 let approval_rel = format!("meta/enrollments/{}.approval", cand.payload.device_id);
                 let keywrap_path = vault_path.join(&keywrap_rel);
                 let approval_path = vault_path.join(&approval_rel);
                 let device_state_path = vault_path.join("meta/device-state.json");
                 let seen_nonces_path = vault_path.join("meta/seen-nonces.json");
+                let pre_devices = std::fs::read(&devices_path).ok();
+                let pre_members: std::collections::HashMap<String, Vec<u8>> =
+                    std::fs::read_dir(&members_dir)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            let bytes = std::fs::read(e.path()).ok()?;
+                            Some((name, bytes))
+                        })
+                        .collect();
                 let pre_device_state = std::fs::read(&device_state_path).ok();
                 let pre_seen_nonces = std::fs::read(&seen_nonces_path).ok();
 
                 let rollback = || {
-                    if let Ok(commit) = repo.find_commit(pre_head_oid) {
-                        let _ = repo.reset(commit.as_object(), git2::ResetType::Hard, None);
+                    if let Ok(head_ref) = repo.head()
+                        && head_ref.target() != Some(pre_head_oid)
+                        && let Ok(commit) = repo.find_commit(pre_head_oid)
+                    {
+                        let _ = repo.reset(commit.as_object(), git2::ResetType::Soft, None);
+                        let _ = repo.reset_default(
+                            Some(commit.as_object()),
+                            [
+                                "meta/devices.json",
+                                "meta/members",
+                                keywrap_rel.as_str(),
+                                approval_rel.as_str(),
+                            ],
+                        );
+                    }
+                    match &pre_devices {
+                        Some(bytes) => {
+                            let _ = std::fs::write(&devices_path, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&devices_path);
+                        }
+                    }
+                    if let Ok(entries) = std::fs::read_dir(&members_dir) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if !pre_members.contains_key(&name) {
+                                let _ = std::fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                    for (name, bytes) in &pre_members {
+                        let _ = std::fs::write(members_dir.join(name), bytes);
                     }
                     let _ = std::fs::remove_file(&keywrap_path);
                     let _ = std::fs::remove_file(&approval_path);
@@ -10460,8 +10557,14 @@ impl VaultState {
                 }
                 Ok((cand.req_id, entry.device_id.to_string(), entry.name))
             })
-            .await
-            .map_err(|e| format!("approve enroll task: {e}"))??;
+            .await;
+
+        drop(write_guard);
+        if was_autosync_active {
+            self.activate_autosync_after_remote().await;
+        }
+        let (approved_id, enrolled_device_id, enrolled_name) =
+            enroll_task_res.map_err(|e| format!("approve enroll task: {e}"))??;
 
         Ok(serde_json::json!({
             "approved": true,
@@ -10720,103 +10823,115 @@ impl VaultState {
             let keywrap_path = vault_path.join(format!("meta/keywrap/{device_id}.json"));
             let approval_path = vault_path.join(format!("meta/enrollments/{device_id}.approval"));
             if keywrap_path.exists() && approval_path.exists() {
-                let vault_id = match baluard_core::vault::VaultHandle::vault_id_for_path(&vault_path) {
-                    Ok(v) => v,
-                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
-                };
-                let dm = match baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path) {
-                    Ok(d) => d,
-                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
-                };
-                let Some(entry) = dm.registry().devices.get(&device_id).cloned() else {
-                    return PollOutcome::TerminalErr("Device missing from meta/devices.json".into());
-                };
+                let verified_root_key = (|| -> Result<zeroize::Zeroizing<[u8; 64]>, String> {
+                    let vault_id = baluard_core::vault::VaultHandle::vault_id_for_path(&vault_path)
+                        .map_err(|e| e.to_string())?;
+                    let dm = baluard_core::device_manager::DeviceManager::load_from_vault(
+                        &vault_path,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let entry = dm
+                        .registry()
+                        .devices
+                        .get(&device_id)
+                        .cloned()
+                        .ok_or_else(|| "Device missing from meta/devices.json".to_string())?;
 
-                let kw_bytes = match std::fs::read(&keywrap_path) {
-                    Ok(b) => b,
-                    Err(e) => return PollOutcome::TerminalErr(format!("read keywrap: {e}")),
-                };
-                let rk_canary_bytes = match std::fs::read(vault_path.join("meta/rk-canary.enc")) {
-                    Ok(b) => b,
-                    Err(e) => return PollOutcome::TerminalErr(format!("read rk canary: {e}")),
-                };
-                let art_bytes = match std::fs::read(&approval_path) {
-                    Ok(b) => b,
-                    Err(e) => return PollOutcome::TerminalErr(format!("read approval: {e}")),
-                };
-                let artifact: baluard_core::crypto::device_enroll::EnrollApprovalArtifact =
-                    match serde_json::from_slice(&art_bytes) {
-                        Ok(a) => a,
-                        Err(e) => {
-                            return PollOutcome::TerminalErr(format!("parse approval artifact: {e}"));
+                    let kw_bytes =
+                        std::fs::read(&keywrap_path).map_err(|e| format!("read keywrap: {e}"))?;
+                    let rk_canary_bytes = std::fs::read(vault_path.join("meta/rk-canary.enc"))
+                        .map_err(|e| format!("read rk canary: {e}"))?;
+                    let art_bytes =
+                        std::fs::read(&approval_path).map_err(|e| format!("read approval: {e}"))?;
+                    let artifact: baluard_core::crypto::device_enroll::EnrollApprovalArtifact =
+                        serde_json::from_slice(&art_bytes)
+                            .map_err(|e| format!("parse approval artifact: {e}"))?;
+
+                    let mac_ok =
+                        baluard_core::crypto::device_enroll::verify_enroll_approval_artifact(
+                            &kek,
+                            &artifact,
+                            &vault_id.to_string(),
+                            epoch,
+                            device_id,
+                            &kw_bytes,
+                            &rk_canary_bytes,
+                            &entry,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if !mac_ok {
+                        return Err("Enrollment verification failed: approval MAC mismatch".into());
+                    }
+
+                    let root_key = baluard_core::crypto::device_enroll::unwrap_device_keywrap(
+                        &kw_bytes,
+                        &x25519_secret_bytes,
+                        hybrid_seed.as_deref().map(|s| s.as_slice()),
+                    )
+                    .map_err(|e| format!("unwrap root key: {e}"))?;
+                    baluard_core::vault::canary::verify_rk_canary(&root_key, &rk_canary_bytes)
+                        .map_err(|_| "Root key canary verification failed".to_string())?;
+                    Ok(zeroize::Zeroizing::new(*root_key.as_bytes()))
+                })();
+
+                match verified_root_key {
+                    Ok(_root_key) => {
+                        let devkey_seal =
+                            match baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek) {
+                                Ok(s) => s,
+                                Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                            };
+                        #[derive(serde::Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+                        struct DevicePrivkeyDisk {
+                            device_id: String,
+                            x25519_private: String,
+                            ed25519_private: String,
+                            #[serde(skip_serializing_if = "Option::is_none")]
+                            hybrid_private: Option<String>,
                         }
-                    };
-
-                let mac_ok = match baluard_core::crypto::device_enroll::verify_enroll_approval_artifact(
-                    &kek,
-                    &artifact,
-                    &vault_id.to_string(),
-                    epoch,
-                    device_id,
-                    &kw_bytes,
-                    &rk_canary_bytes,
-                    &entry,
-                ) {
-                    Ok(ok) => ok,
-                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
-                };
-                if !mac_ok {
-                    return PollOutcome::TerminalErr(
-                        "Enrollment verification failed: approval MAC mismatch".into(),
-                    );
+                        let privkey_data = DevicePrivkeyDisk {
+                            device_id: device_id.to_string(),
+                            x25519_private: hex::encode(*x25519_secret_bytes),
+                            ed25519_private: hex::encode(*ed25519_signing_bytes),
+                            hybrid_private: hybrid_seed.as_ref().map(|h| hex::encode(**h)),
+                        };
+                        let privkey_json = match serde_json::to_string_pretty(&privkey_data) {
+                            Ok(s) => zeroize::Zeroizing::new(s),
+                            Err(e) => return PollOutcome::TerminalErr(e.to_string()),
+                        };
+                        let privkey_path = vault_path.join("meta/device-privkey.json");
+                        if let Err(e) = baluard_core::vault::device_privkey::seal_file(
+                            &privkey_path,
+                            &privkey_json,
+                            &devkey_seal,
+                            Some(device_id),
+                        ) {
+                            return PollOutcome::TerminalErr(format!("seal privkey: {e}"));
+                        }
+                        let mut handle =
+                            match baluard_core::vault::handle::VaultHandle::open(&vault_path) {
+                                Ok(h) => h,
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(&privkey_path);
+                                    return PollOutcome::TerminalErr(format!(
+                                        "open enrolled vault: {e}"
+                                    ));
+                                }
+                            };
+                        if let Err(e) = handle.unlock_with_kek(&kek) {
+                            let _ = std::fs::remove_file(&privkey_path);
+                            return PollOutcome::TerminalErr(format!(
+                                "unlock enrolled vault: {e}"
+                            ));
+                        }
+                        return PollOutcome::Approved(Box::new(handle));
+                    }
+                    Err(e) => {
+                        // Do not abort enrollment on unverifiable or planted artifacts;
+                        // ignore until the board denies or the request expires.
+                        log::warn!("[enroll] ignoring unverifiable enrollment artifact: {e}");
+                    }
                 }
-
-                let root_key = match baluard_core::crypto::device_enroll::unwrap_device_keywrap(
-                    &kw_bytes,
-                    &x25519_secret_bytes,
-                    hybrid_seed.as_deref().map(|s| s.as_slice()),
-                ) {
-                    Ok(rk) => rk,
-                    Err(e) => return PollOutcome::TerminalErr(format!("unwrap root key: {e}")),
-                };
-                if baluard_core::vault::canary::verify_rk_canary(&root_key, &rk_canary_bytes).is_err() {
-                    return PollOutcome::TerminalErr(
-                        "Root key canary verification failed".into(),
-                    );
-                }
-
-                let devkey_seal = match baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek) {
-                    Ok(s) => s,
-                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
-                };
-                let mut privkey_data = serde_json::json!({
-                    "device_id": device_id.to_string(),
-                    "x25519_private": hex::encode(*x25519_secret_bytes),
-                    "ed25519_private": hex::encode(*ed25519_signing_bytes),
-                });
-                if let Some(h) = hybrid_seed.as_ref() {
-                    privkey_data["hybrid_private"] = serde_json::json!(hex::encode(**h));
-                }
-                let privkey_json = match serde_json::to_string_pretty(&privkey_data) {
-                    Ok(s) => zeroize::Zeroizing::new(s),
-                    Err(e) => return PollOutcome::TerminalErr(e.to_string()),
-                };
-                if let Err(e) = baluard_core::vault::device_privkey::seal_file(
-                    &vault_path.join("meta/device-privkey.json"),
-                    &privkey_json,
-                    &devkey_seal,
-                    Some(device_id),
-                ) {
-                    return PollOutcome::TerminalErr(format!("seal privkey: {e}"));
-                }
-                let mut handle = match baluard_core::vault::handle::VaultHandle::open(&vault_path) {
-                    Ok(h) => h,
-                    Err(e) => return PollOutcome::TerminalErr(format!("open enrolled vault: {e}")),
-                };
-                if let Err(e) = handle.unlock_with_kek(&kek) {
-                    return PollOutcome::TerminalErr(format!("unlock enrolled vault: {e}"));
-                }
-                return PollOutcome::Approved(Box::new(handle));
             }
 
             match engine.check_enroll_board_status(&repo, "origin", &req_id) {
@@ -14517,8 +14632,12 @@ mod list_snapshot_tests {
         engine_a.commit_all(&repo_a, "tamper keywrap").unwrap();
         engine_a.push(&repo_a, "origin").unwrap();
 
-        let err = state_b.poll_remote_enroll("{}").await.unwrap_err();
-        assert!(err.contains("approval MAC mismatch"), "got {err}");
+        // Tampered keywrap must be ignored (never written/unlocked), keeping pending status (anti-DoS).
+        let poll_res: Value =
+            serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
+        assert_eq!(poll_res["status"], "pending");
+        assert!(!dir_b.path().join("meta/device-privkey.json").exists());
+        assert!(state_b.inner.read().await.is_none());
     }
 
     #[tokio::test]
@@ -14746,6 +14865,28 @@ mod list_snapshot_tests {
             .await
             .unwrap_err();
         assert!(deny_team.contains("team vaults"), "got {deny_team}");
+
+        // Standalone access must also fail closed on team vaults (M1).
+        let sa_list_team: Value =
+            serde_json::from_str(&state_a.standalone_requests("{}").await.unwrap()).unwrap();
+        assert_eq!(sa_list_team["can_approve"], false);
+        let sa_app_team = state_a
+            .approve_standalone(
+                &serde_json::json!({ "code": "VWXY-6789", "password": "correct horse battery staple" })
+                    .to_string(),
+            )
+            .await
+            .unwrap_err();
+        assert!(sa_app_team.contains("team vaults"), "got {sa_app_team}");
+        let sa_deny_team = state_a
+            .deny_standalone(&serde_json::json!({ "req_id": "x", "epoch": epoch }).to_string())
+            .await
+            .unwrap_err();
+        assert!(sa_deny_team.contains("team vaults"), "got {sa_deny_team}");
+
+        // Cap helper preserves both oldest and newest entries under flood (M2).
+        let capped = VaultState::cap_oldest_and_newest((0..20).collect(), 8);
+        assert_eq!(capped, vec![0, 1, 2, 3, 16, 17, 18, 19]);
         let _ = (a_dev, a_seal);
     }
 }
