@@ -341,7 +341,12 @@
     "closeToTrayLabel": "",
     "closeToTrayDesc": "",
     "closeToTrayEnabled": "",
-    "closeToTrayDisabled": ""
+    "closeToTrayDisabled": "",
+    "sectionProfileAppearance": "",
+    "sectionSecurityPrivacy": "",
+    "sectionAppBehavior": "",
+    "advancedOptions": "",
+    "advancedOptionsDesc": ""
   },
   "sync": {
     "title": "",

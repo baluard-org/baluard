@@ -170,6 +170,18 @@ describe("SettingsModal", () => {
     });
   });
 
+  it("groups General settings into sections and collapses advanced options", async () => {
+    const { getByText, getByTestId } = render(() => <SettingsModal />);
+    await waitFor(() => {
+      expect(getByText("settings.sectionProfileAppearance")).toBeTruthy();
+    });
+    expect(getByText("settings.sectionSecurityPrivacy")).toBeTruthy();
+    expect(getByText("settings.sectionAppBehavior")).toBeTruthy();
+    const details = getByTestId("settings-advanced-details");
+    expect(details.open).toBe(false);
+    expect(details.contains(getByTestId("ssh-agent-toggle"))).toBe(true);
+  });
+
   it("loads settings on open and pre-fills the auto-lock select", async () => {
     daemonMock.mockImplementationOnce((action) => {
       if (action === "settings.get") {

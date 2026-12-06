@@ -1036,6 +1036,10 @@ export default function SettingsModal() {
               {/* Content */}
               <div ref={contentRef} class="motion-fade flex-1 min-w-0 overflow-y-auto p-6 space-y-6" key={activeTab()}>
               <Show when={activeTab() === "general"}>
+                {/* Section 1: Profile & Appearance */}
+                <div class="text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)]">
+                  {t("settings.sectionProfileAppearance")}
+                </div>
                 {/* Profile */}
                 <div class="space-y-3">
                   <label class="text-xs font-bold text-[var(--color-text)]">{t("settings.profile")}</label>
@@ -1113,8 +1117,12 @@ export default function SettingsModal() {
                   </div>
                 </div>
 
+                {/* Section 2: Security & Privacy */}
+                <div class="pt-4 border-t border-[var(--color-border)] text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)]">
+                  {t("settings.sectionSecurityPrivacy")}
+                </div>
                 {/* Auto-lock Settings */}
-                <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
+                <div class="space-y-3">
                   <div class="flex flex-col">
                     <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.autolockTimeout")}</span>
                     <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.autolockDesc")}</span>
@@ -1332,38 +1340,13 @@ export default function SettingsModal() {
                   </Show>
                 </div>
 
-                {/* SSH agent (serve vault keys over the local agent socket) */}
-                <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
-                  <div class="flex items-center justify-between">
-                    <div class="flex flex-col flex-1 pr-4">
-                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentLabel")}</span>
-                      <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentDesc")}</span>
-                    </div>
-                    <button
-                      data-testid="ssh-agent-toggle"
-                      onClick={toggleSshAgent}
-                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${sshAgent() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
-                    >
-                      {sshAgent() ? t("settings.enabled") : t("settings.disabled")}
-                    </button>
-                  </div>
-                  <div class="flex items-center justify-between">
-                    <div class="flex flex-col flex-1 pr-4">
-                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentAutoApproveLabel")}</span>
-                      <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentAutoApproveDesc")}</span>
-                    </div>
-                    <button
-                      data-testid="ssh-agent-auto-approve-toggle"
-                      onClick={toggleSshAgentAutoApprove}
-                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${sshAgentAutoApprove() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
-                    >
-                      {sshAgentAutoApprove() ? t("settings.enabled") : t("settings.disabled")}
-                    </button>
-                  </div>
+                {/* Section 3: App Behavior & Updates */}
+                <div class="pt-4 border-t border-[var(--color-border)] text-[11px] font-bold uppercase tracking-wider text-[var(--color-muted)]">
+                  {t("settings.sectionAppBehavior")}
                 </div>
 
                 {/* Run in the background (close behavior) */}
-                <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
+                <div class="space-y-3">
                   <div class="flex items-center justify-between">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.runInBackgroundLabel")}</span>
@@ -1423,26 +1406,72 @@ export default function SettingsModal() {
                   </div>
                 </div>
 
-                {/* Linux compatible rendering (WebKitGTK blank-window fix).
-                    Visible on Linux only; the backend reports the platform. */}
-                <Show when={isLinux()}>
-                  <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
-                    <div class="flex items-center justify-between">
-                      <div class="flex flex-col flex-1 pr-4">
-                        <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.compatibleRenderingLabel")}</span>
-                        <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.compatibleRenderingDesc")}</span>
-                      </div>
-                      <button
-                        onClick={cycleCompatibleRendering}
-                        class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${(renderSetting() === true || (renderSetting() === null && renderActive())) ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
-                      >
-                        {renderSetting() === null ? t("settings.compatibleRenderingAuto") : renderSetting() ? t("settings.enabled") : t("settings.disabled")}
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-
                 <UpdateSettingsRow />
+
+                {/* Advanced options (SSH agent + Linux compatible rendering) */}
+                <details
+                  data-testid="settings-advanced-details"
+                  class="pt-4 border-t border-[var(--color-border)]"
+                >
+                  <summary class="cursor-pointer select-none list-none flex items-center justify-between py-1 text-xs font-bold text-[var(--color-text)] hover:text-[var(--color-primary-strong)] transition-colors">
+                    <div class="flex flex-col">
+                      <span>{t("settings.advancedOptions")}</span>
+                      <span class="text-[10px] font-normal text-[var(--color-muted)] mt-0.5">
+                        {t("settings.advancedOptionsDesc")}
+                      </span>
+                    </div>
+                    <span class="text-[10px] font-semibold text-[var(--color-muted)]">▾</span>
+                  </summary>
+                  <div class="mt-4 space-y-4">
+                    {/* SSH agent (serve vault keys over the local agent socket) */}
+                    <div class="space-y-3">
+                      <div class="flex items-center justify-between">
+                        <div class="flex flex-col flex-1 pr-4">
+                          <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentLabel")}</span>
+                          <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentDesc")}</span>
+                        </div>
+                        <button
+                          data-testid="ssh-agent-toggle"
+                          onClick={toggleSshAgent}
+                          class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${sshAgent() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+                        >
+                          {sshAgent() ? t("settings.enabled") : t("settings.disabled")}
+                        </button>
+                      </div>
+                      <div class="flex items-center justify-between">
+                        <div class="flex flex-col flex-1 pr-4">
+                          <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentAutoApproveLabel")}</span>
+                          <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentAutoApproveDesc")}</span>
+                        </div>
+                        <button
+                          data-testid="ssh-agent-auto-approve-toggle"
+                          onClick={toggleSshAgentAutoApprove}
+                          class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${sshAgentAutoApprove() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+                        >
+                          {sshAgentAutoApprove() ? t("settings.enabled") : t("settings.disabled")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Linux compatible rendering (WebKitGTK blank-window fix). */}
+                    <Show when={isLinux()}>
+                      <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
+                        <div class="flex items-center justify-between">
+                          <div class="flex flex-col flex-1 pr-4">
+                            <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.compatibleRenderingLabel")}</span>
+                            <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.compatibleRenderingDesc")}</span>
+                          </div>
+                          <button
+                            onClick={cycleCompatibleRendering}
+                            class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${(renderSetting() === true || (renderSetting() === null && renderActive())) ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+                          >
+                            {renderSetting() === null ? t("settings.compatibleRenderingAuto") : renderSetting() ? t("settings.enabled") : t("settings.disabled")}
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                </details>
               </Show>
 
               <Show when={activeTab() === "agents"}>

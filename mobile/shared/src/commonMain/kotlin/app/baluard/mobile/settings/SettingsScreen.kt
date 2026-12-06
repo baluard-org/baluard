@@ -1,6 +1,7 @@
 package app.baluard.mobile.settings
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Password
@@ -464,18 +467,22 @@ fun SettingsScreen(
                 ToggleRow(t("settings.wifiOnly"), config.wifiOnly) {
                     viewModel.setWifiOnly(it)
                 }
-                BaluardDivider(modifier = Modifier.padding(vertical = 12.dp))
-                BaluardOutlinedButton(
-                    text = t("settings.gitBackup"),
-                    onClick = onOpenGitBackup,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    t("settings.gitBackupDesc"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp),
-                )
+                }
+            }
+            if (entitlement.syncUnlocked) {
+                SectionCard(title = t("settings.onlineBackupTitle")) {
+                    BaluardOutlinedButton(
+                        text = t("settings.gitBackup"),
+                        onClick = onOpenGitBackup,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        t("settings.gitBackupDesc"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 2.dp),
+                    )
                 }
             }
             UpgradeSheet(shown = showSyncUpgrade, onDismiss = { showSyncUpgrade = false })
@@ -2450,10 +2457,11 @@ fun SettingsScreen(
             }
 
             // ── Attachments: reclaim the off-main blob line ────────────
-            SectionCard(title = t("settings.attachTitle")) {
+            SectionCard(title = t("settings.storageTitle")) {
                 var compactBusy by remember { mutableStateOf(false) }
                 var compactResult by remember { mutableStateOf<String?>(null) }
                 var notice by remember { mutableStateOf<AttachmentLineStatus?>(null) }
+                var showStorageDetails by remember { mutableStateOf(false) }
                 LaunchedEffect(vault) {
                     // Advisory only: a failed status read shows nothing.
                     try {
@@ -2463,8 +2471,6 @@ fun SettingsScreen(
                     } catch (_: Exception) {
                     }
                 }
-                // A rewrite is owned by the app-level blocking gate; the
-                // card only surfaces the foreign-line guidance.
                 val n = notice
                 if (n != null && n.foreign) {
                     val msg = t("settings.attachForeign")
@@ -2473,61 +2479,81 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(8.dp))
                 }
-                // Description and action stack, never share a Row: the
-                // button is unweighted and fillMaxWidth, so in a Row it
-                // measures first and starves a weighted text to zero
-                // width, which wraps the description one character per
-                // line and blows the card up to screen height.
-                Text(
-                    t("settings.attachDesc"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                BaluardPrimaryButton(
-                    text = if (compactBusy) t("common.pleaseWait") else t("settings.attachCompact"),
-                    enabled = !compactBusy,
-                    loading = compactBusy,
-                    onClick = {
-                        scope.launch {
-                            compactBusy = true
-                            try {
-                                val r = repo.attachCompact(vault)
-                                val kb = r.reclaimedBytes / 1024.0
-                                // One decimal without String.format (JVM-only).
-                                val size = if (kb >= 1024) "${(kb / 1024 * 10).toInt() / 10.0} MB" else "${(kb * 10).toInt() / 10.0} KB"
-                                compactResult = t(
-                                    "settings.attachResult",
-                                    r.reclaimed, size, r.kept,
-                                )
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                val msg = e.message.orEmpty()
-                                compactResult = null
-                                when {
-                                    msg.contains("not finished syncing") ->
-                                        Toast.error(t("settings.attachPending"))
-                                    msg.contains("needs every entry readable") ->
-                                        Toast.error(t("settings.attachReadable"))
-                                    msg.contains("older app version") ->
-                                        Toast.error(t("settings.attachLegacy"))
-                                    else ->
-                                        Toast.error(msg.ifEmpty { t("settings.attachFailed") })
-                                }
-                            } finally {
-                                compactBusy = false
-                            }
-                        }
-                    },
-                )
-                compactResult?.let {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showStorageDetails = !showStorageDetails }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        t("settings.attachTitle"),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
+                    Icon(
+                        imageVector = if (showStorageDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                AnimatedVisibility(visible = showStorageDetails || (n != null && n.foreign) || compactResult != null) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text(
+                            t("settings.attachDesc"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        BaluardPrimaryButton(
+                            text = if (compactBusy) t("common.pleaseWait") else t("settings.attachCompact"),
+                            enabled = !compactBusy,
+                            loading = compactBusy,
+                            onClick = {
+                                scope.launch {
+                                    compactBusy = true
+                                    try {
+                                        val r = repo.attachCompact(vault)
+                                        val kb = r.reclaimedBytes / 1024.0
+                                        // One decimal without String.format (JVM-only).
+                                        val size = if (kb >= 1024) "${(kb / 1024 * 10).toInt() / 10.0} MB" else "${(kb * 10).toInt() / 10.0} KB"
+                                        compactResult = t(
+                                            "settings.attachResult",
+                                            r.reclaimed, size, r.kept,
+                                        )
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        val msg = e.message.orEmpty()
+                                        compactResult = null
+                                        when {
+                                            msg.contains("not finished syncing") ->
+                                                Toast.error(t("settings.attachPending"))
+                                            msg.contains("needs every entry readable") ->
+                                                Toast.error(t("settings.attachReadable"))
+                                            msg.contains("older app version") ->
+                                                Toast.error(t("settings.attachLegacy"))
+                                            else ->
+                                                Toast.error(msg.ifEmpty { t("settings.attachFailed") })
+                                        }
+                                    } finally {
+                                        compactBusy = false
+                                    }
+                                }
+                            },
+                        )
+                        compactResult?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
                     }
