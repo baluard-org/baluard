@@ -18,6 +18,9 @@ desktop.ini
 # ── Local scratch / OS artifacts ──
 ._*
 .interop.log
+# A baluard run inside the checkout without BALUARD_DATA_DIR exported drops its
+# default data dir here (registry.lock, agent-audit.jsonl); never repo content.
+.local/
 
 # ── Rust ──
 /target/
