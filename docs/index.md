@@ -13,6 +13,7 @@ Every design decision has a numbered record in [docs/adr/](adr/). The numbering 
 | 0062-0084 | Quorum and power-pack records, enrollment proofs, updater and Linux distribution, scoped agent credential access, signing keys and certificates |
 | 0085-0100 | The larger design records: sharing, family spaces, power pack, git providers, mobile apps, Android autofill and tile, browser extension, conflict panel, passkeys, YubiKey seal, hardware-backed keys, merged search, encrypted backup, legacy contact |
 | 0101-0116 | Domain appendix; the subscription and entitlement series (0102-0104), vault empty and side channels (0105-0109), desktop UI stack, SSH agent, local folder and P2P sync transports, browser tethering, the dependency advisory backlog, and the MCP agent server |
+| 0117-0120 | Post-quantum transition (hybrid X25519MLKEM768 keywrap, ML-DSA commit signatures), browser standalone Git mode (`baluard-browser-wasm`), standalone ephemeral access requests, and persistent device enrollment over the side-channel message bus |
 
 See [the ADR index](adr/index.md) for the full numbered list.
 

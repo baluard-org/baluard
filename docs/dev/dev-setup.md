@@ -6,7 +6,7 @@ Everything you need to build, test, and develop Baluard locally.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Rust | 1.85+ workspace, 1.90+ desktop app (edition 2024) | [rustup.rs](https://rustup.rs) |
+| Rust | 1.91+ workspace and desktop app (edition 2024) | [rustup.rs](https://rustup.rs) |
 | just | latest | `cargo install just` |
 | protoc | 3.x | `brew install protobuf` (macOS/Linux) |
 | Node.js | 18+ | [nodejs.org](https://nodejs.org) |
@@ -168,19 +168,22 @@ crates/baluard-runtime/  # Shared in-process orchestration runtime
   src/lib.rs           # Module exports
 crates/baluard-daemon/   # Background IPC daemon (thin shell over baluard-runtime)
   src/main.rs          # tokio listener, SIGINT/SIGTERM, 0600 perms
-  src/handler.rs       # Protobuf routing (~278 routes), password zeroize, token-gated, bridge allowlist
+  src/handler.rs       # Protobuf routing (~445 routes), password zeroize, token-gated, bridge allowlist
   src/socket_path.rs   # Platform socket path resolution
   src/lib.rs           # Test surface
-crates/baluard-nmh/      # Native messaging host (browser extension bridge)
+crates/baluard-nmh/      # Native Messaging Host (browser extension bridge)
   src/main.rs          # stdio-JSON <-> varint-protobuf. Stateless. Reads pairing entry on spawn.
 crates/baluard-uniffi/   # UniFFI bindings consumed by mobile/shared
   src/lib.rs           # Full vault lifecycle, auth, sync, and models exposed to Kotlin
+crates/baluard-mcp/      # MCP agent server (loopback HTTP + stdio, per-read approval; ADR 0116)
+crates/baluard-portable-launcher/ # Windows portable launcher binary
+crates/baluard-browser-wasm/ # Minimal WASM crypto core for browser extension standalone Git mode (ADR 0118/0119)
 desktop/               # Tauri v2 + SolidJS + Tailwind
   src-tauri/           # Rust backend (daemon sidecar + baluard-nmh sidecar + tray + proto codegen)
   src/                 # SolidJS frontend
     __tests__/          # Vitest tests (payload, utils, filters, cipherSchema, cloneFlow, conflictResolution, ConflictResolutionPanel, conflictSwitchClear)
-    components/         # 73 components including Icon.jsx (40+ SVG icons), PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, CreateVaultScreen, RecoveryScreen, ConflictResolutionPanel, DeviceFleetPanel, VaultSwitcher
-    context/            # AuthContext.jsx, VaultContext.jsx, VaultSwitcherContext.jsx, AutoSyncContext.jsx, ConflictResolutionContext.jsx, themeSignal.js, toastSignal.js
+    components/         # 76 components including Icon.jsx (40+ SVG icons), PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, CreateVaultScreen, RecoveryScreen, ConflictResolutionPanel, DeviceFleetPanel, StandaloneApprovalsCard, VaultSwitcher
+    context/            # AgentApprovalContext.jsx, AuthContext.jsx, VaultContext.jsx, VaultSwitcherContext.jsx, AutoSyncContext.jsx, ConflictResolutionContext.jsx, UpdateContext.jsx, themeSignal.js, toastSignal.js
     lib/                # daemon.js, payload.js, cipherSchema.js, filters.js, utils.js, helpers.js, biometry.js, clipboard.js, vaultPrefetch.js, vaultTimeout.js, slug.js, cloneFlow.js, providerConnect.js, disableAutofill.js, eff-words.js, wordlist-{en,es}.js
 browser/                # MV3 browser extensions (Chromium + Firefox, shared codebase)
   shared/               # 95% of code (SolidJS popup, service worker, content script, nmh wrapper, autofill, pair)

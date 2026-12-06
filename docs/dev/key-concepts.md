@@ -119,12 +119,16 @@ Detaching a vault drops its registry entry so it stops appearing in clients.
 - Reversible detach is available in the desktop UI (`VaultSwitcher`).
 - Destructive deletion (`--delete-from-disk`) is strictly restricted to CLI (`baluard vaults detach <slug> --delete-from-disk`) requiring explicit slug retyping and `.baluard` validation. The UI never exposes destructive file deletion.
 
+### Remote Device Enrollment & Ephemeral Browser Access
+- **Persistent Device Enrollment ([ADR 0120](../adr/0120-device-enrollment-over-message-bus.md)):** New desktop or mobile devices can enroll over `refs/notes/baluard-msgs` without typing the 24-word recovery phrase. An already-enrolled Owner device verifies an 8-character Crockford base32 code plus the master password (`KEK`), writes `meta/devices.json`, `meta/keywrap/<device_id>.json`, and KEK-MAC `meta/enrollments/<device_id>.approval` to `main`, and posts `enroll.ack`.
+- **Standalone Ephemeral Browser Access ([ADR 0119](../adr/0119-standalone-ephemeral-access-requests.md)):** On borrowed computers without the desktop app, the browser extension (`baluard-browser-wasm`) requests an ephemeral in-RAM Root Key grant over `refs/notes/baluard-msgs` on GitHub, sealed under Hybrid X-Wing (`0x0002`) HPKE + KEK-bound MAC after an enrolled device approves with the 8-character code and master password. The 24-word phrase remains as fallback (and for GitLab/Codeberg).
+
 ---
 
 ## 6. Passkeys (FIDO2 / WebAuthn)
 
 Passkeys are stored within `LoginData::fido2_credentials: Option<Vec<PasskeyData>>`. A single Login entry can store multiple passkeys (e.g. YubiKey and mobile authenticator).
-- **Algorithm:** ES256 only (via `passkey-rs` 0.5.x).
+- **Algorithm:** ES256 only (via `passkey` 0.6).
 - **Ceremony Module:** `crates/baluard-core/src/crypto/webauthn/` (`mod.rs`, `store.rs`, `ceremony.rs`).
 - **Daemon IPC:** 7 routes (`list`, `delete`, `rename`, `challenge_register`, `finish_register`, `challenge_assert`, `finish_assert`), all token-gated.
 - **State Cache:** `CeremonyCache` (300s TTL, maximum 64 pending, FIFO eviction, CSPRNG challenges).

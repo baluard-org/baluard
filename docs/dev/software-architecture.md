@@ -14,10 +14,12 @@ baluard/
 ├── crates/                     # Rust Workspace
 │   ├── baluard-core/             # Core Engine: crypto, keys, vault, padding, git sync, providers, bridge
 │   │   └── src/
-│   │       ├── crypto/         # AES-256-GCM (aead), KDF Argon2id (kdf), HKDF (hkdf_derive), HPKE wrap (hpke_wrap), Ed25519 (signature), TOTP (RFC 6238), + webauthn/ subdir
+│   │       ├── crypto/         # AES-256-GCM (aead), KDF Argon2id (kdf), HKDF (hkdf_derive), HPKE wrap (hpke_wrap), Ed25519 (signature), ML-DSA (pq_sig), X.509/cert (cert), PQ SSH hybrid (ssh_hybrid), standalone access (standalone_access), device enrollment (device_enroll), TOTP (RFC 6238), + webauthn/ subdir
 │   │       ├── keys/           # Key hierarchy (hierarchy), epochs (epoch), rotation (rotation), nonces (nonce)
-│   │       ├── vault/          # Padding engine (5KB/30KB/100KB/250KB/2MB tiers), envelope, manifest, CRUD, canary, attachment, avatar, slug, registry, keywrap, index; sharing lives here too (members, groups, collections, approvals, policies, space_meta, family, contacts, reveals, packages, templates, outbox)
-│   │       ├── sync/           # git2-rs sync engine, conflict 3-way merge, state machine, known_hosts, credentials, operations, commit, gossip (signed head announcements), policy (per-role path table), timeline, revocation
+│   │       ├── vault/          # Padding engine (5KB/30KB/100KB/250KB/2MB tiers), envelope, manifest, CRUD, canary, attachment, avatar, slug, registry, keywrap, index, device_privkey, pq_ratchet, min_version, recovery_kit, access_requests; sharing lives here too (members, groups, collections, approvals, policies, space_meta, family, contacts, reveals, packages, templates, outbox)
+│   │       ├── sync/           # git2-rs sync engine, conflict 3-way merge, state machine, known_hosts, credentials, operations, commit, gossip (signed head announcements), policy (per-role path table), timeline, revocation, msgbus (refs/notes/baluard-msgs), attachments, folder, p2p, tls
+│   │       ├── hwkey/          # Hardware-backed key seals: FIDO2/CTAP (fido, ctap/), Windows PCP (pcp), Apple Secure Enclave (secure_enclave), TPM 2.0 (tpm), attestation (attest)
+│   │       ├── generator/      # Password and EFF passphrase generation
 │   │       ├── import/         # 10 import parsers (baluard-encrypted .bldbak first, baluard.vault v1, then bw_json, bw_csv, chrome_csv, firefox_csv, lastpass_csv, 1password_1pux, 1password_csv, keepass_xml) + export (baluard JSON, CSV) + golden vector
 │   │       ├── providers/      # Git provider abstraction: github, gitlab, codeberg adapters + token store + shared types
 │   │       ├── bridge/         # Browser extension bridge: pairing file format + atomic writes (pairing), bridge token mint/verify (token)
@@ -25,14 +27,20 @@ baluard/
 │   │       ├── device_manager.rs # Device registry, rotation, activity, enrollment, recovery-phrase enrollment
 │   │       ├── devices.rs      # Lower-level device entry types
 │   │       ├── emergency.rs    # Break-glass access
+│   │       ├── extract.rs      # Secret extraction helpers
 │   │       ├── health.rs       # Password health report
 │   │       ├── integrity.rs    # Canary checks + rollback manifest
+│   │       ├── legacy.rs       # Legacy Contact (trusted-contact recovery)
+│   │       ├── nmh_register.rs # Native messaging host manifest registration
 │   │       ├── orgs.rs         # Envelope-only: WrappedKeyBundle for the emergency escrow (sharing lives in vault/{members,groups,collections,approvals,policies,space_meta,family,contacts,reveals,packages,templates,outbox})
-
 │   │       ├── recovery.rs     # BIP-39 recovery
+│   │       ├── recovery_sheet.rs # Printable recovery sheet generation
+│   │       ├── secret_file.rs  # File-backed secret helpers
+│   │       ├── sysdeps.rs      # Distro/OS runtime dependency checks
 │   │       ├── paths.rs        # Platform-correct base dirs (data, socket, logs, token)
 │   │       ├── resources/      # global_equivalent_domains.json (Bitwarden domain equivalence groups)
 │   │       ├── types.rs        # CipherKind, CipherInput, CipherMeta, all cipher data structs
+│   │       ├── wire.rs         # Wire format types
 │   │       └── error.rs        # BaluardError enum
 │   ├── baluard-cli/              # CLI Client (clap): daemon-first with --direct fallback
 │   │   └── src/
@@ -49,23 +57,30 @@ baluard/
 │   │       ├── rate_limit.rs   # Per-vault rate limiting: unlock/recovery/emergency/biometric/PIN
 │   │       ├── providers.rs    # Token refresh serialization, device flow, PAT connect, pre-unlock enrollment, setup_sync_remote
 │   │       ├── founding.rs     # Cross-vault item copy (vaults.copy_items founding primitive)
+│   │       ├── agents.rs       # Agent credential request grants (baluard run / MCP)
+│   │       ├── bridge_policy.rs# Local bridge policy + extension pairing state
+│   │       ├── diagnostics.rs  # Runtime diagnostics and passkey health
+│   │       ├── icon_backfill.rs# Favicon backfill worker
+│   │       ├── legacy.rs       # Legacy Contact runtime handlers
+│   │       ├── p2p.rs          # Optional iroh P2P sync transport (ADR 0113)
 │   │       └── crypto.rs       # constant_time_eq + crypto helpers for session tokens
 │   ├── baluard-daemon/           # Background IPC Daemon (thin shell over baluard-runtime)
 │   │   └── src/
 │   │       ├── main.rs         # tokio Unix socket listener, auto-lock walker, SIGINT/SIGTERM, 0600 perms
-│   │       ├── handler.rs      # Protobuf routing, ~278 actions across the vault/vaults/collections/members/contacts/space/sync/bridge/provider/passkey families, token-gated, SO_PEERCRED, bridge allowlist
+│   │       ├── handler.rs      # Protobuf routing, ~445 actions across the vault/vaults/collections/members/contacts/space/sync/bridge/provider/passkey/agents/enroll/standalone families, token-gated, SO_PEERCRED, bridge allowlist
 │   │       ├── socket_path.rs  # Platform socket path resolution
 │   │       └── lib.rs          # Test surface
 │   ├── baluard-nmh/              # Native Messaging Host (browser extension bridge): stdio-JSON <-> varint-protobuf
 │   ├── baluard-uniffi/           # UniFFI bindings consumed by Kotlin Multiplatform mobile app
 │   ├── baluard-proto/            # Protobuf schema crate shared by daemon, CLI, NMH, and UniFFI
 │   ├── baluard-mcp/              # MCP agent server (loopback HTTP + stdio, per-read approval; ADR 0116)
-│   └── baluard-portable-launcher/ # Windows portable launcher binary
+│   ├── baluard-portable-launcher/ # Windows portable launcher binary
+│   └── baluard-browser-wasm/   # Minimal WASM crypto core for browser extension standalone Git mode (ADR 0118/0119)
 ├── desktop/                    # Tauri v2 Desktop App (SolidJS/Tailwind, full CRUD, 9 cipher types)
 │   ├── src-tauri/              # Rust backend: daemon sidecar + baluard-nmh sidecar + tray + proto codegen
 │   ├── src/                    # SolidJS webview: login, vault, cipher CRUD, settings
-│   │   ├── components/         # 73 components (VaultView, CipherDetail, CreateVaultScreen, RecoveryScreen, PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, BridgeUnlockBanner, ConflictResolutionPanel, DeviceFleetPanel, VaultSwitcher, AutoSyncIndicator, SyncTab, SettingsModal, ...)
-│   │   ├── context/            # AuthContext, VaultContext, VaultSwitcherContext, AutoSyncContext, ConflictResolutionContext, themeSignal, toastSignal
+│   │   ├── components/         # 76 components (VaultView, CipherDetail, CreateVaultScreen, RecoveryScreen, PeopleTab, GroupsTab, CollectionsTab, ContactsTab, BridgeTab, BridgeUnlockBanner, ConflictResolutionPanel, DeviceFleetPanel, StandaloneApprovalsCard, VaultSwitcher, AutoSyncIndicator, SyncTab, SettingsModal, ...)
+│   │   ├── context/            # AgentApprovalContext, AuthContext, AutoSyncContext, ConflictResolutionContext, UpdateContext, VaultContext, VaultSwitcherContext, themeSignal, toastSignal
 │   │   ├── lib/                # daemon.js, payload.js, cipherSchema.js, filters.js, utils.js, helpers.js, biometry.js, clipboard.js, vaultPrefetch.js, vaultTimeout.js, slug.js, cloneFlow.js, providerConnect.js, disableAutofill.js, eff-words.js, wordlist-{en,es}.js
 │   │   ├── __tests__/          # vitest tests (payload, utils, filters, cipherSchema, cloneFlow, conflictResolution, ConflictResolutionPanel, conflictSwitchClear)
 │   │   └── i18n/locales/       # en.json, es.json, fr.json, pt.json (all user-facing strings)
@@ -190,14 +205,19 @@ Access is device-scoped envelope encryption:
 2. **Space Group Key**: baluard-core generates a random 256-bit AES key for the Space.
 3. **Escrow wrapping**: Master Password is run through Argon2id to yield KEK; KEK encrypts the private key into `meta/device-privkey.json` (or directly into the OS keyring when the platform supports it).
 4. **Key wrapping**: the Root Key is wrapped with the first device's public key and written to `meta/keywrap/<device_id>.json`.
-5. **Lookup index**: An empty lookup table is created, AES-GCM encrypted with the Space Group Key, and written to `index.enc`.
+5. **Lookup index**: An empty lookup table is created, AES-GCM encrypted with the index key derived from the Root Key (`derive_index_key`), and written to `index.enc`.
 6. **Git Initialization**: git2-rs initializes the repository, commits all files (including an initial dummy entry), and pushes to the Git provider using the OAuth PAT stored in the OS Keyring.
 
 #### Member Invitation & Acceptance
 
-1. **Invite**: The Space Admin enters the invitee's email. baluard-core queries the Git provider (GitHub/GitLab) for the invitee's public key.
-2. **Wrapping**: baluard-core wraps the Root Key for the invitee's device and ships the keywrap through the sync cycle; the member row lands in `meta/members/`.
-3. **Accept**: The invitee logs in via OAuth, clones the vault, inputs their Master Password to fetch their device identity, decapsulates their Root Key keywrap from `meta/keywrap/`, and unlocks the local database.
+1. **Invite**: The Space Owner/Admin creates a one-time invite in `meta/invites/<invite_id>.json` (storing only a hash of the invite secret) and shares the invite code out-of-band.
+2. **Introduce**: The invitee clones the vault, enters the invite code, generates their device keypair, and submits an introduction carrying their device public keys and a proof of the invite secret.
+3. **Approve & Wrap**: An existing Owner/Admin approves the introduction, wraps the Space/Root key material for the invitee's device in `meta/keywrap/`, and writes the member row into `meta/members/`.
+
+#### Remote Device Enrollment & Ephemeral Browser Access
+
+- **Persistent Device Enrollment ([ADR 0120](../adr/0120-device-enrollment-over-message-bus.md))**: A new desktop or mobile device can request enrollment over the side-channel message bus (`refs/notes/baluard-msgs`). An already-enrolled Owner device verifies the 8-character Crockford code + master password (`KEK`), writes `meta/devices.json`, `meta/keywrap/<device_id>.json`, and KEK-MAC `meta/enrollments/<device_id>.approval` to `main`, and posts `enroll.ack`.
+- **Standalone Ephemeral Access ([ADR 0119](../adr/0119-standalone-ephemeral-access-requests.md))**: On a borrowed PC without the desktop app, the browser extension (`baluard-browser-wasm`) sends an ephemeral access request over `refs/notes/baluard-msgs` on GitHub. An enrolled device approves with the 8-character code + master password, sealing an in-RAM-only Root Key grant under Hybrid X-Wing (`0x0002`) HPKE + KEK-bound MAC so the 24-word recovery phrase is not needed.
 
 #### Offboarding Rekey Flow
 

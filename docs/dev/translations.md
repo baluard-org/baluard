@@ -8,12 +8,12 @@ Baluard supports multi-language localization on both Desktop (SolidJS) and Mobil
 
 ### Supported Languages
 
-| Code | Language | Desktop | Mobile | Android Resources |
-|------|----------|---------|--------|-------------------|
-| `en` | English (Source of truth) | `desktop/src/i18n/locales/en.json` | `mobile/.../i18n/StringsEn.kt` | `values/strings.xml` |
-| `es` | Spanish | `desktop/src/i18n/locales/es.json` | `mobile/.../i18n/StringsEs.kt` | `values-es/strings.xml` |
-| `pt` | Portuguese (Brazil focus) | `desktop/src/i18n/locales/pt.json` | `mobile/.../i18n/StringsPt.kt` | `values-pt/strings.xml` |
-| `fr` | French | `desktop/src/i18n/locales/fr.json` | `mobile/.../i18n/StringsFr.kt` | `values-fr/strings.xml` |
+| Code | Language | Desktop | Mobile | Browser Extension | Android Resources |
+|------|----------|---------|--------|-------------------|-------------------|
+| `en` | English (Source of truth) | `desktop/src/i18n/locales/en.json` | `mobile/.../i18n/StringsEn.kt` | `browser/shared/src/i18n.js` (`STRINGS.en`) | `values/strings.xml` |
+| `es` | Spanish | `desktop/src/i18n/locales/es.json` | `mobile/.../i18n/StringsEs.kt` | `browser/shared/src/i18n.js` (`STRINGS.es`) | `values-es/strings.xml` |
+| `pt` | Portuguese (Brazil focus) | `desktop/src/i18n/locales/pt.json` | `mobile/.../i18n/StringsPt.kt` | `browser/shared/src/i18n.js` (`STRINGS.pt`) | `values-pt/strings.xml` |
+| `fr` | French | `desktop/src/i18n/locales/fr.json` | `mobile/.../i18n/StringsFr.kt` | `browser/shared/src/i18n.js` (`STRINGS.fr`) | `values-fr/strings.xml` |
 
 ## Architecture
 
@@ -36,6 +36,11 @@ The `I18n` singleton in `I18n.kt` tracks the active language as Compose mutable 
 The `t(key, vararg args)` function replaces `{0}`, `{1}`, and sequential positional tokens with passed arguments.
 System-level strings for Android services (such as accessibility autofill and quick settings tiles) live in `mobile/androidApp/src/main/res/values-<lang>/strings.xml`.
 The test `mobile/shared/src/commonTest/kotlin/app/baluard/mobile/i18n/I18nParityTest.kt` verifies that all dictionary maps contain the exact same keys as `EN`.
+
+### Browser Extension Architecture
+
+Browser extension translations live in `browser/shared/src/i18n.js` inside the `STRINGS` object (`en`, `es`, `fr`, `pt`), using `{name}` placeholder interpolation via `t(key, vars)`.
+The parity test `browser/shared/tests/i18n.test.js` verifies that `es`, `fr`, and `pt` expose the exact same keys as `STRINGS.en`. Run `just test-browser` to verify.
 
 ## Adding a Language to Desktop
 
@@ -91,5 +96,6 @@ Before opening a pull request for a new translation, run the following checks:
 - [ ] Desktop test passes: `cd desktop && npm test`.
 - [ ] All keys in `mobile/shared/src/commonMain/kotlin/app/baluard/mobile/i18n/StringsEn.kt` exist in `Strings<Lang>.kt`.
 - [ ] Mobile test passes: `cd mobile && ./gradlew testDebugUnitTest`.
+- [ ] All keys in `STRINGS.en` exist in `STRINGS.<lang>` in `browser/shared/src/i18n.js`, and `just test-browser` passes.
 - [ ] Android strings file exists at `mobile/androidApp/src/main/res/values-<lang>/strings.xml`.
 - [ ] Full project check passes: `just check`.

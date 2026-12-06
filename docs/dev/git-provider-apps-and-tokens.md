@@ -18,7 +18,7 @@ All three providers follow the same model:
 | PAT fallback | Every provider supports a Personal Access Token path for headless, CI, air-gapped, or self-hosted instances. Surfaced under "Advanced options" in the desktop UI. |
 | Advanced Options override | Power users can supply their own client_id and/or instance URL to run fully independently of Baluard's infrastructure. Defaults are embedded; overrides are per-connection. |
 
-The embedded default `client_id` for each provider is a placeholder until the project app is registered. GitHub ships a real client_id today (`Ov23liTCidT2TQDLP4No`); verify it is org-owned (see §3.1) or re-register.
+The embedded default `client_id` for GitHub is `Ov23liTCidT2TQDLP4No` (`crates/baluard-core/src/providers/github.rs`). GitLab and Codeberg default to `REPLACE_WITH_GITLAB_CLIENT_ID` / `REPLACE_WITH_CODEBERG_CLIENT_ID` unless overridden via `BALUARD_GITLAB_CLIENT_ID` / `BALUARD_CODEBERG_CLIENT_ID` (compile-time `option_env!` or runtime env var, with `BALUARD_GITHUB_CLIENT_ID` also supported in `crates/baluard-core/src/providers/types.rs`).
 
 ---
 
@@ -106,7 +106,7 @@ GitLab offers three OAuth application types:
 
 ### 4.3 Token behavior
 
-- **OAuth token (device flow)**: expires in 7200s (2h). A `refresh_token` is returned and used to obtain fresh access tokens without re-auth. Refresh invalidates the prior access+refresh pair (rolling refresh). The daemon auto-refreshes before operations (task 6, pending).
+- **OAuth token (device flow)**: expires in 7200s (2h). A `refresh_token` is returned and used to obtain fresh access tokens without re-auth. Refresh invalidates the prior access+refresh pair (rolling refresh). The daemon auto-refreshes before operations via mutex-serialized refresh (`crates/baluard-runtime/src/providers.rs`).
 - **PAT fallback**: detected by the `glpat-` prefix. Sent as `PRIVATE-TOKEN` header. Long-lived, optionally expiring, no refresh. Generated at `https://gitlab.com/-/user_settings/personal_access_tokens`.
 - **Self-hosted GitLab**: supported via the instance URL override in Advanced Options. The user supplies `https://gitlab.example.com`; the client_id can also be overridden to point at an app registered on their instance.
 
@@ -139,7 +139,7 @@ This means a Codeberg OAuth2 token grants **full account access**, broader than 
 ### 5.2 App type: OAuth2 application (user-level), PKCE public client
 
 - **Type**: OAuth2 application registered at `https://codeberg.org/user/settings/applications` (user-level) or under an org namespace. Instance-wide apps (`/admin/applications`) grant admin rights and must not be used.
-- **Flow**: Authorization Code + PKCE. Forgejo does not support device flow. This requires a web-redirect flow with a loopback callback server (`http://127.0.0.1:<port>/callback`), which is a larger implementation surface than device flow (daemon task 4/5, pending).
+- **Flow**: Authorization Code + PKCE. Forgejo does not support device flow. This uses a web-redirect flow with a loopback callback server (`http://127.0.0.1:<port>/callback`).
 - **Public client**: register as a public client. Redirect URI `http://127.0.0.1/` allows any port per RFC 8252. Avoid `localhost`.
 - **Client secret**: not needed for PKCE public clients.
 - **Scopes**: none available. Token = full account access.
