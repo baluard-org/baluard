@@ -1,6 +1,6 @@
 # Design: all-Rust desktop client (desktop/src-rune) for Windows, macOS, Linux
 
-Status: Proposed. Operationalizes the native path in [ADR 0108](../adr/0108-desktop-ui-stack.md) (Accepted 2026-11-14): Tauri v2 + SolidJS stays in production; this plan runs the ADR's spike to its product-level gate and, if it passes, executes the cutover behind gates G0-G5 and kill triggers KT1-KT8. Independent review 2026-12-06 folded in (six blockers and twelve should-fixes applied; every finding zero-trust verified against the tree at c635ec67).
+Status: Proposed. Operationalizes the native path in [ADR 0108](../adr/0108-desktop-ui-stack.md) (Accepted 2026-11-14): Tauri v2 + SolidJS stays in production; this plan runs the ADR's spike to its product-level gate and, if it passes, executes the cutover behind gates G0-G5 and kill triggers KT1-KT8. Independent review 2026-12-06 folded in (six blockers and twelve should-fixes applied; every finding zero-trust verified against the tree at c635ec67). Rune issue-tracker sweep and HEAD code pass 2026-12-07 (dev f7c0022) folded in: first-party tray, single-instance, login items, secret clipboard, i18n catalogs, notifications, GPU-loss policy, and kit markdown/sortable/tree cover most shell gaps; no first-party updater or biometry; kit text scale still open upstream.
 
 Owner: Esteban
 Scope: desktop, proto, daemon-client extraction, runtime (read-mostly), release scripts, e2e, CI
@@ -39,6 +39,7 @@ All read from the tree at c635ec67, 2026-12-06.
 - Packaging reality (release.yml + tauri.conf.json): targets are deb, rpm, appimage, dmg, app, nsis (no MSI). The bundler carries three externalBin sidecars (`baluard-daemon`, `baluard`, `baluard-nmh`) plus NMH manifests; deb/rpm install them system-wide for Chrome, Chromium, Edge and Firefox, and the forked installer.nsi/installer-hooks.nsh write the NMH registry keys on Windows. The Windows installer is built locally, not in CI; Windows and macOS legs cross-compile from Linux (cargo-xwin, cargo-zigbuild). Signing is not provisioned: macOS is ad-hoc, Windows and Linux unsigned (release.yml TODO(signing)). macOS ships an aarch64 deliverable. The Windows portable is baluard-portable-launcher plus bundled WebView2. AppImage is the only self-updating Linux format, and a Rune AppImage cannot bundle the Vulkan ICD.
 - ADR 0108 thresholds (pre-registered, inherited verbatim by gate G1 below): zero blocking a11y defects; memory canary absent from process memory after lock (canary secret in a real entry, unlock, reveal, lock, `gcore` dump and search, identical dump against the Tauri build as control); rewrite velocity within a fixed multiple of SolidJS; a failed screen-reader pass on either OS ends the Rune path for the cycle. GPU lifecycle must recover (device-lost, suspend/resume, re-focus), not panic. Remaining-untested list from the ADR carries into Spike B: Wayland fractional scaling and mixed-DPI, IME through ibus/fcitx5, NVIDIA proprietary on Linux, VoiceOver (NSAccessibility bridge unexercised), long-run memory with large vaults, clipboard concealment flags per platform. Fallback if the spike fails on velocity or breadth: GPUI-Kit, with its own a11y gate first. Governance asymmetry is standing context: Rune accepts no external PRs.
 - Test assets on this machine: release smoke VMs (windows-11, macos-sequoia, ubuntu-24.04 built 2026-11-07 for Orca/a11y testing, fedora-45 for the newest-GNOME edge), e2e suites per client, local git-server fixture.
+- Rune HEAD pass (dev f7c0022, 2026-12-07): first-party modules now cover tray (`rune::Tray` with its own SNI implementation, tray/sni.rs, cross-OS), single-instance (`rune::single_instance`, open_url::instance, D-Bus extra interfaces supported), login items (`login_item` module: Windows AppUserModelID, macOS agent plist), a secret clipboard lifecycle (`clipboard/secret.rs`: Pending/Holding/Cleared/Replaced/Failed FSM, per-clipboard Hold records, value-checked holding, clear_now and delay-based clearing, keep_alive), notifications (`rune-notify`: UNUserNotificationCenter + Windows toasts with AppUserModelID), i18n (`rune-i18n`: build-time catalogs from flat JSON, compile-time-checked keys, plural keys), GPU loss (`App::gpu_loss_policy(GpuLossPolicy::Recover | Terminal)` with a host-side latched-wake classifier), focus primitives (`El::on_focus_lost` distinguishing window deactivation from in-window moves, plus `on_focus_gained`), a11y (`El::live_region`, custom actions/VoiceOver rotor, aria-current, an a11y tree dump for tests, vendored patched accesskit forks for Windows headings/landmarks and Linux roles/tables), spellcheck (Linux backend), and kit widgets (markdown, mermaid, math, chart, diff, code_editor, sortable lists with keyboard moves, tree/table with nested rows, combobox, overlays). Still absent upstream: an updater, biometry, and kit components following OS text scale (issue #3626 open; WCAG desktop audit goal issue #111 open). Known open framework bugs: tray submenus and shortcut labels (#3835), Windows menu-bar access keys for custom-titlebar windows (#3877), X11 swapchain-resize perf on Cinnamon (#3577).
 
 ## Architecture
 
@@ -57,7 +58,7 @@ desktop/src-rune/             # own Cargo workspace root, mirrors desktop/src-ta
     baluard-ui-kit/           # Baluard's own component vocabulary (below)
     baluard-shell/            # extracted framework-agnostic OS services (below)
     baluard-biometry/         # ~350-line first-party: LocalAuthentication + Windows Hello
-    baluard-rune-app/         # the binary: views, FSMs, rust-i18n loading, themes
+    baluard-rune-app/         # the binary: views, FSMs, rune-i18n loading, themes
   themes/baluard/theme.json   # brand tokens compiled to rune-kit Kit
 ```
 
@@ -69,27 +70,27 @@ Build one shared client crate in the core workspace (`crates/`): transport and f
 
 ### Shell crate (baluard-shell)
 
-Copy-then-delete, no Tauri adapters, no retrofit into the shipping 1.x app: daemon spawn/health (daemon_ctl.rs), signed-feed update engine rewritten from scratch (below), window geometry persistence, per-OS tray, deep-link registration and single-instance launch forwarding (hex-style reference), autostart (auto-launch), notifications (notify-rust), dialogs (rfd), desktop-prefs store (including the localStorage keys migrated in 1.1-1.4). The current Tauri shell keeps its own code until cutover; the crates are deleted with desktop/src and desktop/src-tauri at retirement.
+Copy-then-delete, no Tauri adapters, no retrofit into the shipping 1.x app: daemon spawn/health (daemon_ctl.rs), signed-feed update engine rewritten from scratch (below), window geometry persistence, desktop-prefs store (including the localStorage keys migrated in 1.1-1.4), dialogs (rfd). Tray, single-instance, deep-link, autostart, notifications, and the clipboard with secret handling come from Rune first-party now (see ground truth); baluard-shell adapts them behind traits and owns only what Rune lacks: the updater, the daemon supervisor, and prefs. The current Tauri shell keeps its own code until cutover; the crates are deleted with desktop/src and desktop/src-tauri at retirement.
 
 ### Updater (the hard part)
 
-The tauri-plugin-updater owns download, minisign verification (`version:` trusted-comment stamp, `requireSignedVersion=true`, release-protocol), NSIS launch, .app.tar.gz swap, and AppImage swap with rollback. No off-the-shelf Rust crate replaces it (cargo-packager-updater coverage unverified; treat as unavailable). baluard-shell re-implements the engine against the frozen Tauri 1.x contract: same latest.json manifest, same minisign key and comment-stamp versioning, same per-format install behavior (NSIS launch on Windows, .app replacement on macOS, AppImage swap on Linux, deb/rpm via repos, portable via the portable path). portable_update.rs is a reference for the portable flow only; nothing moves as-is. Re-estimated as a from-scratch engine: this is the single largest shell item.
+The tauri-plugin-updater owns download, minisign verification (`version:` trusted-comment stamp, `requireSignedVersion=true`, release-protocol), NSIS launch, .app.tar.gz swap, and AppImage swap with rollback. No off-the-shelf Rust crate replaces it and Rune ships no updater at HEAD (tracker sweep 2026-12-07 confirms; opencode-rune hand-rolls one), so this stays the largest shell item. baluard-shell re-implements the engine against the frozen Tauri 1.x contract: same latest.json manifest, same minisign key and comment-stamp versioning, same per-format install behavior (NSIS launch on Windows, .app replacement on macOS, AppImage swap on Linux, deb/rpm via repos, portable via the portable path). portable_update.rs is a reference for the portable flow only; nothing moves as-is. Re-estimated as a from-scratch engine: this is the single largest shell item.
 
 ### Tray
 
-Linux: ksni (SNI over D-Bus), matching today's tray_linux.rs approach, or Rune's first-party SNI `Tray` behind its dbus feature if it covers the menu needs at spike time. macOS and Windows: tray-icon + muda, events forwarded via EventLoopProxy. The tray host-offline FSM (`close_response`, `tray_host_online`) carries over unchanged.
+Rune first-party: `rune::Tray` implements SNI over D-Bus itself on Linux (no ksni, no libayatana), Win32, and macOS, with `TrayEvent` forwarding. Spike C verifies Baluard's menu needs (Quit/Hide/Minimize, host status) against open gaps #3835 (no submenus or shortcut labels; the Tauri tray menu is flat today, so likely unblocked) and #3836's host-visibility handling. The tray host-offline FSM (`close_response`, `tray_host_online`) carries over unchanged.
 
 ### Biometry
 
-First-party `baluard-biometry`: macOS LocalAuthentication via objc2 bindings, Windows Hello via the `windows` crate (`KeyCredentialManager`/`UserConsentVerifier`, matching tauri-plugin-biometry's behavior), Linux: absent by design (password + keyring, as today). Biometric unlock gates a locally cached key, never replaces it. Audited line-by-line, tested on both VMs.
+First-party `baluard-biometry` (unchanged: no first-party biometry exists in Rune at HEAD and robius-authentication stays archived): macOS LocalAuthentication via objc2 bindings, Windows Hello via the `windows` crate (`KeyCredentialManager`/`UserConsentVerifier`, matching tauri-plugin-biometry's behavior), Linux: absent by design (password + keyring, as today). Biometric unlock gates a locally cached key, never replaces it. Audited line-by-line, tested on both VMs.
 
 ### Theming and i18n
 
-Brand tokens compile to a rune-kit `Kit` (`themes/baluard/theme.json`), light and dark, OKLab-derived. i18n adopts rust-i18n per ADR 0108; the existing JSON bundles (en.json 1,671 lines; index.jsx implements flatten, `{var}`, `_plural`) port to it, and the key schema is the parity contract. No retranslation. Non-Latin glyph fallback for vault data, locale-aware plurals, and date/number formatting are spike-verified (ADR concern held from review).
+Brand tokens compile to a rune-kit `Kit` (`themes/baluard/theme.json`), light and dark, OKLab-derived. i18n targets Rune's first-party `rune-i18n` (build-time catalogs from flat JSON, compile-time-checked keys including plurals), which postdates ADR 0108's rust-i18n decision; the existing JSON bundles (en.json 1,671 lines; index.jsx implements flatten, `{var}`, `_plural`) port to its catalog layout, and the key schema is the parity contract. No retranslation. Spike B verifies rune-i18n covers what the UI needs (plurals, locale-aware date/number formatting) before dropping rust-i18n from the fallback plan; non-Latin glyph fallback for vault data stays a spike item, as does kit following OS text scale (#3626, open upstream: a Baluard-side text-scale override may be needed).
 
 ### State machines and the component vocabulary
 
-Multi-step flows (unlock, enroll approval/poll, import, update apply) use `rune::machine` pure `step(&mut State, Event) -> Effects` transitions per the repo FSM standard. The facade strategy is deliberately narrow: baluard-ui-kit owns Baluard's product-level components (SecretField, ListRow, Modal, FormRow, Toast, the secret-masked TextInput with undo disabled and buffer clearing), not a re-export of rune-kit. Views use Rune types where the builder is the DSL. Churn detection at bump time: `--tree`/`--snap` golden snapshots per surface, diffed in CI.
+Multi-step flows (unlock, enroll approval/poll, import, update apply) use `rune::machine` pure `step(&mut State, Event) -> Effects` transitions per the repo FSM standard. The facade strategy is deliberately narrow: baluard-ui-kit owns Baluard's product-level components (SecretField on rune-kit's secure TextInput, ListRow, Modal, FormRow, Toast), not a re-export of rune-kit. Views use Rune types where the builder is the DSL. Churn detection at bump time: `--tree`/`--snap` golden snapshots per surface, diffed in CI.
 
 ## Shell parity contract
 
@@ -99,23 +100,23 @@ Every OS capability the UI uses outside `daemon_request`, with its src-rune repl
 |---|---|
 | daemon_request + SessionStore (zeroizing tokens, daemon respawn on Cannot connect) | shared client crate + TokenStore::in_memory + respawn logic |
 | DESKTOP_ALLOWED_ACTIONS D2 allowlist (221 actions, in_path/out_path forbidden) | retained as defense in depth at the client/daemon boundary; the untrusted-process assumption is re-recorded in the security white paper (in-process Rust changes the threat model) |
-| blur-lock (focus loss, 1.5 s debounce, on_app_blur, blur-locked event) | winit focus events + same debounce FSM; gate item at G2/G3 (Wayland focus-event reliability is spike-verified) |
+| blur-lock (focus loss, 1.5 s debounce, on_app_blur, blur-locked event) | `El::on_focus_lost` (distinguishes window deactivation from in-window focus moves, #2449) + `on_focus_gained` + same debounce FSM; Wayland focus-event reliability stays a G2/G3 measurement |
 | RunEvent::Exit teardown (lock vaults, stop daemon) | app-exit hook with identical ordering |
 | daemon_status / daemon_version | same client, health probe |
 | show_window / exit_app / single-instance window raise | winit window lifecycle + launch forwarding |
 | save_recovery_phrase / legacy_read_letter | rfd save dialog + fs, direct Rust |
-| clipboard_mark_concealed / clipboard_write_concealed | clipboard trait (arboard / wl-clipboard-rs) + auto-clear timer (60 s, value-checked) + platform concealment flags (Windows history exclusion, macOS ConcealedType: ADR untested item) |
+| clipboard_mark_concealed / clipboard_write_concealed | Rune clipboard `Secret` lifecycle (value-checked Holding, clear_now, delay, keep_alive, per-clipboard Hold) covering the 60 s auto-clear; platform concealment flags verified in Spike B |
 | export_save_plain / backup_save_encrypted / backup_import_encrypted | rfd + fs; heavy work off-UI-thread via rune::task; in_path/out_path stays forbidden |
-| tray_host_offline / update_tray_icon / close_response | per-OS tray (ksni on Linux), host-offline FSM, Quit/Hide/Minimize menu semantics |
-| macOS app menu + Dock reopen + hide-on-close | muda/native NSMenu equivalents |
+| tray_host_offline / update_tray_icon / close_response | `rune::Tray` (own SNI on Linux, Win32, macOS), host-offline FSM, Quit/Hide/Minimize menu semantics |
+| macOS app menu + Dock reopen + hide-on-close | native menu API + app hooks; Windows menu-bar access keys for custom titlebar (#3877) only matter if we ship a custom titlebar: default to the system one |
 | set_allow_screenshots | Windows SetWindowDisplayAffinity, macOS NSWindow sharingType, Linux no-op (as today); raw window handle from winit |
-| get_desktop_prefs / set_run_in_background / set_close_to_tray / set_start_hidden | baluard-shell prefs (now the single store holding the migrated localStorage keys) + auto-launch |
+| get_desktop_prefs / set_run_in_background / set_close_to_tray / set_start_hidden | baluard-shell prefs (now the single store holding the migrated localStorage keys) + Rune `login_item` for autostart |
 | get_render_state / set_compatible_rendering | dropped: WebKitGTK workarounds with no Rune meaning |
 | updater_status / updater_check / updater_install | baluard-shell updater engine (frozen contract, from-scratch) |
-| notify_agent_request | notify-rust + tray badge |
-| deep-link + single-instance plugins | baluard-shell: per-OS scheme registration + launch forwarding |
+| notify_agent_request | rune-notify (UNUserNotificationCenter / Windows toast AppUserModelID) + tray badge |
+| deep-link + single-instance plugins | Rune first-party: `rune::single_instance` launch forwarding + runtime URL-scheme claim (#636); baluard-shell registers and routes |
 | wdio-webdriver smoke plugin | retired; headless Rune tests + per-VM install/launch/unlock/lock check |
-| JS plugin API sites (biometry, autostart, dialog pickers, opener, getVersion) | baluard-biometry, auto-launch, rfd, open, env! version |
+| JS plugin API sites (biometry, autostart, dialog pickers, opener, getVersion) | baluard-biometry, `login_item`, rfd, open, env! version |
 | JS event listeners (menu:*, deep-link://*, updater://progress, tray://host-offline) | direct in-process callbacks / FSM events |
 
 ## UI parity inventory
@@ -133,7 +134,7 @@ The port is done when every surface below renders, works, and passes its headles
 - CloneFromProviderScreen (761), import wizards, packages
 - SpaceTab (693), contacts, OutboxesTab, LegacyTab/letter flows, McpPairingsSection
 - ShareDialog, OpenSharedModal, GeneratorModal, ConfirmModal family, ConsolePanel, StorageCleanupGate (223), VaultDiagnostics, toast system
-- Web-platform dependencies with no Rune counterpart, each needing a named replacement: markdown rendering with sanitization (marked + DOMPurify: Rust md parser + sanitization policy), Intl date/number/plural formatting, canvas avatar resize and favicon luminance sampling (image-decode crate), blob downloads, HTML file inputs, drag-reorder, Inter and Atkinson Mono (embedded fonts), non-Latin glyph fallback
+- Web-platform dependencies, with named replacements where the kit now provides them: markdown rendering with sanitization (marked + DOMPurify → rune-kit markdown module + a sanitization policy for link targets), sortable/reorderable lists (kit sortable: keyboard moves, edge auto-scroll #3123; Reorder #1396), tree/table with nested rows (kit tree/table #3798), mermaid/math if legacy content needs them (kit mermaid/math). Still needing a named replacement: Intl date/number formatting, canvas avatar resize and favicon luminance sampling (image-decode crate), blob downloads, HTML file inputs, Inter and Atkinson Mono (embedded fonts), non-Latin glyph fallback
 - ADR 0108 held concerns: high contrast, forced colors, OS font scaling, reduced motion; a panic hook that never prints secret memory
 
 ## Phases
@@ -155,17 +156,17 @@ Gate G0 (review, not kill): Esteban signs the parity contracts and the UI invent
 
 ### Phase 0b: the ADR spike, extended (timeboxed 2-3 weeks, ~1.5 em, disposable workspace, after 1.0 ships)
 
-Spike B (ADR 0108 product-level gate + OS integration): three hard screens (login with masked SecretField, vault list with virtualized rows, Settings tab with combobox + table + stacked modal + markdown-with-links + drag-reorder), so the hardest widgets gate earliest instead of surfacing at Phase 3. Inherit the ADR thresholds verbatim: zero blocking a11y defects on the three screens across Orca (ubuntu-24.04), NVDA (windows-11), VoiceOver (macos-sequoia); memory canary absent after lock vs Tauri control; rewrite velocity recorded as a ratio against the SolidJS implementation of the same screens; GPU device-lost, suspend/resume, re-focus recovery; Wayland fractional scaling and mixed-DPI; IME via ibus/fcitx5; NVIDIA proprietary driver; CpuPainter on a no-Vulkan VM; clipboard concealment flags; rust-i18n plurals; panic-hook secret check. Kill triggers KT2, KT3, KT4.
+Spike B (ADR 0108 product-level gate + OS integration): three hard screens (login with masked SecretField, vault list with virtualized rows, Settings tab with combobox + table + stacked modal + markdown-with-links + drag-reorder), so the hardest widgets gate earliest instead of surfacing at Phase 3. Inherit the ADR thresholds verbatim: zero blocking a11y defects on the three screens across Orca (ubuntu-24.04), NVDA (windows-11), VoiceOver (macos-sequoia); memory canary absent after lock vs Tauri control; rewrite velocity recorded as a ratio against the SolidJS implementation of the same screens; GPU device-lost, suspend/resume, re-focus recovery (GpuLossPolicy::Recover is the framework default; verify it holds); Wayland fractional scaling and mixed-DPI (mostly fixed upstream, re-measured); IME via ibus/fcitx5; NVIDIA proprietary driver (fixes landed upstream, re-measured); CpuPainter on a no-Vulkan VM; clipboard concealment flags; rune-i18n plurals and locale date/number formatting; secure-field undo and cache clearing; panic-hook secret check. Kill triggers KT2, KT3, KT4.
 
 Spike A (build and supply chain): src-rune workspace, rev pin + patch block, own deny.toml, clippy -D warnings, CI artifacts (deb, rpm, AppImage, dmg, app, nsis, portable launcher), cross-compile proof of wgpu/Metal/DX12 legs from Linux, Cargo.lock diff audit procedure. Kill trigger KT1.
 
-Spike C (shell and upgrade handoff; precondition: signing provisioned in Phase 0a and an installed 1.0 on the VMs): tray (ksni Linux, tray-icon elsewhere), deep link + single-instance forward, baluard-biometry on both VMs, notifications; then the critical one: real in-place auto-update from installed Tauri 1.0 to the Rune build on Windows (NSIS), macOS (.app swap), and Linux (AppImage swap + deb), preserving settings (desktop-prefs.json), NMH pairing, and shortcuts. Kill trigger KT5.
+Spike C (shell and upgrade handoff; precondition: signing provisioned in Phase 0a and an installed 1.0 on the VMs): rune::Tray menu coverage on all three OSes (Baluard's flat menu vs open gaps #3835/#3877), deep link + single-instance forward via the first-party APIs, baluard-biometry on both VMs, rune-notify; then the critical one: real in-place auto-update from installed Tauri 1.0 to the Rune build on Windows (NSIS), macOS (.app swap), and Linux (AppImage swap + deb), preserving settings (desktop-prefs.json), NMH pairing, and shortcuts. Kill trigger KT5.
 
 Gate G1 (Go/No-Go): all ADR thresholds pass and Spikes A and C pass, or the track ends (fallback per ADR: GPUI-Kit re-open). Record the decision in this ADR's monitoring log.
 
 ### Phase 1: skeleton (~1.5 em)
 
-baluard-ui-kit vocabulary components, theme.json light/dark, navigation shell, rust-i18n wiring, daemon connection + session-expiry FSM, blur-lock FSM. Packaging pipelines per OS wired into existing release scripts; signing dry-run per the Phase 0a provisioning outcome. CI: clippy/deny/headless-snap for src-rune. Acceptance: binary launches on all three OSes, connects to the daemon, shows a themed empty shell; artifacts install cleanly.
+baluard-ui-kit vocabulary components, theme.json light/dark, navigation shell, rune-i18n wiring, daemon connection + session-expiry FSM, blur-lock FSM. Packaging pipelines per OS wired into existing release scripts; signing dry-run per the Phase 0a provisioning outcome. CI: clippy/deny/headless-snap for src-rune. Acceptance: binary launches on all three OSes, connects to the daemon, shows a themed empty shell; artifacts install cleanly.
 
 Gate G2: the shell binary passes a bare install on all three VMs, and blur-lock fires on focus loss under Wayland and X11.
 
@@ -181,7 +182,7 @@ SettingsModal (all tabs), SyncTab + conflict resolution, PeopleTab/Groups/Collec
 
 Gate G4: feature-complete, all parity items green.
 
-### Phase 4: shell services parity (~3.0 em, overlaps Phase 3)
+### Phase 4: shell services parity (~2.5 em, overlaps Phase 3)
 
 baluard-shell complete per the parity contract, including the from-scratch updater engine and the security rows (blur-lock, exit teardown, D2 boundary note). baluard-biometry shipped on macOS + Windows. NMH/sidecar packaging parity: externalBin sidecars, NMH manifests, deb/rpm system-wide install, NSIS registry keys. Acceptance: the parity contract table is fully green, upgrade matrix passes.
 
@@ -202,16 +203,16 @@ Preview feedback loop, bug bash, Tauri 1.x under UI feature freeze (bugfix + sec
 | Packaging | deb, rpm, AppImage (Vulkan ICD limitation: CpuPainter or bundled software fallback inside AppImage), portable tarball; drops libwebkit2gtk, adds libxkbcommon + libwayland | .app + notarized dmg (Developer ID; aarch64 deliverable, universal only if provisioned) | NSIS only (no MSI today); WebView2 dependency disappears |
 | Updater | deb/rpm via repos; AppImage swap (only self-updating Linux format) | .app.tar.gz swap, notarization | NSIS relaunch with file-lock handoff |
 | Biometry | none (password + keyring, as today) | TouchID via baluard-biometry | Windows Hello via baluard-biometry |
-| Tray | ksni SNI (libayatana is deprecated; tray-icon unusable) | tray-icon + muda (main-thread rule) | tray-icon + muda |
+| Tray | rune::Tray first-party SNI (libayatana is deprecated; tray-icon unusable) | rune::Tray (native menu) | rune::Tray (Win32; access keys gap #3877 if custom titlebar) |
 | Deep link / single instance | scheme via .desktop + launch forwarding | Info.plist schemes + AppleEvent cold start | registry scheme + mutex forwarding |
 | A11y | AT-SPI via AccessKit (Orca; ubuntu VM bench) | AX via AccessKit (VoiceOver; NSAccessibility bridge unexercised: spike item) | UIA via AccessKit (NVDA, Narrator) |
-| Clipboard | wl-clipboard-rs (Wayland) + X11 path, auto-clear both | NSPasteboard + ConcealedType, auto-clear | Win32 clipboard + history/sync exclusion, auto-clear |
+| Clipboard | Rune clipboard (native Wayland/X11 incl. primary selection) + Secret lifecycle auto-clear | rune clipboard (NSPasteboard) + Secret lifecycle; ConcealedType verified in Spike B | rune clipboard (Win32) + Secret lifecycle; history/sync exclusion verified in Spike B |
 | Render | CpuPainter without Vulkan; X11 feature kept; NVIDIA proprietary is a spike item | Metal-backed wgpu | DX12-backed wgpu (cargo-xwin cross-compile proof in Spike A) |
 | VM bench | ubuntu-24.04, fedora-45 | macos-sequoia | windows-11 |
 
 ## Supply chain and CI
 
-- Pin exact 40-char Rune revs, never branches. Every bump: copy the patch block at the same rev, run check_rune_pins.py, audit the src-rune/Cargo.lock diff (explicit tracking exception; the repo keeps locks untracked), monthly cadence, emergency branch only for release blockers.
+- Pin exact 40-char Rune revs, never branches. Every bump: copy the patch block at the same rev, run check_rune_pins.py, audit the src-rune/Cargo.lock diff (explicit tracking exception; the repo keeps locks untracked), monthly cadence, emergency branch only for release blockers. The patched-fork set grew beyond winit/wgpu/naga/parley: Rune now also vendors patched accesskit_windows (headings and landmarks), accesskit_atspi_common, accesskit_unix (table roles), accesskit_macos, sctk-adwaita, and tiny-skia-path, each maintained by Rune's own vendor scripts.
 - src-rune gets its own deny.toml: sources allow for the Rune git origin and its patched forks, own advisory ignore list (each ignore cites an ADR, per repo rule). The root just deny stays root-scoped; a `just deny-rune` recipe covers src-rune.
 - Keep a Baluard mirror of the Rune tree; upstream force-push or removal must not brick a release.
 - Governance risk, standing: Rune accepts no external PRs (ADR peer-review finding). Security patches to wgpu, winit, or AccessKit arrive only through Anomaly bumps; a Baluard fix is a private fork by default. Budget one contingency line for carrying a diverging patch, and track upstream fix latency in the monitoring log.
@@ -219,7 +220,7 @@ Preview feedback loop, bug bash, Tauri 1.x under UI feature freeze (bugfix + sec
 
 ## Testing strategy
 
-- Tier 1 headless (per commit): rune headless + fixed clock, render-tree and AccessKit node assertions per surface, --tree/--snap golden snapshots, ported from JSX test intent.
+- Tier 1 headless (per commit): rune headless + fixed clock, render-tree and AccessKit node assertions per surface (Rune ships an a11y tree dump for exactly this), --tree/--snap golden snapshots, ported from JSX test intent.
 - Tier 2 VM checks (per release): Rune --script driving the packaged binary plus one install, launch, unlock, lock check per OS VM. The wdio suite retires when Tier 1 + Tier 2 cover it. No test IPC socket in release artifacts; if a control channel proves unavoidable, it is a compile-time feature like today's `smoke`, never shipped.
 - Tier 3 a11y audit (per milestone): human-driven Orca/NVDA/VoiceOver pass on the parity checklist, results logged per screen into the ADR monitoring log.
 - Upgrade matrix: installed-state 1.0/1.1/1.2 to Rune preview, per OS per channel, settings and vault untouched, NMH pairing preserved.
@@ -229,13 +230,13 @@ Preview feedback loop, bug bash, Tauri 1.x under UI feature freeze (bugfix + sec
 
 | Rank | Risk | Mitigation |
 |---|---|---|
-| 1 | Supply-chain contagion: 10+ workspace-global Rune patches outside crates.io/RustSec tooling, no external-PR intake for fixes | Isolated workspace, exact revs, mirror, lock-diff audit, own deny.toml, contingency line for a diverging patch, upstream latency tracked in the ADR log |
+| 1 | Supply-chain contagion: the workspace-global Rune patch set now spans winit, wgpu-hal, naga, parley_engine, sctk-adwaita, tiny-skia-path, and four patched accesskit forks, outside crates.io/RustSec tooling, with no external-PR intake for fixes | Isolated workspace, exact revs, mirror, lock-diff audit, own deny.toml, contingency line for a diverging patch, upstream latency tracked in the ADR log |
 | 2 | Rune youth: breaking churn in layout/focus/event models where the El builder is the DSL and a facade cannot hide it | Product-level component vocabulary (not a re-export facade), golden-snapshot churn detector, monthly bump cadence, KT6 on churn tax |
 | 3 | A11y regression on Windows/macOS: WebView gives ARIA for free today; VoiceOver is unexercised by us | ADR thresholds gate at Spike B with three hard screens; per-screen a11y matrix is a phase gate; a failed screen-reader pass ends the cycle per the ADR |
 | 4 | Updater engine rewrite breaks the no-breaking-changes promise (formats: NSIS, .app, AppImage, repos, portable) | Frozen Tauri 1.x contract (latest.json, minisign + version stamp), from-scratch engine priced at 3.0 em, KT5 requires real in-place upgrades on three OSes |
 | 5 | Linux hardware matrix: old GPUs, X11-only distros, VMs without Vulkan, NVIDIA proprietary | CpuPainter benchmarked in Spike B on real minimum-spec hardware; explicit matrix list with measured Tauri baselines; KT3 on failures |
 | 6 | Preview channel and daemon coexistence (two clients fighting over daemon version, scheme, tray, prefs, NMH manifests) | Lockstep releases with the same bundled daemon, distinct app identifier, channel opt-in shipped in Tauri 1.1-1.4 before any preview exists |
-| 7 | Secret hygiene in a new text stack (undo buffers, caches, IME composition) | SecretField with undo disabled and buffer clearing in baluard-ui-kit; memory canary at Spike B and re-run per milestone; panic hook audit; white paper note |
+| 7 | Secret hygiene in a new text stack (undo buffers, caches, IME composition) | SecretField built on rune-edit's secure module (masking, hidden-field content hashing); Spike B verifies undo history and caches clear with the secret and baluard-ui-kit adds whatever is missing; memory canary at Spike B and re-run per milestone; panic hook audit; white paper note |
 | 8 | Dual-track drift: Tauri 1.x keeps gaining features | UI feature freeze when Phase 2 starts; Tauri = bugfix + security only |
 | 9 | Packaging parity gaps silently break browser-extension pairing (sidecars, NMH manifests, registry keys) | Packaging-parity rows are Phase 4 acceptance items, not release afterthoughts; upgrade matrix exercises NMH pairing end-to-end |
 
@@ -252,12 +253,16 @@ Preview feedback loop, bug bash, Tauri 1.x under UI feature freeze (bugfix + sec
 
 ## Effort and staffing
 
-Re-estimated after the review, likely 17.5 engineer-months (range 11-22): Phase 0a 0.5, spikes 1.5 (three OSes, three screen readers, IME, canary, GPU lifecycle, plus the shell/upgrade spike), Phase 1 1.5, Phase 2 3.0, Phase 3 4.0 (the dense ~9-10k-line UI), Phase 4 3.0 (updater engine from scratch plus packaging parity), Phase 5 2.0, Phase 6 2.0. Three dedicated engineers: roughly 6-8 calendar months after 1.0. Two engineers: 9-12. Pushes to the high end: patching rune-kit or parley for IME/zeroize/a11y gaps, AppImage Vulkan limitation forcing extra work, updater edge cases per format, Tauri 1.x not frozen.
+Re-estimated after the review and the 2026-12-07 Rune pass, likely 17 engineer-months (range 10-21): Phase 0a 0.5, spikes 1.5 (three OSes, three screen readers, IME, canary, GPU lifecycle, plus the shell/upgrade spike), Phase 1 1.5, Phase 2 3.0, Phase 3 4.0 (the dense ~9-10k-line UI), Phase 4 2.5 (the updater engine from scratch still dominates; tray, login items, single-instance, notifications, and the clipboard come from Rune now), Phase 5 2.0, Phase 6 2.0. Three dedicated engineers: roughly 6-8 calendar months after 1.0. Two engineers: 9-12. Pushes to the high end: patching rune-kit or rune-edit for IME/zeroize/a11y gaps, AppImage Vulkan limitation forcing extra work, updater edge cases per format, Tauri 1.x not frozen.
 
 ## Open questions
 
 - Signing procurement lead time (Authenticode, Developer ID) and the ad-hoc fallback decision for the preview channel; gates Spike C.
-- cargo-packager-updater as a base for the updater engine: coverage of minisign version-stamp verification, NSIS launch, .app swap, AppImage swap unverified; evaluate in Phase 0a, assume from-scratch until proven.
+- cargo-packager-updater as a base for the updater engine: coverage of minisign version-stamp verification, NSIS launch, .app swap, AppImage swap unverified; evaluate in Phase 0a, assume from-scratch until proven. Confirmed no first-party Rune updater exists.
 - Windows daemon spawn path in the Rune client: the Tauri setup call site is cfg(unix)-guarded for `start_daemon`; confirm the Windows spawn flow daemon_ctl.rs owns and port it explicitly.
-- Rune's first-party SNI Tray coverage vs ksni menu needs: decide at Spike C.
+- Secure-field undo semantics: rune-edit has a `secure` module (masking, revealed-state, hidden-field content hashing) and kit `TextInput::secure()` gates copy, but whether undo history is cleared with the secret is unproven; Spike B verifies and baluard-ui-kit's SecretField adds whatever is missing (undo disabled, buffer clearing).
+- Clipboard concealment flags (Windows history/sync exclusion, macOS ConcealedType): Rune's secret clipboard covers lifecycle and value-checked clearing; the per-platform concealment metadata needs Spike B verification.
+- rune-i18n fit: plurals and locale-aware date/number formatting for the full en.json schema; verified at Spike B before dropping rust-i18n from the fallback plan.
+- rune::Tray menu coverage vs Baluard's needs (flat menus only today, #3835 open): confirmed at Spike C.
+- Kit OS text-scale support (#3626 open): decide at Spike B whether a Baluard-side text-scale override is needed for the low-vision parity item.
 - Desktop passkey ceremonies (browser-passkeys design): confirm the daemon owns the whole ceremony and the UI only renders prompts, so nothing new lands in the client.
