@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Baluard vault-session orchestration (host, state, autosync, PIN escrow) — hostable in-process by the desktop daemon and mobile apps"
 
+[lints]
+workspace = true
+
 [dependencies]
 baluard-core = { path = "../baluard-core", default-features = false, features = ["git-sync", "passkey-ceremony", "uri-match"] }
 baluard-mcp = { path = "../baluard-mcp" }
@@ -27,7 +30,6 @@ uuid = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519", "ecdsa", "p256", "p384", "p521", "rsa"] }
-rsa.workspace = true
 # ssh_generate_key and git_remote_url run on every platform; git2 itself
 # already cross-compiles (baluard-core's git-sync feature uses it).
 git2 = { workspace = true }

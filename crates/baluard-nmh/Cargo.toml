@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Browser-extension native messaging host for Baluard (stdio <-> daemon socket bridge)"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "baluard-nmh"
 path = "src/main.rs"
@@ -14,7 +17,6 @@ path = "src/main.rs"
 baluard-core = { path = "../baluard-core" }
 baluard-proto = { path = "../baluard-proto" }
 prost = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow.workspace = true
 env_logger = "0.11"

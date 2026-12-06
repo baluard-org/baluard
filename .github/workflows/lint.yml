@@ -1,0 +1,35 @@
+# Static quality gate: fmt, clippy -D warnings, cargo-deny, cargo-machete.
+# Mirrors the lint half of `just check` (no test/build). Dispatch-only like
+# the other workflows; `just check` remains the primary gate.
+name: lint
+
+on:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install cargo-deny and cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-machete
+
+      - name: Format check
+        run: cargo fmt --check --all
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Dependency hygiene (cargo-deny)
+        run: cargo deny check
+
+      - name: Unused dependencies (cargo-machete)
+        run: cargo machete

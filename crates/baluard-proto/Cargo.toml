@@ -5,6 +5,14 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lints]
+workspace = true
+
+# prost-build emits `::prost::` references into OUT_DIR; machete cannot see
+# generated code and false-flags the direct dep.
+[package.metadata.cargo-machete]
+ignored = ["prost"]
+
 [dependencies]
 prost = { workspace = true }
 

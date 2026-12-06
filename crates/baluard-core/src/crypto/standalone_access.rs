@@ -149,6 +149,7 @@ pub fn compute_request_tag(
 }
 
 /// Constant-time verification of an `access.request` tag against a typed code and KEK.
+#[allow(clippy::too_many_arguments)] // parameters mirror the HMAC tag field order (wire format)
 pub fn verify_request_tag(
     kek: &[u8; 32],
     code: &str,
@@ -349,12 +350,26 @@ mod tests {
         let wrong_kek = [0x56u8; 32];
         let at = 1_700_000_000;
         let tag = compute_request_tag(&kek, &code, "vault-1", 3, at, &eph_pub, &nonce).unwrap();
-        assert!(verify_request_tag(&kek, &formatted, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&wrong_kek, &code, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&kek, "00000000", "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&kek, &code, "vault-2", 3, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&kek, &code, "vault-1", 4, at, &eph_pub, &nonce, &tag).unwrap());
-        assert!(!verify_request_tag(&kek, &code, "vault-1", 3, at + 1, &eph_pub, &nonce, &tag).unwrap());
+        assert!(
+            verify_request_tag(&kek, &formatted, "vault-1", 3, at, &eph_pub, &nonce, &tag).unwrap()
+        );
+        assert!(
+            !verify_request_tag(&wrong_kek, &code, "vault-1", 3, at, &eph_pub, &nonce, &tag)
+                .unwrap()
+        );
+        assert!(
+            !verify_request_tag(&kek, "00000000", "vault-1", 3, at, &eph_pub, &nonce, &tag)
+                .unwrap()
+        );
+        assert!(
+            !verify_request_tag(&kek, &code, "vault-2", 3, at, &eph_pub, &nonce, &tag).unwrap()
+        );
+        assert!(
+            !verify_request_tag(&kek, &code, "vault-1", 4, at, &eph_pub, &nonce, &tag).unwrap()
+        );
+        assert!(
+            !verify_request_tag(&kek, &code, "vault-1", 3, at + 1, &eph_pub, &nonce, &tag).unwrap()
+        );
     }
 
     #[test]

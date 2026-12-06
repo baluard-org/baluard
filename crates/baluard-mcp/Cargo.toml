@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Transport-free MCP agent-access primitives (ADR 0116): tool registry, policy decisions, caps, pairing registry"
 
+[lints]
+workspace = true
+
 [dependencies]
 baluard-core = { path = "../baluard-core", default-features = false, features = ["git-sync", "passkey-ceremony", "uri-match"] }
 serde = { workspace = true }

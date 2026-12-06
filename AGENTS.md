@@ -48,6 +48,8 @@ baluard/
 | Lint (clippy) | `just lint` |
 | Format check | `just fmt-check` |
 | Lint fix | `just lint-fix` |
+| Dependency hygiene (cargo-deny) | `just deny` |
+| Unused dependency scan (cargo-machete) | `just machete` |
 | Install to ~/.local/bin | `just install-local` |
 | Install to /usr/local/bin | `just install` |
 | Desktop dev server | `just desktop-dev` |

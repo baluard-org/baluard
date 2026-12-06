@@ -523,6 +523,26 @@ audit:
 		exit 1; \
 	fi
 
+# Dependency hygiene: cargo-deny (licenses, bans, sources) and cargo-machete
+# (unused deps). The advisory ignore list mirrors .cargo/audit.toml (ADR 0115).
+# cargo-deny check: licenses, bans, sources, advisories (see deny.toml).
+deny:
+	@if command -v cargo-deny >/dev/null 2>&1; then \
+		cargo deny check; \
+	else \
+		echo "cargo-deny not installed; see https://github.com/EmbarkStudios/cargo-deny#installation" >&2; \
+		exit 1; \
+	fi
+
+# cargo-machete: scan the dependency tree for unused crates.
+machete:
+	@if command -v cargo-machete >/dev/null 2>&1; then \
+		cargo machete; \
+	else \
+		echo "cargo-machete not installed; see https://github.com/bnjbvr/cargo-machete#installation" >&2; \
+		exit 1; \
+	fi
+
 # The workspace declares rust-version = 1.85 but the stable-track CI jobs
 # never compile under it, so dependency drift could silently raise the real
 # floor. This compiles the default-feature workspace with exactly 1.85.0.
@@ -532,8 +552,8 @@ msrv-check:
 
 # ── Full Check ──────────────────────────────────────────────────────────────
 
-# Run all checks: fmt + clippy + audit + tests + build
-check: fmt-check lint audit test test-release-scripts build
+# Run all checks: fmt + clippy + audit + dep gates + tests + build
+check: fmt-check lint audit deny machete test test-release-scripts build
 	@echo "All checks passed."
 
 # ── Desktop (Tauri) ────────────────────────────────────────────────────────

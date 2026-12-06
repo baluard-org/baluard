@@ -19,6 +19,16 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.91"
 
+# Deny-only set: everything here is verified zero-violation. A warn-level
+# lint equals deny under `just lint` (-D warnings), so lints with existing
+# debt stay out until the debt is paid.
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+missing_safety_doc = "deny"
+
 [workspace.dependencies]
 # Crypto
 argon2 = "0.6"
@@ -35,7 +45,6 @@ hpke = { version = "0.15", features = ["aes"] }
 rand = "0.10"
 getrandom = "0.4"
 rsa = { version = "0.10.0-rc.19", features = ["sha2"] }
-rand_core = "0.10"
 # p256/ecdsa 0.16 still consume the 0.6 line; keep an alias for those call sites
 rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 # iroh 0.35 still consumes the 0.8 line

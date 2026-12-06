@@ -4550,7 +4550,9 @@ impl SyncEngine {
         };
         let (published, ids) = self.publish_messages_at_with_ids(repo, remote_name, &[msg], at)?;
         if !published {
-            return Err(SyncError::Git("missing local signing key for enroll.request".into()).into());
+            return Err(
+                SyncError::Git("missing local signing key for enroll.request".into()).into(),
+            );
         }
         ids.into_iter()
             .next()

@@ -10636,8 +10636,7 @@ impl VaultState {
                 self.password.zeroize();
             }
         }
-        let mut req: BeginEnrollReq =
-            serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
+        let mut req: BeginEnrollReq = serde_json::from_str(payload).map_err(|e| format!("{e}"))?;
         let password = zeroize::Zeroizing::new(std::mem::take(&mut req.password));
         let device_name = std::mem::take(&mut req.device_name);
         drop(req);
@@ -10826,10 +10825,9 @@ impl VaultState {
                 let verified_root_key = (|| -> Result<zeroize::Zeroizing<[u8; 64]>, String> {
                     let vault_id = baluard_core::vault::VaultHandle::vault_id_for_path(&vault_path)
                         .map_err(|e| e.to_string())?;
-                    let dm = baluard_core::device_manager::DeviceManager::load_from_vault(
-                        &vault_path,
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let dm =
+                        baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path)
+                            .map_err(|e| e.to_string())?;
                     let entry = dm
                         .registry()
                         .devices
@@ -10920,9 +10918,7 @@ impl VaultState {
                             };
                         if let Err(e) = handle.unlock_with_kek(&kek) {
                             let _ = std::fs::remove_file(&privkey_path);
-                            return PollOutcome::TerminalErr(format!(
-                                "unlock enrolled vault: {e}"
-                            ));
+                            return PollOutcome::TerminalErr(format!("unlock enrolled vault: {e}"));
                         }
                         return PollOutcome::Approved(Box::new(handle));
                     }
@@ -10966,7 +10962,9 @@ impl VaultState {
             })
             .to_string()),
             PollOutcome::TransientErr(e) => {
-                log::debug!("[enroll] transient poll_remote_enroll error; keeping pending state: {e}");
+                log::debug!(
+                    "[enroll] transient poll_remote_enroll error; keeping pending state: {e}"
+                );
                 Ok(serde_json::json!({
                     "status": "pending",
                     "expires_in_secs": remaining,
@@ -14678,11 +14676,9 @@ mod list_snapshot_tests {
         };
 
         // Flood with 8 junk requests before the real request.
-        let kek = baluard_core::vault::canary::derive_verified_kek_at(
-            dir_a.path(),
-            "Master-Pass-99",
-        )
-        .unwrap();
+        let kek =
+            baluard_core::vault::canary::derive_verified_kek_at(dir_a.path(), "Master-Pass-99")
+                .unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -14743,7 +14739,9 @@ mod list_snapshot_tests {
         // Break Device B's origin temporarily -> transient poll error keeps pending_enroll.
         {
             let repo_b = git2::Repository::open(dir_b.path()).unwrap();
-            repo_b.remote_set_url("origin", "/nonexistent/bare.git").unwrap();
+            repo_b
+                .remote_set_url("origin", "/nonexistent/bare.git")
+                .unwrap();
             let transient: Value =
                 serde_json::from_str(&state_b.poll_remote_enroll("{}").await.unwrap()).unwrap();
             assert_eq!(transient["status"], "pending");
@@ -14755,7 +14753,9 @@ mod list_snapshot_tests {
         let pre_dev_state = std::fs::read(dir_a.path().join("meta/device-state.json")).ok();
         {
             let repo_a = git2::Repository::open(dir_a.path()).unwrap();
-            repo_a.remote_set_url("origin", "/nonexistent/bare.git").unwrap();
+            repo_a
+                .remote_set_url("origin", "/nonexistent/bare.git")
+                .unwrap();
             let push_err = state_a
                 .approve_enroll(
                     &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
@@ -14860,10 +14860,7 @@ mod list_snapshot_tests {
             .await
             .unwrap_err();
         assert!(app_team.contains("team vaults"), "got {app_team}");
-        let deny_team = state_a
-            .deny_enroll(r#"{"req_id":"x"}"#)
-            .await
-            .unwrap_err();
+        let deny_team = state_a.deny_enroll(r#"{"req_id":"x"}"#).await.unwrap_err();
         assert!(deny_team.contains("team vaults"), "got {deny_team}");
 
         // Standalone access must also fail closed on team vaults (M1).

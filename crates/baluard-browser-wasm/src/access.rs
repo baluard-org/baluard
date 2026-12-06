@@ -200,7 +200,15 @@ pub fn begin_access_request(
     let mut nonce = [0u8; NONCE_LEN];
     fill_random(&mut nonce)?;
     let code = generate_code()?;
-    let tag = compute_request_tag(&kek, &code, &canonical_vault_id, epoch, at, &eph_pub, &nonce)?;
+    let tag = compute_request_tag(
+        &kek,
+        &code,
+        &canonical_vault_id,
+        epoch,
+        at,
+        &eph_pub,
+        &nonce,
+    )?;
 
     let base = serde_json::json!({
         "v": 1,
@@ -292,9 +300,8 @@ fn open_grant_with_state(
     info.extend_from_slice(req_id.as_bytes());
     info.extend_from_slice(&state.eph_pub_hash);
 
-    let mut aad = Vec::with_capacity(
-        GRANT_INFO_PREFIX.len() + 4 + vault_id_str.len() + 8 + 4 + req_id.len(),
-    );
+    let mut aad =
+        Vec::with_capacity(GRANT_INFO_PREFIX.len() + 4 + vault_id_str.len() + 8 + 4 + req_id.len());
     aad.extend_from_slice(GRANT_INFO_PREFIX);
     aad.extend_from_slice(&(vault_id_str.len() as u32).to_be_bytes());
     aad.extend_from_slice(vault_id_str.as_bytes());

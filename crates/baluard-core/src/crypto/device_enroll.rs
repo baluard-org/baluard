@@ -102,8 +102,9 @@ fn prepare_request_mac(
         .ok_or_else(|| {
             CryptoError::KdfParamsInvalid("enrollment payload missing vault_id".into())
         })?;
-    let nonce = hex::decode(&payload.nonce)
-        .map_err(|_| CryptoError::KdfParamsInvalid("enrollment payload invalid nonce hex".into()))?;
+    let nonce = hex::decode(&payload.nonce).map_err(|_| {
+        CryptoError::KdfParamsInvalid("enrollment payload invalid nonce hex".into())
+    })?;
     if nonce.len() != 32 {
         return Err(CryptoError::InvalidKeyLength {
             expected: 32,
@@ -308,12 +309,10 @@ pub fn unwrap_device_keywrap(
         hybrid_seed,
         "root-key-keywrap",
     )?);
-    let rk_arr: Zeroizing<[u8; 64]> = Zeroizing::new(
-        unwrapped
-            .as_slice()
-            .try_into()
-            .map_err(|_| crate::error::VaultError::Corrupt("unwrapped root key not 64 bytes".into()))?,
-    );
+    let rk_arr: Zeroizing<[u8; 64]> =
+        Zeroizing::new(unwrapped.as_slice().try_into().map_err(|_| {
+            crate::error::VaultError::Corrupt("unwrapped root key not 64 bytes".into())
+        })?);
     Ok(crate::keys::RootKey::from_bytes(*rk_arr))
 }
 

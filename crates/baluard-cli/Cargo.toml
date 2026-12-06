@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "CLI for Baluard password manager"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "baluard"
 path = "src/main.rs"
@@ -23,7 +26,6 @@ anyhow.workspace = true
 uuid.workspace = true
 hex.workspace = true
 unicode-normalization.workspace = true
-x25519-dalek.workspace = true
 rpassword = "7"
 chrono = "0.4"
 zeroize = { workspace = true }

@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Pure-Rust WASM subset of Baluard core for standalone browser extension mode (ADR 0118)"
 
+[lints]
+workspace = true
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

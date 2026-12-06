@@ -43,7 +43,6 @@ tauri-plugin-autostart = "2"
 # Never enabled in shipped artifacts; the smoke feature is opt-in via the build script.
 tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 prost = "0.14"
-anyhow = "1"
 libc = "0.2"
 # clipboard auto-clear sleeps on the tauri async runtime (windows + macos arms)
 tokio = { version = "1", default-features = false, features = ["time"] }

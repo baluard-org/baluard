@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Baluard background IPC daemon (Unix socket / Named Pipes server)"
 
+[lints]
+workspace = true
+
 [dependencies]
 baluard-core = { path = "../baluard-core", features = ["git-sync", "passkey-ceremony"] }
 baluard-proto = { path = "../baluard-proto" }
@@ -26,22 +29,16 @@ uuid = { workspace = true }
 clap = { workspace = true }
 zeroize = { workspace = true }
 iroh = { workspace = true, optional = true }
-argon2 = { workspace = true }
 chrono = "0.4"
 hex = { workspace = true }
 sha2 = { workspace = true }
-rand = { workspace = true }
 getrandom = { workspace = true }
-x25519-dalek = { workspace = true }
-url = { workspace = true }
 ed25519-dalek = { workspace = true }
-subtle = "2"
 base64 = { workspace = true }
 dotenvy.workspace = true
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519", "ecdsa", "encryption", "p256", "p384", "p521", "rsa", "sha1"] }
 rsa.workspace = true
-rand_core = "0.10"
 signature = "3"
 
 [build-dependencies]

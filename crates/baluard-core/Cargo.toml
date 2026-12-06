@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Core library for Baluard: crypto, vault format, git sync, key lifecycle"
 
+[lints]
+workspace = true
+
 [dependencies]
 argon2.workspace = true
 aes-gcm.workspace = true
@@ -21,7 +24,6 @@ ml-dsa.workspace = true
 rand.workspace = true
 getrandom.workspace = true
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519"] }
-rand_core.workspace = true
 rand_core_06.workspace = true
 rand_08.workspace = true
 # FIDO2 CTAP2 client (pure Rust, MIT, vendor-reviewed for the hmac-secret
@@ -185,3 +187,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_SystemServices",
 ] }
 
+
+# passkey-types is not referenced by name in code (types arrive via the
+# passkey crate re-export); the direct dep exists to feature-forward
+# serialize_bytes_as_base64_string through passkey-ceremony.
+[package.metadata.cargo-machete]
+ignored = ["passkey-types"]

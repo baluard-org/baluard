@@ -199,3 +199,8 @@ missing_debug_implementations = "warn"
 level = "warn"
 priority = 0
 check-cfg = ["cfg(iroh_docsrs)"]
+
+# bytes is declared but unused in the vendored source; declared here to keep
+# `cargo machete` green without editing pinned upstream code.
+[package.metadata.cargo-machete]
+ignored = ["bytes"]

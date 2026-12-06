@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "UniFFI bindings for baluard-runtime + baluard-core (mobile FFI surface)"
 
+[lints]
+workspace = true
+
 [lib]
 crate-type = ["cdylib", "lib"]
 name = "baluard_uniffi"
