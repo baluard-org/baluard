@@ -436,6 +436,19 @@ async function dismissWelcome() {
   setStatePersisted("not-paired");
 }
 
+async function showWelcomeGuide() {
+  stopSaDevicePoll();
+  stopSaAccessPoll();
+  setSaDeviceSession(null);
+  setError(null);
+  setSaError("");
+  setSettingsOpen(false);
+  await new Promise((resolve) => {
+    chrome.storage.local.set({ [ONBOARDED_KEY]: false }, () => resolve());
+  });
+  setState("welcome");
+}
+
 async function connect() {
   const code = pairCode().trim();
   const browser = detectBrowser();
@@ -1353,8 +1366,9 @@ function App() {
             <span>{t("back")}</span>
           </button>
         </div>
-        <div class="state-block">
-          <div class="state-title">{t("settings")}</div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">{t("settingsSectionConnection")}</div>
           <label class="setting-row stacked">
             <div class="setting-text">
               <div class="setting-name">{t("saConnectModeTitle")}</div>
@@ -1370,6 +1384,10 @@ function App() {
               <option value="standalone">{t("saConnectModeStandalone")}</option>
             </select>
           </label>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">{t("settingsSectionAutofill")}</div>
           <label class="setting-row">
             <div class="setting-text">
               <div class="setting-name">{t("inlineAutofillTitle")}</div>
@@ -1418,44 +1436,6 @@ function App() {
               <span class="toggle-knob" aria-hidden="true"></span>
             </span>
           </label>
-          <Show when={passkeysEnabled() && passkeysSupported()}>
-            <div class="pk-diag">
-              <div
-                class={`pk-diag-status ${
-                  pkProbe()
-                    ? pkProbe().shadow
-                      ? "pk-diag-warn"
-                      : pkProbe().wrap
-                        ? "pk-diag-ok"
-                        : ""
-                    : ""
-                }`}
-              >
-                {pkProbe()
-                  ? pkProbe().shadow
-                    ? `⚠ ${t("pkDiagShadow")}`
-                    : pkProbe().wrap
-                      ? `✓ ${t("pkDiagOk")}`
-                      : t("pkDiagInactive")
-                  : t("pkDiagNoTab")}
-              </div>
-              <Show when={pkDiag()}>
-                <div class="pk-diag-meta">
-                  {pkDiag().registered.length}/2 {t("pkDiagScripts")} — v{""}
-                  {pkDiag().versions.extension ?? "—"}, NMH {pkDiag().versions.nmh ?? "—"}
-                  {pkDiag().versions.proto ? `, proto ${pkDiag().versions.proto}` : ""}
-                </div>
-                <Show when={pkDiag().pkTrail.length > 0}>
-                  <details class="pk-diag-trail">
-                    <summary>{t("pkDiagTrail")}</summary>
-                    <For each={pkDiag().pkTrail}>
-                      {(entry) => <div class="pk-diag-trail-row">{entry}</div>}
-                    </For>
-                  </details>
-                </Show>
-              </Show>
-            </div>
-          </Show>
           <Show when={defaultMgrAvailable}>
             <label class="setting-row">
               <div class="setting-text">
@@ -1473,6 +1453,10 @@ function App() {
               </span>
             </label>
           </Show>
+        </div>
+
+        <div class="settings-section">
+          <div class="settings-section-title">{t("settingsSectionSecurity")}</div>
           <label class="setting-row">
             <div class="setting-text">
               <div class="setting-name">{t("clipboardClearTitle")}</div>
@@ -1492,6 +1476,74 @@ function App() {
             </select>
           </label>
         </div>
+
+        <details class="advanced-panel">
+          <summary>
+            <span>{t("settingsSectionAdvanced")}</span>
+            <svg class="advanced-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </summary>
+          <div class="advanced-panel-body">
+            <Show when={passkeysEnabled() && passkeysSupported()}>
+              <div class="pk-diag">
+                <div
+                  class={`pk-diag-status ${
+                    pkProbe()
+                      ? pkProbe().shadow
+                        ? "pk-diag-warn"
+                        : pkProbe().wrap
+                          ? "pk-diag-ok"
+                          : ""
+                      : ""
+                  }`}
+                >
+                  {pkProbe()
+                    ? pkProbe().shadow
+                      ? `⚠ ${t("pkDiagShadow")}`
+                      : pkProbe().wrap
+                        ? `✓ ${t("pkDiagOk")}`
+                        : t("pkDiagInactive")
+                    : t("pkDiagNoTab")}
+                </div>
+                <Show when={pkDiag()}>
+                  <div class="pk-diag-meta">
+                    {pkDiag().registered?.length ?? 0}/2 {t("pkDiagScripts")} — v{""}
+                    {pkDiag().versions?.extension ?? "—"}, NMH {pkDiag().versions?.nmh ?? "—"}
+                    {pkDiag().versions?.proto ? `, proto ${pkDiag().versions.proto}` : ""}
+                  </div>
+                  <Show when={(pkDiag().pkTrail?.length ?? 0) > 0}>
+                    <details class="pk-diag-trail">
+                      <summary>{t("pkDiagTrail")}</summary>
+                      <For each={pkDiag().pkTrail}>
+                        {(entry) => <div class="pk-diag-trail-row">{entry}</div>}
+                      </For>
+                    </details>
+                  </Show>
+                </Show>
+                <button
+                  type="button"
+                  class="btn-secondary btn-sm"
+                  onClick={() => void refreshPasskeyDiagnostics()}
+                >
+                  {t("pkDiagRecheck")}
+                </button>
+              </div>
+            </Show>
+            <div class="advanced-action-row">
+              <div class="setting-name">{t("settingsShowWelcome")}</div>
+              <div class="state-desc">{t("settingsShowWelcomeDesc")}</div>
+              <button
+                type="button"
+                class="btn-secondary btn-sm"
+                onClick={showWelcomeGuide}
+              >
+                {t("settingsShowWelcome")}
+              </button>
+            </div>
+          </div>
+        </details>
+
         <button class="btn-secondary" onClick={() => setSettingsOpen(false)}>{t("back")}</button>
       </Show>
 
@@ -1504,17 +1556,38 @@ function App() {
 
       {/* First-run welcome (one-time) */}
       <Show when={state() === "welcome"}>
-        <div class="state-block">
-          <div class="state-title">{t("welcome")}</div>
-          <div class="state-desc justified">{t("welcomeDesc")}</div>
+        <div class="welcome-hero">
+          <div class="welcome-title">{t("welcome")}</div>
+          <div class="state-desc">{t("welcomeDesc")}</div>
         </div>
-        <button onClick={dismissWelcome} class="btn-primary">{t("haveApp")}</button>
-        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
-        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
+        <div class="choice-cards">
+          <button type="button" onClick={dismissWelcome} class="choice-card choice-card--primary">
+            <div class="choice-card-header">
+              <span class="choice-card-title">{t("welcomePathAppTitle")}</span>
+              <span class="choice-badge">{t("welcomePathAppBadge")}</span>
+            </div>
+            <div class="choice-card-desc">{t("welcomePathAppDesc")}</div>
+          </button>
+          <button type="button" onClick={() => switchBackendMode("standalone")} class="choice-card">
+            <div class="choice-card-header">
+              <span class="choice-card-title">{t("welcomePathBrowserTitle")}</span>
+            </div>
+            <div class="choice-card-desc">{t("welcomePathBrowserDesc")}</div>
+          </button>
+        </div>
+        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="welcome-footer-link">{t("welcomeNeedApp")}</a>
       </Show>
 
       {/* Not paired: step-by-step onboarding */}
       <Show when={state() === "not-paired"}>
+        <div class="settings-header">
+          <button type="button" class="back-link" onClick={showWelcomeGuide}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
+            <span>{t("back")}</span>
+          </button>
+        </div>
         <div class="state-block">
           <div class="state-title">{t("notPaired")}</div>
           <div class="state-desc">{t("notPairedIntro")}</div>
@@ -1541,6 +1614,7 @@ function App() {
         </div>
         <button onClick={connect} class="btn-primary" disabled={!pairCode()}>{t("connectCta")}</button>
         <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
+        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="welcome-footer-link">{t("welcomeNeedApp")}</a>
       </Show>
 
       <Show when={state() === "connecting"}>
@@ -1550,14 +1624,15 @@ function App() {
       {/* Daemon states: friendly + actionable */}
       <Show when={state() === "no-daemon"}>
         <StateBlock title={t("appRequired")} desc={t("appRequiredDesc")} class="danger" />
-        <button onClick={() => switchBackendMode("standalone")} class="btn-primary">{t("saUseWithoutApp")}</button>
-        <button onClick={() => refresh(false)} class="btn-secondary">{t("retry")}</button>
-        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="link-btn btn-secondary">{t("downloadApp")}</a>
+        <button onClick={() => refresh(false)} class="btn-primary">{t("retry")}</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
+        <a href={DOWNLOAD_URL} target="_blank" rel="noopener" class="welcome-footer-link">{t("downloadApp")}</a>
       </Show>
 
       <Show when={state() === "locked" && backendMode() !== "standalone"}>
         <StateBlock title={t("locked")} desc={t("lockedDesc")} class="danger" />
         <button onClick={() => refresh(false)} class="btn-primary">{t("retry")}</button>
+        <button onClick={() => switchBackendMode("standalone")} class="btn-secondary">{t("saUseWithoutApp")}</button>
       </Show>
 
       <Show when={state() === "locked" && backendMode() === "standalone"}>
@@ -1650,9 +1725,9 @@ function App() {
               <div class="state-desc">{t("saStep1Desc")}</div>
               <div class="sa-provider-list" role="radiogroup" aria-label={t("saProviderAria")}>
                 <For each={[
-                  { id: "github", label: "GitHub" },
-                  { id: "gitlab", label: "GitLab" },
-                  { id: "codeberg", label: "Codeberg" },
+                  { id: "github", label: "GitHub", hint: () => t("saProviderGithubHint") },
+                  { id: "gitlab", label: "GitLab", hint: () => t("saProviderGitlabHint") },
+                  { id: "codeberg", label: "Codeberg", hint: () => t("saProviderCodebergHint") },
                 ]}>
                   {(host) => {
                     const selected = () => saProvider() === host.id;
@@ -1668,7 +1743,10 @@ function App() {
                           setSaError("");
                         }}
                       >
-                        <span>{host.label}</span>
+                        <span class="sa-provider-meta">
+                          <span>{host.label}</span>
+                          <span class="sa-provider-hint">{host.hint()}</span>
+                        </span>
                         <span class="sa-provider-check" aria-hidden="true">
                           <Show when={selected()}>
                             <svg width="12" height="12" viewBox="0 0 16 16" fill="none">
@@ -1687,23 +1765,22 @@ function App() {
                   }}
                 </For>
               </div>
-              <button
-                type="button"
-                class="btn-secondary"
-                style="font-size:11px;padding:4px 8px;align-self:flex-start;"
-                onClick={() => setSaAdvanced(!saAdvanced())}
+              <details
+                class="sa-advanced-details"
+                open={saAdvanced()}
+                onToggle={(e) => setSaAdvanced(e.currentTarget.open)}
               >
-                {saAdvanced() ? t("saHideAdvanced") : t("saShowAdvanced")}
-              </button>
-              <Show when={saAdvanced()}>
-                <input
-                  class="search-input"
-                  type="url"
-                  placeholder={t("saCustomApiPlaceholder")}
-                  value={saBaseUrl()}
-                  onInput={(e) => setSaBaseUrl(e.currentTarget.value)}
-                />
-              </Show>
+                <summary>{t("saShowAdvanced")}</summary>
+                <div class="sa-advanced-body">
+                  <input
+                    class="search-input"
+                    type="url"
+                    placeholder={t("saCustomApiPlaceholder")}
+                    value={saBaseUrl()}
+                    onInput={(e) => setSaBaseUrl(e.currentTarget.value)}
+                  />
+                </div>
+              </details>
               <button
                 type="button"
                 class="btn-primary"
@@ -1729,8 +1806,13 @@ function App() {
                 </button>
               </Show>
               <button type="button" class="btn-secondary" onClick={() => switchBackendMode("native")}>
-                {t("saSwitchToApp")}
+                {saRememberedList().length === 0 ? t("saUseDesktopAppInstead") : t("saSwitchToApp")}
               </button>
+              <Show when={saRememberedList().length === 0}>
+                <button type="button" class="btn-ghost btn-sm" onClick={showWelcomeGuide}>
+                  {t("back")}
+                </button>
+              </Show>
             </Show>
 
             <Show when={saStep() === 2}>
@@ -1967,7 +2049,7 @@ function App() {
                           setSaUsePhrase(false);
                         }}
                       >
-                        Approve from Desktop / Mobile instead
+                        {t("saApproveFromDevice")}
                       </button>
                     </Show>
                     <button
