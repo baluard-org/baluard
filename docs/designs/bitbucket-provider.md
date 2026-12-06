@@ -10,11 +10,11 @@ Bitbucket Cloud joins Baluard as the fourth forge: OAuth authorization-code over
 
 Primary flow is OAuth 2.0 three-legged (authorization code). Bitbucket supports three RFC-6749 grants plus a JWT exchange; there is no device flow, and PKCE is not documented anywhere (a 2023 Atlassian staff answer confirms it is missing, and no changelog entry adds it). The exchange requires Basic auth with the consumer's client_id and client_secret, so a shipped consumer secret rides in the app exactly like the existing `default_client_secret` slot.
 
-Scopes are fixed on the consumer at registration. Bitbucket rejects the per-request `scope` parameter (it fails if the request names anything the consumer does not carry), so the setup docs must name the exact checkboxes instead of a runtime scope ask.
+Scopes are fixed on the consumer at registration. Bitbucket rejects the per-request `scope` parameter (it fails if the request names anything the consumer does not carry), so the setup docs must name the exact checkboxes instead of a runtime scope ask. Fresh as of late 2026: the token response renamed its field from `scopes` to `scope` (third-party integrations broke on the difference), so Phase A token parsing reads `scope`.
 
 Access tokens live two hours. Refresh is the standard `grant_type=refresh_token` POST to `https://bitbucket.org/site/oauth2/access_token` with Basic consumer auth, so the existing `ProviderToken.expires_at` plus `ensure_valid_token` refresh path carries over unchanged.
 
-Consumers are registered per workspace, with a private-consumer flag. A public consumer lets any Bitbucket user run the flow, and the resulting token acts as that user, reaching the user's own repositories across their workspaces. This needs a live confirmation during implementation.
+Consumers are registered per workspace. Fresh UI note (2026-12-06): Bitbucket renamed the feature from OAuth consumers to OAuth clients — the current path is workspace Settings, Apps and features, OAuth clients, Create OAuth client, with grant-type checkboxes (Authorization code and Refresh token on, Client credentials off) and the old this-is-a-private-consumer checkbox gone; every client now behaves as the old private consumer, so key and secret come straight from the form and the public-consumer question above is moot. The Atlassian support doc (Use OAuth on Bitbucket Cloud) still carries the old consumer names and lags the UI.
 
 Loopback redirects follow the native-app convention: register the callback as `http://localhost` and the backend ignores the port, so the desktop listener can bind an ephemeral port. Community-documented; confirm live.
 
