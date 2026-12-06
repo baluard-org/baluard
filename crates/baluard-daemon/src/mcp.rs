@@ -352,7 +352,7 @@ pub async fn run_search(
     if !state.is_unlocked().await {
         return err_response("locked");
     }
-    let metas = match state.list_cipher_meta().await {
+    let metas = match state.ciphers().list_cipher_meta().await {
         Ok(metas) => metas,
         Err(e) => return err_response(e),
     };
@@ -371,7 +371,7 @@ pub async fn run_search(
         if rows.len() >= baluard_mcp::SEARCH_RESULT_CAP {
             break;
         }
-        let uris = match state.get_cipher(&meta.id.to_string(), true).await {
+        let uris = match state.ciphers().get_cipher(&meta.id.to_string(), true).await {
             Ok(json) => serde_json::from_str::<serde_json::Value>(&json)
                 .ok()
                 .and_then(|v| {
@@ -408,14 +408,14 @@ async fn run_secret_tool(
 ) -> Result<String, String> {
     match tool {
         McpAction::GetLogin => {
-            let json = state.get_cipher(item_id, true).await?;
+            let json = state.ciphers().get_cipher(item_id, true).await?;
             let cipher: serde_json::Value =
                 serde_json::from_str(&json).map_err(|_| "item is malformed".to_string())?;
             serde_json::to_string(&baluard_mcp::project_login(&cipher)?)
                 .map_err(|e| format!("item projection failed: {e}"))
         }
         McpAction::GetTotp => {
-            let json = state.get_cipher(item_id, true).await?;
+            let json = state.ciphers().get_cipher(item_id, true).await?;
             let cipher: serde_json::Value =
                 serde_json::from_str(&json).map_err(|_| "item is malformed".to_string())?;
             let has_totp = cipher
@@ -425,7 +425,7 @@ async fn run_secret_tool(
             if !has_totp {
                 return Err("this entry has no TOTP configured".to_string());
             }
-            let code = state.totp_code(item_id).await?;
+            let code = state.ciphers().totp_code(item_id).await?;
             let name = cipher
                 .get("name")
                 .and_then(serde_json::Value::as_str)

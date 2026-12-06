@@ -363,7 +363,7 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     counters — that their own device could never push; refuse here,
     //     where the extension can show it.
     if bridge_write_gated(&req.action)
-        && let Err(reason) = state.bridge_write_allowed().await
+        && let Err(reason) = state.auth().bridge_write_allowed().await
     {
         log::warn!("[daemon] bridge {} refused: {reason}", req.action);
         return err_response(reason);
@@ -676,7 +676,7 @@ pub async fn bridge_update_preserves_protected(
         // compare yet.
         return Ok(());
     };
-    let existing_json = state.get_cipher(id, true).await?;
+    let existing_json = state.ciphers().get_cipher(id, true).await?;
     let existing: serde_json::Value =
         serde_json::from_str(&existing_json).map_err(|e| format!("existing cipher parse: {e}"))?;
     let existing_kind = existing.get("kind");
@@ -715,7 +715,7 @@ pub async fn bridge_read_matches_page(
     // domains) as bridge.match, so a suggested credential is exactly a
     // readable credential - never loosely accepted, never falsely
     // rejected on an equivalent domain.
-    match state.cipher_matches_uri(id, url).await? {
+    match state.ciphers().cipher_matches_uri(id, url).await? {
         true => Ok(()),
         false => {
             let want = hostname_of(url);
@@ -885,7 +885,7 @@ pub async fn after_mutation(state: &SharedVaultState, action: &str, resp: &Gatew
     // current cipher state (vault.delete/archive land as Locked and
     // unpublish). Best-effort: a mirror failure must never fail the
     // mutation the user just made.
-    if let Err(e) = state.outbox_resync().await {
+    if let Err(e) = state.spaces().outbox_resync().await {
         log::warn!("[daemon] outbox mirror after {}: {e}", action);
     }
     // The resync writes the git-tracked outbox registry after the
@@ -936,7 +936,7 @@ impl MobileDispatcher {
                     ),
                     Err(_) => (req.payload.clone(), false),
                 };
-                match state.get_cipher(&id, decrypt).await {
+                match state.ciphers().get_cipher(&id, decrypt).await {
                     Ok(json) => ok_resp(json, None),
                     Err(e) => err_response(e),
                 }
@@ -945,7 +945,7 @@ impl MobileDispatcher {
                 if req.payload.is_empty() {
                     return err_response("Missing cipher JSON in payload");
                 }
-                match state.add_cipher(&req.payload).await {
+                match state.ciphers().add_cipher(&req.payload).await {
                     Ok(id) => ok_resp(id, None),
                     Err(e) => err_response(e),
                 }
@@ -954,7 +954,7 @@ impl MobileDispatcher {
                 if req.payload.is_empty() {
                     return err_response("Missing update JSON in payload");
                 }
-                match state.update_cipher(&req.payload).await {
+                match state.ciphers().update_cipher(&req.payload).await {
                     Ok(()) => ok_resp("updated", None),
                     Err(e) => err_response(e),
                 }
@@ -969,26 +969,26 @@ impl MobileDispatcher {
                     .ok()
                     .and_then(|v| v["id"].as_str().map(str::to_string))
                     .unwrap_or_else(|| req.payload.clone());
-                match state.totp_code(&id).await {
+                match state.ciphers().totp_code(&id).await {
                     Ok(json) => ok_resp(json, None),
                     Err(e) => err_response(e),
                 }
             }
-            "generator.history_add" => match state.generator_history_add(&req.payload).await {
+            "generator.history_add" => match state.ciphers().generator_history_add(&req.payload).await {
                 Ok(json) => ok_resp(json, None),
                 Err(e) => err_response(e),
             },
-            "generator.history_clear" => match state.generator_history_clear().await {
+            "generator.history_clear" => match state.ciphers().generator_history_clear().await {
                 Ok(()) => ok_resp("{}", None),
                 Err(e) => err_response(e),
             },
             "passkey.provider_register" => match provider_register_args(&req.payload) {
                 Ok((request_json, origin, cdj, cdh, uv)) => {
-                    if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
+                    if let Err(gate) = state.auth().uv_bridge_claim_allowed(uv).await {
                         return err_response(gate);
                     }
                     match state
-                        .passkey_provider_register(
+                        .ciphers().passkey_provider_register(
                             &request_json,
                             &origin,
                             cdj.as_deref(),
@@ -1005,11 +1005,11 @@ impl MobileDispatcher {
             },
             "passkey.provider_assert" => match provider_assert_args(&req.payload) {
                 Ok((request_json, origin, cred, cdj, cdh, uv)) => {
-                    if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
+                    if let Err(gate) = state.auth().uv_bridge_claim_allowed(uv).await {
                         return err_response(gate);
                     }
                     match state
-                        .passkey_provider_assert(
+                        .ciphers().passkey_provider_assert(
                             &request_json,
                             &origin,
                             &cred,
@@ -1028,7 +1028,7 @@ impl MobileDispatcher {
             "passkey.store_registered" => match store_registered_args(&req.payload) {
                 Ok((ceremony_id, cipher_id, new_login)) => {
                     match state
-                        .passkey_store_registered(
+                        .ciphers().passkey_store_registered(
                             &ceremony_id,
                             cipher_id.as_deref(),
                             new_login.as_deref(),
@@ -1053,7 +1053,7 @@ impl MobileDispatcher {
                 if ceremony_id.is_empty() {
                     err_response("Missing 'ceremony_id'")
                 } else {
-                    match state.passkey_consume_assertion(&ceremony_id).await {
+                    match state.ciphers().passkey_consume_assertion(&ceremony_id).await {
                         Ok(json) => ok_resp(json, None),
                         Err(e) => err_response(e),
                     }
@@ -1062,7 +1062,7 @@ impl MobileDispatcher {
             // Runtime equivalent of the daemon arm's lazy-activate backstop:
             // idempotent, no-ops when already active, refuses a locked vault.
             "sync.autosync_status" => {
-                state.activate_autosync_after_remote().await;
+                state.sync().activate_autosync_after_remote().await;
                 let status = state.autosync.status().await;
                 match serde_json::to_string(&status) {
                     Ok(json) => ok_resp(json, None),
@@ -1114,7 +1114,7 @@ pub async fn handle_bridge_search(
             .as_str()
             .unwrap_or(&slug)
             .to_string();
-        let Ok(metas) = state.list_cipher_meta().await else {
+        let Ok(metas) = state.ciphers().list_cipher_meta().await else {
             continue;
         };
         for m in organize_meta_matches(metas, &query.to_lowercase()) {
@@ -1247,7 +1247,7 @@ pub async fn handle_bridge_match(
             continue;
         };
         vault_rank.push((space, slug.clone(), name.clone()));
-        let Ok(raw) = state.autofill_query(&url).await else {
+        let Ok(raw) = state.ciphers().autofill_query(&url).await else {
             continue;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -1311,7 +1311,7 @@ pub async fn handle_bridge_passkey_list(
     for entry in merge_fanout_rows(host).await {
         let Some(state) = entry.state else { continue };
         let payload = serde_json::json!({ "rp_id": rp_id }).to_string();
-        match state.passkey_list(&payload).await {
+        match state.ciphers().passkey_list(&payload).await {
             Ok(json) => {
                 if let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&json) {
                     for mut row in list {
@@ -2044,7 +2044,7 @@ mod mobile_dispatcher_tests {
             tags: vec![],
         };
         state
-            .add_cipher(&serde_json::to_string(&input).unwrap())
+            .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
             .await
             .unwrap();
     }
@@ -2214,7 +2214,7 @@ mod mobile_dispatcher_tests {
                 tags: vec![],
             };
             state
-                .add_cipher(&serde_json::to_string(&input).unwrap())
+                .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
                 .await
                 .unwrap();
         }
@@ -2441,7 +2441,7 @@ mod mobile_dispatcher_tests {
         state.open().await.unwrap();
         state.unlock("pw").await.unwrap();
         // Force the UV verification stamp stale.
-        state.clear_uv_verification();
+        state.auth().clear_uv_verification();
 
         let mobile = MobileDispatcher;
         for (action, payload) in [
@@ -2473,7 +2473,7 @@ mod mobile_dispatcher_tests {
         }
 
         // Control: fresh UV stamp passes the UV gate (fails only on dummy ceremony JSON).
-        state.stamp_uv_verification();
+        state.auth().stamp_uv_verification();
         let resp = mobile
             .dispatch(
                 GatewayRequest {

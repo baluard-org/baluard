@@ -68,7 +68,7 @@ mod real_vault {
     async fn attach_round_trip_preserves_plaintext() {
         let (_dir, state) = open_unlocked("attach-rt").await;
         let id = state
-            .add_cipher(&serde_json::to_string(&login_input("Doc")).unwrap())
+            .ciphers().add_cipher(&serde_json::to_string(&login_input("Doc")).unwrap())
             .await
             .unwrap();
         let plaintext = b"hello attachment world";
@@ -78,14 +78,14 @@ mod real_vault {
             "data_base64": base64::engine::general_purpose::STANDARD.encode(plaintext),
         })
         .to_string();
-        let resp = state.attach_upload(&payload).await.expect("upload");
+        let resp = state.ciphers().attach_upload(&payload).await.expect("upload");
         let v: serde_json::Value = serde_json::from_str(&resp).expect("json");
         let attach_id = v["id"].as_str().expect("id").to_string();
         assert_eq!(v["filename"], "test.txt");
 
         // Download round-trip.
         let download = state
-            .attach_download(
+            .ciphers().attach_download(
                 &serde_json::json!({
                     "cipher_id": id.to_string(),
                     "attachment_id": attach_id,
@@ -107,11 +107,11 @@ mod real_vault {
     async fn attach_delete_removes_from_metadata() {
         let (_dir, state) = open_unlocked("attach-del").await;
         let id = state
-            .add_cipher(&serde_json::to_string(&login_input("X")).unwrap())
+            .ciphers().add_cipher(&serde_json::to_string(&login_input("X")).unwrap())
             .await
             .unwrap();
         let upload = state
-            .attach_upload(
+            .ciphers().attach_upload(
                 &serde_json::json!({
                     "cipher_id": id.to_string(),
                     "filename": "a.bin",
@@ -127,14 +127,14 @@ mod real_vault {
             .to_string();
 
         // Confirm it's listed on the cipher.
-        let cipher_json = state.get_cipher(&id.to_string(), false).await.expect("get");
+        let cipher_json = state.ciphers().get_cipher(&id.to_string(), false).await.expect("get");
         let cipher: serde_json::Value = serde_json::from_str(&cipher_json).expect("json");
         let attachments = cipher["attachments"].as_array().expect("attachments");
         assert_eq!(attachments.len(), 1, "attachment present before delete");
 
         // Delete.
         state
-            .attach_delete(
+            .ciphers().attach_delete(
                 &serde_json::json!({
                     "cipher_id": id.to_string(),
                     "attachment_id": attach_id,
@@ -145,7 +145,7 @@ mod real_vault {
             .expect("delete");
 
         // Re-fetch and confirm attachment gone.
-        let cipher_json = state.get_cipher(&id.to_string(), false).await.expect("get");
+        let cipher_json = state.ciphers().get_cipher(&id.to_string(), false).await.expect("get");
         let cipher: serde_json::Value = serde_json::from_str(&cipher_json).expect("json");
         let attachments = cipher["attachments"].as_array().expect("attachments");
         assert!(attachments.is_empty(), "attachment removed");
@@ -155,7 +155,7 @@ mod real_vault {
     async fn attach_upload_rejects_oversized() {
         let (_dir, state) = open_unlocked("attach-oversize").await;
         let id = state
-            .add_cipher(&serde_json::to_string(&login_input("X")).unwrap())
+            .ciphers().add_cipher(&serde_json::to_string(&login_input("X")).unwrap())
             .await
             .unwrap();
         // 3 MB > 2 MB cap.
@@ -166,7 +166,7 @@ mod real_vault {
             "data_base64": base64::engine::general_purpose::STANDARD.encode(&big),
         })
         .to_string();
-        let err = state.attach_upload(&payload).await.unwrap_err();
+        let err = state.ciphers().attach_upload(&payload).await.unwrap_err();
         assert!(
             err.contains("File too large") || err.contains("2MB"),
             "expected oversize error, got: {err}"
@@ -181,7 +181,7 @@ mod real_vault {
             "data_base64": base64::engine::general_purpose::STANDARD.encode(b"data"),
         })
         .to_string();
-        let err = state.attach_upload(&payload).await.unwrap_err();
+        let err = state.ciphers().attach_upload(&payload).await.unwrap_err();
         assert!(err.contains("cipher_id") || err.contains("missing"));
     }
 
@@ -197,7 +197,7 @@ mod real_vault {
             "data_base64": base64::engine::general_purpose::STANDARD.encode(b"data"),
         })
         .to_string();
-        let err = state.attach_upload(&payload).await.unwrap_err();
+        let err = state.ciphers().attach_upload(&payload).await.unwrap_err();
         assert!(err.contains("locked") || err.contains("Cipher not found"));
     }
 

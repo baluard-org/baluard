@@ -154,6 +154,21 @@ impl From<String> for BaluardError {
     }
 }
 
+impl From<baluard_runtime::error::RuntimeError> for BaluardError {
+    fn from(e: baluard_runtime::error::RuntimeError) -> Self {
+        use baluard_runtime::error::RuntimeError;
+        match e {
+            RuntimeError::WrongPassword => Self::WrongPassword,
+            RuntimeError::NotFound(detail) => Self::NotFound { detail },
+            RuntimeError::InvalidInput(detail) => Self::InvalidInput { detail },
+            RuntimeError::Core(ce) => Self::from(ce),
+            other => Self::Vault {
+                detail: other.to_string(),
+            },
+        }
+    }
+}
+
 /// Library version (embedded in vault format headers).
 #[uniffi::export]
 pub fn mobile_version() -> u32 {
@@ -503,7 +518,7 @@ impl MobileVault {
         // autofill process shares this method and must not sync). The
         // main app arms its coordinator itself via
         // activate_autosync_after_remote after this returns.
-        Ok(self.state.unlock_with_kek_lean(&arr).await?)
+        Ok(self.state.auth().unlock_with_kek(&arr, true).await?)
     }
 
     /// Whether the vault currently holds an unlocked handle in memory.
@@ -515,7 +530,7 @@ impl MobileVault {
     /// subscription entitlement. Default is on; the play flavor turns it off
     /// while locked, and off also stops a loop an earlier entitled unlock started.
     pub async fn set_autosync_allowed(&self, allowed: bool) {
-        self.state.set_autosync_allowed(allowed).await;
+        self.state.sync().set_autosync_allowed(allowed).await;
     }
 
     // ── Cipher CRUD (Phase 3 list/detail + Phase 4 edit/TOTP) ────────────
@@ -528,7 +543,7 @@ impl MobileVault {
     /// List all ciphers' metadata (id, name, type, favorite, username).
     /// Lightweight: no decryption of field values, just the index.
     pub async fn list_ciphers(&self) -> Result<Vec<MobileCipherMeta>, BaluardError> {
-        let metas = self.state.list_cipher_meta().await?;
+        let metas = self.state.ciphers().list_cipher_meta().await?;
         Ok(metas.into_iter().map(MobileCipherMeta::from).collect())
     }
 
@@ -536,7 +551,7 @@ impl MobileVault {
     /// `kind` object + flat top-level fields). `decrypt` true returns field
     /// values (password, notes); false returns masked/placeholder values.
     pub async fn get_cipher(&self, id: String, decrypt: bool) -> Result<String, BaluardError> {
-        Ok(self.state.get_cipher(&id, decrypt).await?)
+        Ok(self.state.ciphers().get_cipher(&id, decrypt).await?)
     }
 
     /// Import entries from an external password manager (G2, one parser
@@ -591,7 +606,7 @@ impl MobileVault {
             }
         };
         self.state
-            .import_ciphers(parsed)
+            .ciphers().import_ciphers(parsed)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -606,17 +621,17 @@ impl MobileVault {
         match format.as_str() {
             "baluard" | "baluard-backup" | "baluard.vault" => self
                 .state
-                .export_backup_json()
+                .ciphers().export_backup_json()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             "bw-json" => self
                 .state
-                .export_bw_json()
+                .ciphers().export_bw_json()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             "bw-csv" => self
                 .state
-                .export_bw_csv()
+                .ciphers().export_bw_csv()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             other => Err(BaluardError::InvalidInput {
@@ -637,7 +652,7 @@ impl MobileVault {
     ) -> Result<EncryptedBackup, BaluardError> {
         let (container, entries) = self
             .state
-            .export_backup_encrypted(&passphrase)
+            .ciphers().export_backup_encrypted(&passphrase)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })?;
         Ok(EncryptedBackup { container, entries })
@@ -651,7 +666,7 @@ impl MobileVault {
         container: Vec<u8>,
     ) -> Result<String, BaluardError> {
         self.state
-            .import_backup_encrypted(&passphrase, &container)
+            .ciphers().import_backup_encrypted(&passphrase, &container)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -664,22 +679,7 @@ impl MobileVault {
     /// rate-limit budget by design. Returns the grant expiry (unix
     /// seconds) from the runtime's 30s window.
     pub async fn reprompt_verify(&self, master_password: String) -> Result<u64, BaluardError> {
-        let json = self
-            .state
-            .reprompt_verify(&master_password)
-            .await
-            .map_err(|e| {
-                if e.contains("Incorrect master password") {
-                    BaluardError::WrongPassword
-                } else {
-                    BaluardError::Vault { detail: e }
-                }
-            })?;
-        let v: serde_json::Value =
-            serde_json::from_str(&json).map_err(|e| BaluardError::Vault {
-                detail: e.to_string(),
-            })?;
-        Ok(v["expires_at"].as_u64().unwrap_or(0))
+        Ok(self.state.auth().reprompt_verify(&master_password).await?)
     }
 
     // ── Security lifecycle (G3/G5/G6): rotation, fleet, kit ──
@@ -693,10 +693,11 @@ impl MobileVault {
         &self,
         old_password: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        Ok(self
+            .state
+            .auth()
             .rotate_recovery_phrase(&old_password)
-            .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .await?)
     }
 
     /// Custom-remote credentials: store or update the device-local files.
@@ -705,7 +706,7 @@ impl MobileVault {
     /// the artifacts are gitignored device-local state.
     pub async fn git_credentials_set(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .git_credentials_set(&payload)
+            .sync().git_credentials_set(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -713,7 +714,7 @@ impl MobileVault {
     /// The vault's origin remote URL, for credential and sync UIs.
     pub async fn git_remote_url(&self) -> Result<String, BaluardError> {
         self.state
-            .git_remote_url()
+            .sync().git_remote_url()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -749,7 +750,7 @@ impl MobileVault {
         // The unlock-time autosync activation skipped this vault (no remote
         // yet at unlock); arm it now so debounced mutation nudges actually
         // push instead of silently no-opping.
-        self.state.activate_autosync_after_remote().await;
+        self.state.sync().activate_autosync_after_remote().await;
         Ok(new)
     }
 
@@ -774,7 +775,7 @@ impl MobileVault {
         )
         .await
         .map_err(|e| BaluardError::Vault { detail: e })?;
-        self.state.activate_autosync_after_remote().await;
+        self.state.sync().activate_autosync_after_remote().await;
         Ok(new)
     }
 
@@ -796,7 +797,7 @@ impl MobileVault {
         )
         .await
         .map_err(|e| BaluardError::Vault { detail: e })?;
-        self.state.activate_autosync_after_remote().await;
+        self.state.sync().activate_autosync_after_remote().await;
         Ok(new)
     }
 
@@ -804,7 +805,7 @@ impl MobileVault {
     /// total}. Key material is masked daemon-side.
     pub async fn devices_list(&self) -> Result<String, BaluardError> {
         self.state
-            .devices()
+            .devices().list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -814,7 +815,7 @@ impl MobileVault {
     /// should surface a busy state. Refuses the current device.
     pub async fn device_revoke(&self, device_id: String) -> Result<String, BaluardError> {
         self.state
-            .device_revoke(&device_id)
+            .devices().device_revoke(&device_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -822,7 +823,7 @@ impl MobileVault {
     /// Space Recovery Kit status: {enabled}.
     pub async fn space_kit_status(&self) -> Result<String, BaluardError> {
         self.state
-            .space_kit_status()
+            .spaces().space_kit_status()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -831,7 +832,7 @@ impl MobileVault {
     /// approval). Returns {phrase} shown exactly once.
     pub async fn space_kit_enable(&self) -> Result<String, BaluardError> {
         self.state
-            .space_kit_enable()
+            .spaces().space_kit_enable()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -840,7 +841,7 @@ impl MobileVault {
     /// Returns {removed}.
     pub async fn space_kit_disable(&self) -> Result<String, BaluardError> {
         self.state
-            .space_kit_disable()
+            .spaces().space_kit_disable()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -853,7 +854,7 @@ impl MobileVault {
     /// List user groups. Returns {"groups": [{id, name, members: [uuid]}]}.
     pub async fn groups_list(&self) -> Result<String, BaluardError> {
         self.state
-            .groups_list()
+            .spaces().groups_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -861,7 +862,7 @@ impl MobileVault {
     /// Create a group. Payload {"name"}. Returns {"id"}.
     pub async fn group_create(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .group_create(&payload)
+            .spaces().group_create(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -869,7 +870,7 @@ impl MobileVault {
     /// Rename a group. Payload {"id", "name"}.
     pub async fn group_rename(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .group_rename(&payload)
+            .spaces().group_rename(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -879,7 +880,7 @@ impl MobileVault {
     /// Payload {"id"}.
     pub async fn group_delete(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .group_delete(&payload)
+            .spaces().group_delete(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -887,7 +888,7 @@ impl MobileVault {
     /// Add a member to a group. Payload {"id", "member_id"}.
     pub async fn group_member_add(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .group_member_add(&payload)
+            .spaces().group_member_add(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -895,7 +896,7 @@ impl MobileVault {
     /// Remove a member from a group. Payload {"id", "member_id"}.
     pub async fn group_member_remove(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .group_member_remove(&payload)
+            .spaces().group_member_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -904,7 +905,7 @@ impl MobileVault {
     /// with entries {cipher_id, name, reason}. Decrypts the whole vault.
     pub async fn health_report(&self) -> Result<String, BaluardError> {
         self.state
-            .health_report()
+            .devices().health_report()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -932,7 +933,7 @@ impl MobileVault {
     /// Returns the import summary JSON ({item_name, sender, ...}).
     pub async fn import_shared_package(&self, package_b64: String) -> Result<String, BaluardError> {
         self.state
-            .import_item_package(&package_b64)
+            .spaces().import_item_package(&package_b64)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -943,7 +944,7 @@ impl MobileVault {
     /// boundary; only the current code does).
     pub async fn open_shared_contact(&self, reveal_b64: String) -> Result<String, BaluardError> {
         self.state
-            .open_contact_reveal(&reveal_b64)
+            .spaces().open_contact_reveal(&reveal_b64)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -961,7 +962,7 @@ impl MobileVault {
         include_totp: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .export_guest_reveal(&cipher_id, expires_at, include_totp)
+            .spaces().export_guest_reveal(&cipher_id, expires_at, include_totp)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -980,7 +981,7 @@ impl MobileVault {
         {
             return Err(BaluardError::SecurityKeyRequired);
         }
-        Ok(self.state.autofill_query(&target).await?)
+        Ok(self.state.ciphers().autofill_query(&target).await?)
     }
 
     /// Record a user TRUST decision for a (package, domain) pairing
@@ -993,7 +994,7 @@ impl MobileVault {
     ) -> Result<(), BaluardError> {
         Ok(self
             .state
-            .autofill_app_trust_set(&package, &domain, true)
+            .ciphers().autofill_app_trust_set(&package, &domain, true)
             .await?)
     }
 
@@ -1006,32 +1007,32 @@ impl MobileVault {
     ) -> Result<(), BaluardError> {
         Ok(self
             .state
-            .autofill_app_trust_set(&package, &domain, false)
+            .ciphers().autofill_app_trust_set(&package, &domain, false)
             .await?)
     }
 
     /// Add a new cipher (JSON payload per the daemon wire format). Returns the
     /// new cipher's JSON (with generated id, tier, epoch).
     pub async fn add_cipher(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.add_cipher(&payload).await?)
+        Ok(self.state.ciphers().add_cipher(&payload).await?)
     }
 
     /// Update an existing cipher (JSON payload). Parses `kind` from the
     /// payload (does NOT clone the existing kind).
     pub async fn update_cipher(&self, payload: String) -> Result<(), BaluardError> {
-        Ok(self.state.update_cipher(&payload).await?)
+        Ok(self.state.ciphers().update_cipher(&payload).await?)
     }
 
     /// Append a fill origin to a login cipher's URI list when absent
     /// (autofill "Autofill & save"). Returns true when the cipher changed.
     /// Refused for reprompt-protected and non-login entries.
     pub async fn autofill_add_uri(&self, id: String, uri: String) -> Result<bool, BaluardError> {
-        Ok(self.state.autofill_add_uri(&id, &uri).await?)
+        Ok(self.state.ciphers().autofill_add_uri(&id, &uri).await?)
     }
 
     /// Delete a cipher by id.
     pub async fn delete_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.delete_cipher(&id).await?)
+        Ok(self.state.ciphers().delete_cipher(&id).await?)
     }
 
     /// Read the shared attachments-line status for the cleanup
@@ -1041,7 +1042,7 @@ impl MobileVault {
     /// out. Works on a locked vault. Returns JSON
     /// `{tip, rewritten, foreign, rewrite_signed, compaction}`.
     pub async fn attach_status(&self) -> Result<String, BaluardError> {
-        Ok(self.state.attach_status("{}").await?)
+        Ok(self.state.devices().attach_status("{}").await?)
     }
 
     /// Acknowledge the offered attachments-line tip after the cleanup
@@ -1049,7 +1050,7 @@ impl MobileVault {
     /// a stale accept when the line changed while reviewing.
     pub async fn attach_ack(&self, tip: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "tip": tip }).to_string();
-        Ok(self.state.attach_ack(&payload).await?)
+        Ok(self.state.devices().attach_ack(&payload).await?)
     }
 
     /// Read the shared advisory message board status for the cleanup
@@ -1060,7 +1061,7 @@ impl MobileVault {
     /// `{tip, rewritten, foreign, rewrite_signed, compaction}`.
     pub async fn msg_board_status(&self) -> Result<String, BaluardError> {
         self.state
-            .msg_board_status("{}")
+            .devices().msg_board_status("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1071,7 +1072,7 @@ impl MobileVault {
     pub async fn msg_board_ack(&self, tip: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "tip": tip }).to_string();
         self.state
-            .msg_board_ack(&payload)
+            .devices().msg_board_ack(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1082,7 +1083,7 @@ impl MobileVault {
     /// the write lock. Returns JSON `{discarded}`.
     pub async fn attach_resolve(&self) -> Result<String, BaluardError> {
         self.state
-            .attach_resolve("{}")
+            .devices().attach_resolve("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1093,31 +1094,31 @@ impl MobileVault {
     /// action) or when an upload is still syncing. Returns JSON
     /// `{reclaimed, reclaimed_bytes, kept}`.
     pub async fn attach_compact(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.attach_compact(&payload).await?)
+        Ok(self.state.devices().attach_compact(&payload).await?)
     }
 
     /// Upload an attachment to a cipher.
     /// Payload: `{ cipher_id, filename, data_base64 }`.
     pub async fn attach_upload(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.attach_upload(&payload).await?)
+        Ok(self.state.ciphers().attach_upload(&payload).await?)
     }
 
     /// Download and decrypt an attachment from a cipher.
     /// Payload: `{ cipher_id, attachment_id }`.
     pub async fn attach_download(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.attach_download(&payload).await?)
+        Ok(self.state.ciphers().attach_download(&payload).await?)
     }
 
     /// Delete an attachment from a cipher.
     /// Payload: `{ cipher_id, attachment_id }`.
     pub async fn attach_delete(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.attach_delete(&payload).await?)
+        Ok(self.state.ciphers().attach_delete(&payload).await?)
     }
 
     /// Current TOTP code for a cipher (6 digits + seconds-until-rollover).
     /// The TOTP seed NEVER crosses the FFI boundary; only the derived code.
     pub async fn totp_code(&self, id: String) -> Result<String, BaluardError> {
-        Ok(self.state.totp_code(&id).await?)
+        Ok(self.state.ciphers().totp_code(&id).await?)
     }
 
     // ── Sync lifecycle events (Phase 5; plan §3.2/§3.5) ──────────────────
@@ -1166,96 +1167,25 @@ impl MobileVault {
 
     /// P2P sync status JSON (ADR 0113); returns disabled when built without `p2p`.
     pub async fn p2p_status(&self) -> String {
-        #[cfg(feature = "p2p")]
-        {
-            let st = self.state.p2p.status().await;
-            serde_json::to_string(&st).unwrap_or_else(|_| "{\"enabled\":false}".into())
-        }
-        #[cfg(not(feature = "p2p"))]
-        {
-            "{\"enabled\":false,\"running\":false}".to_string()
-        }
+        let st = self.state.sync().p2p_status().await;
+        serde_json::to_string(&st).unwrap_or_else(|_| "{\"enabled\":false}".into())
     }
 
     /// Enable foreground P2P sync on mobile using the enrolled device signing key.
     pub async fn p2p_enable(&self) -> Result<String, BaluardError> {
-        #[cfg(feature = "p2p")]
-        {
-            if !self.state.is_unlocked().await {
-                return Err(BaluardError::Vault {
-                    detail: "Vault is locked. Unlock first.".into(),
-                });
-            }
-            let seal = self.state.devkey_seal().await;
-            let device_id = self.state.device_id().await;
-            let vp = self.state.vault_path.clone();
-            let seed = baluard_core::sync::engine::SyncEngine::load_device_signing_seed(
-                &vp,
-                seal.as_deref(),
-                Some(&device_id),
-            )?;
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-            self.state
-                .p2p
-                .start(&seed, vp, &pubkeys)
-                .await
-                .map_err(|detail| BaluardError::Vault { detail })
-        }
-        #[cfg(not(feature = "p2p"))]
-        Err(BaluardError::Vault {
-            detail: "P2P sync is not enabled in this build".into(),
-        })
+        let st = self.state.sync().p2p_enable().await?;
+        Ok(st.node_id.unwrap_or_default())
     }
 
     /// Disable P2P sync and stop the mobile endpoint.
     pub async fn p2p_disable(&self) {
-        #[cfg(feature = "p2p")]
-        {
-            self.state.p2p.set_enabled(false);
-            self.state.p2p.stop().await;
-        }
+        let _ = self.state.sync().p2p_disable().await;
     }
 
     /// Sync directly with an enrolled peer NodeId (ADR 0113).
     pub async fn p2p_sync(&self, peer_node_id: String) -> Result<String, BaluardError> {
-        #[cfg(feature = "p2p")]
-        {
-            if !self.state.is_unlocked().await {
-                return Err(BaluardError::Vault {
-                    detail: "Vault is locked. Unlock first.".into(),
-                });
-            }
-            let peer: iroh::NodeId =
-                peer_node_id
-                    .trim()
-                    .parse()
-                    .map_err(|e| BaluardError::Vault {
-                        detail: format!("Invalid peer NodeId: {e}"),
-                    })?;
-            let _cycle = self.state.autosync.cycle_lock_guard().await;
-            let seal = self.state.devkey_seal().await;
-            let device_id = self.device_id().await;
-            let vp = self.state.vault_path.clone();
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-            self.state.p2p.update_roster_pubkeys(&pubkeys).await;
-            let res = self
-                .state
-                .p2p
-                .sync_peer(peer, "main", &vp, &device_id, seal.as_deref().copied())
-                .await
-                .map_err(|detail| BaluardError::Vault { detail })?;
-            let pubkeys_after =
-                baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-            self.state.p2p.update_roster_pubkeys(&pubkeys_after).await;
-            Ok(format!("{res:?}"))
-        }
-        #[cfg(not(feature = "p2p"))]
-        {
-            let _ = peer_node_id;
-            Err(BaluardError::Vault {
-                detail: "P2P sync is not enabled in this build".into(),
-            })
-        }
+        let res = self.state.sync().p2p_sync(&peer_node_id).await?;
+        Ok(format!("{res:?}"))
     }
 
     /// User pull-to-refresh / "Sync now". Returns the pull report tag
@@ -1264,18 +1194,15 @@ impl MobileVault {
     /// cause on `error` and `skipped`, so the UI can toast what actually
     /// happened instead of a blanket failure.
     pub async fn sync_pull_now(&self) -> SyncPullOutcome {
-        let dn = self.device_id().await;
-        let (report, detail) = self.state.autosync.pull_now_detailed(dn).await;
-        #[cfg(feature = "p2p")]
-        {
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                &self.state.vault_path,
-            );
-            self.state.p2p.update_roster_pubkeys(&pubkeys).await;
-        }
-        SyncPullOutcome {
-            tag: report.tag().to_string(),
-            detail,
+        match self.state.sync().sync_pull_now().await {
+            Ok(report) => SyncPullOutcome {
+                tag: report.tag().to_string(),
+                detail: report.detail().map(str::to_string),
+            },
+            Err(e) => SyncPullOutcome {
+                tag: "error".to_string(),
+                detail: Some(e.to_string()),
+            },
         }
     }
 
@@ -1284,18 +1211,15 @@ impl MobileVault {
     /// pending content — the frozen-dot wedge — and honors the conflict
     /// pause. Same outcome shape as `sync_pull_now`.
     pub async fn sync_now(&self) -> SyncPullOutcome {
-        let dn = self.device_id().await;
-        let (report, detail) = self.state.autosync.sync_now_detailed(dn).await;
-        #[cfg(feature = "p2p")]
-        {
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                &self.state.vault_path,
-            );
-            self.state.p2p.update_roster_pubkeys(&pubkeys).await;
-        }
-        SyncPullOutcome {
-            tag: report.tag().to_string(),
-            detail,
+        match self.state.sync().sync_now().await {
+            Ok(report) => SyncPullOutcome {
+                tag: report.tag().to_string(),
+                detail: report.detail().map(str::to_string),
+            },
+            Err(e) => SyncPullOutcome {
+                tag: "error".to_string(),
+                detail: Some(e.to_string()),
+            },
         }
     }
 
@@ -1305,7 +1229,7 @@ impl MobileVault {
     /// after a biometric or security-key KEK unlock — the password unlock's
     /// tail performs the same activation.
     pub async fn activate_autosync_after_remote(&self) {
-        self.state.activate_autosync_after_remote().await;
+        self.state.sync().activate_autosync_after_remote().await;
     }
 
     /// Host-scheduled 30s probe while Offline + foregrounded (the one piece of
@@ -1328,19 +1252,19 @@ impl MobileVault {
 
     /// List cipher metadata for entries that have a TOTP seed (hub card).
     pub async fn list_totp_ciphers(&self) -> Result<Vec<MobileCipherMeta>, BaluardError> {
-        let metas = self.state.list_totp_meta().await?;
+        let metas = self.state.ciphers().list_totp_meta().await?;
         Ok(metas.into_iter().map(MobileCipherMeta::from).collect())
     }
 
     /// List archived cipher metadata (Archive view).
     pub async fn list_archived_ciphers(&self) -> Result<Vec<MobileCipherMeta>, BaluardError> {
-        let metas = self.state.list_archived_meta().await?;
+        let metas = self.state.ciphers().list_archived_meta().await?;
         Ok(metas.into_iter().map(MobileCipherMeta::from).collect())
     }
 
     /// List trashed cipher metadata (Trash view).
     pub async fn list_trash_ciphers(&self) -> Result<Vec<MobileCipherMeta>, BaluardError> {
-        let metas = self.state.list_trash_meta().await?;
+        let metas = self.state.ciphers().list_trash_meta().await?;
         Ok(metas.into_iter().map(MobileCipherMeta::from).collect())
     }
 
@@ -1350,14 +1274,14 @@ impl MobileVault {
     /// strings only, matching the desktop generator (RSA removed, L7).
     pub async fn ssh_generate_key(&self, key_type: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "type": key_type }).to_string();
-        Ok(self.state.ssh_generate_key(&payload).await?)
+        Ok(self.state.devices().ssh_generate_key(&payload).await?)
     }
 
     /// Fetch a favicon for a login's domain. Payload is the URI or bare
     /// domain; the runtime self-gates on the fetch_favicons setting (returns
     /// "" when disabled or on failure). Returns JSON {data, mime} or "".
     pub async fn fetch_favicon(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.fetch_favicon(&payload).await?)
+        Ok(self.state.ciphers().fetch_favicon(&payload).await?)
     }
 
     /// Batch site-icon backfill for imported/legacy entries (desktop
@@ -1389,17 +1313,17 @@ impl MobileVault {
 
     /// Archive a cipher: hide from the main list, search, and suggestions.
     pub async fn archive_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.archive_cipher(&id).await?)
+        Ok(self.state.ciphers().archive_cipher(&id).await?)
     }
 
     /// Unarchive a cipher: return it to the main list.
     pub async fn unarchive_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.unarchive_cipher(&id).await?)
+        Ok(self.state.ciphers().unarchive_cipher(&id).await?)
     }
 
     /// Restore a cipher from trash back to the active vault.
     pub async fn restore_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.restore_cipher(&id).await?)
+        Ok(self.state.ciphers().restore_cipher(&id).await?)
     }
 
     /// Check if coordinator state has a pending conflict and return masked details JSON.
@@ -1408,13 +1332,13 @@ impl MobileVault {
             let body = serde_json::json!({ "pending": false, "count": 0 });
             Ok(body.to_string())
         } else {
-            Ok(self.state.conflict_decrypt_and_merge().await?)
+            Ok(self.state.sync().conflict_decrypt_and_merge().await?)
         }
     }
 
     /// Resolve a pending conflict by cloning the remote entry with a new UUID (keep both).
     pub async fn resolve_conflict_keep_both(&self) -> Result<String, BaluardError> {
-        Ok(self.state.conflict_resolve_keep_both().await?)
+        Ok(self.state.sync().conflict_resolve_keep_both().await?)
     }
 
     /// Apply a conflict verdict: "keep_local" | "keep_remote" | "keep_both".
@@ -1422,7 +1346,7 @@ impl MobileVault {
     /// keep_both decrypts + clones the remote side under a new UUID. Returns
     /// JSON `{resolved, remaining}`.
     pub async fn resolve_conflict(&self, verdict: String) -> Result<String, BaluardError> {
-        Ok(self.state.conflict_resolve_verdict(&verdict).await?)
+        Ok(self.state.sync().conflict_resolve_verdict(&verdict).await?)
     }
 
     /// Whether the vault should auto-lock NOW (idle >= the vault's
@@ -1443,37 +1367,37 @@ impl MobileVault {
 
     /// List all folders as a JSON array string.
     pub async fn list_folders(&self) -> Result<String, BaluardError> {
-        Ok(self.state.list_folders().await?)
+        Ok(self.state.ciphers().list_folders().await?)
     }
 
     /// Create a new folder (JSON payload `{"name": "..."}`).
     pub async fn create_folder(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.create_folder(&payload).await?)
+        Ok(self.state.ciphers().create_folder(&payload).await?)
     }
 
     /// Rename an existing folder (JSON payload `{"id": "...", "name": "..."}`).
     pub async fn rename_folder(&self, payload: String) -> Result<(), BaluardError> {
-        Ok(self.state.rename_folder(&payload).await?)
+        Ok(self.state.ciphers().rename_folder(&payload).await?)
     }
 
     /// Delete a folder by id (unassigns ciphers first).
     pub async fn delete_folder(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.delete_folder(&id).await?)
+        Ok(self.state.ciphers().delete_folder(&id).await?)
     }
 
     /// List all tags as a JSON array string.
     pub async fn list_tags(&self) -> Result<String, BaluardError> {
-        Ok(self.state.list_tags().await?)
+        Ok(self.state.ciphers().list_tags().await?)
     }
 
     /// Create a new tag by name.
     pub async fn create_tag(&self, name: String) -> Result<String, BaluardError> {
-        Ok(self.state.create_tag(&name).await?)
+        Ok(self.state.ciphers().create_tag(&name).await?)
     }
 
     /// Delete a tag by name.
     pub async fn delete_tag(&self, name: String) -> Result<String, BaluardError> {
-        Ok(self.state.delete_tag(&name).await?)
+        Ok(self.state.ciphers().delete_tag(&name).await?)
     }
 
     // ── Vault Settings ───────────────────────────────────────────────────
@@ -1492,17 +1416,17 @@ impl MobileVault {
 
     /// Record a generated password into encrypted generator history.
     pub async fn generator_history_add(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.generator_history_add(&payload).await?)
+        Ok(self.state.ciphers().generator_history_add(&payload).await?)
     }
 
     /// List generator history entries as JSON string.
     pub async fn generator_history_list(&self) -> Result<String, BaluardError> {
-        Ok(self.state.generator_history_list().await?)
+        Ok(self.state.ciphers().generator_history_list().await?)
     }
 
     /// Clear all generator history entries.
     pub async fn generator_history_clear(&self) -> Result<(), BaluardError> {
-        Ok(self.state.generator_history_clear().await?)
+        Ok(self.state.ciphers().generator_history_clear().await?)
     }
 
     // ---- Sharing surfaces (§4.8-6). Thin delegation to the same
@@ -1515,7 +1439,7 @@ impl MobileVault {
     /// they can open (grant-wrapped names), no grants key.
     pub async fn collections_list(&self) -> Result<String, BaluardError> {
         self.state
-            .collections_list()
+            .spaces().collections_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1537,7 +1461,7 @@ impl MobileVault {
         );
         let payload = serde_json::Value::Object(obj).to_string();
         self.state
-            .cipher_set_collection(&payload)
+            .spaces().cipher_set_collection(&payload)
             .await
             .map(|_| ())
             .map_err(|e| BaluardError::Vault { detail: e })
@@ -1548,7 +1472,7 @@ impl MobileVault {
     /// `{request_id}`.
     pub async fn collection_request_access(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .collection_request_access(&payload)
+            .spaces().collection_request_access(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1557,7 +1481,7 @@ impl MobileVault {
     /// access, created_at}]}`.
     pub async fn collection_requests_mine(&self) -> Result<String, BaluardError> {
         self.state
-            .collection_requests_mine()
+            .spaces().collection_requests_mine()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1569,7 +1493,7 @@ impl MobileVault {
         payload: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .collection_requests_withdraw(&payload)
+            .spaces().collection_requests_withdraw(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1577,7 +1501,7 @@ impl MobileVault {
     /// Admin access-request inbox: `{requests: [...], malformed}`.
     pub async fn collection_requests_list(&self) -> Result<String, BaluardError> {
         self.state
-            .collection_requests_list()
+            .spaces().collection_requests_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1589,7 +1513,7 @@ impl MobileVault {
         payload: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .collection_requests_approve(&payload)
+            .spaces().collection_requests_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1597,7 +1521,7 @@ impl MobileVault {
     /// Admin deny. Payload: `{request_id, requester_member_id}`.
     pub async fn collection_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .collection_requests_deny(&payload)
+            .spaces().collection_requests_deny(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1606,7 +1530,7 @@ impl MobileVault {
     /// `{catalog: [{collection_id, name}]}`.
     pub async fn collection_catalog_list(&self) -> Result<String, BaluardError> {
         self.state
-            .collection_catalog_list()
+            .spaces().collection_catalog_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1618,7 +1542,7 @@ impl MobileVault {
     /// removed, identity_rotated_at, is_self}], your_role}`.
     pub async fn members_list(&self) -> Result<String, BaluardError> {
         self.state
-            .members_list()
+            .spaces().members_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1628,7 +1552,7 @@ impl MobileVault {
     /// Returns `{code, seat_granted, seat_error}`.
     pub async fn member_invite(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .members_invite(&payload)
+            .spaces().members_invite(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1638,7 +1562,7 @@ impl MobileVault {
     /// secret_ok}], malformed}`.
     pub async fn join_requests_list(&self) -> Result<String, BaluardError> {
         self.state
-            .requests_list()
+            .spaces().requests_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1649,7 +1573,7 @@ impl MobileVault {
     /// `{intro_code}`; returns `{req_id}`.
     pub async fn join_requests_stage(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .requests_stage(&payload)
+            .spaces().requests_stage(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1658,7 +1582,7 @@ impl MobileVault {
     /// verification path; consumed only on success.
     pub async fn join_requests_approve(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .requests_approve(&payload)
+            .spaces().requests_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1666,7 +1590,7 @@ impl MobileVault {
     /// Deny a queued join. Payload: `{req_id}`.
     pub async fn join_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .requests_deny(&payload)
+            .spaces().requests_deny(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1675,7 +1599,7 @@ impl MobileVault {
     /// Returns `{can_approve, requests: [{req_id, epoch, expires_in_secs}]}`.
     pub async fn standalone_requests(&self) -> Result<String, BaluardError> {
         self.state
-            .standalone_requests("{}")
+            .devices().standalone_requests("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1708,7 +1632,7 @@ impl MobileVault {
             "password": &*password,
         })
         .to_string();
-        let res = self.state.approve_standalone(&payload).await;
+        let res = self.state.devices().approve_standalone(&payload).await;
         payload.zeroize();
         match res {
             Ok(json) => {
@@ -1740,7 +1664,7 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .deny_standalone(&payload)
+            .devices().deny_standalone(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1748,7 +1672,7 @@ impl MobileVault {
     /// List pending persistent device enrollment requests (ADR 0120).
     pub async fn enroll_requests(&self) -> Result<String, BaluardError> {
         self.state
-            .enroll_requests("{}")
+            .devices().enroll_requests("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1780,7 +1704,7 @@ impl MobileVault {
             "password": &*password,
         })
         .to_string();
-        let res = self.state.approve_enroll(&payload).await;
+        let res = self.state.devices().approve_enroll(&payload).await;
         payload.zeroize();
         match res {
             Ok(json) => {
@@ -1807,7 +1731,7 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .deny_enroll(&payload)
+            .devices().deny_enroll(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1838,7 +1762,7 @@ impl MobileVault {
             "device_name": device_name,
         })
         .to_string();
-        let res = self.state.begin_remote_enroll(&payload).await;
+        let res = self.state.devices().begin_remote_enroll(&payload).await;
         payload.zeroize();
         match res {
             Ok(json) => {
@@ -1860,7 +1784,7 @@ impl MobileVault {
     /// Poll for remote device enrollment completion (ADR 0120).
     pub async fn poll_remote_enroll(&self) -> Result<String, BaluardError> {
         self.state
-            .poll_remote_enroll("{}")
+            .devices().poll_remote_enroll("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1868,7 +1792,7 @@ impl MobileVault {
     /// Cancel an in-flight remote device enrollment request (ADR 0120).
     pub async fn cancel_remote_enroll(&self) -> Result<String, BaluardError> {
         self.state
-            .cancel_remote_enroll("{}")
+            .devices().cancel_remote_enroll("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1885,7 +1809,7 @@ impl MobileVault {
             detail: "missing id".into(),
         })?;
         self.state
-            .collection_grant(id, &v)
+            .spaces().collection_grant(id, &v)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1900,7 +1824,7 @@ impl MobileVault {
             detail: "missing id".into(),
         })?;
         self.state
-            .collection_revoke(id, &v)
+            .spaces().collection_revoke(id, &v)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1910,14 +1834,14 @@ impl MobileVault {
     /// flipped Space an admin holds no Root Key by design.
     pub async fn my_role(&self) -> Result<String, BaluardError> {
         self.state
-            .my_role()
+            .spaces().my_role()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
 
     pub async fn is_admin_device(&self) -> Result<bool, BaluardError> {
         self.state
-            .is_admin_device()
+            .spaces().is_admin_device()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1926,7 +1850,7 @@ impl MobileVault {
     /// emits: {space_invite_authority, allow_viewer_export, guest_enabled}.
     pub async fn space_settings_get(&self) -> Result<String, BaluardError> {
         self.state
-            .space_settings_get()
+            .spaces().space_settings_get()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1974,7 +1898,7 @@ impl MobileVault {
         }
         let payload = serde_json::Value::Object(map);
         self.state
-            .space_settings_set(&payload.to_string())
+            .spaces().space_settings_set(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1983,7 +1907,7 @@ impl MobileVault {
     /// wrapped, missing_wrap_pubkey, pending_wrap, flipped}.
     pub async fn space_status(&self) -> Result<String, BaluardError> {
         self.state
-            .space_status()
+            .spaces().space_status()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1993,7 +1917,7 @@ impl MobileVault {
     /// approvals}]}. Read-only, unlocked-gated.
     pub async fn approvals_list(&self) -> Result<String, BaluardError> {
         self.state
-            .approvals_pending()
+            .spaces().approvals_pending()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2003,7 +1927,7 @@ impl MobileVault {
     /// unlocked-gated; member surfaces render the hints.
     pub async fn policies_list(&self) -> Result<String, BaluardError> {
         self.state
-            .policies_list()
+            .spaces().policies_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2013,7 +1937,7 @@ impl MobileVault {
     /// that still need to sign in with a current app version.
     pub async fn space_prepare(&self) -> Result<String, BaluardError> {
         self.state
-            .space_prepare()
+            .spaces().space_prepare()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2023,7 +1947,7 @@ impl MobileVault {
     /// from their next unlock. Admin-gated at the core layer.
     pub async fn space_flip(&self) -> Result<String, BaluardError> {
         self.state
-            .space_flip()
+            .spaces().space_flip()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2033,7 +1957,7 @@ impl MobileVault {
     pub async fn notices_list(&self, refresh_transport: bool) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "refresh_transport": refresh_transport });
         self.state
-            .notices_list(&payload.to_string())
+            .spaces().notices_list(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2044,7 +1968,7 @@ impl MobileVault {
     pub async fn activity_events(&self, limit: u64) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "limit": limit });
         self.state
-            .activity_events(&payload.to_string())
+            .spaces().activity_events(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2054,7 +1978,7 @@ impl MobileVault {
     pub async fn activity_refusals(&self, limit: u64) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "limit": limit });
         self.state
-            .activity_refusals(&payload.to_string())
+            .spaces().activity_refusals(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2062,7 +1986,7 @@ impl MobileVault {
     /// Mint a collection (admin-gated core). Returns `{id}`.
     pub async fn collection_create(&self, name: String) -> Result<String, BaluardError> {
         self.state
-            .collection_create(&name)
+            .spaces().collection_create(&name)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2074,7 +1998,7 @@ impl MobileVault {
         name: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .collection_rename(&id, &name)
+            .spaces().collection_rename(&id, &name)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2083,7 +2007,7 @@ impl MobileVault {
     /// entries are preserved). Returns `{ok: true}`.
     pub async fn collection_delete(&self, id: String) -> Result<String, BaluardError> {
         self.state
-            .collection_delete(&id)
+            .spaces().collection_delete(&id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2103,7 +2027,7 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .collection_catalog_set(&payload)
+            .spaces().collection_catalog_set(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2114,7 +2038,7 @@ impl MobileVault {
     pub async fn member_reset(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .members_reset(&payload)
+            .spaces().members_reset(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2132,7 +2056,7 @@ impl MobileVault {
         let payload = serde_json::json!({ "member_id": member_id, "revoke_device": revoke_device })
             .to_string();
         self.state
-            .members_replace_device(&payload)
+            .devices().members_replace_device(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2142,7 +2066,7 @@ impl MobileVault {
     pub async fn member_transfer(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .members_transfer(&payload)
+            .spaces().members_transfer(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2154,7 +2078,7 @@ impl MobileVault {
     pub async fn member_claim(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .members_claim(&payload)
+            .spaces().members_claim(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2174,7 +2098,7 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .members_remove(&payload)
+            .spaces().members_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2183,7 +2107,7 @@ impl MobileVault {
     /// the Owner row (transfer first); idempotent on re-file.
     pub async fn member_leave_file(&self) -> Result<String, BaluardError> {
         self.state
-            .members_leave_file()
+            .spaces().members_leave_file()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2192,7 +2116,7 @@ impl MobileVault {
     /// Returns `{pending: [{member_id, display_name, role, requested_at}]}`.
     pub async fn member_leave_list(&self) -> Result<String, BaluardError> {
         self.state
-            .members_leave_list()
+            .spaces().members_leave_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2212,7 +2136,7 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .members_leave_approve(&payload)
+            .spaces().members_leave_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2227,7 +2151,7 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id, "role": role }).to_string();
         self.state
-            .member_set_role(&payload)
+            .spaces().member_set_role(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2253,7 +2177,7 @@ impl MobileVault {
         user_verified: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .passkey_provider_register(
+            .ciphers().passkey_provider_register(
                 &request_json,
                 &origin,
                 client_data_json.as_deref(),
@@ -2276,7 +2200,7 @@ impl MobileVault {
         user_verified: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .passkey_provider_assert(
+            .ciphers().passkey_provider_assert(
                 &request_json,
                 &origin,
                 &credential_id,
@@ -2297,7 +2221,7 @@ impl MobileVault {
         new_login: Option<String>,
     ) -> Result<String, BaluardError> {
         self.state
-            .passkey_store_registered(&ceremony_id, cipher_id.as_deref(), new_login.as_deref())
+            .ciphers().passkey_store_registered(&ceremony_id, cipher_id.as_deref(), new_login.as_deref())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2309,7 +2233,7 @@ impl MobileVault {
         ceremony_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .passkey_consume_assertion(&ceremony_id)
+            .ciphers().passkey_consume_assertion(&ceremony_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2318,7 +2242,7 @@ impl MobileVault {
     /// verification code both sides compare out-of-band.
     pub async fn contacts_list(&self) -> Result<String, BaluardError> {
         self.state
-            .contacts_list()
+            .spaces().contacts_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2327,7 +2251,7 @@ impl MobileVault {
     /// The code is what the Level 2 check compares.
     pub async fn my_contact_card(&self) -> Result<String, BaluardError> {
         self.state
-            .my_contact_card()
+            .spaces().my_contact_card()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2337,7 +2261,7 @@ impl MobileVault {
     pub async fn contact_import_card(&self, card: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "card": card }).to_string();
         self.state
-            .contacts_import_card(&payload)
+            .spaces().contacts_import_card(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2347,7 +2271,7 @@ impl MobileVault {
     pub async fn contact_mark_verified(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
         self.state
-            .contacts_mark_verified(&payload)
+            .spaces().contacts_mark_verified(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2356,7 +2280,7 @@ impl MobileVault {
     pub async fn contact_remove(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
         self.state
-            .contacts_remove(&payload)
+            .spaces().contacts_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2369,7 +2293,7 @@ impl MobileVault {
         contact_pubkey: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .outbox_publish(&outbox_path, &cipher_id, &contact_pubkey)
+            .spaces().outbox_publish(&outbox_path, &cipher_id, &contact_pubkey)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2381,7 +2305,7 @@ impl MobileVault {
         cipher_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .outbox_unpublish(&outbox_path, &cipher_id)
+            .spaces().outbox_unpublish(&outbox_path, &cipher_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2389,7 +2313,7 @@ impl MobileVault {
     /// Revoke an outbox folder and forget its owner record.
     pub async fn outbox_revoke(&self, outbox_path: String) -> Result<(), BaluardError> {
         self.state
-            .outbox_revoke(&outbox_path)
+            .spaces().outbox_revoke(&outbox_path)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2397,7 +2321,7 @@ impl MobileVault {
     /// List owner-side outboxes (symmetric content keys are stripped).
     pub async fn outbox_list(&self) -> Result<String, BaluardError> {
         self.state
-            .outbox_list()
+            .spaces().outbox_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2405,7 +2329,7 @@ impl MobileVault {
     /// Link a received outbox folder for view-only access (key stripped).
     pub async fn outbox_link(&self, outbox_path: String) -> Result<String, BaluardError> {
         self.state
-            .outbox_link(&outbox_path)
+            .spaces().outbox_link(&outbox_path)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2413,7 +2337,7 @@ impl MobileVault {
     /// List linked received outbox folders (keys stripped).
     pub async fn outbox_links(&self) -> Result<String, BaluardError> {
         self.state
-            .outbox_links()
+            .spaces().outbox_links()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2421,7 +2345,7 @@ impl MobileVault {
     /// Forget a linked received outbox folder without touching files.
     pub async fn outbox_forget(&self, outbox_id: String) -> Result<(), BaluardError> {
         self.state
-            .outbox_forget(&outbox_id)
+            .spaces().outbox_forget(&outbox_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2433,7 +2357,7 @@ impl MobileVault {
         cipher_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .outbox_read(&outbox_id, &cipher_id)
+            .spaces().outbox_read(&outbox_id, &cipher_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2442,7 +2366,7 @@ impl MobileVault {
     pub async fn outbox_entries(&self, outbox_id: String) -> Result<String, BaluardError> {
         let raw = self
             .state
-            .outbox_entries(&outbox_id)
+            .spaces().outbox_entries(&outbox_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })?;
         let parsed: Vec<serde_json::Value> =
@@ -2473,7 +2397,7 @@ impl MobileVault {
     /// Re-mirror all dirty outboxes against current vault entries.
     pub async fn outbox_resync(&self) -> Result<String, BaluardError> {
         self.state
-            .outbox_resync()
+            .spaces().outbox_resync()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2517,24 +2441,12 @@ impl MobileVault {
     /// checkout, which needs no keys), so the admin's approval arrives
     /// without a manual sync.
     pub async fn join_poll(&self) -> Result<String, BaluardError> {
-        let (introduced, approved) =
-            baluard_core::vault::members::join_status(&self.state.vault_path);
-        if introduced && !approved && !self.state.is_unlocked().await {
-            let engine = baluard_core::sync::engine::SyncEngine::new(
-                &self.state.vault_path,
-                "join-poll",
-                None,
-            );
-            if let Ok(repo) = engine.open_repo() {
-                let _ = engine.pull(&repo, "origin");
-            }
-            let (introduced, approved) =
-                baluard_core::vault::members::join_status(&self.state.vault_path);
-            return Ok(
-                serde_json::json!({ "introduced": introduced, "approved": approved }).to_string(),
-            );
-        }
-        Ok(serde_json::json!({ "introduced": introduced, "approved": approved }).to_string())
+        let outcome = self.state.sync().join_poll().await?;
+        Ok(serde_json::json!({
+            "introduced": outcome.introduced,
+            "approved": outcome.approved
+        })
+        .to_string())
     }
 }
 
@@ -3115,7 +3027,6 @@ pub async fn git_probe(
     url: String,
     credentials_json: Option<String>,
 ) -> Result<String, BaluardError> {
-    use base64::Engine as _;
     let creds = match credentials_json.as_deref() {
         None | Some("") => None,
         Some(json) => {
@@ -3134,80 +3045,29 @@ pub async fn git_probe(
             {
                 None
             } else {
-                let ssh_key_pem = if key_b64.is_empty() {
-                    None
-                } else {
-                    let bytes = base64::engine::general_purpose::STANDARD
-                        .decode(key_b64.trim())
-                        .map_err(|_| BaluardError::InvalidInput {
-                            detail: "ssh_key_b64 is not valid base64".into(),
-                        })?;
-                    Some(
-                        String::from_utf8(bytes).map_err(|_| BaluardError::InvalidInput {
-                            detail: "SSH key material is not valid UTF-8".into(),
-                        })?,
-                    )
-                };
-                let host = baluard_core::sync::credentials::extract_host(&url)
-                    .filter(|h| !h.is_empty())
-                    .ok_or_else(|| BaluardError::InvalidInput {
-                        detail: "cannot derive the host from the URL".into(),
-                    })?;
-                Some(
-                    baluard_core::sync::credentials::CredentialConfig::in_memory(
-                        if token.is_empty() {
-                            None
-                        } else {
-                            Some(token.to_string())
-                        },
-                        if username.is_empty() {
-                            None
-                        } else {
-                            Some(username.to_string())
-                        },
-                        ssh_key_pem,
-                        if passphrase.is_empty() {
-                            None
-                        } else {
-                            Some(passphrase.to_string())
-                        },
-                        Some(host),
-                    )
-                    .with_url_hint(&url),
-                )
+                Some(baluard_runtime::sync::RemoteCredentials {
+                    token: (!token.is_empty()).then(|| token.to_string()),
+                    username: (!username.is_empty()).then(|| username.to_string()),
+                    ssh_key_b64: (!key_b64.is_empty()).then(|| key_b64.to_string()),
+                    ssh_passphrase: (!passphrase.is_empty()).then(|| passphrase.to_string()),
+                    port_hint: None,
+                })
             }
         }
     };
-    let url_for_err = url.clone();
-    tokio::task::spawn_blocking(move || {
-        baluard_core::sync::engine::SyncEngine::probe_remote(&url, creds.as_ref())
+    let outcome = tokio::task::spawn_blocking(move || {
+        baluard_runtime::sync::probe_remote(&url, creds.as_ref())
     })
     .await
     .map_err(|e| BaluardError::Network {
         detail: format!("join: {e}"),
-    })?
-    .map(|()| r#"{"ok": true}"#.to_string())
-    .or_else(|e| {
-        let msg = baluard_core::sync::credentials::format_sync_error_for(&e, Some(&url_for_err));
-        let kind = if msg.contains("\"changed\":true")
-            || (msg.contains("changed") && msg.contains("known_hosts"))
-        {
-            "host-changed"
-        } else if msg.contains("host_key_untrusted") {
-            "host-untrusted"
-        } else if msg.contains("empty") {
-            "empty"
-        } else if msg.contains("authentication")
-            || msg.contains("Permission denied")
-            || msg.contains("401")
-            || msg.contains("403")
-        {
-            "auth-rejected"
-        } else {
-            "unreachable"
-        };
-        Ok(serde_json::json!({ "ok": false, "kind": kind, "detail": msg }).to_string())
-    })
+    })??;
+    match outcome {
+        baluard_runtime::sync::ProbeOutcome::Reachable => Ok(r#"{"ok": true}"#.to_string()),
+        baluard_runtime::sync::ProbeOutcome::Failed { kind, detail } => {
+            Ok(serde_json::json!({ "ok": false, "kind": kind, "detail": detail }).to_string())
+        }
+    }
 }
 
 /// Bless a daemon-observed SSH host key by attempt id. Device-level:
@@ -3217,23 +3077,13 @@ pub async fn git_probe(
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn git_hostkey_trust(attempt_id: String) -> Result<String, BaluardError> {
     tokio::task::spawn_blocking(move || {
-        let Some(obs) = baluard_core::sync::known_hosts::take_observation(&attempt_id) else {
-            return Err(BaluardError::Vault {
-                detail: "no pending host-key request with that id (it may have expired); reconnect and try again".into(),
-            });
-        };
-        let fingerprint = obs.fingerprint.clone();
-        let host = obs.host.clone();
-        let port = obs.port;
-        let key_type = obs.key_type.clone();
-        baluard_core::sync::known_hosts::trust_host_key(&obs)
-            .map_err(|e| BaluardError::Vault { detail: e })?;
+        let trusted = baluard_runtime::sync::trust_host_key(&attempt_id)?;
         Ok(serde_json::json!({
             "trusted": true,
-            "host": host,
-            "port": port,
-            "key_type": key_type,
-            "fingerprint": fingerprint,
+            "host": trusted.host,
+            "port": trusted.port,
+            "key_type": trusted.key_type,
+            "fingerprint": trusted.fingerprint,
         })
         .to_string())
     })
@@ -3288,18 +3138,12 @@ pub async fn provider_disconnect(provider: MobileProvider) -> Result<(), Baluard
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn background_fetch(path: String) -> Result<bool, BaluardError> {
     let vault_path = std::path::PathBuf::from(path);
-    tokio::task::spawn_blocking(move || {
-        // Fetch-only on a locked vault: no commit signing, so no seal key.
-        let engine = baluard_core::sync::engine::SyncEngine::new(&vault_path, "background", None);
-        let repo = engine.open_repo()?;
-        engine
-            .fetch_locked(&repo, "origin")
-            .map_err(BaluardError::from)
-    })
-    .await
-    .map_err(|e| BaluardError::Network {
-        detail: format!("join: {e}"),
-    })?
+    tokio::task::spawn_blocking(move || baluard_runtime::sync::fetch_locked(&vault_path))
+        .await
+        .map_err(|e| BaluardError::Network {
+            detail: format!("join: {e}"),
+        })?
+        .map_err(BaluardError::from)
 }
 
 #[cfg(test)]
@@ -4190,6 +4034,7 @@ mod tests {
         // export side is desktop-shaped; the open side is the new FFI).
         let exported = vault
             .state
+            .spaces()
             .export_guest_reveal(&id, 4_102_444_800, false)
             .await
             .unwrap();

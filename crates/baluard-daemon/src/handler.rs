@@ -9,21 +9,19 @@ use crate::host::{SharedVaultHost, SnapshotError, VaultPresence};
 use crate::proto::{GatewayRequest, GatewayResponse};
 use crate::state::{SharedVaultState, VaultState};
 use baluard_runtime::bridge_policy::{
-    after_mutation, first_device_id, merge_fanout_rows, provider_assert_args,
-    provider_register_args, store_registered_args,
+    after_mutation, merge_fanout_rows,
 };
 
 use std::sync::Arc;
 
 use anyhow::Result;
-use base64::Engine;
 use bytes::{Buf, BytesMut};
 use prost::Message;
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// Accepted client stream: Unix socket on unix, named pipe on Windows.
 #[cfg(unix)]
@@ -90,44 +88,7 @@ impl tokio::io::AsyncWrite for IpcStream {
     }
 }
 
-/// Secret-free format peek used before any payload with a passphrase is
-/// parsed into a serde_json::Value (§8).
-#[derive(serde::Deserialize)]
-struct ImportFormatOnly {
-    #[serde(default)]
-    format: String,
-}
-
-/// Largest legal encrypted container: 65-byte header + the 256 MiB bucket
-/// as 64 KiB chunks (65 + 4096 x 65552), with slack. Imports above this are
-/// refused before any read so a FIFO-sized or sparse monster file cannot
-/// exhaust the daemon.
-const MAX_BACKUP_CONTAINER_BYTES: u64 = 300 * 1024 * 1024;
-
-/// Typed extraction for the vault.export JSON payload. serde deserializes
-/// straight into these fields, so no serde_json::Value ever holds the
-/// passphrase (a Value's strings cannot be zeroized) — §8. The passphrase
-/// is moved into a Zeroizing wrapper by the caller right after the parse.
-#[derive(serde::Deserialize)]
-struct ExportPayload {
-    #[serde(default)]
-    format: String,
-    #[serde(default)]
-    out_path: Option<String>,
-    #[serde(default)]
-    passphrase: Option<String>,
-}
-
-/// Contact-view export gate: decide from the DECODED payload. serde resolves
-/// escapes like "out\u005fpath" that a substring check on raw text misses
-/// (BL0009); an unparseable payload carries no out_path. This parse must stay
-/// in lockstep with the export branch's `from_str::<ExportPayload>` - any
-/// parser differential reopens the bypass.
-fn export_carries_out_path(payload: &str) -> bool {
-    serde_json::from_str::<ExportPayload>(payload)
-        .map(|p| p.out_path.is_some())
-        .unwrap_or(false)
-}
+use baluard_runtime::wire::export_carries_out_path;
 
 /// Typed credential payloads (BL0010): a serde_json::Value tree cannot
 /// zeroize its strings, so every route carrying a password parses into
@@ -141,20 +102,6 @@ struct UnlockPayload {
 }
 
 #[derive(serde::Deserialize)]
-struct ChangePasswordPayload {
-    #[serde(default)]
-    old_password: Option<zeroize::Zeroizing<String>>,
-    #[serde(default)]
-    new_password: Option<zeroize::Zeroizing<String>>,
-}
-
-#[derive(serde::Deserialize)]
-struct RotateRecoveryPayload {
-    #[serde(default)]
-    old_password: Option<zeroize::Zeroizing<String>>,
-}
-
-#[derive(serde::Deserialize)]
 struct CloneFinalizePayload {
     #[serde(default)]
     phrase: Option<zeroize::Zeroizing<String>>,
@@ -162,25 +109,9 @@ struct CloneFinalizePayload {
     master_password: Option<zeroize::Zeroizing<String>>,
 }
 
-/// Typed extraction for the vault.import baluard-encrypted payload (§8).
-#[derive(serde::Deserialize)]
-struct EncryptedImportPayload {
-    #[serde(default)]
-    in_path: Option<String>,
-    #[serde(default)]
-    passphrase: Option<String>,
-}
 
 /// Maximum frame size: 4MB (largest bucket is 1MB, leave headroom)
 const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
-/// Hard cap on any blocking git2 operation (push/pull/remote/status). libgit2
-/// has no transport timeout, so a hung SSH/HTTPS negotiation to a dead
-/// remote would otherwise leak the spawn_blocking thread forever; under
-/// autosync retries the pool exhausts and the whole daemon starves (the
-/// EAGAIN storm). 60s is generous for a real sync yet bounds the leak.
-// SYNC_OP_TIMEOUT lives in the runtime (`baluard_runtime::autosync`) now; the
-// daemon re-exports the module so the bare name resolves unchanged.
-use crate::autosync::SYNC_OP_TIMEOUT;
 
 const GATEWAY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -734,25 +665,6 @@ async fn refresh_connected_tokens_if_needed() {
     }
 }
 
-/// route vault-level requests to a specific vault in the host map.
-/// Boolean flag from a JSON payload; absent or unparseable payloads
-/// default to false (the pre-consent behavior).
-fn extract_flag(payload: &str, key: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(payload)
-        .ok()
-        .and_then(|v| v[key].as_bool())
-        .unwrap_or(false)
-}
-
-fn extract_backend(payload: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(payload)
-        .ok()?
-        .get("backend")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
 pub(crate) fn extract_slug(payload: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(payload).ok()?;
     v.get("slug")
@@ -788,18 +700,18 @@ pub(crate) async fn verify_seal_change_password(
             ));
         }
     };
-    match state.verify_master_password(master_password).await {
+    match state.auth().verify_master_password(master_password).await {
         Ok(()) => {
             permit.commit_success();
             Ok(())
         }
         Err(e) => {
-            if e == "master password incorrect" {
+            if matches!(e, baluard_runtime::error::RuntimeError::WrongPassword) {
                 permit.commit_failure();
             } else {
                 permit.commit_neutral();
             }
-            Err(e)
+            Err(e.to_string())
         }
     }
 }
@@ -1018,7 +930,7 @@ async fn route_host_request_inner(
                         merged.push(obj);
                         continue;
                     }
-                    match state.full_envelope().await {
+                    match state.ciphers().full_envelope().await {
                         Ok(env) => {
                             if let Some(o) = obj.as_object_mut() {
                                 if o["active"].as_bool().unwrap_or(false) {
@@ -2573,7 +2485,7 @@ async fn search_state_meta(
     state: &SharedVaultState,
     query: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let metas = state.list_cipher_meta().await?;
+    let metas = state.ciphers().list_cipher_meta().await?;
     let q = query.to_lowercase();
     Ok(
         baluard_runtime::bridge_policy::organize_meta_matches(metas, &q)
@@ -2717,7 +2629,7 @@ async fn handle_vault_unlock(mut req: GatewayRequest, host: &SharedVaultHost) ->
     match result {
         Ok(()) => {
             permit.commit_success();
-            let _ = state.purge_old_trash(30).await;
+            let _ = state.ciphers().purge_old_trash(30).await;
             state.start_cover_timer().await;
 
             // Phase 6 / T15: log the aggregate mlock footprint now that one
@@ -2942,7 +2854,7 @@ async fn handle_vault_biometric_unlock(
         }
     };
 
-    match state.biometric_unlock().await {
+    match state.auth().biometric_unlock().await {
         Ok(json) => {
             permit.commit_success();
             // biometric_unlock() calls self.unlock() internally, which
@@ -2951,17 +2863,14 @@ async fn handle_vault_biometric_unlock(
             let token = state.get_session_token().await;
             ok_resp(inject_slug(json, &slug), token.as_deref())
         }
-        Err(e) => match e {
-            crate::state::QuickUnlockError::Guess(m) => {
+        Err(e) => {
+            if e.burns_rate_limit() {
                 permit.commit_failure();
-                err_response(m)
-            }
-            // The credential proved itself; the failure is elsewhere.
-            crate::state::QuickUnlockError::Proven(m) => {
+            } else {
                 permit.commit_neutral();
-                err_response(m)
             }
-        },
+            err_response(e.to_string())
+        }
     }
 }
 
@@ -3015,7 +2924,22 @@ async fn handle_vault_pin_unlock(req: GatewayRequest, host: &SharedVaultHost) ->
         }
     };
 
-    match state.pin_unlock(&req.payload).await {
+    let pin_parsed = serde_json::from_str::<serde_json::Value>(&req.payload)
+        .map_err(|e| e.to_string())
+        .and_then(|v| {
+            v["pin"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "missing pin".to_string())
+        });
+    let pin = match pin_parsed {
+        Ok(p) => p,
+        Err(msg) => {
+            permit.commit_failure();
+            return err_response(msg);
+        }
+    };
+    match state.auth().pin_unlock(&pin).await {
         Ok(json) => {
             permit.commit_success();
             // pin_unlock() mints a session token internally. Fetch it.
@@ -3023,17 +2947,14 @@ async fn handle_vault_pin_unlock(req: GatewayRequest, host: &SharedVaultHost) ->
             let token = state.get_session_token().await;
             ok_resp(inject_slug(json, &slug), token.as_deref())
         }
-        Err(e) => match e {
-            crate::state::QuickUnlockError::Guess(m) => {
+        Err(e) => {
+            if e.burns_rate_limit() {
                 permit.commit_failure();
-                err_response(m)
-            }
-            // The credential proved itself; the failure is elsewhere.
-            crate::state::QuickUnlockError::Proven(m) => {
+            } else {
                 permit.commit_neutral();
-                err_response(m)
             }
-        },
+            err_response(e.to_string())
+        }
     }
 }
 
@@ -3231,7 +3152,7 @@ struct CloneJobState {
 #[derive(Clone)]
 struct CloneJob {
     state: Arc<std::sync::Mutex<CloneJobState>>,
-    progress: Arc<std::sync::Mutex<baluard_core::sync::engine::CloneProgress>>,
+    progress: Arc<std::sync::Mutex<baluard_runtime::sync::CloneProgress>>,
     /// C16: when the job started, for stale-job eviction (30-minute TTL).
     started_at: std::time::Instant,
 }
@@ -3241,7 +3162,7 @@ struct CloneJob {
 #[cfg(feature = "git-sync")]
 struct CloneParams {
     state: Arc<std::sync::Mutex<CloneJobState>>,
-    progress: Arc<std::sync::Mutex<baluard_core::sync::engine::CloneProgress>>,
+    progress: Arc<std::sync::Mutex<baluard_runtime::sync::CloneProgress>>,
     clone_url: String,
     target: std::path::PathBuf,
     slug: String,
@@ -3252,7 +3173,7 @@ struct CloneParams {
     /// not exist pre-clone, so the vault-file credential arm cannot see
     /// them. Persisted into the clone after registration.
     #[cfg(feature = "git-sync")]
-    creds: Option<baluard_core::sync::credentials::CredentialConfig>,
+    creds: Option<baluard_runtime::sync::RemoteCredentials>,
 }
 
 #[cfg(feature = "git-sync")]
@@ -3352,29 +3273,19 @@ fn handle_git_hostkey_trust(req: GatewayRequest) -> GatewayResponse {
     let Some(attempt_id) = attempt_id else {
         return err_response("Missing 'attempt_id' in payload".to_string());
     };
-    let Some(obs) = baluard_core::sync::known_hosts::take_observation(&attempt_id) else {
-        return err_response(
-            "no pending host-key request with that id (it may have expired); reconnect and try again"
-                .to_string(),
-        );
-    };
-    let fingerprint = obs.fingerprint.clone();
-    let host = obs.host.clone();
-    let port = obs.port;
-    let key_type = obs.key_type.clone();
-    match baluard_core::sync::known_hosts::trust_host_key(&obs) {
-        Ok(()) => ok_resp(
+    match baluard_runtime::sync::trust_host_key(&attempt_id) {
+        Ok(trusted) => ok_resp(
             serde_json::json!({
                 "trusted": true,
-                "host": host,
-                "port": port,
-                "key_type": key_type,
-                "fingerprint": fingerprint,
+                "host": trusted.host,
+                "port": trusted.port,
+                "key_type": trusted.key_type,
+                "fingerprint": trusted.fingerprint,
             })
             .to_string(),
             None,
         ),
-        Err(e) => err_response(e),
+        Err(e) => err_response(e.to_string()),
     }
 }
 
@@ -3383,11 +3294,9 @@ fn handle_git_hostkey_trust(req: GatewayRequest) -> GatewayResponse {
 /// result the UI can map to plain language. Never writes anything.
 #[cfg(feature = "git-sync")]
 fn handle_git_probe(mut req: GatewayRequest) -> GatewayResponse {
-    use base64::Engine as _;
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
         Ok(v) => v,
         Err(e) => {
-            req.payload.zeroize();
             req.payload.zeroize();
             return err_response(format!("Invalid payload: {e}"));
         }
@@ -3396,133 +3305,56 @@ fn handle_git_probe(mut req: GatewayRequest) -> GatewayResponse {
         req.payload.zeroize();
         return err_response("Missing 'url' in payload".to_string());
     };
-    // Optional credentials, same shape as the clone payload.
-    let creds = match v.get("credentials") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(c) => {
-            let token = c["token"].as_str().unwrap_or("");
-            let username = c["username"].as_str().unwrap_or("");
-            let passphrase = c["ssh_passphrase"].as_str().unwrap_or("");
-            let key_b64 = c["ssh_key_b64"].as_str().unwrap_or("");
-            if token.is_empty()
-                && username.is_empty()
-                && passphrase.is_empty()
-                && key_b64.is_empty()
-            {
-                None
-            } else {
-                let ssh_key_pem = if key_b64.is_empty() {
-                    None
-                } else {
-                    match base64::engine::general_purpose::STANDARD.decode(key_b64.trim()) {
-                        Ok(b) => match String::from_utf8(b) {
-                            Ok(pem) => Some(pem),
-                            Err(_) => {
-                                req.payload.zeroize();
-                                return err_response(
-                                    "SSH key material is not valid UTF-8".to_string(),
-                                );
-                            }
-                        },
-                        Err(_) => {
-                            req.payload.zeroize();
-                            return err_response("ssh_key_b64 is not valid base64".to_string());
-                        }
-                    }
-                };
-                let host = baluard_core::sync::credentials::extract_host(&url);
-                let host = match host {
-                    Some(h) if !h.is_empty() => h,
-                    _ => {
-                        req.payload.zeroize();
-                        return err_response("cannot derive the host from the URL".to_string());
-                    }
-                };
-                Some(
-                    baluard_core::sync::credentials::CredentialConfig::in_memory(
-                        if token.is_empty() {
-                            None
-                        } else {
-                            Some(token.to_string())
-                        },
-                        if username.is_empty() {
-                            None
-                        } else {
-                            Some(username.to_string())
-                        },
-                        ssh_key_pem,
-                        if passphrase.is_empty() {
-                            None
-                        } else {
-                            Some(passphrase.to_string())
-                        },
-                        Some(host),
-                    )
-                    .with_url_hint(&url),
-                )
-            }
-        }
-    };
-
-    // libgit2 exposes no per-operation connect timeout, so an unreachable
-    // host can park the worker for minutes; the route returns a timeout to
-    // the client and the worker dies whenever the OS gives up. Parked
-    // workers are bounded so repeated probes of a dead address cannot
-    // accumulate threads without limit.
-    static PROBE_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    const MAX_PROBE_WORKERS: usize = 8;
-    if PROBE_WORKERS.load(std::sync::atomic::Ordering::Relaxed) >= MAX_PROBE_WORKERS {
-        req.payload.zeroize();
-        return err_response(
-            "too many pending connection tests; try again in a moment".to_string(),
-        );
-    }
-    PROBE_WORKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let url_for_err = url.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let result = baluard_core::sync::engine::SyncEngine::probe_remote(&url, creds.as_ref());
-        PROBE_WORKERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-        let _ = tx.send(result);
-    });
-    let result = rx.recv_timeout(std::time::Duration::from_secs(20));
+    let creds = parse_remote_credentials(v.get("credentials"), None);
+    let outcome = baluard_runtime::sync::probe_remote(&url, creds.as_ref());
 
     // The probe payload can carry tokens, passphrases and base64 keys:
     // scrub it however the probe ends.
     req.payload.zeroize();
 
-    match result {
-        Err(_) => err_response(
+    match outcome {
+        Ok(baluard_runtime::sync::ProbeOutcome::Reachable) => {
+            ok_resp(serde_json::json!({ "ok": true }).to_string(), None)
+        }
+        Ok(baluard_runtime::sync::ProbeOutcome::Failed { kind, detail }) => ok_resp(
+            serde_json::json!({ "ok": false, "kind": kind, "detail": detail }).to_string(),
+            None,
+        ),
+        Err(baluard_runtime::sync::BaluardError::Sync(
+            baluard_runtime::sync::SyncError::Busy,
+        )) => err_response("too many pending connection tests; try again in a moment".to_string()),
+        Err(baluard_runtime::sync::BaluardError::Sync(
+            baluard_runtime::sync::SyncError::TimedOut,
+        )) => err_response(
             "the server did not answer within 20 seconds; check the address".to_string(),
         ),
-        Ok(Ok(())) => ok_resp(serde_json::json!({ "ok": true }).to_string(), None),
-        Ok(Err(e)) => {
-            let msg =
-                baluard_core::sync::credentials::format_sync_error_for(&e, Some(&url_for_err));
-            let kind = if msg.contains("\"changed\":true") {
-                // A flagged marker: the host key changed (never trustable).
-                "host-changed"
-            } else if msg.contains("changed") && msg.contains("known_hosts") {
-                "host-changed"
-            } else if msg.contains("host_key_untrusted") {
-                "host-untrusted"
-            } else if msg.contains("empty") {
-                "empty"
-            } else if msg.contains("authentication")
-                || msg.contains("Permission denied")
-                || msg.contains("401")
-                || msg.contains("403")
-            {
-                "auth-rejected"
-            } else {
-                "unreachable"
-            };
-            ok_resp(
-                serde_json::json!({ "ok": false, "kind": kind, "detail": msg }).to_string(),
-                None,
-            )
-        }
+        Err(e) => err_response(e.to_string()),
     }
+}
+
+#[cfg(feature = "git-sync")]
+fn parse_remote_credentials(
+    val: Option<&serde_json::Value>,
+    port_hint: Option<u16>,
+) -> Option<baluard_runtime::sync::RemoteCredentials> {
+    let c = val?;
+    if c.is_null() {
+        return None;
+    }
+    let token = c["token"].as_str().unwrap_or("");
+    let username = c["username"].as_str().unwrap_or("");
+    let passphrase = c["ssh_passphrase"].as_str().unwrap_or("");
+    let key_b64 = c["ssh_key_b64"].as_str().unwrap_or("");
+    if token.is_empty() && username.is_empty() && passphrase.is_empty() && key_b64.is_empty() {
+        return None;
+    }
+    Some(baluard_runtime::sync::RemoteCredentials {
+        token: (!token.is_empty()).then(|| token.to_string()),
+        username: (!username.is_empty()).then(|| username.to_string()),
+        ssh_key_b64: (!key_b64.is_empty()).then(|| key_b64.to_string()),
+        ssh_passphrase: (!passphrase.is_empty()).then(|| passphrase.to_string()),
+        port_hint,
+    })
 }
 
 #[cfg(not(feature = "git-sync"))]
@@ -3628,7 +3460,7 @@ async fn handle_enroll_with_phrase(
         }
     };
     let result = state
-        .enroll_with_recovery_phrase(&phrase, &master_password)
+        .devices().enroll_with_recovery_phrase(&phrase, &master_password)
         .await;
     match result {
         Ok(json) => {
@@ -3710,7 +3542,7 @@ async fn handle_legacy_contact_view(
     let window_days = opened.window_days;
 
     let state = std::sync::Arc::new(baluard_runtime::VaultState::with_contact_view(target, true));
-    state.contact_attach(opened.handle).await;
+    state.spaces().contact_attach(opened.handle).await;
     host.insert(slug.clone(), state.clone()).await;
     // Every unlock path flips the daemon's active pointer to the new
     // vault; the contact view is the only vault a contact machine has.
@@ -3880,17 +3712,8 @@ async fn handle_join_poll(req: GatewayRequest, host: &SharedVaultHost) -> Gatewa
         return ok_resp(payload.to_string(), None);
     }
 
-    // Pull best-effort: the joiner has no roster seat yet, so their
-    // engine cannot sign anything — pull is fetch + verify + checkout,
-    // which needs no keys. Failures (offline, no remote) keep the last
-    // known status.
-    let engine = baluard_core::sync::engine::SyncEngine::new(&path, "join-poll", None);
-    if let Ok(repo) = engine.open_repo() {
-        let _ = engine.pull(&repo, "origin");
-    }
-
-    let (introduced, approved) = baluard_core::vault::members::join_status(&path);
-    let payload = serde_json::json!({ "introduced": introduced, "approved": approved });
+    let outcome = baluard_runtime::sync::join_poll(&path);
+    let payload = serde_json::json!({ "introduced": outcome.introduced, "approved": outcome.approved });
     ok_resp(payload.to_string(), None)
 }
 
@@ -3951,76 +3774,8 @@ async fn handle_vault_clone_start(req: GatewayRequest, _host: &SharedVaultHost) 
         Some(provider_str.to_string())
     };
 
-    // Request-time custom credentials (custom-remote clones): token,
-    // username, SSH passphrase, pasted/picked key. Bound to the URL host
-    // at construction so a redirect can never capture them.
     #[cfg(feature = "git-sync")]
-    let creds = match v.get("credentials") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(c) => {
-            use base64::Engine as _;
-            let token = c["token"].as_str().unwrap_or("");
-            let username = c["username"].as_str().unwrap_or("");
-            let passphrase = c["ssh_passphrase"].as_str().unwrap_or("");
-            let key_b64 = c["ssh_key_b64"].as_str().unwrap_or("");
-            if token.is_empty()
-                && username.is_empty()
-                && passphrase.is_empty()
-                && key_b64.is_empty()
-            {
-                None
-            } else {
-                let ssh_key_pem = if key_b64.is_empty() {
-                    None
-                } else {
-                    match base64::engine::general_purpose::STANDARD.decode(key_b64.trim()) {
-                        Ok(b) => match String::from_utf8(b) {
-                            Ok(pem) => Some(pem),
-                            Err(_) => {
-                                return err_response(
-                                    "SSH key material is not valid UTF-8".to_string(),
-                                );
-                            }
-                        },
-                        Err(_) => {
-                            return err_response("ssh_key_b64 is not valid base64".to_string());
-                        }
-                    }
-                };
-                let host = baluard_core::sync::credentials::extract_host(&clone_url);
-                let host = match host {
-                    Some(h) if !h.is_empty() => h,
-                    _ => {
-                        return err_response(
-                            "cannot derive the host from the clone URL".to_string(),
-                        );
-                    }
-                };
-                Some(
-                    baluard_core::sync::credentials::CredentialConfig::in_memory(
-                        if token.is_empty() {
-                            None
-                        } else {
-                            Some(token.to_string())
-                        },
-                        if username.is_empty() {
-                            None
-                        } else {
-                            Some(username.to_string())
-                        },
-                        ssh_key_pem,
-                        if passphrase.is_empty() {
-                            None
-                        } else {
-                            Some(passphrase.to_string())
-                        },
-                        Some(host),
-                    )
-                    .with_url_hint(&format!("ssh://host:{clone_url_port}")),
-                )
-            }
-        }
-    };
+    let creds = parse_remote_credentials(v.get("credentials"), Some(clone_url_port));
 
     // C11: same gate as vault.create — the slug joins a filesystem path.
     if let Err(e) = baluard_core::vault::slug::validate_slug(&slug) {
@@ -4066,7 +3821,7 @@ async fn handle_vault_clone_start(req: GatewayRequest, _host: &SharedVaultHost) 
         result_path: None,
     }));
     let progress = Arc::new(std::sync::Mutex::new(
-        baluard_core::sync::engine::CloneProgress::default(),
+        baluard_runtime::sync::CloneProgress::default(),
     ));
     {
         let mut jobs = CLONE_JOBS.lock().await;
@@ -4148,35 +3903,23 @@ fn run_clone_to_completion(params: CloneParams) {
         provider_str,
         creds,
     } = params;
-    let result = baluard_core::sync::engine::SyncEngine::clone_remote_cancelable(
-        &clone_url,
-        &target,
-        provider,
-        progress.clone(),
+    let result = baluard_runtime::sync::clone_cancelable(
+        &baluard_runtime::sync::CloneRequest {
+            url: &clone_url,
+            target: &target,
+            provider,
+            credentials: creds.as_ref(),
+        },
+        Some(progress.clone()),
         None,
-        creds.clone(),
     );
     match result {
-        Ok(_repo) => {
+        Ok(outcome) => {
             {
                 let mut s = state.lock().unwrap();
                 s.phase = "registering".to_string();
             }
-            // Verify this is actually a Baluard vault (has the marker).
-            let vault_id =
-                match baluard_core::vault::registry::BaluardMarker::read_from_vault(&target) {
-                    Ok(Some(m)) => m.vault_id,
-                    _ => {
-                        let _ = std::fs::remove_dir_all(&target);
-                        let mut s = state.lock().unwrap();
-                        s.phase = "failed".to_string();
-                        s.error = Some(
-                            "Cloned repository has no .baluard marker (not a Baluard vault)"
-                                .to_string(),
-                        );
-                        return;
-                    }
-                };
+            let vault_id = outcome.vault_id;
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
@@ -4220,7 +3963,7 @@ fn run_clone_to_completion(params: CloneParams) {
             // next sync is not a finished join.
             if let Some(cfg) = creds.as_ref()
                 && let Err(persist_err) =
-                    baluard_core::sync::credentials::persist_in_memory(&target, cfg)
+                    baluard_runtime::sync::persist_credentials(&target, &clone_url, cfg)
             {
                 // A clone that cannot re-authenticate is not a finished
                 // join: roll back the directory and the registry entry
@@ -4380,6 +4123,51 @@ async fn handle_vault_clone_finalize(
 /// Phase 6: the caller already resolved the target `Arc<VaultState>`; the
 /// token check here is per-vault (constant-time compare against THIS vault's
 /// token only). A vault-A token is rejected for a vault-B operation.
+struct DaemonWireHooks;
+
+impl baluard_runtime::wire::WireHooks for DaemonWireHooks {
+    fn before_sync_network(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {
+            refresh_connected_tokens_if_needed().await;
+        })
+    }
+
+    fn on_remote_configured<'a>(
+        &'a self,
+        vault_path: &'a std::path::Path,
+        url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        let reg_path = vault_path.to_path_buf();
+        let remote_url = url.to_string();
+        Box::pin(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
+                    let slug = reg.slug_for_path(&reg_path);
+                    let provider = if remote_url.contains("github.com") {
+                        Some("github".to_string())
+                    } else if remote_url.contains("gitlab.com") {
+                        Some("gitlab".to_string())
+                    } else if remote_url.contains("codeberg.org") {
+                        Some("codeberg".to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(slug) = slug.filter(|_| provider.is_some())
+                        && let Some(entry) = reg.vaults.get_mut(&slug)
+                    {
+                        entry.remote_url = Some(remote_url);
+                        entry.provider = provider;
+                        let _ = reg.save_locked();
+                    }
+                }
+            })
+            .await;
+        })
+    }
+}
+
 async fn route_request(req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
     // The dispatcher's coroutine carries every action arm's locals; in debug
     // builds that frame alone exceeds the 2 MiB default thread stack, so it
@@ -4454,2407 +4242,7 @@ async fn route_request_inner(
         // Host-only actions were already tripped by HOST_ONLY_ACTIONS above
         // (before the token gate). Any further routing bug fails closed via
         // the default-deny token check or the `_ =>` arm below.
-        "vault.lock" => match state.lock().await {
-            Ok(()) => ok_resp("locked", None),
-            Err(e) => err_response(e),
-        },
 
-        // H1 fix: master password change (token required)
-        "vault.change_password" => {
-            let payload: ChangePasswordPayload = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(e) => return err_response(format!("Invalid JSON: {e}")),
-            };
-            let old_pw = match payload.old_password.as_deref() {
-                Some(s) => s,
-                None => return err_response("missing old_password"),
-            };
-            let new_pw = match payload.new_password.as_deref() {
-                Some(s) => s,
-                None => return err_response("missing new_password"),
-            };
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
-                baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
-                _ => return err_response("Too many failed attempts. Wait before retrying."),
-            };
-            match state.change_master_password(old_pw, new_pw).await {
-                Ok(()) => {
-                    permit.commit_success();
-                    ok_resp("{}", token_str)
-                }
-                Err(e) => {
-                    // The core returns Corrupt("old master password incorrect");
-                    // only that failure burns the shared budget (permit Drop
-                    // records an uncommitted slot as a failure).
-                    if e.contains("old master password incorrect") {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    err_response(e)
-                }
-            }
-        }
-
-        // Recovery phrase rotation (token required, password gated in core).
-        // Rides COVER so the rotated escrow commits and pushes promptly:
-        // until the swap reaches the remote, the OLD phrase still opens the
-        // remote copy, and a lost device would recover against the stale
-        // escrow with a phrase the ceremony said was dead (review F1).
-        "vault.rotate_recovery" => {
-            let payload: RotateRecoveryPayload = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(e) => return err_response(format!("Invalid JSON: {e}")),
-            };
-            let old_pw = match payload.old_password.as_deref() {
-                Some(s) => s,
-                None => return err_response("missing old_password"),
-            };
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
-                baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
-                _ => return err_response("Too many failed attempts. Wait before retrying."),
-            };
-            match state.rotate_recovery_phrase(old_pw).await {
-                Ok(json) => {
-                    permit.commit_success();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    // The core returns Corrupt("old master password incorrect");
-                    // only that failure burns the shared budget (permit Drop
-                    // records an uncommitted slot as a failure).
-                    if e.contains("old master password incorrect") {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    err_response(e)
-                }
-            }
-        }
-
-        // vault.info: token NOT required (no secret data, used as pre-flight by CLI)
-        "vault.info" => match state.info().await {
-            Ok(info) => ok_resp(info, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.is_admin_device" => match state.is_admin_device().await {
-            Ok(is_admin) => {
-                let json = serde_json::json!({"is_admin": is_admin});
-                ok_resp(json.to_string(), token_str)
-            }
-            Err(e) => err_response(e),
-        },
-
-        // ── Cipher CRUD (token required, enforced above) ──
-        "vault.list" => match state.list_cipher_meta().await {
-            Ok(metas) => {
-                let json = serde_json::json!({"ciphers": metas});
-                ok_resp(json.to_string(), token_str)
-            }
-            Err(e) => err_response(e),
-        },
-
-        "vault.list_full" => match state.full_envelope().await {
-            Ok(json) => match serde_json::to_string(&json) {
-                Ok(s) => ok_resp(s, token_str),
-                Err(e) => err_response(format!("Serialization: {e}")),
-            },
-            Err(e) => err_response(e),
-        },
-
-        // Snapshot entry-list walk: page zero returns the sorted id list
-        // plus meta lists; explicit id chunks fetch the envelopes. Replaces
-        // offset pagination, which skipped entries when the unlock-time
-        // sync pull reordered the live list between page calls.
-        "vault.list_ids" => match state.list_ids_envelope().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.list_full_batch" => match state.list_full_batch(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.get" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            let (id, decrypt) = match serde_json::from_str::<serde_json::Value>(&req.payload) {
-                Ok(v) => (
-                    v["id"].as_str().unwrap_or("").to_string(),
-                    v["decrypt"].as_bool().unwrap_or(false),
-                ),
-                Err(_) => (req.payload.clone(), false),
-            };
-            match state.get_cipher(&id, decrypt).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.add" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher JSON in payload");
-            }
-            match state.add_cipher(&req.payload).await {
-                Ok(id) => ok_resp(id, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.update" => {
-            if req.payload.is_empty() {
-                return err_response("Missing update JSON in payload");
-            }
-            match state.update_cipher(&req.payload).await {
-                Ok(()) => ok_resp("updated", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "cipher.clone" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            match state.clone_cipher(&req.payload).await {
-                Ok(id) => ok_resp(id, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "packages.export" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let cipher_id = parsed["cipher_id"].as_str().unwrap_or("");
-            let contact = parsed["contact"].as_str().unwrap_or("");
-            if cipher_id.is_empty() || contact.is_empty() {
-                return err_response("Missing cipher_id or contact in payload");
-            }
-            match state.export_item_package(cipher_id, contact).await {
-                Ok(b64) => ok_resp(serde_json::json!({ "package": b64 }).to_string(), token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "packages.import" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(package) = parsed["package"].as_str() else {
-                return err_response("Missing package in payload");
-            };
-            match state.import_item_package(package).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "reveals.export_contact" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let cipher_id = parsed["cipher_id"].as_str().unwrap_or("");
-            let contact = parsed["contact"].as_str().unwrap_or("");
-            let Some(expires_at) = parsed["expires_at"].as_u64() else {
-                return err_response("Missing expires_at in payload");
-            };
-            let include_totp = parsed["include_totp"].as_bool().unwrap_or(false);
-            if cipher_id.is_empty() || contact.is_empty() {
-                return err_response("Missing cipher_id or contact in payload");
-            }
-            match state
-                .export_contact_reveal(cipher_id, contact, expires_at, include_totp)
-                .await
-            {
-                Ok(reveal_b64) => ok_resp(
-                    serde_json::json!({ "reveal": reveal_b64 }).to_string(),
-                    token_str,
-                ),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "reveals.export_guest" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let cipher_id = parsed["cipher_id"].as_str().unwrap_or("");
-            let Some(expires_at) = parsed["expires_at"].as_u64() else {
-                return err_response("Missing expires_at in payload");
-            };
-            let include_totp = parsed["include_totp"].as_bool().unwrap_or(false);
-            if cipher_id.is_empty() {
-                return err_response("Missing cipher_id in payload");
-            }
-            match state
-                .export_guest_reveal(cipher_id, expires_at, include_totp)
-                .await
-            {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "reveals.open_contact" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(reveal) = parsed["reveal"].as_str() else {
-                return err_response("Missing reveal in payload");
-            };
-            match state.open_contact_reveal(reveal).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "contacts.list" => match state.contacts_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "contacts.my_card" => match state.my_contact_card().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "contacts.import_card" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            if parsed["card"].as_str().unwrap_or("").is_empty() {
-                return err_response("Missing card in payload");
-            }
-            match state.contacts_import_card(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "contacts.mark_verified" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            if parsed["identity_signing_pubkey"]
-                .as_str()
-                .unwrap_or("")
-                .is_empty()
-            {
-                return err_response("Missing identity_signing_pubkey in payload");
-            }
-            match state.contacts_mark_verified(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "contacts.remove" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            if parsed["identity_signing_pubkey"]
-                .as_str()
-                .unwrap_or("")
-                .is_empty()
-            {
-                return err_response("Missing identity_signing_pubkey in payload");
-            }
-            match state.contacts_remove(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.publish" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let cipher_id = parsed["cipher_id"].as_str().unwrap_or("");
-            let contact = parsed["contact"].as_str().unwrap_or("");
-            let Some(outbox_path) = parsed["outbox_path"].as_str() else {
-                return err_response("Missing outbox_path in payload");
-            };
-            if cipher_id.is_empty() || contact.is_empty() {
-                return err_response("Missing cipher_id or contact in payload");
-            }
-            match state.outbox_publish(outbox_path, cipher_id, contact).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.unpublish" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let cipher_id = parsed["cipher_id"].as_str().unwrap_or("");
-            let Some(outbox_path) = parsed["outbox_path"].as_str() else {
-                return err_response("Missing outbox_path in payload");
-            };
-            if cipher_id.is_empty() {
-                return err_response("Missing cipher_id in payload");
-            }
-            match state.outbox_unpublish(outbox_path, cipher_id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.revoke" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(outbox_path) = parsed["outbox_path"].as_str() else {
-                return err_response("Missing outbox_path in payload");
-            };
-            match state.outbox_revoke(outbox_path).await {
-                Ok(()) => ok_resp(serde_json::json!({ "ok": true }).to_string(), token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.list" => match state.outbox_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "outbox.link" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(outbox_path) = parsed["outbox_path"].as_str() else {
-                return err_response("Missing outbox_path in payload");
-            };
-            match state.outbox_link(outbox_path).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.links" => match state.outbox_links().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "outbox.forget" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(outbox_id) = parsed["outbox_id"].as_str() else {
-                return err_response("Missing outbox_id in payload");
-            };
-            match state.outbox_forget(outbox_id).await {
-                Ok(()) => ok_resp(serde_json::json!({ "ok": true }).to_string(), token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.read" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(outbox_id) = parsed["outbox_id"].as_str() else {
-                return err_response("Missing outbox_id in payload");
-            };
-            let Some(cipher_id) = parsed["cipher_id"].as_str() else {
-                return err_response("Missing cipher_id in payload");
-            };
-            match state.outbox_read(outbox_id, cipher_id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.entries" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(outbox_id) = parsed["outbox_id"].as_str() else {
-                return err_response("Missing outbox_id in payload");
-            };
-            match state.outbox_entries(outbox_id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "outbox.resync" => match state.outbox_resync().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "cipher.set_collection" => match state.cipher_set_collection(&req.payload).await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.sweep" => match state.collections_sweep().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // S3-7a: Space Meta Key groundwork (store + per-member wraps).
-        // S3-7b: space.flip moves the vault to team shape.
-        "space.prepare" => match state.space_prepare().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.status" => match state.space_status().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.flip" => match state.space_flip().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        // S3-7b completion: the flip surface's rotate-now step. The core
-        // op carries the admin + quorum gates.
-        "space.rotate_root" => match state.space_rotate_root().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        // ── S4-7: Space Recovery Kit (admin; the core gate is the same
-        // one policies uses) ──
-        // ── Legacy Contact (owner side; token-gated by default) ──
-        "legacy.status" => match state.legacy_status().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "legacy.arm" => match state.legacy_arm(&req.payload).await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "legacy.close" => match state.legacy_close(&req.payload).await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "legacy.resend" => match state.legacy_resend().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.kit_enable" => match state.space_kit_enable().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.kit_disable" => match state.space_kit_disable().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.kit_status" => match state.space_kit_status().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        // S3-8: remote migration (admin) + address status read.
-        "space.migrate" => match state.space_migrate(&req.payload).await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.remote" => match state.space_remote().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        // ── S3-9: Space settings (§6.5 foundation knobs) ──
-        "space.settings" => match state.space_settings_get().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "space.settings_set" => {
-            if req.payload.is_empty() {
-                return err_response("Missing settings payload");
-            }
-            match state.space_settings_set(&req.payload).await {
-                Ok(()) => ok_resp("{\"ok\":true}".to_string(), token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        // ── S4-1: sensitive-op approvals (§6.5 quorum_admin_ops) ──
-        "approvals.list" => match state.approvals_pending().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "access.review" => match state.access_review().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "activity.timeline" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let limit = parsed["limit"].as_u64().unwrap_or(100);
-            match state.activity_timeline(limit).await {
-                Ok(v) => ok_resp(v, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "policies.set" => match state.policies_set(&req.payload).await {
-            Ok(()) => ok_resp("{\"ok\":true}".to_string(), token_str),
-            Err(e) => err_response(e),
-        },
-        "policies.list" => match state.policies_list().await {
-            Ok(v) => ok_resp(v, token_str),
-            Err(e) => err_response(e),
-        },
-        "collections.create" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(name) = parsed["name"].as_str() else {
-                return err_response("Missing name in payload");
-            };
-            match state.collection_create(name).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.list" => match state.collections_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.rename" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(id) = parsed["id"].as_str() else {
-                return err_response("Missing id in payload");
-            };
-            let Some(name) = parsed["name"].as_str() else {
-                return err_response("Missing name in payload");
-            };
-            match state.collection_rename(id, name).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.delete" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(id) = parsed["id"].as_str() else {
-                return err_response("Missing id in payload");
-            };
-            match state.collection_delete(id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.grant" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(id) = parsed["id"].as_str() else {
-                return err_response("Missing id in payload");
-            };
-            match state.collection_grant(id, &parsed).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.revoke" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(id) = parsed["id"].as_str() else {
-                return err_response("Missing id in payload");
-            };
-            match state.collection_revoke(id, &parsed).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── S4-2: groups ──
-        "groups.list" => match state.groups_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "groups.create" => match state.group_create(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "groups.rename" => match state.group_rename(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "groups.delete" => match state.group_delete(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "groups.member_add" => match state.group_member_add(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "groups.member_remove" => match state.group_member_remove(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "templates.create" => match state.templates_create(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── S3-6: request-access JIT ──
-        "collections.request_access" => match state.collection_request_access(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.requests_mine" => match state.collection_requests_mine().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.requests_withdraw" => {
-            match state.collection_requests_withdraw(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.requests_list" => match state.collection_requests_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.requests_approve" => {
-            match state.collection_requests_approve(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "collections.requests_deny" => match state.collection_requests_deny(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.catalog_set" => match state.collection_catalog_set(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "collections.catalog_list" => match state.collection_catalog_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "templates.list" => match state.templates_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "templates.delete" => {
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(_) => serde_json::json!({}),
-            };
-            let Some(id) = parsed["id"].as_str() else {
-                return err_response("Missing id in payload");
-            };
-            match state.template_delete(id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "cipher.totp_code" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            // The wire shape is {id, url?, vault_slug?} (the extension
-            // sends JSON; B3's origin binding parses the same object).
-            // Older callers and tests pass a bare UUID - keep both.
-            let id = serde_json::from_str::<serde_json::Value>(&req.payload)
-                .ok()
-                .and_then(|v| v["id"].as_str().map(str::to_string))
-                .unwrap_or_else(|| req.payload.clone());
-            match state.totp_code(&id).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "folder.list" => match state.list_folders().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "folder.create" => {
-            if req.payload.is_empty() {
-                return err_response("Missing folder name in payload");
-            }
-            match state.create_folder(&req.payload).await {
-                Ok(id) => ok_resp(id, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "folder.rename" => {
-            if req.payload.is_empty() {
-                return err_response("Missing folder rename JSON in payload");
-            }
-            match state.rename_folder(&req.payload).await {
-                Ok(()) => ok_resp("renamed", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "folder.delete" => {
-            if req.payload.is_empty() {
-                return err_response("Missing folder UUID in payload");
-            }
-            match state.delete_folder(&req.payload).await {
-                Ok(()) => ok_resp("deleted", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "tag.list" => match state.list_tags().await {
-            Ok(resp) => ok_resp(&resp, token_str),
-            Err(e) => err_response(e),
-        },
-        "tag.create" => {
-            if req.payload.is_empty() {
-                return err_response("Missing tag name in payload");
-            }
-            match state.create_tag(&req.payload).await {
-                Ok(resp) => ok_resp(&resp, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "tag.rename" => {
-            if req.payload.is_empty() {
-                return err_response("Missing tag rename JSON in payload");
-            }
-            match state.rename_tag(&req.payload).await {
-                Ok(()) => ok_resp("renamed", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "tag.delete" => {
-            if req.payload.is_empty() {
-                return err_response("Missing tag name in payload");
-            }
-            match state.delete_tag(&req.payload).await {
-                Ok(resp) => ok_resp(&resp, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "tag.rebuild_index" => match state.rebuild_tag_index().await {
-            Ok(resp) => ok_resp(&resp, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.delete" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            match state.delete_cipher(&req.payload).await {
-                Ok(()) => ok_resp("deleted", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.trash.list" => match state.list_trash_ids().await {
-            Ok(ids) => {
-                let json = serde_json::json!({"cipher_ids": ids});
-                ok_resp(json.to_string(), token_str)
-            }
-            Err(e) => err_response(e),
-        },
-
-        "vault.trash.restore" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            match state.restore_cipher(&req.payload).await {
-                Ok(()) => ok_resp("restored", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.trash.purge" => {
-            let days = req.payload.parse::<u32>().unwrap_or(30);
-            match state.purge_old_trash(days).await {
-                Ok(count) => {
-                    let json = serde_json::json!({"purged_count": count});
-                    ok_resp(json.to_string(), token_str)
-                }
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.empty" => {
-            // Phrase-gated destructive op: rate-limit like the enroll
-            // route (a failure burns an attempt, a success commits).
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d) => {
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-                crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    return err_response(format!(
-                        "Vault locked due to too many failed attempts. Wait {}s.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            match state.vault_empty(&req.payload).await {
-                Ok(json) => {
-                    permit.commit_success();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    // Burn an attempt only for phrase rejections. A failed
-                    // push or a timeout after the wipe is not an auth
-                    // failure: locking vault.unlock for it would strand
-                    // the recovery the command exists to document.
-                    if let Some(stripped) = e.strip_prefix("phrase rejected: ") {
-                        permit.commit_failure();
-                        err_response(stripped.to_string())
-                    } else {
-                        err_response(e)
-                    }
-                }
-            }
-        }
-
-        "vault.archive" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            match state.archive_cipher(&req.payload).await {
-                Ok(()) => ok_resp("archived", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.unarchive" => {
-            if req.payload.is_empty() {
-                return err_response("Missing cipher UUID in payload");
-            }
-            match state.unarchive_cipher(&req.payload).await {
-                Ok(()) => ok_resp("unarchived", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.list_archived" => match state.list_archived_meta().await {
-            Ok(metas) => {
-                let json = serde_json::json!({"ciphers": metas});
-                ok_resp(json.to_string(), token_str)
-            }
-            Err(e) => err_response(e),
-        },
-
-        "vault.devices" => match state.devices().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Sync (token required, enforced above) ──
-        "sync.init" => {
-            // C1: manual sync routes run token-gated (vault unlocked), so the
-            // seal subkey is available for signed commits.
-            let seal = state.devkey_seal().await;
-            match sync_init(&state.vault_path, seal.as_deref()) {
-                Ok(msg) => ok_resp(msg, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "sync.remote" => {
-            if req.payload.is_empty() {
-                return err_response("Missing remote URL in payload");
-            }
-            // git2 FFI (add_remote + network) — must not block the async
-            // runtime. Without spawn_blocking a hung git2 network call
-            // permanently consumes a tokio worker thread, starving every
-            // other connection (root cause of the EAGAIN storm).
-            let vault_path = state.vault_path.clone();
-            let payload = req.payload.clone();
-            let remote_url = req.payload.clone();
-            let reg_path = state.vault_path.clone();
-            let seal = state.devkey_seal().await;
-            let joined = tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                tokio::task::spawn_blocking(move || {
-                    sync_remote(&vault_path, &payload, seal.as_deref())
-                }),
-            )
-            .await;
-            match joined {
-                Ok(Ok(Ok(msg))) => {
-                    // Record the transport in the registry so provider
-                    // features (clone-seat grants, transport coords) see it.
-                    // Mirrors vault.setup_sync's registry tail; best-effort —
-                    // the origin itself is already set.
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Ok(mut reg) =
-                            baluard_core::vault::registry::VaultRegistry::load_locked()
-                        {
-                            let url = remote_url;
-                            let slug = reg.slug_for_path(&reg_path);
-                            let provider = if url.contains("github.com") {
-                                Some("github".to_string())
-                            } else if url.contains("gitlab.com") {
-                                Some("gitlab".to_string())
-                            } else if url.contains("codeberg.org") {
-                                Some("codeberg".to_string())
-                            } else {
-                                None
-                            };
-                            if let Some(slug) = slug.filter(|_| provider.is_some())
-                                && let Some(entry) = reg.vaults.get_mut(&slug)
-                            {
-                                entry.remote_url = Some(url.clone());
-                                entry.provider = provider;
-                                let _ = reg.save_locked();
-                            }
-                        }
-                    })
-                    .await;
-                    ok_resp(msg, token_str)
-                }
-                Ok(Ok(Err(e))) => err_response(e),
-                Ok(Err(e)) => err_response(format!("Task join: {e}")),
-                Err(_) => err_response("sync.remote timed out".to_string()),
-            }
-        }
-        "sync.push" => {
-            refresh_connected_tokens_if_needed().await;
-            // A pending line rewrite must not push: the sync would
-            // republish the stale blob copies the cleanup removed.
-            if let Err(e) = state.autosync.ensure_line_synced().await {
-                return err_response(e);
-            }
-            // A paused conflict owns the index/worktree; a raw push now
-            // would race the resolution.
-            if state.autosync.is_paused().await {
-                return err_response("Sync paused: resolve the conflict first.".to_string());
-            }
-            // C3: hold the autosync cycle lock so this manual cycle cannot
-            // overlap a debounce push, background pull, or paused merge.
-            let cycle_guard = state.autosync.cycle_lock_owned().await;
-            // git2 push does real network I/O (SSH/HTTPS) with no transport
-            // timeout — must run off the async worker pool, bounded by
-            // SYNC_OP_TIMEOUT so a hung push can't leak the thread (see sync.remote).
-            let vault_path = state.vault_path.clone();
-            let seal = state.devkey_seal().await;
-            let joined = tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                tokio::task::spawn_blocking(move || {
-                    let _cycle_guard = cycle_guard;
-                    sync_push(&vault_path, seal.as_deref())
-                }),
-            )
-            .await;
-            match joined {
-                Ok(Ok(Ok(msg))) => {
-                    baluard_runtime::autosync::stamp_last_synced(&state.vault_path);
-                    ok_resp(msg, token_str)
-                }
-                Ok(Ok(Err(e))) => err_response(e),
-                Ok(Err(e)) => err_response(format!("Task join: {e}")),
-                Err(_) => err_response("sync.push timed out".to_string()),
-            }
-        }
-        "sync.pull" => {
-            refresh_connected_tokens_if_needed().await;
-            // A paused conflict owns the index/worktree; a raw pull now
-            // would race the resolution.
-            if state.autosync.is_paused().await {
-                return err_response("Sync paused: resolve the conflict first.".to_string());
-            }
-            // C3: hold the autosync cycle lock so this manual cycle cannot
-            // overlap a debounce push, background pull, or paused merge.
-            let cycle_guard = state.autosync.cycle_lock_owned().await;
-            // git2 pull does real network I/O — must run off the async worker
-            // pool, bounded by SYNC_OP_TIMEOUT (see sync.remote).
-            let vault_path = state.vault_path.clone();
-            let seal = state.devkey_seal().await;
-            let enroll_vk = state.enroll_verify_key().await;
-            let joined = tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                tokio::task::spawn_blocking(move || {
-                    let _cycle_guard = cycle_guard;
-                    sync_pull(&vault_path, seal.as_deref(), enroll_vk)
-                }),
-            )
-            .await;
-            match joined {
-                Ok(Ok(Ok(msg))) => {
-                    baluard_runtime::autosync::stamp_last_synced(&state.vault_path);
-                    #[cfg(feature = "p2p")]
-                    {
-                        let pubkeys =
-                            baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                                &state.vault_path,
-                            );
-                        state.p2p.update_roster_pubkeys(&pubkeys).await;
-                    }
-                    ok_resp(msg, token_str)
-                }
-                Ok(Ok(Err(e))) => err_response(e),
-                Ok(Err(e)) => err_response(format!("Task join: {e}")),
-                Err(_) => err_response("sync.pull timed out".to_string()),
-            }
-        }
-        "sync.now" => {
-            refresh_connected_tokens_if_needed().await;
-            // Manual full reconcile through the coordinator: commit
-            // admitted dirty paths, pull, push. Unlike the raw sync.pull/
-            // sync.push routes it honors the NeedsDecision pause (a
-            // mid-merge repo must not race the conflict resolution) and
-            // updates the coordinator state, so the polled sync indicator
-            // reflects the manual cycle.
-            if !state.is_unlocked().await {
-                return err_response("Vault is locked. Unlock first.".to_string());
-            }
-            let device_id = state.device_id().await;
-            let (report, detail) = state.autosync.sync_now_detailed(device_id).await;
-            if report == baluard_runtime::autosync::PullReport::Error {
-                return err_response(detail.unwrap_or_else(|| "sync failed".to_string()));
-            }
-            #[cfg(feature = "p2p")]
-            {
-                let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                    &state.vault_path,
-                );
-                state.p2p.update_roster_pubkeys(&pubkeys).await;
-            }
-            ok_resp(report.tag().to_string(), token_str)
-        }
-        "sync.revoke" => {
-            refresh_connected_tokens_if_needed().await;
-            // C3: hold the autosync cycle lock so this manual cycle cannot
-            // overlap a debounce push, background pull, or paused merge.
-            let cycle_guard = state.autosync.cycle_lock_owned().await;
-            let vault_path = state.vault_path.clone();
-            let seal = state.devkey_seal().await;
-            let parsed: serde_json::Value = serde_json::from_str(&req.payload).unwrap_or_default();
-            let commit = parsed["commit"].as_str().unwrap_or("").to_string();
-            let reason = parsed["reason"].as_str().unwrap_or("").to_string();
-            let joined = tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                tokio::task::spawn_blocking(move || {
-                    let _cycle_guard = cycle_guard;
-                    sync_revoke(&vault_path, seal.as_deref(), &commit, &reason)
-                }),
-            )
-            .await;
-            match joined {
-                Ok(Ok(Ok(msg))) => ok_resp(msg, token_str),
-                Ok(Ok(Err(e))) => err_response(e),
-                Ok(Err(e)) => err_response(format!("Task join: {e}")),
-                Err(_) => err_response("sync.revoke timed out".to_string()),
-            }
-        }
-        "sync.status" => {
-            let vault_path = state.vault_path.clone();
-            let joined = tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                tokio::task::spawn_blocking(move || sync_status(&vault_path)),
-            )
-            .await;
-            match joined {
-                Ok(Ok(Ok(msg))) => ok_resp(msg, token_str),
-                Ok(Ok(Err(e))) => err_response(e),
-                Ok(Err(e)) => err_response(format!("Task join: {e}")),
-                Err(_) => err_response("sync.status timed out".to_string()),
-            }
-        }
-        "sync.removal_notice" => match state.removal_notice().await {
-            Ok(msg) => ok_resp(msg, token_str),
-            Err(e) => err_response(e),
-        },
-        "sync.log" => {
-            let limit: usize = if req.payload.is_empty() {
-                10
-            } else {
-                req.payload.parse().unwrap_or(10)
-            };
-            match sync_log(&state.vault_path, limit) {
-                Ok(msg) => ok_resp(msg, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "sync.diagnostics" => {
-            // Payload ignored; the report never carries user-typed text.
-            match tokio::time::timeout(
-                SYNC_OP_TIMEOUT,
-                baluard_runtime::diagnostics::snapshot(state),
-            )
-            .await
-            {
-                Ok(Ok(snap)) => match serde_json::to_string(&snap) {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(format!("JSON error: {e}")),
-                },
-                Ok(Err(e)) => err_response(e),
-                Err(_) => err_response("diagnostics timed out"),
-            }
-        }
-        "sync.status_json" => {
-            match sync_status_json(&state.vault_path, state.autosync.last_sync_secs().await) {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "sync.autosync_status" => {
-            // M2 handles activation in VaultState::unlock; this route is just a
-            // status reader. But as a backstop (e.g. provider connected AFTER
-            // unlock via sync.setup_sync), lazily activate here too if a remote
-            // is present and the coordinator is still inactive. The has_remote
-            // check is blocking git I/O, so run it on the blocking pool (M1):
-            // this route is polled every ~10s by every desktop client.
-            #[cfg(feature = "git-sync")]
-            if !state.autosync.is_active().await {
-                let vault_path = state.vault_path.clone();
-                let has_remote = tokio::task::spawn_blocking(move || {
-                    // Reader-only probe (no commit): seal key not needed.
-                    baluard_core::sync::engine::SyncEngine::new(&vault_path, "probe", None)
-                        .open_repo()
-                        .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
-                        .unwrap_or(false)
-                })
-                .await
-                .unwrap_or(false);
-                if has_remote {
-                    let dn = first_device_id(&state.vault_path);
-                    // C1: seal subkey for the coordinator's signed commits.
-                    let seal = state.devkey_seal().await;
-                    let enroll_vk = state.enroll_verify_key().await;
-                    state.autosync.activate(dn, seal, enroll_vk).await;
-                }
-            }
-            let status = state.autosync.status().await;
-            match serde_json::to_string(&status) {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(format!("JSON error: {e}")),
-            }
-        }
-        "sync.disconnect" => {
-            let seal = state.devkey_seal().await;
-            match sync_disconnect(&state.vault_path, &req.payload, seal.as_deref()).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        // Focus-triggered pull. The desktop fires this on window focus /
-        // visibilitychange. Server-side 10-min guard (FOCUS_PULL_MIN_GAP_SECS)
-        // collapses rapid focus flicker into at most one pull per 10 min.
-        "sync.autosync_nudge_pull" => {
-            let dn = first_device_id(&state.vault_path);
-            state.autosync.nudge_focus_pull(dn).await;
-            ok_resp("ok".to_string(), token_str)
-        }
-        "sync.p2p.status" => {
-            #[cfg(feature = "p2p")]
-            {
-                let st = state.p2p.status().await;
-                ok_resp(serde_json::to_string(&st).unwrap_or_default(), token_str)
-            }
-            #[cfg(not(feature = "p2p"))]
-            {
-                let body = serde_json::json!({ "enabled": false, "running": false, "node_id": null, "supported": false });
-                ok_resp(body.to_string(), token_str)
-            }
-        }
-        "sync.p2p.enable" => {
-            #[cfg(feature = "p2p")]
-            {
-                if !state.is_unlocked().await {
-                    return err_response("Vault is locked. Unlock first.".to_string());
-                }
-                let seal = state.devkey_seal().await;
-                let device_id = state.device_id().await;
-                let vp = state.vault_path.clone();
-                let seed = match baluard_core::sync::engine::SyncEngine::load_device_signing_seed(
-                    &vp,
-                    seal.as_deref(),
-                    Some(&device_id),
-                ) {
-                    Ok(s) => s,
-                    Err(e) => return err_response(format!("P2P identity unavailable: {e}")),
-                };
-                let pubkeys =
-                    baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-                match state.p2p.start(&seed, vp, &pubkeys).await {
-                    Ok(node_id) => ok_resp(
-                        serde_json::json!({ "enabled": true, "running": true, "node_id": node_id })
-                            .to_string(),
-                        token_str,
-                    ),
-                    Err(e) => err_response(e),
-                }
-            }
-            #[cfg(not(feature = "p2p"))]
-            err_response("P2P sync is not enabled in this build".to_string())
-        }
-        "sync.p2p.disable" => {
-            #[cfg(feature = "p2p")]
-            {
-                state.p2p.set_enabled(false);
-                state.p2p.stop().await;
-                ok_resp(
-                    serde_json::json!({ "enabled": false, "running": false }).to_string(),
-                    token_str,
-                )
-            }
-            #[cfg(not(feature = "p2p"))]
-            ok_resp(
-                serde_json::json!({ "enabled": false, "running": false }).to_string(),
-                token_str,
-            )
-        }
-        "sync.p2p.sync" => {
-            #[cfg(feature = "p2p")]
-            {
-                if !state.is_unlocked().await {
-                    return err_response("Vault is locked. Unlock first.".to_string());
-                }
-                let peer_str = req.payload.trim();
-                let peer: iroh::NodeId = match peer_str.parse() {
-                    Ok(id) => id,
-                    Err(e) => return err_response(format!("Invalid peer NodeId: {e}")),
-                };
-                let _cycle = state.autosync.cycle_lock_guard().await;
-                let seal = state.devkey_seal().await;
-                let device_id = state.device_id().await;
-                let vp = state.vault_path.clone();
-                let pubkeys =
-                    baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-                state.p2p.update_roster_pubkeys(&pubkeys).await;
-                match state
-                    .p2p
-                    .sync_peer(peer, "main", &vp, &device_id, seal.as_deref().copied())
-                    .await
-                {
-                    Ok(res) => {
-                        let pubkeys_after =
-                            baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(&vp);
-                        state.p2p.update_roster_pubkeys(&pubkeys_after).await;
-                        ok_resp(
-                            serde_json::json!({ "synced": true, "outcome": format!("{res:?}") })
-                                .to_string(),
-                            token_str,
-                        )
-                    }
-                    Err(e) => err_response(e),
-                }
-            }
-            #[cfg(not(feature = "p2p"))]
-            err_response("P2P sync is not enabled in this build".to_string())
-        }
-        // Phase 2b: read the head conflict paused for user decision. Returns
-        // masked details (no secret values). The frontend ConflictResolution
-        // panel consumes this. 2b-2: decrypt base/local/remote, run
-        // merge_ciphers. Auto-merges (Merged) with no UI prompt; surfaces
-        // masked details (Conflict) or a cross_epoch flag (decrypt failure)
-        // for a user verdict via sync.conflict.resolve.
-        "sync.conflict" => {
-            // Fast path: nothing pending → skip the decrypt entirely.
-            if state.autosync.pending_conflict_count().await == 0 {
-                let body = serde_json::json!({ "pending": false, "count": 0 });
-                ok_resp(body.to_string(), token_str)
-            } else {
-                match state.conflict_decrypt_and_merge().await {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(e),
-                }
-            }
-        }
-        // Phase 2b: apply the user's verdict to the head conflict + finalize
-        // (write the 2-parent merge commit + push). Payload: {"verdict":
-        // "keep_local"|"keep_remote"|"keep_both"}. 2b-1 implements
-        // keep_local/keep_remote via raw blob selection (no decrypt).
-        // keep_both is 2b-3 (new UUID + second entry) and errors here.
-        "sync.conflict.resolve" => {
-            if req.payload.is_empty() {
-                return err_response("Missing verdict JSON in payload");
-            }
-            match handle_sync_conflict_resolve(state, &req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── Settings (token required) ──
-        "settings.get" => match state.settings_get().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "settings.set" => {
-            if req.payload.is_empty() {
-                return err_response("Missing settings JSON in payload");
-            }
-            match state.settings_set(&req.payload).await {
-                Ok(()) => ok_resp("settings updated", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "locale.save" => {
-            if req.payload.is_empty() {
-                return err_response("Missing lang in payload");
-            }
-            match state.locale_save(&req.payload).await {
-                Ok(()) => ok_resp("locale saved", token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── Favicon (token required) ──
-        "favicon.get" => match state.fetch_favicon(&req.payload).await {
-            Ok(data) => ok_resp(data, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Batch favicon backfill (token required) ──
-        "favicon.backfill_start" => match baluard_runtime::icon_backfill::start(state).await {
-            Ok(s) => ok_resp(s, token_str),
-            Err(e) => err_response(e),
-        },
-        "favicon.backfill_cancel" => {
-            baluard_runtime::icon_backfill::cancel(state);
-            ok_resp("cancelled", token_str)
-        }
-        "favicon.backfill_status" => {
-            ok_resp(baluard_runtime::icon_backfill::status(state), token_str)
-        }
-
-        // ── Import (token required) ──
-        "vault.import" => {
-            // Payload: JSON {"format": "bw-json", "data": "..."}
-            // OR for file-based: JSON {"format": "baluard-encrypted",
-            // "in_path": ..., "passphrase": ...}. The format is peeked with
-            // a secret-free struct first: the encrypted path parses straight
-            // into typed fields (§8) so no serde_json::Value — whose strings
-            // cannot be zeroized — ever holds the passphrase.
-            let peeked: ImportFormatOnly = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(e) => return err_response(format!("Invalid JSON: {e}")),
-            };
-            if baluard_core::import::ImportFormat::from_name(&peeked.format)
-                == Some(baluard_core::import::ImportFormat::BaluardEncrypted)
-            {
-                let parsed: EncryptedImportPayload = match serde_json::from_str(&req.payload) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        req.payload.zeroize();
-                        return err_response(format!("Invalid encrypted backup payload: {e}"));
-                    }
-                };
-                req.payload.zeroize();
-                let Some(in_path) = parsed.in_path.filter(|s| !s.is_empty()) else {
-                    return err_response("Missing in_path for encrypted backup import");
-                };
-                let Some(passphrase) = parsed
-                    .passphrase
-                    .filter(|s| !s.is_empty())
-                    .map(Zeroizing::new)
-                else {
-                    return err_response("Missing passphrase for encrypted backup import");
-                };
-                // Only regular files, size-capped: a device node or FIFO
-                // could hang or exhaust the daemon.
-                let meta = match std::fs::metadata(in_path.as_str()) {
-                    Ok(m) => m,
-                    Err(e) => return err_response(format!("Cannot read backup file: {e}")),
-                };
-                if !meta.is_file() {
-                    return err_response("Backup path is not a regular file");
-                }
-                if meta.len() > MAX_BACKUP_CONTAINER_BYTES {
-                    return err_response("Backup file is too large");
-                }
-                let bytes = match std::fs::read(in_path.as_str()) {
-                    Ok(b) => b,
-                    Err(e) => return err_response(format!("Failed to read {in_path}: {e}")),
-                };
-                return match state.import_backup_encrypted(&passphrase, &bytes).await {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(e),
-                };
-            }
-            let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
-                Ok(v) => v,
-                Err(e) => return err_response(format!("Invalid JSON: {e}")),
-            };
-            let format_str = peeked.format.as_str();
-            let format = match baluard_core::import::ImportFormat::from_name(format_str) {
-                Some(f) => f,
-                None => {
-                    return err_response(format!(
-                        "Unknown import format: {format_str}. Supported: {:?}",
-                        baluard_core::import::ImportFormat::all_names()
-                    ));
-                }
-            };
-
-            let import_result = match format {
-                baluard_core::import::ImportFormat::BaluardEncrypted => {
-                    // Handled above, before any serde Value could hold the
-                    // passphrase — unreachable.
-                    unreachable!("baluard-encrypted import is handled pre-dispatch")
-                }
-                baluard_core::import::ImportFormat::BaluardJson => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    let result = match baluard_core::import::baluard_json::parse_backup(data) {
-                        Ok(backup) => {
-                            Ok(baluard_core::import::baluard_json::backup_to_import(backup))
-                        }
-                        Err(e) => Err(e),
-                    };
-                    match result {
-                        Ok(r) => r,
-                        Err(e) => {
-                            let mut r = baluard_core::import::ImportResult::new();
-                            r.skip(e);
-                            r
-                        }
-                    }
-                }
-                baluard_core::import::ImportFormat::BwJson => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::bw_json::parse(data)
-                }
-                baluard_core::import::ImportFormat::BwCsv => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::bw_csv::parse(data)
-                }
-                baluard_core::import::ImportFormat::ChromeCsv => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::chrome_csv::parse(data)
-                }
-                baluard_core::import::ImportFormat::FirefoxCsv => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::firefox_csv::parse(data)
-                }
-                baluard_core::import::ImportFormat::LastPassCsv => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::lastpass_csv::parse(data)
-                }
-                baluard_core::import::ImportFormat::OnePassword1pux => {
-                    // 1PUX is binary (ZIP). Data comes as base64.
-                    let b64 = parsed["data"].as_str().unwrap_or("");
-                    match base64::engine::general_purpose::STANDARD.decode(b64) {
-                        Ok(bytes) => baluard_core::import::onepassword_1pux::parse(&bytes),
-                        Err(e) => {
-                            let mut r = baluard_core::import::ImportResult::new();
-                            r.skip(format!("Invalid base64: {e}"));
-                            r
-                        }
-                    }
-                }
-                baluard_core::import::ImportFormat::OnePasswordCsv => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::onepassword_csv::parse(data)
-                }
-                baluard_core::import::ImportFormat::KeePassXml => {
-                    let data = parsed["data"].as_str().unwrap_or("");
-                    baluard_core::import::keepass_xml::parse(data)
-                }
-            };
-
-            match state.import_ciphers(import_result).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── Export (token required) ──
-        "vault.export" => {
-            // Payload: the format token raw ("baluard", "bw-json", ...)
-            // or as JSON {"format", "out_path", "passphrase"} (desktop).
-            // Parsed once, straight into typed fields: serde builds the
-            // passphrase String directly into the struct, where it is moved
-            // into a Zeroizing wrapper — no serde_json::Value ever holds a
-            // copy (§8). The raw payload is zeroized right after the parse.
-            let is_json = req.payload.trim().starts_with('{');
-            let parsed = if is_json {
-                match serde_json::from_str::<ExportPayload>(&req.payload) {
-                    Ok(p) => {
-                        req.payload.zeroize();
-                        Some(p)
-                    }
-                    Err(e) => {
-                        req.payload.zeroize();
-                        return err_response(format!("Invalid JSON: {e}"));
-                    }
-                }
-            } else {
-                None
-            };
-            let format = match &parsed {
-                Some(p) => p.format.clone(),
-                None => req.payload.trim().to_string(),
-            };
-            match format.as_str() {
-                "baluard-encrypted" => {
-                    // Path-based transport (§8): the daemon builds and writes
-                    // the container itself; only a summary rides back.
-                    let Some(parsed) = parsed else {
-                        return err_response(
-                            "encrypted export needs the JSON payload with out_path and passphrase",
-                        );
-                    };
-                    let Some(out_path) = parsed.out_path.filter(|s| !s.is_empty()) else {
-                        return err_response("Missing out_path for encrypted backup export");
-                    };
-                    let Some(passphrase) = parsed
-                        .passphrase
-                        .filter(|s| !s.is_empty())
-                        .map(Zeroizing::new)
-                    else {
-                        return err_response("Missing passphrase for encrypted backup export");
-                    };
-                    let (container, entries) =
-                        match state.export_backup_encrypted(&passphrase).await {
-                            Ok(r) => r,
-                            Err(e) => return err_response(e),
-                        };
-                    match baluard_core::secret_file::write_secret_file(
-                        std::path::Path::new(out_path.as_str()),
-                        &container,
-                    ) {
-                        Ok(()) => ok_resp(
-                            serde_json::json!({
-                                "written_bytes": container.len(),
-                                "entries": entries,
-                            })
-                            .to_string(),
-                            token_str,
-                        ),
-                        Err(e) => err_response(format!("Failed to write {out_path}: {e}")),
-                    }
-                }
-                "baluard" | "baluard-backup" | "baluard.vault" => {
-                    match state.export_backup_json().await {
-                        Ok(json) => ok_resp(json, token_str),
-                        Err(e) => err_response(e),
-                    }
-                }
-                "bw-json" => match state.export_bw_json().await {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(e),
-                },
-                "bw-csv" => match state.export_bw_csv().await {
-                    Ok(csv) => ok_resp(csv, token_str),
-                    Err(e) => err_response(e),
-                },
-                _ => err_response(format!(
-                    "Unknown export format: {format}. Use baluard, bw-json or bw-csv"
-                )),
-            }
-        }
-
-        // ── Reprompt verify (token required) ──
-        // C23: rate-limited on the vault's unlock key — the master-password
-        // verify is an Argon2id oracle, and sharing the key means grinding
-        // reprompt locks out vault.unlock as well.
-        "vault.reprompt_verify" => {
-            // Payload: master password (plaintext)
-            if req.payload.is_empty() {
-                return err_response("Missing master password");
-            }
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-                crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Vault locked due to too many failed attempts. Wait {}s.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            match state.reprompt_verify(&req.payload).await {
-                Ok(json) => {
-                    permit.commit_success();
-                    req.payload.zeroize();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    // Only a wrong password is an oracle attempt: validate
-                    // failures or a locked vault must not burn the budget.
-                    if e == "Incorrect master password" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    req.payload.zeroize();
-                    err_response(e)
-                }
-            }
-        }
-
-        // ── Password health report (token required) ──
-        "vault.health" => match state.health_report().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Device fleet activity (token required) ──
-        "vault.device_activity" => match state.device_activity().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Post-quantum security rollout status (token required) ──
-        "vault.pq_status" => match state.pq_status().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Complete v4 upgrade & rotate epoch (token required) ──
-        "vault.pq_rotate_epoch" => {
-            let exclude_classic = if req.payload.trim().is_empty() {
-                false
-            } else {
-                serde_json::from_str::<serde_json::Value>(&req.payload)
-                    .ok()
-                    .and_then(|v| v["exclude_classic_devices"].as_bool())
-                    .unwrap_or(false)
-            };
-            match state.pq_rotate_epoch(exclude_classic).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── Enroll this device into an existing vault via recovery phrase ──
-        // Non-destructive: existing devices remain in the registry.
-        // Requires the vault's `enrollment_policy` to be `Personal`.
-        // C22: rate-limited — the phrase verify derives via Argon2id and is
-        // grindable like any other secret verify.
-        // MOVED: this route is host-level now (a fresh clone can never
-        // unlock to satisfy the token gate). See handle_enroll_with_phrase.
-
-        // ── Device revocation (token required) ──
-        "device.revoke" => {
-            let did = req.payload.trim().to_string();
-            match state.device_revoke(&did).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // ── Attachment upload (token required) ──
-        "vault.attach_upload" => match state.attach_upload(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Attachment download (token required) ──
-        "vault.attach_download" => match state.attach_download(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Attachment delete (token required) ──
-        "vault.attach_delete" => match state.attach_delete(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Attachments line compaction (token required) ──
-        "vault.attach_compact" => match state.attach_compact(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Attachments line status + cleanup acknowledgment (token
-        // required; both work on a locked vault — classification needs
-        // no keys, only the repository) ──
-        "vault.attach_status" => match state.attach_status(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.attach_ack" => match state.attach_ack(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Guided resolution of a pending line rewrite (token
-        // required; pulls, discards stale local copies, acks) ──
-        "vault.attach_resolve" => match state.attach_resolve(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Message board status + compaction acknowledgment (token
-        // required; all three work on a locked vault — classification
-        // and compaction need no vault keys, only the signing key) ──
-        "vault.msg_status" => match state.msg_board_status(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.msg_ack" => match state.msg_board_ack(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.msg_compact" => match state.msg_compact(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Standalone ephemeral access approvals (ADR 0119) ────────
-        "vault.standalone_requests" => match state.standalone_requests(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.approve_standalone" => {
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d)
-                | crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            let res = state.approve_standalone(&req.payload).await;
-            req.payload.zeroize();
-            match res {
-                Ok(json) => {
-                    permit.commit_success();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    if e == "master password incorrect" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    err_response(e)
-                }
-            }
-        }
-
-        "vault.deny_standalone" => match state.deny_standalone(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Persistent device enrollment over message bus (ADR 0120) ──
-        "vault.enroll_requests" => match state.enroll_requests(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.approve_enroll" => {
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d)
-                | crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            let res = state.approve_enroll(&req.payload).await;
-            req.payload.zeroize();
-            match res {
-                Ok(json) => {
-                    permit.commit_success();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    if e == "master password incorrect" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    err_response(e)
-                }
-            }
-        }
-
-        "vault.deny_enroll" => match state.deny_enroll(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.begin_remote_enroll" => {
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d)
-                | crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            let res = state.begin_remote_enroll(&req.payload).await;
-            req.payload.zeroize();
-            match res {
-                Ok(json) => {
-                    permit.commit_success();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    if e == "master password incorrect" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    err_response(e)
-                }
-            }
-        }
-
-        "vault.poll_remote_enroll" => match state.poll_remote_enroll(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.cancel_remote_enroll" => match state.cancel_remote_enroll(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Biometric unlock (token NOT required for status/unlock) ──
-        "vault.biometric_status" => match state.biometric_status().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.biometric_enable" => {
-            // The enable path verifies the master password: it rides the
-            // same per-vault Argon2id-oracle budget as unlock/reprompt.
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-                crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Vault locked due to too many failed attempts. Wait {}s.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            match state.biometric_enable(&req.payload).await {
-                Ok(json) => {
-                    permit.commit_success();
-                    req.payload.zeroize();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    // Only a wrong password is an oracle attempt: validate
-                    // failures or a locked vault must not burn the budget.
-                    if e == "Incorrect master password" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    req.payload.zeroize();
-                    err_response(e)
-                }
-            }
-        }
-
-        "vault.biometric_disable" => match state.biometric_disable().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Session PIN Quick Unlock ──
-        // pin_status: pre-unlock-safe (in-memory escrow check), NOT token-gated.
-        // pin_enable / pin_disable: token-gated (require an unlocked session).
-        // pin_unlock: host-level (intercepted above), NOT token-gated.
-        // ── Hardware-backed devkey seal ──
-        // hw_status: pre-unlock-safe (probe + file kind), NOT token-gated.
-        // hw_enable / hw_disable: token-gated (need the unlocked seal key).
-        "vault.hw_status" => match state.hw_status().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.hw_enable" => {
-            match state
-                .hw_enable(
-                    extract_flag(&req.payload, "consent"),
-                    extract_backend(&req.payload),
-                )
-                .await
-            {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        // The vault's origin remote URL, for credential and sync UIs.
-        "vault.remote_url" => match state.git_remote_url().await {
-            Ok(url) => {
-                let json = serde_json::json!({ "url": url }).to_string();
-                ok_resp(json, token_str)
-            }
-            Err(e) => err_response(e),
-        },
-
-        // Custom-remote credentials: token-gated (writes into the vault
-        // directory), but device-local gitignored artifacts — not a cover
-        // mutation. The payload carries secrets and zeroizes below.
-        "vault.git_credentials_set" => {
-            let resp = match state.git_credentials_set(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            };
-            req.payload.zeroize();
-            resp
-        }
-
-        "vault.hw_set_consent" => {
-            let consent = extract_flag(&req.payload, "consent");
-            // M4: weakening the per-use confirmation is a downgrade;
-            // strengthening is not. The payload carries a secret.
-            let gate = if consent {
-                Ok(())
-            } else {
-                let pw = serde_json::from_str::<serde_json::Value>(&req.payload)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("master_password")
-                            .and_then(|p| p.as_str().map(str::to_string))
-                    })
-                    .unwrap_or_default();
-                verify_seal_change_password(state, &pw).await
-            };
-            let result = match gate {
-                Ok(()) => state.hw_set_consent(consent).await,
-                Err(e) => Err(e),
-            };
-            req.payload.zeroize();
-            match result {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.hw_disable" => {
-            // M4: the token alone must not downgrade the seal.
-            let gate = verify_seal_change_password(state, &req.payload).await;
-            let result = match gate {
-                Ok(()) => state.hw_disable().await,
-                Err(e) => Err(e),
-            };
-            req.payload.zeroize();
-            match result {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "vault.pin_status" => match state.pin_status().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.pin_enable" => {
-            // Same master-password oracle budget as biometric_enable.
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-                crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Vault locked due to too many failed attempts. Wait {}s.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            match state.pin_enable(&req.payload).await {
-                Ok(json) => {
-                    permit.commit_success();
-                    req.payload.zeroize();
-                    ok_resp(json, token_str)
-                }
-                Err(e) => {
-                    // Only a wrong password is an oracle attempt: validate
-                    // failures or a locked vault must not burn the budget.
-                    if e == "Incorrect master password" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    req.payload.zeroize();
-                    err_response(e)
-                }
-            }
-        }
-
-        "vault.pin_disable" => match state.pin_disable().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        "vault.avatar.get" => match state.avatar_get().await {
-            Ok(b64) => ok_resp(b64, token_str),
-            Err(e) => err_response(e),
-        },
-        "vault.avatar.set" => match state.avatar_set(&req.payload).await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-
-        "ssh.generate_key" => match state.ssh_generate_key(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Generator history ──
-        "generator.history_add" => match state.generator_history_add(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "generator.history_list" => match state.generator_history_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "generator.history_clear" => match state.generator_history_clear().await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-
-        // ── Passkey ceremony (Phase 1) ──
-        "passkey.list" => match state.passkey_list(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "passkey.challenge_register" => {
-            match state.passkey_challenge_register(&req.payload).await {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-        "passkey.finish_register" => match state.passkey_finish_register(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "passkey.challenge_assert" => match state.passkey_challenge_assert(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "passkey.verify" => {
-            if !state.is_unlocked().await {
-                req.payload.zeroize();
-                return err_response("Vault is locked. Unlock first.".to_string());
-            }
-            let pw = serde_json::from_str::<serde_json::Value>(&req.payload)
-                .ok()
-                .and_then(|v| {
-                    v.get("master_password")
-                        .and_then(|p| p.as_str().map(str::to_string))
-                })
-                .unwrap_or_default();
-            let vault_key = state.vault_path.to_string_lossy().into_owned();
-            let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-                crate::rate_limit::ClaimResult::Allowed(p) => p,
-                crate::rate_limit::ClaimResult::Backoff(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Too many failed attempts. Wait {}s before retrying.",
-                        d.as_secs()
-                    ));
-                }
-                crate::rate_limit::ClaimResult::LockedOut(d) => {
-                    req.payload.zeroize();
-                    return err_response(format!(
-                        "Vault locked due to too many failed attempts. Wait {}s.",
-                        d.as_secs()
-                    ));
-                }
-            };
-            let result = match state.verify_master_password_for_uv(&pw).await {
-                Ok(()) => {
-                    permit.commit_success();
-                    Ok("{}".to_string())
-                }
-                Err(e) => {
-                    if e == "master password incorrect" {
-                        permit.commit_failure();
-                    } else {
-                        permit.commit_neutral();
-                    }
-                    Err(e)
-                }
-            };
-            req.payload.zeroize();
-            match result {
-                Ok(json) => ok_resp(json, token_str),
-                Err(e) => err_response(e),
-            }
-        }
-
-        "passkey.provider_register" => match provider_register_args(&req.payload) {
-            Ok((request_json, origin, cdj, cdh, uv)) => {
-                if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
-                    err_response(gate)
-                } else {
-                    match state
-                        .passkey_provider_register(
-                            &request_json,
-                            &origin,
-                            cdj.as_deref(),
-                            cdh.as_deref(),
-                            uv,
-                        )
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, token_str),
-                        Err(e) => err_response(e),
-                    }
-                }
-            }
-            Err(e) => err_response(e),
-        },
-        "passkey.provider_assert" => match provider_assert_args(&req.payload) {
-            Ok((request_json, origin, cred, cdj, cdh, uv)) => {
-                if let Err(gate) = state.uv_bridge_claim_allowed(uv).await {
-                    err_response(gate)
-                } else {
-                    match state
-                        .passkey_provider_assert(
-                            &request_json,
-                            &origin,
-                            &cred,
-                            cdj.as_deref(),
-                            cdh.as_deref(),
-                            uv,
-                        )
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, token_str),
-                        Err(e) => err_response(e),
-                    }
-                }
-            }
-            Err(e) => err_response(e),
-        },
-        "passkey.store_registered" => match store_registered_args(&req.payload) {
-            Ok((ceremony_id, cipher_id, new_login)) => {
-                match state
-                    .passkey_store_registered(
-                        &ceremony_id,
-                        cipher_id.as_deref(),
-                        new_login.as_deref(),
-                    )
-                    .await
-                {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(e),
-                }
-            }
-            Err(e) => err_response(e),
-        },
-        "passkey.consume_assertion" => {
-            let ceremony_id = serde_json::from_str::<serde_json::Value>(&req.payload)
-                .ok()
-                .and_then(|v| {
-                    v.get("ceremony_id")
-                        .and_then(|x| x.as_str())
-                        .map(String::from)
-                })
-                .unwrap_or_default();
-            if ceremony_id.is_empty() {
-                err_response("Missing 'ceremony_id'")
-            } else {
-                match state.passkey_consume_assertion(&ceremony_id).await {
-                    Ok(json) => ok_resp(json, token_str),
-                    Err(e) => err_response(e),
-                }
-            }
-        }
-        "passkey.finish_assert" => match state.passkey_finish_assert(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "passkey.delete" => match state.passkey_delete(&req.payload).await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-        "passkey.rename" => match state.passkey_rename(&req.payload).await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-        // ── §4.8-1: sharing surfaces (People + join queue + activity) ──
-        "members.list" => match state.members_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.invite" => match state.members_invite(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        // Family-spaces §5: the guardian-controlled minor flag.
-        "members.set_minor" => match state.member_set_minor(&req.payload).await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-        // Role change: the admin lifecycle op for promotions and
-        // demotions (keywraps follow the role core-side).
-        "members.set_role" => match state.member_set_role(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        // Family-spaces §2: purpose is set once — org from a personal
-        // vault (the flip journey's first step), family only through
-        // creation.
-        "space.set_purpose" => match state.space_set_purpose(&req.payload).await {
-            Ok(()) => ok_resp("{}", token_str),
-            Err(e) => err_response(e),
-        },
-        // §4.8-2: the admin pastes the joiner's out-of-band intro code;
-        // this is the consuming step that stages the request for approval.
-        "requests.stage" => match state.requests_stage(&req.payload).await {
-            Ok(resp) => ok_resp(resp, token_str),
-            Err(e) => err_response(e),
-        },
-        "requests.list" => match state.requests_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "requests.approve" => match state.requests_approve(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "requests.deny" => match state.requests_deny(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.remove" => match state.members_remove(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.reset" => match state.members_reset(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.transfer" => match state.members_transfer(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.set_email" => match state.members_set_email(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        // Family-spaces §6: the member files the request; admins list
-        // and explicitly approve. No background execution anywhere.
-        "members.leave" => match state.members_leave_file().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.leave_list" => match state.members_leave_list().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.leave_approve" => match state.members_leave_approve(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        // D61 contest window (family-spaces v1.1): the owner cancels a
-        // pending claim; guardians read the pending window.
-        "members.contest_cancel" => match state.member_contest_cancel().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.contest_status" => match state.member_contest_status().await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        // Family-spaces section 8: stolen-device journey in one op.
-        "members.replace_device" => match state.members_replace_device(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "members.claim" => match state.members_claim(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "notices.list" => match state.notices_list(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "activity.events" => match state.activity_events(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
-        "activity.refusals" => match state.activity_refusals(&req.payload).await {
-            Ok(json) => ok_resp(json, token_str),
-            Err(e) => err_response(e),
-        },
 
         // vault.biometric_unlock is intercepted at host level
         // (handle_vault_biometric_unlock) because it needs the resolved
@@ -6862,6 +4250,22 @@ async fn route_request_inner(
 
         // Validate master password without storing to keychain.
         // Used by the Tauri biometry plugin flow: validate here, store there.
+
+        "sync.disconnect" => match sync_disconnect(&state.vault_path, &req.payload).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+        "favicon.backfill_start" => match baluard_runtime::icon_backfill::start(state).await {
+            Ok(json) => ok_resp(json, token_str),
+            Err(e) => err_response(e),
+        },
+        "favicon.backfill_cancel" => {
+            baluard_runtime::icon_backfill::cancel(state);
+            ok_resp(r#"{"cancelled":true}"#, token_str)
+        }
+        "favicon.backfill_status" => {
+            ok_resp(baluard_runtime::icon_backfill::status(state), token_str)
+        }
 
         // ── Provider auth (no token required, auth happens before vault unlock) ──
         "provider.list" => {
@@ -7310,7 +4714,10 @@ async fn route_request_inner(
             }
         }
 
-        _ => err_response(format!("Unknown action: {}", req.action)),
+        action => match state.wire().dispatch(action, &mut req.payload, &DaemonWireHooks).await {
+            Ok(reply) => ok_resp(reply.body, token_str),
+            Err(e) => err_response(e.to_string()),
+        },
     };
 
     // Schedule cover commit + arm auto-sync after successful vault
@@ -7322,321 +4729,6 @@ async fn route_request_inner(
 
     log::debug!("[daemon] -> action={} success={}", req.action, resp.success);
     resp
-}
-
-// ── Sync helpers (git2-rs, CPU-bound) ──
-
-#[cfg(feature = "git-sync")]
-fn sync_init(
-    vault_path: &std::path::Path,
-    devkey_seal: Option<&[u8; 32]>,
-) -> Result<String, String> {
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    let repo = engine.init_repo().map_err(|e| format!("{e}"))?;
-    let log = engine.log(&repo, 1).map_err(|e| format!("{e}"))?;
-    let commit_info = log
-        .first()
-        .map(|c| format!("Initial commit: {}", &c.id[..7.min(c.id.len())]))
-        .unwrap_or_else(|| "Repo initialized".into());
-    Ok(format!("Git repo initialized. {}", commit_info))
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_remote(
-    vault_path: &std::path::Path,
-    url: &str,
-    devkey_seal: Option<&[u8; 32]>,
-) -> Result<String, String> {
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    engine
-        .add_remote(&repo, "origin", url)
-        .map_err(|e| format!("{e}"))?;
-    let mut msg = format!("Remote 'origin' set to: {url}");
-    // A credential file bound to the previous host can never match again.
-    if baluard_core::sync::credentials::clear_stale_custom_credentials(vault_path, url) {
-        msg.push_str(" Stored custom credentials were for the previous host and were removed.");
-    }
-    Ok(msg)
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_push(
-    vault_path: &std::path::Path,
-    devkey_seal: Option<&[u8; 32]>,
-) -> Result<String, String> {
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    let status = engine.status(&repo).map_err(|e| format!("{e}"))?;
-    let mut committed = false;
-    if status.is_dirty() {
-        let head_before = repo
-            .head()
-            .ok()
-            .and_then(|h| h.peel_to_commit().ok())
-            .map(|c| c.id());
-        engine.commit_all(&repo, "").map_err(|e| format!("{e}"))?;
-        let head_after = repo
-            .head()
-            .ok()
-            .and_then(|h| h.peel_to_commit().ok())
-            .map(|c| c.id());
-        // commit_all with an empty admitted set returns HEAD unchanged:
-        // report "nothing to commit" instead of a phantom commit.
-        committed = head_before != head_after;
-    }
-    engine
-        .push(&repo, "origin")
-        .map_err(|e| baluard_core::sync::credentials::format_sync_error(&e))?;
-    let msg = if committed {
-        "Committed pending changes and pushed to origin."
-    } else {
-        "Pushed to origin."
-    };
-    Ok(msg.into())
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_pull(
-    vault_path: &std::path::Path,
-    devkey_seal: Option<&[u8; 32]>,
-    enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
-) -> Result<String, String> {
-    let mut engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    if let Some(vk) = enroll_vk {
-        engine = engine.with_enroll_verify_key(vk);
-    }
-    engine.recover_state().map_err(|e| format!("{e}"))?;
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    let result = engine
-        .pull(&repo, "origin")
-        .map_err(|e| baluard_core::sync::credentials::format_sync_error(&e))?;
-    let mut msg = match result {
-        baluard_core::sync::engine::PullResult::AlreadyUpToDate => {
-            "Already up to date.".to_string()
-        }
-        baluard_core::sync::engine::PullResult::FastForward => {
-            // P5b: the pull wrote cipher files through the engine, bypassing
-            // VaultHandle's index-rebuild hooks. Invalidate the local-only
-            // index (keyless) so the next list rebuilds from disk.
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(vault_path);
-            "Fast-forwarded to latest.".to_string()
-        }
-        baluard_core::sync::engine::PullResult::Merged => {
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(vault_path);
-            "Merged remote changes.".to_string()
-        }
-        baluard_core::sync::engine::PullResult::Conflict { files, .. } => {
-            let file_list = files.join(", ");
-            return Err(format!(
-                "Merge conflict in {file_list}. Resolution required."
-            ));
-        }
-    };
-    // Check for abort markers from other devices
-    if let Some(aborted_epoch) = engine.check_abort_marker() {
-        msg.push_str(&format!(
-            " WARNING: Rotation for epoch {aborted_epoch} was aborted by another device."
-        ));
-        // Clean up the marker so it doesn't fire on every pull
-        let abort_path = vault_path
-            .join("meta")
-            .join("rekey")
-            .join(format!("{aborted_epoch}.aborted"));
-        let _ = std::fs::remove_file(&abort_path);
-    }
-    Ok(msg)
-}
-
-/// P8b: append a signed revocation entry + push the manifest (normal
-/// push — works under branch protection, never rewrites history).
-#[cfg(feature = "git-sync")]
-fn sync_revoke(
-    vault_path: &std::path::Path,
-    devkey_seal: Option<&[u8; 32]>,
-    commit: &str,
-    reason: &str,
-) -> Result<String, String> {
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    engine.recover_state().map_err(|e| format!("{e}"))?;
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    let seq = engine
-        .append_revocation(&repo, commit, reason)
-        .map_err(|e| format!("{e}"))?;
-    engine
-        .push(&repo, "origin")
-        .map_err(|e| baluard_core::sync::credentials::format_sync_error(&e))?;
-    Ok(format!("Revoked {commit} (entry #{seq}). Manifest pushed."))
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_status(vault_path: &std::path::Path) -> Result<String, String> {
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(vault_path, &first_device_id(vault_path), None);
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    let status = engine.status(&repo).map_err(|e| format!("{e}"))?;
-    let work_tree = if status.is_dirty() {
-        format!(
-            "dirty ({} staged, {} unstaged)",
-            status.staged, status.unstaged
-        )
-    } else {
-        "clean".into()
-    };
-    let log = engine.log(&repo, 5).map_err(|e| format!("{e}"))?;
-    let mut result = format!("Working tree: {}", work_tree);
-    if !log.is_empty() {
-        result.push_str("\nRecent commits:");
-        for c in &log {
-            let ts = chrono::DateTime::from_timestamp(c.time, 0)
-                .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
-                .unwrap_or_default();
-            result.push_str(&format!(
-                "\n  {} {} <{}>",
-                &c.id[..7.min(c.id.len())],
-                c.message.trim(),
-                ts
-            ));
-        }
-    }
-    Ok(result)
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_log(vault_path: &std::path::Path, limit: usize) -> Result<String, String> {
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(vault_path, &first_device_id(vault_path), None);
-    let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
-    let log = engine.log(&repo, limit).map_err(|e| format!("{e}"))?;
-    if log.is_empty() {
-        return Ok("No commits.".into());
-    }
-    let mut result = String::new();
-    for c in &log {
-        let ts = chrono::DateTime::from_timestamp(c.time, 0)
-            .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_default();
-        result.push_str(&format!(
-            "{} {} {}\n",
-            &c.id[..7.min(c.id.len())],
-            ts,
-            c.message.trim()
-        ));
-    }
-    result.push_str(&format!("\n{} commit(s)", log.len()));
-    Ok(result)
-}
-
-/// Infer the provider from a remote URL. Tries the hardcoded public
-/// hostnames first, then falls back to matching against any connected
-/// provider's persisted `instance_url` (self-hosted GitLab/Forgejo). H5:
-/// without the fallback, self-hosted instances always return None and the
-/// desktop can't show State C even though sync is active.
-#[cfg(feature = "git-sync")]
-fn infer_provider_from_url(url: &str) -> Option<String> {
-    if url.contains("github.com") {
-        return Some("github".to_string());
-    }
-    if url.contains("gitlab.com") {
-        return Some("gitlab".to_string());
-    }
-    if url.contains("codeberg.org") {
-        return Some("codeberg".to_string());
-    }
-    // Self-hosted: match against connected providers' effective instance host.
-    if let Ok(state) = baluard_core::providers::token::ProvidersState::load() {
-        for provider in baluard_core::providers::types::Provider::all() {
-            if let Some(info) = state.get(*provider) {
-                let instance = info.effective_instance_url();
-                if url.contains(&instance) {
-                    return Some(provider.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(feature = "git-sync")]
-fn sync_status_json(
-    vault_path: &std::path::Path,
-    in_memory_last_sync: Option<u64>,
-) -> Result<String, String> {
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(vault_path, &first_device_id(vault_path), None);
-    let repo = match engine.open_repo() {
-        Ok(r) => r,
-        Err(_) => {
-            // Not a git repo
-            let resp = serde_json::json!({
-                "initialized": false,
-                "has_remote": false,
-                "remote_url": null,
-                "provider": null,
-                "dirty": false
-            });
-            return serde_json::to_string(&resp).map_err(|e| format!("JSON error: {e}"));
-        }
-    };
-
-    let status = engine.status(&repo).map_err(|e| format!("{e}"))?;
-    let remote_url = engine.get_remote_url(&repo, "origin").ok();
-    let provider = remote_url.as_deref().and_then(infer_provider_from_url);
-
-    let log = engine.log(&repo, 1).map_err(|e| format!("{e}"))?;
-    let last_commit = log.first().map(|c| {
-        serde_json::json!({
-            "id": c.id.clone(),
-            "message": c.message.trim().to_string(),
-            "time": c.time
-        })
-    });
-
-    // last_synced (Unix seconds) from the vault registry, if available.
-    // Drives the user-facing "Last synced X ago" label. Best-effort: a
-    // missing marker/registry yields null, not an error.
-    let last_synced = baluard_core::vault::registry::BaluardMarker::read_from_vault(vault_path)
-        .ok()
-        .flatten()
-        .and_then(|m| {
-            baluard_core::vault::registry::VaultRegistry::load_locked()
-                .ok()
-                .and_then(|reg| reg.get(&m.slug).and_then(|e| e.last_synced))
-        });
-
-    // A cycle landing in this process is fresher than the throttled
-    // registry stamp the label otherwise reads.
-    let last_synced = std::cmp::max(last_synced, in_memory_last_sync);
-    let resp = serde_json::json!({
-        "initialized": true,
-        "has_remote": remote_url.is_some(),
-        "remote_url": remote_url,
-        "provider": provider,
-        "dirty": status.is_dirty(),
-        "last_commit": last_commit,
-        "last_synced": last_synced
-    });
-    serde_json::to_string(&resp).map_err(|e| format!("JSON error: {e}"))
 }
 
 pub(crate) fn parse_repo_owner_name(url: &str) -> Option<(String, String)> {
@@ -7678,31 +4770,6 @@ pub(crate) fn repo_web_url_from_remote(remote_url: &str) -> Option<String> {
         return Some(cleaned.to_string());
     }
     None
-}
-
-/// Phase 2b: apply the user's verdict to the head paused conflict.
-///
-/// Delegates to [`VaultState::conflict_resolve_verdict`] (the single shared
-/// implementation — the mobile FFI hits the same code path).
-#[cfg(feature = "git-sync")]
-async fn handle_sync_conflict_resolve(
-    state: &crate::state::VaultState,
-    payload_str: &str,
-) -> Result<String, String> {
-    let payload: serde_json::Value = serde_json::from_str(payload_str)
-        .map_err(|e| format!("invalid conflict.resolve payload: {e}"))?;
-    let verdict = payload["verdict"]
-        .as_str()
-        .ok_or_else(|| "missing \"verdict\" (keep_local|keep_remote|keep_both)".to_string())?;
-    state.conflict_resolve_verdict(verdict).await
-}
-
-#[cfg(not(feature = "git-sync"))]
-async fn handle_sync_conflict_resolve(
-    _state: &crate::state::VaultState,
-    _payload_str: &str,
-) -> Result<String, String> {
-    Err("git-sync feature disabled".to_string())
 }
 
 #[cfg(feature = "git-sync")]
@@ -7847,7 +4914,6 @@ async fn try_delete_remote_repo(provider_name: &str, remote_url: &str) -> Result
 async fn sync_disconnect(
     vault_path: &std::path::Path,
     payload_str: &str,
-    devkey_seal: Option<&[u8; 32]>,
 ) -> Result<String, String> {
     let payload: serde_json::Value = if payload_str.is_empty() {
         serde_json::Value::Null
@@ -7880,19 +4946,15 @@ async fn sync_disconnect(
         .and_then(|r| r)?;
     }
 
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &first_device_id(vault_path),
-        devkey_seal,
-    );
-    let repo = engine
-        .open_repo()
+    let status = baluard_runtime::sync::status(vault_path)
         .map_err(|e| format!("No git repo: {e}"))?;
-
-    // Verify origin exists
-    let remote_url = engine
-        .get_remote_url(&repo, "origin")
-        .map_err(|e| format!("No 'origin' remote: {e}"))?;
+    if !status.initialized {
+        return Err("No git repo initialized".to_string());
+    }
+    let remote_url = status
+        .remote_url
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| "No 'origin' remote".to_string())?;
 
     // Destructive: delete the repository at the provider. Best-effort: a
     // failure (403/no delete scope, network, not-owner) does NOT abort the
@@ -7941,7 +5003,7 @@ async fn sync_disconnect(
     // must not fail the whole route: the response would lose the
     // remote_deleted flag and the registry would still point at the dead
     // repo. Surface both facts instead.
-    if let Err(e) = engine.remove_remote(&repo, "origin") {
+    if let Err(e) = baluard_runtime::sync::remove_remote(vault_path) {
         if remote_deleted {
             return Err(format!(
                 "The remote repository was deleted, but removing the local git remote failed: {e}"
@@ -7978,52 +5040,6 @@ async fn sync_disconnect(
         "repo_web_url": repo_web_url
     });
     serde_json::to_string(&resp).map_err(|e| format!("JSON error: {e}"))
-}
-
-#[cfg(not(feature = "git-sync"))]
-fn sync_init(_p: &std::path::Path) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_remote(_p: &std::path::Path, _u: &str) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_push(_p: &std::path::Path) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_pull(
-    _p: &std::path::Path,
-    _s: Option<&[u8; 32]>,
-    _vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
-) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_revoke(
-    _p: &std::path::Path,
-    _s: Option<&[u8; 32]>,
-    _c: &str,
-    _r: &str,
-) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_status(_p: &std::path::Path) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_log(_p: &std::path::Path, _n: usize) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_status_json(_p: &std::path::Path) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-async fn sync_disconnect(_p: &std::path::Path, _payload: &str) -> Result<String, String> {
-    Err("git-sync feature not enabled".into())
 }
 
 // ── Peer credential verification ──
@@ -8422,7 +5438,11 @@ mod tests {
     /// intentionally unlisted — default-deny covers them.
     #[test]
     fn token_lists_cover_all_dispatched_actions() {
-        let src = include_str!("handler.rs");
+        let src = concat!(
+            include_str!("handler.rs"),
+            "\n",
+            include_str!("../../baluard-runtime/src/wire.rs"),
+        );
         // Strip comments so example actions in docs don't pollute the scan.
         let mut cleaned = String::with_capacity(src.len());
         for line in src.lines() {
@@ -8533,7 +5553,7 @@ mod tests {
                 .execute()
                 .unwrap();
         let state = std::sync::Arc::new(VaultState::with_contact_view(handle.path.clone(), true));
-        state.contact_attach(handle).await;
+        state.spaces().contact_attach(handle).await;
         let token = state.get_session_token().await.unwrap();
 
         // Write with a valid token: refused before the route dispatch.
@@ -8575,7 +5595,7 @@ mod tests {
                 .execute()
                 .unwrap();
         let state = std::sync::Arc::new(VaultState::with_contact_view(handle.path.clone(), true));
-        state.contact_attach(handle).await;
+        state.spaces().contact_attach(handle).await;
         let token = state.get_session_token().await.unwrap();
         let steal = dir.path().join("steal.enc").display().to_string();
         for payload in [

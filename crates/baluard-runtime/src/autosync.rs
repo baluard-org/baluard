@@ -139,6 +139,13 @@ impl PullReport {
             Self::Error => "error",
         }
     }
+
+    pub fn detail(&self) -> Option<&'static str> {
+        match self {
+            Self::Skipped => Some(SKIPPED_DETAIL),
+            _ => None,
+        }
+    }
 }
 
 /// Fixed cause for the Skipped tag: the dirty-worktree refusal surfaces no

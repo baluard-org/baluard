@@ -149,7 +149,7 @@ impl VaultHost {
         if let Some(old) = guard.vaults.get(&slug)
             && !Arc::ptr_eq(old, &state)
         {
-            old.autosync_deactivate().await;
+            old.sync().autosync_deactivate().await;
         }
         guard.vaults.insert(slug, state.clone());
         state
@@ -279,7 +279,7 @@ impl VaultHost {
         // deleted vault, and a re-unlock would run a second loop on the
         // same repo.
         if let Some(state) = guard.vaults.get(slug) {
-            state.autosync_deactivate().await;
+            state.sync().autosync_deactivate().await;
         }
         let removed = guard.vaults.remove(slug).is_some();
         if removed && guard.active.as_deref() == Some(slug) {
@@ -470,7 +470,7 @@ impl VaultHost {
             // D80: an active agent grant keeps working through desktop blur,
             // and so does a pending approval prompt - locking the vault
             // mid-prompt would kill the request the user is about to answer.
-            if state.has_live_agent_grants()
+            if state.auth().has_live_agent_grants()
                 || self
                     .pending_requests()
                     .list()

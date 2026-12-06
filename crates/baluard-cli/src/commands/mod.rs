@@ -628,42 +628,21 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     handle.unlock(&password)?;
     password.zeroize();
 
-    #[cfg(feature = "git-sync")]
-    {
-        let seal = handle.devkey_seal();
-        let mut engine = baluard_core::sync::engine::SyncEngine::new(
-            path,
-            &handle.device_id.to_string(),
-            seal.as_deref(),
-        );
-        if let Some(vk) = handle.enroll_verify_key() {
-            engine = engine.with_enroll_verify_key(vk);
-        }
-        let has_remote = engine
-            .open_repo()
-            .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
-            .unwrap_or(false);
-        if has_remote && let Ok(repo) = engine.open_repo() {
-            let _ = engine.pull(&repo, "origin");
+        {
+        let auth = baluard_runtime::sync::SyncAuth::from_handle(&handle);
+        let has_remote = baluard_runtime::sync::has_remote(path).unwrap_or(false);
+        if has_remote {
+            let _ = baluard_runtime::sync::pull(path, &auth);
         }
         match handle.migrate_vault_to_v4() {
             Ok(migrated) if migrated > 0 && has_remote => {
-                if let Ok(repo) = engine.open_repo()
-                    && let Err(e) = engine
-                        .commit_all(&repo, "")
-                        .and_then(|_| engine.pull(&repo, "origin"))
-                        .and_then(|_| engine.push(&repo, "origin"))
-                {
+                if let Err(e) = baluard_runtime::sync::sync_auto(path, &auth) {
                     eprintln!("Warning: post-migration sync deferred: {e}");
                 }
             }
             Ok(_) => {}
             Err(e) => eprintln!("Warning: v4 migration deferred: {e}"),
         }
-    }
-    #[cfg(not(feature = "git-sync"))]
-    if let Err(e) = handle.migrate_vault_to_v4() {
-        eprintln!("Warning: v4 migration deferred: {e}");
     }
 
     println!("Vault unlocked (direct).");
@@ -3134,49 +3113,29 @@ fn vault_empty_direct(
 
     let report = handle.empty_entries().map_err(|e| format!("{e}"))?;
 
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        path,
-        &first_device_id(vault_path),
-        handle.devkey_seal().as_deref(),
-    );
-    let note = match engine.open_repo() {
-        Err(_) => "no git repository; entries removed locally".to_string(),
-        Ok(repo) => {
-            let has_origin = repo.find_remote("origin").is_ok();
+    let auth = baluard_runtime::sync::SyncAuth::from_handle(&handle);
+    let note = match baluard_runtime::sync::finish_empty(path, &auth, rewrite_history) {
+        Ok(baluard_runtime::sync::EmptySyncOutcome::NoGitRepo) => {
+            "no git repository; entries removed locally".to_string()
+        }
+        Ok(baluard_runtime::sync::EmptySyncOutcome::NoRemoteCommitted) => {
+            "no git remote; changes committed locally".to_string()
+        }
+        Ok(baluard_runtime::sync::EmptySyncOutcome::NoRemoteRewritten) => {
+            "no git remote; history rewritten locally".to_string()
+        }
+        Ok(baluard_runtime::sync::EmptySyncOutcome::Pushed) => String::new(),
+        Ok(baluard_runtime::sync::EmptySyncOutcome::PushDeferred { reason }) => {
+            format!("push pending: {reason}")
+        }
+        Err(e) => {
             if rewrite_history {
-                let (root, gossip) = engine
-                    .rewrite_history_squash(&repo)
-                    .map_err(|e| format!("{e}"))?;
-                if !has_origin {
-                    "no git remote; history rewritten locally".to_string()
-                } else {
-                    engine
-                        .push_rewritten(&repo, "origin", root, gossip)
-                        .map_err(|e| {
-                            format!(
-                                "{}\nLocal history is already rewritten; re-run `baluard vault empty --rewrite-history` to retry the push, or re-point sync at a fresh repo.",
-                                baluard_core::sync::credentials::format_sync_error(&e)
-                            )
-                        })?;
-                    String::new()
-                }
-            } else {
-                let status = engine.status(&repo)?;
-                if status.is_dirty() {
-                    engine.commit_all(&repo, "")?;
-                }
-                if !has_origin {
-                    "no git remote; changes committed locally".to_string()
-                } else {
-                    match engine.push(&repo, "origin") {
-                        Ok(()) => String::new(),
-                        Err(e) => format!(
-                            "push pending: {}",
-                            baluard_core::sync::credentials::format_sync_error(&e)
-                        ),
-                    }
-                }
+                return Err(format!(
+                    "{e}\nLocal history is already rewritten; re-run `baluard vault empty --rewrite-history` to retry the push, or re-point sync at a fresh repo."
+                )
+                .into());
             }
+            return Err(e.into());
         }
     };
     Ok((report.entries, report.folders, report.tags, trash, note))
@@ -3910,20 +3869,13 @@ pub fn handle_enroll_with_phrase(
             // discarded the roster extension and poisoned the vault for
             // every peer (2026-11-05 cross-device outage). Same call the
             // runtime flows make.
-            if path.join(".git").exists() {
-                let engine = baluard_core::sync::engine::SyncEngine::new(
-                    path,
-                    &result.device_id.to_string(),
-                    Some(&devkey_seal),
-                );
-                if let Ok(repo) = engine.open_repo()
-                    && let Err(e) =
-                        engine.commit_all(&repo, baluard_core::sync::commit::COMMIT_MESSAGE)
-                {
-                    eprintln!(
-                        "warning: enrollment commit failed (the next sync will carry it): {e}"
-                    );
-                }
+            let auth = baluard_runtime::sync::SyncAuth::new(
+                result.device_id.to_string(),
+                Some(devkey_seal),
+                None,
+            );
+            if let Err(e) = baluard_runtime::sync::commit_enrollment(path, &auth) {
+                eprintln!("warning: enrollment commit failed (the next sync will carry it): {e}");
             }
 
             println!(
@@ -4004,16 +3956,8 @@ fn sync_remote_folder_direct(
     folder_path: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let vp = std::path::Path::new(vault_path);
-    let slug = baluard_core::vault::registry::BaluardMarker::read_from_vault(vp)
-        .ok()
-        .flatten()
-        .map(|m| m.slug)
-        .or_else(|| vp.file_name().and_then(|n| n.to_str()).map(str::to_string))
-        .unwrap_or_else(|| "baluard-vault".to_string());
-    let engine = baluard_core::sync::engine::SyncEngine::new(vp, "cli", None);
-    let repo = engine.open_repo()?;
-    let url = engine.add_folder_remote(&repo, "origin", folder_path, &slug)?;
-    println!("Folder remote configured: {url}");
+    let out = baluard_runtime::sync::set_folder_remote(vp, folder_path, None)?;
+    println!("Folder remote configured: {}", out.url);
     Ok(())
 }
 
@@ -4085,42 +4029,20 @@ fn sync_outcome_line(tag: &str) -> Result<&'static str, &'static str> {
 
 /// Direct-mode bare sync: one unlock feeds commit, pull, and push, instead
 /// of three prompt/KDF cycles.
-#[cfg(feature = "git-sync")]
 fn sync_auto_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let mut engine = baluard_core::sync::engine::SyncEngine::new(
-        path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    if let Some(vk) = handle.enroll_verify_key() {
-        engine = engine.with_enroll_verify_key(vk);
-    }
-    engine.recover_state()?;
-    let repo = engine.open_repo()?;
-    let status = engine.status(&repo)?;
-    if status.is_dirty() {
-        engine.commit_all(&repo, "")?;
+    let out = baluard_runtime::sync::sync_auto(
+        Path::new(vault_path),
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+    )?;
+    if out.committed {
         println!("Committed pending changes.");
     }
-    match engine.pull(&repo, "origin")? {
-        baluard_core::sync::engine::PullResult::AlreadyUpToDate => println!("Already up to date."),
-        baluard_core::sync::engine::PullResult::FastForward => {
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
-            println!("Fast-forwarded to latest.")
-        }
-        baluard_core::sync::engine::PullResult::Merged => {
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
-            println!("Merged remote changes.")
-        }
-        baluard_core::sync::engine::PullResult::Conflict { files, .. } => {
-            let file_list = files.join(", ");
-            return Err(format!("merge conflict in {file_list}. Resolution required.").into());
-        }
+    match out.pull.kind {
+        baluard_runtime::sync::PullKind::AlreadyUpToDate => println!("Already up to date."),
+        baluard_runtime::sync::PullKind::FastForward => println!("Fast-forwarded to latest."),
+        baluard_runtime::sync::PullKind::Merged => println!("Merged remote changes."),
     }
-    engine.push(&repo, "origin")?;
     println!("Pushed to origin.");
     Ok(())
 }
@@ -4216,19 +4138,13 @@ fn sync_revoke_direct(
     let path = Path::new(vault_path);
     // Revocation commits are signed: unlock first (devkey seal).
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let engine = baluard_core::sync::engine::SyncEngine::new(
+    let out = baluard_runtime::sync::revoke(
         path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    engine.recover_state()?;
-    let repo = engine.open_repo()?;
-    let seq = engine.append_revocation(&repo, commit, reason)?;
-    // Ride the normal push so the manifest reaches peers under branch
-    // protection (append-only, never a force-push).
-    engine.push(&repo, "origin")?;
-    println!("Revoked {commit} (entry #{seq}). Manifest pushed.");
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+        commit,
+        reason,
+    )?;
+    println!("Revoked {} (entry #{}). Manifest pushed.", out.commit, out.entry_seq);
     Ok(())
 }
 
@@ -4464,159 +4380,91 @@ pub fn handle_sync_clone_url(
 
 // ── Sync direct implementations ──
 
-#[cfg(feature = "git-sync")]
 fn sync_init_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::new(vault_path);
     // P2: enrolled vaults refuse unsigned commits — unlock to load the
     // signing key (BALUARD_PASSWORD env or TTY prompt).
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let engine = baluard_core::sync::engine::SyncEngine::new(
+    let out = baluard_runtime::sync::init(
         path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    let repo = engine.init_repo()?;
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+    )?;
     println!("Git repo initialized at {}", path.display());
-    let log = engine.log(&repo, 1)?;
-    if let Some(c) = log.first() {
-        println!("Initial commit: {}", &c.id[..7]);
+    if let Some(id) = out.initial_commit {
+        println!("Initial commit: {}", &id[..7.min(id.len())]);
     }
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_remote_direct(vault_path: &str, url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(path, &first_device_id(vault_path), None);
-    let repo = engine.open_repo()?;
-    engine.add_remote(&repo, "origin", url)?;
+    baluard_runtime::sync::set_remote(Path::new(vault_path), url)?;
     println!("Remote 'origin' set to: {url}");
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_push_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    // P2: committing requires the signing key — unlock first.
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    let repo = engine.open_repo()?;
-    let status = engine.status(&repo)?;
-    if status.is_dirty() {
-        engine.commit_all(&repo, "")?;
+    let out = baluard_runtime::sync::push(
+        Path::new(vault_path),
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+    )?;
+    if out.committed {
         println!("Committed pending changes.");
     }
-    engine.push(&repo, "origin")?;
     println!("Pushed to origin.");
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_commit_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    // P2: committing requires the signing key — unlock first.
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    let repo = engine.open_repo()?;
-    let status = engine.status(&repo)?;
-    if status.is_dirty() {
-        engine.commit_all(&repo, "")?;
-        println!("Committed pending changes.");
-    } else {
-        println!("Nothing to commit.");
+    match baluard_runtime::sync::commit(
+        Path::new(vault_path),
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+    )? {
+        baluard_runtime::sync::CommitOutcome::Committed => println!("Committed pending changes."),
+        baluard_runtime::sync::CommitOutcome::NothingToCommit => println!("Nothing to commit."),
     }
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_pull_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    // P2: a pull may write a signed merge commit — unlock first. Also
-    // invalidate the local-only cipher index (keyless): pulled ciphers land
-    // on disk without touching it.
     let handle = unlock_vault_direct(vault_path)?;
-    let seal = handle.devkey_seal();
-    let mut engine = baluard_core::sync::engine::SyncEngine::new(
-        path,
-        &first_device_id(vault_path),
-        seal.as_deref(),
-    );
-    if let Some(vk) = handle.enroll_verify_key() {
-        engine = engine.with_enroll_verify_key(vk);
-    }
-    engine.recover_state()?;
-    let repo = engine.open_repo()?;
-    let result = engine.pull(&repo, "origin")?;
-    match result {
-        baluard_core::sync::engine::PullResult::AlreadyUpToDate => println!("Already up to date."),
-        baluard_core::sync::engine::PullResult::FastForward => {
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
-            println!("Fast-forwarded to latest.")
-        }
-        baluard_core::sync::engine::PullResult::Merged => {
-            baluard_core::sync::engine::SyncEngine::invalidate_local_index(path);
-            println!("Merged remote changes.")
-        }
-        baluard_core::sync::engine::PullResult::Conflict { files, .. } => {
-            let file_list = files.join(", ");
-            return Err(format!("merge conflict in {file_list}. Resolution required.").into());
-        }
+    let out = baluard_runtime::sync::pull(
+        Path::new(vault_path),
+        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
+    )?;
+    match out.kind {
+        baluard_runtime::sync::PullKind::AlreadyUpToDate => println!("Already up to date."),
+        baluard_runtime::sync::PullKind::FastForward => println!("Fast-forwarded to latest."),
+        baluard_runtime::sync::PullKind::Merged => println!("Merged remote changes."),
     }
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_status_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(path, &first_device_id(vault_path), None);
-    let repo = engine.open_repo()?;
-    let status = engine.status(&repo)?;
-    if status.is_dirty() {
-        println!(
-            "Working tree: dirty ({} staged, {} unstaged)",
-            status.staged, status.unstaged
-        );
+    let st = baluard_runtime::sync::status(Path::new(vault_path))?;
+    if !st.initialized {
+        return Err("No git repository initialized.".into());
+    }
+    if st.dirty {
+        println!("Working tree: dirty ({} staged, {} unstaged)", st.staged, st.unstaged);
     } else {
         println!("Working tree: clean");
     }
-    let log = engine.log(&repo, 5)?;
-    if !log.is_empty() {
+    if !st.recent_commits.is_empty() {
         println!("\nRecent commits:");
-        for c in &log {
+        for c in &st.recent_commits {
             let ts = chrono::DateTime::from_timestamp(c.time, 0)
                 .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_default();
-            println!(
-                "  {} {} <{}>",
-                &c.id[..7.min(c.id.len())],
-                c.message.trim(),
-                ts
-            );
+            println!("  {} {} <{}>", &c.id[..7.min(c.id.len())], c.message.trim(), ts);
         }
     }
     Ok(())
 }
 
-#[cfg(feature = "git-sync")]
 fn sync_log_direct(vault_path: &str, limit: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let path = Path::new(vault_path);
-    let engine =
-        baluard_core::sync::engine::SyncEngine::new(path, &first_device_id(vault_path), None);
-    let repo = engine.open_repo()?;
-    let log = engine.log(&repo, limit)?;
+    let log = baluard_runtime::sync::log(Path::new(vault_path), limit)?;
     if log.is_empty() {
         println!("No commits.");
         return Ok(());
@@ -4629,40 +4477,6 @@ fn sync_log_direct(vault_path: &str, limit: usize) -> Result<(), Box<dyn std::er
     }
     println!("\n{} commit(s)", log.len());
     Ok(())
-}
-
-// Fallbacks when git-sync feature is disabled
-#[cfg(not(feature = "git-sync"))]
-fn sync_init_direct(_: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_remote_direct(_: &str, _u: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_push_direct(_: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_commit_direct(_: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_pull_direct(_: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_status_direct(_: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_revoke_direct(_: &str, _c: &str, _r: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
-}
-#[cfg(not(feature = "git-sync"))]
-fn sync_log_direct(_: &str, _n: usize) -> Result<(), Box<dyn std::error::Error>> {
-    Err("git-sync feature not enabled".into())
 }
 
 // ── Helpers ──
@@ -4721,10 +4535,6 @@ fn parse_profile(s: &str) -> Result<KdfProfile, Box<dyn std::error::Error>> {
             Err(format!("unknown profile: {s}. Use: mobile-low, desktop-std, desktop-high").into())
         }
     }
-}
-
-fn first_device_id(vault_path: &str) -> String {
-    baluard_core::vault::device_privkey::local_device_id(Path::new(vault_path))
 }
 
 /// Gate for irreversible member operations. --yes skips; a terminal
@@ -6200,7 +6010,6 @@ fn vaults_copy_items(
 /// normal path (it announces, so every device follows automatically).
 /// Keyless: the repo config is plain git state, no unlock needed.
 fn vaults_repoint(slug: &str, url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    baluard_core::sync::engine::validate_git_url(url)?;
     let reg = baluard_core::vault::registry::VaultRegistry::load_locked()?;
     let entry = reg
         .get(slug)
@@ -6209,13 +6018,7 @@ fn vaults_repoint(slug: &str, url: &str) -> Result<(), Box<dyn std::error::Error
     if !vault_path.is_dir() {
         return Err(format!("vault directory missing: {}", entry.path.display()).into());
     }
-    let engine = baluard_core::sync::engine::SyncEngine::new(&vault_path, "cli", None);
-    let repo = engine.open_repo()?;
-    baluard_core::sync::engine::SyncEngine::set_remote_url(&repo, "origin", url)
-        .map_err(|e| format!("repoint failed: {e}"))?;
-    if let Ok(mut cfg) = repo.config() {
-        let _ = cfg.set_str("baluard.adopted-remote", url);
-    }
+    baluard_runtime::sync::repoint(&vault_path, url)?;
     println!("Sync address for '{slug}' is now {url}");
     Ok(())
 }

@@ -2,14 +2,13 @@
 //! users get when they don't choose, with the classical types still
 //! reachable and unknown types refused loudly.
 
-use baluard_runtime::state::VaultState;
 
 fn gen_payload(payload: &str) -> Result<serde_json::Value, String> {
     let v: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| format!("Invalid JSON: {e}"))?;
     let key_type = v["type"].as_str().unwrap_or_default();
     let comment = v["comment"].as_str().unwrap_or_default();
-    let out = VaultState::ssh_keygen_material(key_type, comment)?;
+    let out = baluard_runtime::domains::DevicesHandle::ssh_keygen_material(key_type, comment)?;
     serde_json::from_str(&out).map_err(|e| format!("JSON: {e}"))
 }
 
@@ -101,7 +100,7 @@ fn ssh_keygen_restores_rsa4096_for_legacy_hosts() {
 
 #[test]
 fn ssh_keygen_refuses_unknown_types_and_advertises_the_default() {
-    let err = VaultState::ssh_keygen_material("dsa", "").unwrap_err();
+    let err = baluard_runtime::domains::DevicesHandle::ssh_keygen_material("dsa", "").unwrap_err();
     assert!(err.contains("Unknown SSH key type"), "got: {err}");
     assert!(
         err.contains("mldsa44-ed25519"),
@@ -130,8 +129,8 @@ fn ssh_keygen_strips_control_bytes_from_the_comment() {
 fn ssh_keygen_refuses_a_missing_type_instead_of_picking_one() {
     // A caller that forgets the type field must get an error, not a
     // silently-chosen algorithm.
-    let err = VaultState::ssh_keygen_material("", "").unwrap_err();
+    let err = baluard_runtime::domains::DevicesHandle::ssh_keygen_material("", "").unwrap_err();
     assert!(err.contains("Missing SSH key type"), "got: {err}");
-    let err = VaultState::ssh_keygen_material("ed448", "").unwrap_err();
+    let err = baluard_runtime::domains::DevicesHandle::ssh_keygen_material("ed448", "").unwrap_err();
     assert!(err.contains("Unknown SSH key type"), "got: {err}");
 }

@@ -186,7 +186,7 @@ mod serve {
             // anything: only SSH-key ciphers are ever decrypted here, so
             // logins, cards, and notes never leave their vault envelope
             // on an ssh-add -l or a sign request.
-            let Ok(metas) = state.list_cipher_meta().await else {
+            let Ok(metas) = state.ciphers().list_cipher_meta().await else {
                 continue;
             };
             let ids: Vec<String> = metas
@@ -197,7 +197,7 @@ mod serve {
             for id in ids {
                 // The decrypted payload carries the private key text, so
                 // it lives in a zeroizing buffer that is wiped on drop.
-                let Ok(cipher_json) = state.get_cipher(&id, true).await else {
+                let Ok(cipher_json) = state.ciphers().get_cipher(&id, true).await else {
                     continue;
                 };
                 let cipher_json = zeroize::Zeroizing::new(cipher_json);
@@ -365,7 +365,7 @@ mod serve {
                 return crate::ssh_agent_proto::encode_failure();
             }
         }
-        let Ok(cipher_json) = state.get_cipher(&entry.cipher_id, true).await else {
+        let Ok(cipher_json) = state.ciphers().get_cipher(&entry.cipher_id, true).await else {
             return crate::ssh_agent_proto::encode_failure();
         };
         let cipher_json = zeroize::Zeroizing::new(cipher_json);
@@ -928,7 +928,7 @@ mod tests {
             }}
         })
         .to_string();
-        state.add_cipher(&payload).await.unwrap()
+        state.ciphers().add_cipher(&payload).await.unwrap()
     }
 
     /// The policy is device-local, so the tests write the policy file
@@ -1018,7 +1018,7 @@ mod tests {
             }}
         })
         .to_string();
-        state.add_cipher(&payload).await.unwrap()
+        state.ciphers().add_cipher(&payload).await.unwrap()
     }
 
     // --- socket path ---------------------------------------------------------
@@ -1104,7 +1104,7 @@ mod tests {
             }}
         })
         .to_string();
-        state.add_cipher(&payload).await.unwrap();
+        state.ciphers().add_cipher(&payload).await.unwrap();
         server.host.insert("agent-pq".into(), state).await;
 
         let blob = mldsa_hybrid_blob();
@@ -1300,7 +1300,7 @@ mod tests {
         let out = client.await.unwrap();
         assert_eq!(out[0], 14, "approved sign must succeed: {out:?}");
         assert!(
-            !state.has_live_agent_grants(),
+            !state.auth().has_live_agent_grants(),
             "an approved SSH sign must never mint an agt_ grant"
         );
     }
@@ -1357,7 +1357,7 @@ mod windows_tests {
             }}
         })
         .to_string();
-        state.add_cipher(&payload).await.unwrap()
+        state.ciphers().add_cipher(&payload).await.unwrap()
     }
 
     fn enable_agent(server: &Server, auto_approve: bool) {

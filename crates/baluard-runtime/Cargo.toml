@@ -14,6 +14,7 @@ baluard-core = { path = "../baluard-core", default-features = false, features = 
 baluard-mcp = { path = "../baluard-mcp" }
 baluard-proto = { path = "../baluard-proto" }
 log = "0.4"
+thiserror = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

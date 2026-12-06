@@ -30,7 +30,7 @@ pub async fn copy_items_between_states(
     let mut skipped_attachments = 0usize;
     for id in &cipher_ids {
         let cipher = source
-            .read_decrypted_for_copy(*id)
+            .spaces().read_decrypted_for_copy(*id)
             .await?
             .ok_or_else(|| format!("cannot read {id}: not found or locked"))?;
         skipped_attachments += cipher.attachments.len();
@@ -51,7 +51,7 @@ pub async fn copy_items_between_states(
         // defaults (family vaults route unfiled logins to Shared).
         let mut payload =
             serde_json::to_string(input).map_err(|e| format!("input serialization: {e}"))?;
-        let res = target.add_cipher(&payload).await;
+        let res = target.ciphers().add_cipher(&payload).await;
         zeroize::Zeroize::zeroize(&mut payload);
         match res {
             Ok(_) => copied += 1,
@@ -73,5 +73,5 @@ pub async fn copy_items_between_states(
 /// Resolve the id list for `all: true` requests: every non-archived
 /// cipher id in the source, read through the handle (no wire parse).
 pub async fn all_source_cipher_ids(source: &Arc<VaultState>) -> Result<Vec<uuid::Uuid>, String> {
-    source.list_cipher_ids_for_copy().await
+    source.devices().list_cipher_ids_for_copy().await
 }

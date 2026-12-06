@@ -187,7 +187,7 @@ pub async fn handle_agent_route(
             // Refuse SSH/signing key items at request time so the user never
             // approves a grant whose run must fail.
             for item_id in &payload.item_ids {
-                if let Ok(cipher_json) = state.get_cipher(item_id, true).await {
+                if let Ok(cipher_json) = state.ciphers().get_cipher(item_id, true).await {
                     let kind = serde_json::from_str::<serde_json::Value>(&cipher_json)
                         .ok()
                         .and_then(|v| {
@@ -205,7 +205,7 @@ pub async fn handle_agent_route(
             let yolo_audit_slug = slug.clone();
             let yolo_audit_items = payload.item_ids.clone();
             if yolo_enabled(&slug) {
-                let token = state.agent_mint(peer.clone(), payload.item_ids, DEFAULT_TTL_SECS);
+                let token = state.auth().agent_mint(peer.clone(), payload.item_ids, DEFAULT_TTL_SECS);
                 if let Err(error) = audit(
                     "approved",
                     &yolo_audit_slug,
@@ -214,7 +214,7 @@ pub async fn handle_agent_route(
                     &yolo_audit_items,
                     "permissive-mode",
                 ) {
-                    state.revoke_agent_token(&token);
+                    state.auth().revoke_agent_token(&token);
                     return err_response(format!("agent audit failed: {error}"));
                 }
                 return ok_resp(
@@ -405,7 +405,7 @@ pub async fn handle_agent_route(
             // blur-locking for the vault. MCP purposes complete through
             // the MCP registry (scoped read grant / volatile session).
             let token = match audit_pending.purpose {
-                baluard_runtime::agents::PendingPurpose::Credential => state.agent_mint(
+                baluard_runtime::agents::PendingPurpose::Credential => state.auth().agent_mint(
                     audit_pending.peer.clone(),
                     audit_pending.item_ids.clone(),
                     DEFAULT_TTL_SECS,
@@ -429,7 +429,7 @@ pub async fn handle_agent_route(
                 &audit_pending.item_ids,
                 "approved",
             ) {
-                state.revoke_agent_token(&token);
+                state.auth().revoke_agent_token(&token);
                 return err_response(format!("agent audit failed: {error}"));
             }
             host.pending_requests().complete_approved(
@@ -494,7 +494,7 @@ pub async fn handle_agent_route(
             if state.is_contact_view() {
                 return err_response("read-only legacy contact view cannot change agent policy");
             }
-            state.revoke_agent_grants();
+            state.auth().revoke_agent_grants();
             let audit_peer = peer.cloned().unwrap_or_else(|| PeerBinding {
                 pid: 0,
                 exe_path: "<unresolved local client>".into(),
@@ -533,7 +533,7 @@ pub async fn handle_agent_route(
                 return resp;
             }
             let grants: Vec<serde_json::Value> = state
-                .agent_live_grants()
+                .auth().agent_live_grants()
                 .into_iter()
                 .map(|g| {
                     serde_json::json!({
@@ -671,10 +671,10 @@ pub async fn handle_agent_route(
                 Ok(pair) => pair,
                 Err(resp) => return resp,
             };
-            if state.verify_agent_token(&req.session_token).is_err() {
+            if state.auth().verify_agent_token(&req.session_token).is_err() {
                 return err_response("agent grant is missing, expired, or revoked");
             }
-            state.revoke_agent_token(&req.session_token);
+            state.auth().revoke_agent_token(&req.session_token);
             ok_resp(serde_json::json!({"revoked": true}).to_string(), None)
         }
         "agent.policy.get" => {

@@ -27,14 +27,37 @@ pub mod bridge;
 pub mod bridge_policy;
 pub mod crypto;
 pub mod diagnostics;
+pub mod domains;
+pub mod error;
 pub mod founding;
 pub mod host;
 pub mod legacy;
 #[cfg(feature = "p2p")]
 pub mod p2p;
+#[cfg(not(feature = "p2p"))]
+pub mod p2p {
+    #[derive(Debug, Clone, serde::Serialize)]
+    pub struct P2pStatus {
+        pub enabled: bool,
+        pub running: bool,
+        pub node_id: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+    #[serde(tag = "outcome", rename_all = "snake_case")]
+    pub enum P2pSyncOutcome {
+        NoNewCommits,
+        AlreadyUpToDate,
+        FastForward,
+        Merged,
+        Conflict { files: Vec<String> },
+    }
+}
 pub mod pin;
 pub mod providers;
 pub mod rate_limit;
+pub mod sync;
+pub mod wire;
 
 /// Serializes tests that sandbox process-global env vars (`BALUARD_DATA_DIR`
 /// and friends). Env mutation is process-global, so every test that redirects

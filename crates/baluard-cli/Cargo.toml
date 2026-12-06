@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 baluard-core = { path = "../baluard-core", features = ["git-sync"] }
+baluard-runtime = { path = "../baluard-runtime", default-features = false, features = ["git-sync"] }
 baluard-proto = { path = "../baluard-proto" }
 baluard-mcp = { path = "../baluard-mcp" }
 rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io"] }
@@ -64,8 +65,8 @@ required-features = ["e2e-hooks"]
 
 [features]
 default = ["git-sync", "p2p"]
-git-sync = ["baluard-core/git-sync"]
-p2p = ["baluard-core/p2p"]
+git-sync = ["baluard-core/git-sync", "baluard-runtime/git-sync"]
+p2p = ["baluard-core/p2p", "baluard-runtime/p2p"]
 e2e-hooks = ["baluard-core/e2e-hooks"]
 # TPM-backed devkey seal (ADR 0097 Phase 3); the
 # daemon installs the platform store at startup when built with it.

@@ -19,7 +19,9 @@ use std::time::Duration;
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::state::{SharedVaultState, VaultState};
+use crate::state::SharedVaultState;
+#[cfg(test)]
+use crate::state::VaultState;
 
 /// Per-entry fetch budget. Sites slower than this are skipped.
 const ENTRY_BUDGET_SECS: u64 = 5;
@@ -80,8 +82,8 @@ fn build_targets<'a>(
         }
         let domain = uris
             .iter()
-            .map(|u| VaultState::extract_domain(u.trim()))
-            .find(|d| !d.is_empty() && VaultState::host_fetchable_str(d));
+            .map(|u| crate::domains::ciphers::CiphersHandle::extract_domain(u.trim()))
+            .find(|d| !d.is_empty() && crate::domains::ciphers::CiphersHandle::host_fetchable_str(d));
         let Some(domain) = domain else { continue };
         if let Some(&i) = index.get(&domain) {
             targets[i].cipher_ids.push(*id);
@@ -217,7 +219,7 @@ async fn run(state: SharedVaultState, targets: Vec<BackfillTarget>, vault_id: Uu
     }
     let _claim_guard = ClaimGuard(&state.icon_backfill.claim);
 
-    let client = match VaultState::build_icon_client() {
+    let client = match crate::domains::ciphers::CiphersHandle::build_icon_client() {
         Some(c) => c,
         None => {
             finish(&state, "Could not initialize the network client.");
@@ -301,10 +303,10 @@ async fn run(state: SharedVaultState, targets: Vec<BackfillTarget>, vault_id: Uu
 async fn fetch_domain(client: &reqwest::Client, domain: &str) -> Result<Option<String>, String> {
     // Same guards as the one-shot route, re-run per entry: the snapshot
     // happened earlier and the world may have changed.
-    if !VaultState::host_fetchable_str(domain) || !VaultState::host_resolves_public(domain).await {
+    if !crate::domains::ciphers::CiphersHandle::host_fetchable_str(domain) || !crate::domains::ciphers::CiphersHandle::host_resolves_public(domain).await {
         return Ok(None);
     }
-    Ok(VaultState::crawl_site_icon(client, domain).await)
+    Ok(crate::domains::ciphers::CiphersHandle::crawl_site_icon(client, domain).await)
 }
 
 /// Write the fetched icon onto every cipher in the target group. Returns
@@ -498,20 +500,20 @@ mod tests {
             .unwrap();
 
         let id1 = state
-            .add_cipher(
+            .ciphers().add_cipher(
                 r#"{"name":"GH1","kind":{"type":"login","data":{"username":"u","uris":[{"uri":"https://github.com/a","matchStrategy":"default"}]}}}"#,
             )
             .await
             .unwrap();
         let id2 = state
-            .add_cipher(
+            .ciphers().add_cipher(
                 r#"{"name":"GH2","kind":{"type":"login","data":{"username":"u","uris":[{"uri":"https://github.com/b","matchStrategy":"default"}]}}}"#,
             )
             .await
             .unwrap();
         // Same-shape login on another domain: the group must not leak.
         let other = state
-            .add_cipher(
+            .ciphers().add_cipher(
                 r#"{"name":"GL","kind":{"type":"login","data":{"username":"u","uris":[{"uri":"https://gitlab.com/a","matchStrategy":"default"}]}}}"#,
             )
             .await

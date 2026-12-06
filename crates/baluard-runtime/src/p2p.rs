@@ -12,6 +12,28 @@ use iroh::{Endpoint, NodeAddr, NodeId, SecretKey};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum P2pSyncOutcome {
+    NoNewCommits,
+    AlreadyUpToDate,
+    FastForward,
+    Merged,
+    Conflict { files: Vec<String> },
+}
+
+impl From<Option<PullResult>> for P2pSyncOutcome {
+    fn from(res: Option<PullResult>) -> Self {
+        match res {
+            None => Self::NoNewCommits,
+            Some(PullResult::AlreadyUpToDate) => Self::AlreadyUpToDate,
+            Some(PullResult::FastForward) => Self::FastForward,
+            Some(PullResult::Merged) => Self::Merged,
+            Some(PullResult::Conflict { files, .. }) => Self::Conflict { files },
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct P2pStatus {
     pub enabled: bool,
@@ -148,7 +170,7 @@ impl P2pManager {
         vault_path: &Path,
         device_id: &str,
         devkey_seal: Option<[u8; 32]>,
-    ) -> Result<Option<PullResult>, String> {
+    ) -> Result<P2pSyncOutcome, String> {
         let (endpoint, authorizer) = {
             let guard = self.inner.lock().await;
             let active = guard
@@ -156,7 +178,7 @@ impl P2pManager {
                 .ok_or_else(|| "P2P sync is not running".to_string())?;
             (active.endpoint.clone(), active.authorizer.clone())
         };
-        tokio::time::timeout(
+        let res = tokio::time::timeout(
             std::time::Duration::from_secs(180),
             fetch_and_integrate_from_peer(
                 &endpoint,
@@ -170,7 +192,8 @@ impl P2pManager {
         )
         .await
         .map_err(|_| "P2P sync timed out".to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+        Ok(P2pSyncOutcome::from(res))
     }
 }
 

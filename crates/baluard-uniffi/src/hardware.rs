@@ -269,7 +269,7 @@ impl MobileVault {
     /// reader session opens for this status call.
     pub async fn hardware_status(&self, platform_capable: bool) -> Result<String, BaluardError> {
         let _operation = MOBILE_OPERATION_LOCK.lock().await;
-        let raw = self.state.hw_status().await?;
+        let raw = self.state.auth().hw_status().await?;
         let mut status: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| BaluardError::Vault {
                 detail: e.to_string(),
@@ -296,9 +296,9 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let _operation = MOBILE_OPERATION_LOCK.lock().await;
         let _scope = TransportScope::enter(transport)?;
-        match self.state.hw_enable(false, Some("fido2".into())).await {
+        match self.state.auth().hw_enable(false, Some("fido2".into())).await {
             Ok(response) => Ok(response),
-            Err(error) => Err(map_runtime_hardware_error(error)),
+            Err(error) => Err(map_runtime_hardware_error(error.to_string())),
         }
     }
 
@@ -308,9 +308,9 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let _operation = MOBILE_OPERATION_LOCK.lock().await;
         let _scope = TransportScope::enter(transport)?;
-        match self.state.hw_disable().await {
+        match self.state.auth().hw_disable().await {
             Ok(response) => Ok(response),
-            Err(error) => Err(map_runtime_hardware_error(error)),
+            Err(error) => Err(map_runtime_hardware_error(error.to_string())),
         }
     }
 
@@ -344,9 +344,13 @@ impl MobileVault {
         }
         arr.copy_from_slice(&kek);
         self.state
-            .unlock_with_kek_lean(&arr)
+            .auth()
+            .unlock_with_kek(&arr, true)
             .await
-            .map_err(map_core_hardware_error)
+            .map_err(|e| match e {
+                baluard_runtime::error::RuntimeError::Core(ce) => map_core_hardware_error(ce),
+                other => BaluardError::from(other),
+            })
     }
 }
 

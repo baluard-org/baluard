@@ -77,7 +77,7 @@ pub async fn run(
         Ok(pair) => pair,
         Err(_) => return err_response("agent vault is not open"),
     };
-    let verdict = match state.verify_agent_token(&req.session_token) {
+    let verdict = match state.auth().verify_agent_token(&req.session_token) {
         Ok(v) => v,
         Err(e) => return err_response(e.to_string()),
     };
@@ -393,7 +393,7 @@ async fn resolve_item_field(
     field: &str,
 ) -> Result<Zeroizing<String>, String> {
     let json = state
-        .get_cipher(item_id, true)
+        .ciphers().get_cipher(item_id, true)
         .await
         .map_err(|e| format!("agent item could not be read: {e}"))?;
     let cipher: serde_json::Value =
@@ -423,7 +423,7 @@ async fn resolve_item_field(
     let value = match field {
         "totp" => {
             let code = state
-                .totp_code(item_id)
+                .ciphers().totp_code(item_id)
                 .await
                 .map_err(|e| format!("agent TOTP could not be derived: {e}"))?;
             Some(Zeroizing::new(code))
@@ -507,7 +507,7 @@ pub async fn inject(
         Ok(pair) => pair,
         Err(_) => return err_response("agent vault is not open"),
     };
-    let verdict = match state.verify_agent_token(&req.session_token) {
+    let verdict = match state.auth().verify_agent_token(&req.session_token) {
         Ok(v) => v,
         Err(e) => return err_response(e.to_string()),
     };
@@ -774,7 +774,7 @@ pub async fn run_start(
         Ok(pair) => pair,
         Err(_) => return err_response("agent vault is not open"),
     };
-    let verdict = match state.verify_agent_token(&req.session_token) {
+    let verdict = match state.auth().verify_agent_token(&req.session_token) {
         Ok(v) => v,
         Err(e) => return err_response(e.to_string()),
     };
@@ -1009,7 +1009,7 @@ pub async fn run_poll(
         Ok(pair) => pair,
         Err(_) => return err_response("agent vault is not open"),
     };
-    let verdict = match state.verify_agent_token(&req.session_token) {
+    let verdict = match state.auth().verify_agent_token(&req.session_token) {
         Ok(v) => v,
         Err(e) => return err_response(e.to_string()),
     };
@@ -1092,7 +1092,7 @@ pub async fn run_signal(
         Ok(pair) => pair,
         Err(_) => return err_response("agent vault is not open"),
     };
-    let verdict = match state.verify_agent_token(&req.session_token) {
+    let verdict = match state.auth().verify_agent_token(&req.session_token) {
         Ok(v) => v,
         Err(e) => return err_response(e.to_string()),
     };

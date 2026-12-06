@@ -320,6 +320,24 @@ pub enum SyncError {
         fingerprint: String,
         attempt_id: String,
     },
+
+    #[error("Sync paused: resolve the conflict first.")]
+    Paused,
+
+    #[error("sync operation cancelled")]
+    Cancelled,
+
+    #[error("sync operation timed out")]
+    TimedOut,
+
+    #[error("remote rejected credentials: {0}")]
+    AuthRejected(String),
+
+    #[error("remote repository is empty")]
+    RemoteEmpty,
+
+    #[error("SSH host key changed: {0}")]
+    HostKeyChanged(String),
 }
 
 /// Key lifecycle and epoch errors.
