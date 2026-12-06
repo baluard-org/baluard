@@ -86,7 +86,7 @@ Every tool call extends the existing device-local hash-chain audit: agent identi
 
 ## SDK and dependencies
 
-The protocol implementation is `rmcp`, the official Rust MCP SDK (modelcontextprotocol/rust-sdk), MIT/Apache-2.0, which ships stdio and Streamable HTTP. Exact-pinned per house policy in the daemon and CLI front-ends only, justified in ADR 0116 alongside a cargo-audit pass. Hand-rolling JSON-RPC was rejected: HTTP session semantics and capability negotiation are exactly the edge cases an official SDK exists to own. Pin: `=0.16.0` — the patched lines need MSRV 1.88. The pinned line's DNS-rebinding advisory (RUSTSEC-2026-0189) is covered by this design's own Host/Origin guard, and the client-side advisory (RUSTSEC-2026-0462) does not apply because no client transport is compiled; both are recorded accepted risks pending the workspace MSRV bump (ADR 0116).
+The protocol implementation is `rmcp`, the official Rust MCP SDK (modelcontextprotocol/rust-sdk), MIT/Apache-2.0, which ships stdio and Streamable HTTP. Exact-pinned per house policy in the daemon and CLI front-ends only, justified in ADR 0116 alongside a cargo-audit pass. Hand-rolling JSON-RPC was rejected: HTTP session semantics and capability negotiation are exactly the edge cases an official SDK exists to own. The upgrade landed 2026-12-06: the pin is `=3.12.1` (the maintained fixed line; MSRV 1.88 inside the 1.91 workspace floor) and both advisories plus their `.cargo/audit.toml` ignores are gone. Upstream added Host validation in the 3.x line (the RUSTSEC-2026-0189 fix); this design's own guard stays in front of it — exact-port Host matching, browser-Origin rejection, and pairing-token verification all run before any rmcp code.
 
 ## Security notes
 

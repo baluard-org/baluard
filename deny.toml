@@ -41,10 +41,6 @@ ignore = [
     # Family 3: RustCrypto rc line (rsa 0.10-rc, crypto-bigint 0.5); ADR 0111
     "RUSTSEC-2026-0387", # crypto-bigint 0.5.5
     "RUSTSEC-2023-0071", # rsa 0.10.0-rc.19
-    # ADR 0116: rmcp 0.16.0 pinned for MSRV; server transport mitigations
-    # live in the baluard-daemon HTTP guard
-    "RUSTSEC-2026-0189", # rmcp 0.16.0
-    "RUSTSEC-2026-0462", # rmcp 0.16.0
     # Not in audit.toml: cargo-audit treats informational as warn-only.
     # Migration target jiff/time.
     "RUSTSEC-2026-0543", # chrono 0.4.45 unmaintained

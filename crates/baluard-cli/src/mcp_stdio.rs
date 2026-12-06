@@ -10,12 +10,11 @@ use baluard_proto::GatewayResponse;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::ErrorData as McpError;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
-    ProtocolVersion, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer, serve_server};
 use rmcp::transport::io::stdio;
-use std::borrow::Cow;
 use std::sync::RwLock;
 
 /// Runs the stdio server until the client disconnects.
@@ -88,12 +87,9 @@ impl StdioMcpServer {
     fn shape(resp: GatewayResponse) -> CallToolResult {
         if resp.success {
             let structured = serde_json::from_str(&resp.payload).ok();
-            CallToolResult {
-                content: vec![Content::text(resp.payload)],
-                structured_content: structured,
-                is_error: Some(false),
-                meta: None,
-            }
+            let mut result = CallToolResult::success(vec![ContentBlock::text(resp.payload)]);
+            result.structured_content = structured;
+            result
         } else {
             tool_error(resp.error_message)
         }
@@ -125,27 +121,22 @@ impl StdioMcpServer {
 fn tool_error(message: impl Into<String>) -> CallToolResult {
     // Machine-readable outcomes ride tool-level error results, not
     // protocol errors, so the agent sees the verdict text verbatim.
-    CallToolResult::error(vec![Content::text(message.into())])
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
 impl ServerHandler for StdioMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            protocol_version: ProtocolVersion::default(),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            server_info: Implementation {
-                name: "baluard".to_string(),
-                title: Some("Baluard".to_string()),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: Some("Baluard password manager MCP endpoint (stdio)".to_string()),
-                ..Default::default()
-            },
-            instructions: Some(
-                "Read-only access to one vault. search_items returns metadata only; \
-                 get_login and get_totp require the user's approval per read."
-                    .to_string(),
-            ),
-        }
+    fn get_info(&self) -> ServerConfig {
+        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let mut implementation = Implementation::new("baluard", env!("CARGO_PKG_VERSION"));
+        implementation.title = Some("Baluard".to_string());
+        implementation.description = Some("Baluard password manager MCP endpoint (stdio)".to_string());
+        config.server_info = implementation;
+        config.instructions = Some(
+            "Read-only access to one vault. search_items returns metadata only; \
+             get_login and get_totp require the user's approval per read."
+                .to_string(),
+        );
+        config
     }
 
     fn list_tools(
@@ -160,23 +151,14 @@ impl ServerHandler for StdioMcpServer {
                 else {
                     unreachable!("tool schemas are static and valid");
                 };
-                Tool {
-                    name: Cow::Borrowed(d.name),
-                    title: None,
-                    description: Some(Cow::Borrowed(d.description)),
-                    input_schema: std::sync::Arc::new(schema),
-                    output_schema: None,
-                    annotations: Some(ToolAnnotations {
-                        title: None,
-                        read_only_hint: Some(true),
-                        destructive_hint: Some(false),
-                        idempotent_hint: Some(true),
-                        open_world_hint: Some(false),
-                    }),
-                    execution: None,
-                    icons: None,
-                    meta: None,
-                }
+                let mut tool = Tool::new(d.name, d.description, std::sync::Arc::new(schema));
+                let mut annotations = ToolAnnotations::new();
+                annotations.read_only_hint = Some(true);
+                annotations.destructive_hint = Some(false);
+                annotations.idempotent_hint = Some(true);
+                annotations.open_world_hint = Some(false);
+                tool.annotations = Some(annotations);
+                tool
             })
             .collect();
         std::future::ready(Ok(ListToolsResult::with_all_items(tools)))
@@ -186,16 +168,17 @@ impl ServerHandler for StdioMcpServer {
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let name = request.name.to_string();
         let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
         // The blocking IPC hop runs off the async reactor. Client
         // cancellation is bounded by the daemon's 30-second approval
         // window; a vanished client just leaves the outcome unread.
         let this = self.clone();
-        tokio::task::spawn_blocking(move || this.forward(&name, &args))
+        Ok(tokio::task::spawn_blocking(move || this.forward(&name, &args))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            .map_err(|e| McpError::internal_error(e, None))
+            .map_err(|e| McpError::internal_error(e, None))?
+            .into())
     }
 }

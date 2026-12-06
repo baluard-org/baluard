@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Desktop and CLI (MCP agent server): the MCP transport SDK moved to the maintained 3.x line, closing its DNS-rebinding and client-buffering advisories instead of carrying recorded exceptions; the loopback guard and per-read approval flow are unchanged.
+
 ## 0.16.0 - 2026-12-06
 
 - Browser extension (standalone Git mode): ephemeral access requests over the Git message bus let you unlock a vault on a borrowed computer by approving an 8-character code on an enrolled desktop or mobile device alongside your master password, without carrying or typing your 24-word recovery phrase.

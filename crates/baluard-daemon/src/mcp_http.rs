@@ -10,14 +10,13 @@ use baluard_mcp::tool_definitions;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::ErrorData as McpError;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Content, Implementation, ListToolsResult,
-    ProtocolVersion, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use std::borrow::Cow;
 use std::sync::Mutex;
 
 pub(crate) const MCP_DEFAULT_PORT: u16 = 17990;
@@ -85,14 +84,15 @@ pub async fn spawn_server(host: SharedVaultHost) -> Result<u16, String> {
 
 fn mcp_router(host: SharedVaultHost, port: u16) -> axum::Router {
     let session_manager = std::sync::Arc::new(LocalSessionManager::default());
+    let mut config = StreamableHttpServerConfig::default();
+    // Stateful sessions: the desktop and CLI clients negotiate pre-2026-07-28
+    // protocol versions, which the server serves statelessly by default.
+    config.legacy_session_mode = true;
     let service: StreamableHttpService<McpHttpHandler, LocalSessionManager> =
         StreamableHttpService::new(
             move || Ok(McpHttpHandler { host: host.clone() }),
             session_manager,
-            StreamableHttpServerConfig {
-                stateful_mode: true,
-                ..Default::default()
-            },
+            config,
         );
     axum::Router::new()
         .route_service("/mcp", service)
@@ -156,7 +156,7 @@ struct McpHttpHandler {
 fn tool_error(message: impl Into<String>) -> CallToolResult {
     // Machine-readable outcomes ride tool-level error results, not
     // protocol errors, so the agent sees the verdict text verbatim.
-    CallToolResult::error(vec![Content::text(message.into())])
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
 fn extract_pairing_token(ctx: &RequestContext<RoleServer>) -> Option<String> {
@@ -173,23 +173,18 @@ fn extract_pairing_token(ctx: &RequestContext<RoleServer>) -> Option<String> {
 }
 
 impl ServerHandler for McpHttpHandler {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            protocol_version: ProtocolVersion::default(),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            server_info: Implementation {
-                name: "baluard".to_string(),
-                title: Some("Baluard".to_string()),
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                description: Some("Baluard password manager MCP endpoint".to_string()),
-                ..Default::default()
-            },
-            instructions: Some(
-                "Read-only access to one vault. search_items returns metadata only; \
-                 get_login and get_totp require the user's approval per read."
-                    .to_string(),
-            ),
-        }
+    fn get_info(&self) -> ServerConfig {
+        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let mut implementation = Implementation::new("baluard", env!("CARGO_PKG_VERSION"));
+        implementation.title = Some("Baluard".to_string());
+        implementation.description = Some("Baluard password manager MCP endpoint".to_string());
+        config.server_info = implementation;
+        config.instructions = Some(
+            "Read-only access to one vault. search_items returns metadata only; \
+             get_login and get_totp require the user's approval per read."
+                .to_string(),
+        );
+        config
     }
 
     async fn list_tools(
@@ -204,23 +199,14 @@ impl ServerHandler for McpHttpHandler {
                 else {
                     unreachable!("tool schemas are static and valid");
                 };
-                Tool {
-                    name: Cow::Borrowed(d.name),
-                    title: None,
-                    description: Some(Cow::Borrowed(d.description)),
-                    input_schema: std::sync::Arc::new(schema),
-                    output_schema: None,
-                    annotations: Some(ToolAnnotations {
-                        title: None,
-                        read_only_hint: Some(true),
-                        destructive_hint: Some(false),
-                        idempotent_hint: Some(true),
-                        open_world_hint: Some(false),
-                    }),
-                    execution: None,
-                    icons: None,
-                    meta: None,
-                }
+                let mut tool = Tool::new(d.name, d.description, std::sync::Arc::new(schema));
+                let mut annotations = ToolAnnotations::new();
+                annotations.read_only_hint = Some(true);
+                annotations.destructive_hint = Some(false);
+                annotations.idempotent_hint = Some(true);
+                annotations.open_world_hint = Some(false);
+                tool.annotations = Some(annotations);
+                tool
             })
             .collect();
         Ok(ListToolsResult::with_all_items(tools))
@@ -230,26 +216,23 @@ impl ServerHandler for McpHttpHandler {
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let Some(token) = extract_pairing_token(&context) else {
-            return Ok(tool_error("denied: missing pairing token"));
+            return Ok(tool_error("denied: missing pairing token").into());
         };
         let pairing = match MCP_REGISTRY.verify_pairing(&token) {
             Ok(p) => p,
-            Err(e) => return Ok(tool_error(format!("denied: {e}"))),
+            Err(e) => return Ok(tool_error(format!("denied: {e}")).into()),
         };
         let args = serde_json::Value::Object(request.arguments.clone().unwrap_or_default());
         let resp = crate::mcp::http_tool_call(&self.host, pairing, &request.name, &args).await;
         if resp.success {
             let structured = serde_json::from_str(&resp.payload).ok();
-            Ok(CallToolResult {
-                content: vec![Content::text(resp.payload)],
-                structured_content: structured,
-                is_error: Some(false),
-                meta: None,
-            })
+            let mut result = CallToolResult::success(vec![ContentBlock::text(resp.payload)]);
+            result.structured_content = structured;
+            Ok(result.into())
         } else {
-            Ok(tool_error(resp.error_message))
+            Ok(tool_error(resp.error_message).into())
         }
     }
 }
