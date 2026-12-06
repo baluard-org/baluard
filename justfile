@@ -550,7 +550,7 @@ machete:
 msrv-check:
 	V="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"; \
 	case "$V" in *.*.*) ;; *) V="$V.0";; esac; \
-	rustup run "$V" cargo check --workspace --all-targets
+	rustup run "$V" cargo check --workspace --all-targets --features baluard-core/fido2,baluard-daemon/fido2,baluard-cli/fido2
 
 # ── Full Check ──────────────────────────────────────────────────────────────
 

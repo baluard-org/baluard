@@ -1,8 +1,8 @@
 # MSRV floor check: the workspace declares rust-version = "1.91" but the
 # stable-track CI jobs never compile under it, so dependency drift could
-# silently raise the real floor. This job compiles the default-feature
-# workspace with exactly 1.91. The optional fido2 feature needs a newer
-# Rust (ctap-hid-fido2) and is deliberately not enabled here.
+# silently raise the real floor. This job compiles the workspace with
+# exactly 1.91 and the shipped fido2 features enabled, so the
+# ctap-hid-fido2 tree stays inside the floor.
 name: msrv
 
 on:
@@ -18,4 +18,4 @@ jobs:
         uses: dtolnay/rust-toolchain@1.91.0
 
       - name: Check the workspace under the MSRV
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --features baluard-core/fido2,baluard-daemon/fido2,baluard-cli/fido2
