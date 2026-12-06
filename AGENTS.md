@@ -9,7 +9,7 @@ Absolute primary focuses: Security, privacy, and ease of use for non-technical u
 Platforms: Windows, Linux (deb/rpm), macOS. CLI: bash, zsh, PowerShell. Browser: Chrome + Firefox (MV3). Mobile: Android, iOS.
 
 ## STATUS
-Baluard is public beta 0.9.x, bug fixing releases. **No breaking changes.** Assume users already operate with Baluard.
+Baluard is public beta, bug fixing releases. **No breaking changes.** Assume users already operate with Baluard.
 * **Security can push format breaks, with a migration path.** If a security fix requires breaking a format, route, or storage layout, do it, with a migration path for existing users.
 * **DO NOT break:** Crypto and security invariants (AES-256-GCM, Argon2id, X25519/Ed25519, HPKE, zeroize-on-drop, 0600 socket, token-gating; ChaCha20-Poly1305 exception for the ADR 0114 tether channel — see the Security line).
 
@@ -68,7 +68,7 @@ Rust edition 2024, MSRV 1.85. The optional `fido2` feature requires Rust 1.89 (c
 Linux build dependencies: `protoc`, WebKitGTK/GTK dev headers. Run `just sysdeps` for distro-specific packages.
 
 ## CODING STANDARDS
-* **Compatibility:** Pre-1.0 WIP (see STATUS). Backwards compatibility is not a goal yet. You can break vault format, IPC routes/payloads, CLI flags, protobuf, and config freely, but update all call sites in the same change.
+* **Compatibility:** Formats follow STATUS: no breaking changes; a security break ships with a migration path. Vault format, CLI flags, and config are user-facing. IPC routes, payloads, and protobuf are internal: every surface ships in lockstep, so update all call sites in the same change.
 * **Rust:** Edition 2024, MSRV 1.85 (desktop app: 1.90). Feature flags: `full` (default) = `git-sync` + `passkey-ceremony` + `uri-match` + `p2p`. Use `thiserror` for library errors, `anyhow` for CLI, and `proptest` for property-based tests.
 * **JS/TS:** ES modules, SolidJS, Vite, Tailwind. Use `crypto.getRandomValues` only (never `Math.random`).
 * **Protobuf:** proto3, `baluard.vault` package. Compiled via prost in daemon and CLI.

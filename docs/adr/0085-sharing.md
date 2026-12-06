@@ -20,7 +20,7 @@ The following constraints shaped every decision:
 6. One user has two authorities, cryptographic membership and the provider ACL, and both must move in one flow.
 7. File modes do not survive git.
 8. Padded buckets leave plaintext limited to opaque identifiers, display names, and trust levels. Padding also multiplies retained history, so rotations and membership churn have a storage cost.
-9. The format is pre-1.0 and may break freely.
+9. The format follows the STATUS compatibility policy: no breaking changes without a migration path; security breaks carry one.
 10. The interface budget is six screens. HPKE, SGK, epochs, and policies never appear in a user surface.
 11. Each human holds one credential for life. A second password prompt is forbidden, so key-layer separation must not reintroduce one.
 12. A shared OS account is not a security boundary. Existence and names of vaults are shared on such an account.
