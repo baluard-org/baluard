@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.16.0 - 2026-12-06
+
+- Browser extension (standalone Git mode): ephemeral access requests over the Git message bus let you unlock a vault on a borrowed computer by approving an 8-character code on an enrolled desktop or mobile device alongside your master password, without carrying or typing your 24-word recovery phrase.
+- Desktop and mobile: persistent device enrollment over the Git message bus lets a new device join your vault after an enrolled device approves the request with physical presence and master-password confirmation, without needing your 24-word recovery phrase.
+- Browser extension, desktop, and mobile: redesigned welcome, onboarding, and settings screens with plain-language wording, clearer setup choices, and collapsible advanced options.
 - Desktop and CLI (Linux TPM 2.0 and Windows TPM/PCP): hardware-backed device key sealing now ships enabled in release builds, binding local vault unlock to the device's security chip alongside the master password, with a recovery-phrase acknowledgment gate, chip-unavailable rescue routing, and a chip-guard badge in the fleet panel. macOS Secure Enclave remains pending on-device verification and provisioning profile packaging.
 
 ## 0.15.1 - 2026-12-04
