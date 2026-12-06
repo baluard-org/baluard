@@ -18,7 +18,7 @@ Proven end-to-end on macOS 15 (Apple Silicon) and Linux through Rust cdylib comp
 | Android SDK platform | android-36 | via `sdkmanager` (matches `compileSdk = 36`) | |
 | Android build-tools | 35.0.0 | via `sdkmanager` | |
 | Android NDK | r27c (`27.2.12479018`) | via `sdkmanager` | Pinned as `ndkVersion = "27.2.12479018"` in `mobile/androidApp/build.gradle.kts`; `ANDROID_NDK_HOME` still helps tooling outside Gradle. |
-| Rust | 1.85+ (MSRV) via **rustup** | see [The Rust toolchain gotcha](#gotcha-1--use-rustup-not-homebrew-rust) | **Do not rely on the Homebrew `rust` formula.** |
+| Rust | per `rust-version` in `Cargo.toml`, via **rustup** | see [The Rust toolchain gotcha](#gotcha-1--use-rustup-not-homebrew-rust) | **Do not rely on the Homebrew `rust` formula.** |
 | Android Rust targets | `aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android` | `rustup target add …` | |
 | `cargo-ndk` | 4.x | `cargo install cargo-ndk` | Builds the cdylib per ABI and ships it into `jniLibs/`. |
 

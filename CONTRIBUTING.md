@@ -77,7 +77,7 @@ vitest `setupFiles` so it exists before any source IIFE runs.
 ## Code Standards
 
 ### Rust
-- Edition 2024, MSRV 1.85
+- Edition 2024, MSRV per `rust-version` in `Cargo.toml`
 - `thiserror` for library errors, `anyhow` for CLI/bin
 - Feature flags: `full` (default) = `git-sync` + `passkey-ceremony` + `uri-match` + `p2p`; opt-in: `hw-seal`, `fido2`, `ctap-client`, `e2e-hooks`, `test-cheap-kdf`, `org`, `emergency`
 - `zeroize` crate for all sensitive memory (never `write_bytes`)

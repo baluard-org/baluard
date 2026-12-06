@@ -127,7 +127,7 @@ The user must tap the key for every unlock, including quick unlock, and needs ab
 
 Bundled attestation roots provide local verification without a network dependency. Chain validation detects documented clone classes but cannot prove authenticity against an attacker with factory access to batch signing keys. Unknown vendors remain usable with an explicit warning. Trust roots update only with releases.
 
-Hardware acceptance is incomplete: slice 4D and the physical checklist are open, and existing hardware seals must be re-enrolled after the credential-bound authenticated-data change. The Rust 1.89 requirement of the desktop adapter exceeds the workspace's 1.85 MSRV for builds with the `fido2` feature. Android NFC and USB-OTG are in the 1.0 scope; iOS follows after 1.0.
+Hardware acceptance is incomplete: slice 4D and the physical checklist are open, and existing hardware seals must be re-enrolled after the credential-bound authenticated-data change. Android NFC and USB-OTG are in the 1.0 scope; iOS follows after 1.0.
 
 ## References
 

@@ -66,12 +66,12 @@ baluard/
 | Ubuntu | 26.04 | Secret Service (gnome-keyring or compatible) at runtime for keyring storage. |
 | Fedora | 43 | Secret Service (gnome-keyring or compatible) at runtime for keyring storage. |
 
-Rust edition 2024, MSRV 1.85. The optional `fido2` feature requires Rust 1.89 (ctap-hid-fido2 requirement); default builds stay 1.85. The desktop app (`desktop/src-tauri`, outside the workspace) needs Rust 1.90 (tauri 2.12 MSRV) and is excluded from `just msrv-check`. The floor is enforced by `just msrv-check` (rustup 1.85.0 workspace check) and mirrored by the dispatch-only `.github/workflows/msrv.yml`; Cargo.lock stays untracked on purpose (the MSRV-aware resolver pins compatible dependency lines from `rust-version` alone).
+Rust edition 2024. The MSRV lives only in `rust-version` in the workspace `Cargo.toml`; `just msrv-check` reads it from there, and the dispatch-only `.github/workflows/msrv.yml` pins the same value for CI (update both together on a bump). The desktop app (`desktop/src-tauri`, outside the workspace) carries no MSRV of its own and is excluded from `just msrv-check`; build it with the workspace toolchain. Cargo.lock stays untracked on purpose (the MSRV-aware resolver pins compatible dependency lines from `rust-version` alone).
 Linux build dependencies: `protoc`, WebKitGTK/GTK dev headers. Run `just sysdeps` for distro-specific packages.
 
 ## CODING STANDARDS
 * **Compatibility:** Formats follow STATUS: no breaking changes; a security break ships with a migration path. Vault format, CLI flags, and config are user-facing. IPC routes, payloads, and protobuf are internal: every surface ships in lockstep, so update all call sites in the same change.
-* **Rust:** Edition 2024, MSRV 1.85 (desktop app: 1.90). Feature flags: `full` (default) = `git-sync` + `passkey-ceremony` + `uri-match` + `p2p`. Use `thiserror` for library errors, `anyhow` for CLI, and `proptest` for property-based tests.
+* **Rust:** Edition 2024, MSRV per `rust-version` in `Cargo.toml`. Feature flags: `full` (default) = `git-sync` + `passkey-ceremony` + `uri-match` + `p2p`. Use `thiserror` for library errors, `anyhow` for CLI, and `proptest` for property-based tests.
 * **JS/TS:** ES modules, SolidJS, Vite, Tailwind. Use `crypto.getRandomValues` only (never `Math.random`).
 * **Protobuf:** proto3, `baluard.vault` package. Compiled via prost in daemon and CLI.
 * **Security:** AES-256-GCM only. Argon2id for KDF. X25519/Ed25519 for device keys. HPKE for key wrapping. No secrets in code. Socket permissions 0600. Zeroize on drop for key material, TOTP secrets, and passkey private keys. Recorded exception: ChaCha20-Poly1305 inside Noise (`Noise_NK_25519_ChaChaPoly_BLAKE2s` via snow) for the ADR 0114 tether channel — Noise's native transport cipher; the AES-256-GCM invariant does not apply to that channel.

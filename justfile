@@ -548,7 +548,9 @@ machete:
 # floor. This compiles the default-feature workspace with exactly 1.85.0.
 # The optional fido2 feature needs a newer Rust and is deliberately excluded.
 msrv-check:
-	rustup run 1.85.0 cargo check --workspace --all-targets
+	V="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"; \
+	case "$V" in *.*.*) ;; *) V="$V.0";; esac; \
+	rustup run "$V" cargo check --workspace --all-targets
 
 # ── Full Check ──────────────────────────────────────────────────────────────
 

@@ -6,7 +6,7 @@ Everything you need to build, test, and develop Baluard locally.
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Rust | 1.91+ workspace and desktop app (edition 2024) | [rustup.rs](https://rustup.rs) |
+| Rust | per `rust-version` in `Cargo.toml` (edition 2024), workspace and desktop app | [rustup.rs](https://rustup.rs) |
 | just | latest | `cargo install just` |
 | protoc | 3.x | `brew install protobuf` (macOS/Linux) |
 | Node.js | 18+ | [nodejs.org](https://nodejs.org) |
