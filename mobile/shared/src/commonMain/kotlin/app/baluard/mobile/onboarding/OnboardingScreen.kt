@@ -1,5 +1,6 @@
 package app.baluard.mobile.onboarding
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,11 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -73,6 +78,7 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -131,39 +137,55 @@ fun OnboardingScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Explainer lives on the website; git stays invisible in-app.
-            Text(
-                text = t("gitWhat.link"),
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                color = BaluardTheme.colors.textPrimary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { openUrl(GIT_WHAT_URL) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
 
             Spacer(Modifier.height(12.dp))
 
-            // G4: pre-vault guest flow — a recipient without an account
-            // opens a passphrase share straight from onboarding.
-            val shareOpen = rememberShareOpenFlow(guestOnly = true, vault = null, repo = null)
-            BaluardOutlinedButton(
-                text = t("share.openRow"),
-                onClick = shareOpen.open,
-                leadingIcon = Icons.Default.Folder,
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            // G6: kit recovery on a fresh device — the vault is on disk
-            // (cloned or restored) but this device has no key yet. The
-            // kit phrase mints a fresh member row and password.
+            var moreOpen by remember { mutableStateOf(false) }
             var kitRecoverOpen by remember { mutableStateOf(false) }
-            BaluardOutlinedButton(
-                text = t("onboarding.kitRecoverRow"),
-                onClick = { kitRecoverOpen = true },
-                leadingIcon = Icons.Default.Key,
-            )
+            val shareOpen = rememberShareOpenFlow(guestOnly = true, vault = null, repo = null)
+
+            TextButton(onClick = { moreOpen = !moreOpen }) {
+                Text(t("onboarding.moreOptions"))
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = if (moreOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = moreOpen) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    BaluardOutlinedButton(
+                        text = t("share.openRow"),
+                        onClick = shareOpen.open,
+                        leadingIcon = Icons.Default.Folder,
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    BaluardOutlinedButton(
+                        text = t("onboarding.kitRecoverRow"),
+                        onClick = { kitRecoverOpen = true },
+                        leadingIcon = Icons.Default.Key,
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = t("gitWhat.link"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = BaluardTheme.colors.textPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { openUrl(GIT_WHAT_URL) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
 
             if (kitRecoverOpen) {
                 KitRecoverDialog(

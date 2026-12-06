@@ -71,9 +71,12 @@ internal val FR: Map<String, String> = mapOf(
     "onboarding.vaultName" to "Nom du coffre",
     "onboarding.purposeLabel" to "À qui est destiné ce coffre ?",
     "onboarding.purposePersonal" to "Personnel",
+    "onboarding.purposePersonalDesc" to "Uniquement pour vous",
     "onboarding.purposeFamily" to "Famille",
+    "onboarding.purposeFamilyDesc" to "Partage familial ; kit de secours inclus",
     "onboarding.openExisting" to "Ouvrir un coffre existant",
     "onboarding.openExistingHint" to "Ouvre un coffre synchronisé depuis un autre appareil",
+    "onboarding.moreOptions" to "Plus d'options",
 
     // onboarding feature highlights (human language: no crypto or git vocabulary)
     "onboarding.featureEncryptTitle" to "Chiffré de bout en bout",
@@ -84,7 +87,7 @@ internal val FR: Map<String, String> = mapOf(
     "onboarding.featureKeysDesc" to "Connectez-vous sans mot de passe grâce aux clés FIDO2/WebAuthn et clés de sécurité matérielles (YubiKey).",
 
     // git explainer moved to the website; only the link label stays local
-    "gitWhat.link" to "En savoir plus sur l'architecture de Baluard",
+    "gitWhat.link" to "Comment fonctionne la sauvegarde ?",
 
     // create vault
     "onboarding.createButton" to "Créer le coffre",
@@ -120,8 +123,12 @@ internal val FR: Map<String, String> = mapOf(
     // provider connect (open existing vault)
     "provider.subtitle" to "Sélectionnez où héberger votre dépôt de coffre chiffré.",
     "provider.github" to "GitHub",
+    "provider.githubDesc" to "Recommandé · Connexion rapide",
     "provider.gitlab" to "GitLab",
+    "provider.gitlabDesc" to "Cloud ou auto-hébergé",
     "provider.codeberg" to "Codeberg",
+    "provider.codebergDesc" to "Hébergement open source",
+    "provider.otherOptions" to "Autres options de connexion",
     "provider.continueBrowser" to "Continuer dans le navigateur",
     "provider.continueWebSignIn" to "Connexion via le navigateur",
     "provider.webAuthTitle" to "Terminez dans votre navigateur",
@@ -154,7 +161,10 @@ internal val FR: Map<String, String> = mapOf(
     "repo.private" to "Privé",
 
     // device enrollment
-    "enroll.subtitle" to "Cet appareil n'est pas encore autorisé pour ce coffre. Saisissez votre phrase de récupération et votre mot de passe maître pour l'ajouter.",
+    "enroll.subtitle" to "Saisissez votre mot de passe maître pour ajouter cet appareil à votre coffre.",
+    "enroll.approveTitle" to "Vous utilisez déjà Baluard sur un autre appareil ?",
+    "enroll.approveDesc" to "Approuvez ce téléphone depuis votre ordinateur ou un autre appareil sans saisir 24 mots.",
+    "enroll.phraseFallbackTitle" to "Ou utilisez votre phrase de récupération de 24 mots",
     "enroll.phraseLabel" to "Phrase de récupération ({0}/24 mots)",
     "enroll.phraseHint" to "Saisissez les 24 mots, dans l'ordre.",
     "enroll.phrasePlaceholder" to "Saisissez les 24 mots de récupération...",

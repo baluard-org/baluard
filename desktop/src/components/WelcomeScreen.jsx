@@ -58,46 +58,55 @@ export default function WelcomeScreen() {
 							<button
 								type="button"
 								onClick={() => auth.setStatus("init")}
-								class="welcome-screen__btn-new w-full px-4 py-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-semibold transition-all shadow-lg flex items-center gap-3 cursor-pointer"
+								class="welcome-screen__btn-new w-full px-4 py-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] transition-all shadow-lg flex items-start gap-3.5 text-left cursor-pointer"
 							>
-								<IconPlus class="w-5 h-5" />
-								<span>{t("welcome.newVault")}</span>
+								<IconPlus class="w-5 h-5 mt-0.5 shrink-0" />
+								<div class="min-w-0">
+									<div class="font-semibold leading-snug">{t("welcome.newVault")}</div>
+									<div class="text-xs opacity-85 mt-0.5 font-normal">{t("welcome.newVaultDesc")}</div>
+								</div>
 							</button>
 
 							<button
 								type="button"
 								onClick={() => setView("clone")}
-								class="welcome-screen__btn-download w-full px-4 py-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-[var(--color-text)] font-medium transition-all flex items-center gap-3 cursor-pointer"
+								class="welcome-screen__btn-download w-full px-4 py-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-[var(--color-text)] transition-all flex items-start gap-3.5 text-left cursor-pointer"
 							>
-								<IconDownload class="w-5 h-5" />
-								<span>{t("welcome.downloadFromProvider")}</span>
+								<IconDownload class="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-primary-strong)]" />
+								<div class="min-w-0">
+									<div class="font-semibold leading-snug">{t("welcome.downloadFromProvider")}</div>
+									<div class="text-xs text-[var(--color-muted)] mt-0.5 font-normal">{t("welcome.downloadFromProviderDesc")}</div>
+								</div>
 							</button>
 
-							<div class="welcome-screen__advanced-divider flex items-center gap-3 mt-2">
-								<div class="h-px flex-1 bg-[var(--color-border)]" />
-								<span class="text-xs uppercase tracking-wide text-[var(--color-muted)]">
-									{t("welcome.advanced")}
-								</span>
-								<div class="h-px flex-1 bg-[var(--color-border)]" />
-							</div>
+							<details class="welcome-screen__advanced mt-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/50">
+								<summary class="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer select-none list-none flex items-center justify-between">
+									<span>{t("welcome.moreOptions")}</span>
+									<span class="text-[10px] opacity-70">+</span>
+								</summary>
+								<div class="px-3 pb-3 pt-1 flex flex-col gap-2">
+									<button
+										type="button"
+										onClick={openLocal}
+										class="welcome-screen__btn-open w-full px-3.5 py-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-left transition-all flex items-start gap-3 cursor-pointer"
+									>
+										<IconFolder class="w-4 h-4 mt-0.5 shrink-0 text-[var(--color-muted)]" />
+										<div class="min-w-0">
+											<div class="text-sm font-medium text-[var(--color-text)]">{t("welcome.openLocal")}</div>
+											<div class="text-[11px] text-[var(--color-muted)] mt-0.5">{t("welcome.openLocalDesc")}</div>
+										</div>
+									</button>
 
-							<button
-								type="button"
-								onClick={openLocal}
-								class="welcome-screen__btn-open w-full px-4 py-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-sm text-[var(--color-muted)] hover:text-[var(--color-text)] font-medium transition-all flex items-center gap-3 cursor-pointer"
-							>
-								<IconFolder class="w-5 h-5" />
-								<span>{t("welcome.openLocal")}</span>
-							</button>
-
-							<button
-								type="button"
-								onClick={() => auth.setStatus("recover")}
-								class="text-sm text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
-								data-testid="welcome-recover-link"
-							>
-								{t("recover.welcomeLink")}
-							</button>
+									<button
+										type="button"
+										onClick={() => auth.setStatus("recover")}
+										class="w-full py-2 text-xs text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer text-center"
+										data-testid="welcome-recover-link"
+									>
+										{t("recover.welcomeLink")}
+									</button>
+								</div>
+							</details>
 						</div>
 
 						<Show when={auth.activeVault()}>

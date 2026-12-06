@@ -93,15 +93,21 @@ export default function CreateVaultScreen() {
         </div>
 
         <form onSubmit={handleSubmit} class="create-vault-screen__form space-y-4">
-          <select
-            value={locale()}
-            onChange={handleLangChange}
-            class="create-vault-screen__lang-select w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all cursor-pointer"
-          >
-            {AVAILABLE_LOCALES.map(l => (
-              <option value={l.code}>{l.label}</option>
-            ))}
-          </select>
+          <div class="flex items-center justify-between gap-3">
+            <label for="create-lang-select" class="text-xs font-medium text-[var(--color-muted)]">
+              {t("create.languageLabel")}
+            </label>
+            <select
+              id="create-lang-select"
+              value={locale()}
+              onChange={handleLangChange}
+              class="create-vault-screen__lang-select px-3 py-2 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all cursor-pointer"
+            >
+              {AVAILABLE_LOCALES.map(l => (
+                <option value={l.code}>{l.label}</option>
+              ))}
+            </select>
+          </div>
           <div>
             <input
               id="create-vault-name"
@@ -111,33 +117,6 @@ export default function CreateVaultScreen() {
               onInput={e => setVaultName(e.target.value)}
               class="create-vault-screen__input w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all"
             />
-
-            {/* Slug caption: subtle, editable. Sits under the name. */}
-            <div class="flex items-center gap-1.5 px-1 mt-1.5 -mb-0.5">
-              <span class="text-[11px] text-[var(--color-muted)] shrink-0">{t("create.slugLabel")}:</span>
-              <div class="min-w-0 flex-1">
-                <Show when={!editingSlug()} fallback={
-                  <input
-                    type="text"
-                    value={customSlug()}
-                    onInput={handleSlugInput}
-                    class="w-full bg-transparent text-[11px] font-mono text-[var(--color-text-muted)] outline-none"
-                  />
-                }>
-                  <div class="text-[11px] font-mono text-[var(--color-muted)] truncate">{activeSlug()}</div>
-                </Show>
-              </div>
-              <button
-                type="button"
-                onClick={handleEditToggle}
-                title={editingSlug() ? t("create.slugDone") : t("create.slugEdit")}
-                class="shrink-0 p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-primary-strong)] transition-all cursor-pointer"
-              >
-                <Show when={!editingSlug()} fallback={<IconCheck class="w-3.5 h-3.5" />}>
-                  <IconPencil class="w-3.5 h-3.5" />
-                </Show>
-              </button>
-            </div>
             <Show when={slugError()}>
               <div class="text-[11px] text-red-400 px-1 mt-1">{slugError()}</div>
             </Show>
@@ -167,29 +146,72 @@ export default function CreateVaultScreen() {
             </div>
           </div>
 
-          <input
-            id="create-password"
-            data-create-password
-            type="password"
-            autocomplete="new-password"
-            autocorrect="off"
-            autocapitalize="off"
-            spellcheck="false"
-            placeholder={t("create.passwordPlaceholder")}
-            onInput={e => auth.setCreatePassword(e.target.value)}
-            class="create-vault-screen__input w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all"
-          />
-          <input
-            id="create-confirm"
-            type="password"
-            autocomplete="new-password"
-            autocorrect="off"
-            autocapitalize="off"
-            spellcheck="false"
-            placeholder={t("create.confirmPlaceholder")}
-            onInput={(e) => setConfirmPassword(e.target.value)}
-            class="create-vault-screen__input w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all"
-          />
+          <div>
+            <input
+              id="create-password"
+              data-create-password
+              type="password"
+              autocomplete="new-password"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder={t("create.passwordPlaceholder")}
+              onInput={e => auth.setCreatePassword(e.target.value)}
+              class="create-vault-screen__input w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all"
+            />
+            <Show when={auth.createPassword().length > 0 && auth.createPassword().length < 8}>
+              <div class="text-[11px] text-amber-400 px-1 mt-1">{t("create.passwordHint")}</div>
+            </Show>
+          </div>
+          <div>
+            <input
+              id="create-confirm"
+              type="password"
+              autocomplete="new-password"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder={t("create.confirmPlaceholder")}
+              onInput={(e) => setConfirmPassword(e.target.value)}
+              class="create-vault-screen__input w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] transition-all"
+            />
+            <Show when={confirmPassword().length > 0 && confirmPassword() !== auth.createPassword()}>
+              <div class="text-[11px] text-red-400 px-1 mt-1">{t("create.errorMismatch")}</div>
+            </Show>
+          </div>
+          <details class="create-vault-screen__advanced rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/50">
+            <summary class="px-3.5 py-2.5 text-xs font-medium text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer select-none list-none flex items-center justify-between">
+              <span>{t("create.advancedOptions")}</span>
+              <span class="text-[10px] opacity-70">+</span>
+            </summary>
+            <div class="px-3.5 pb-3 pt-1">
+              <div class="flex items-center gap-1.5">
+                <span class="text-[11px] text-[var(--color-muted)] shrink-0">{t("create.slugLabel")}:</span>
+                <div class="min-w-0 flex-1">
+                  <Show when={!editingSlug()} fallback={
+                    <input
+                      type="text"
+                      value={customSlug()}
+                      onInput={handleSlugInput}
+                      class="w-full bg-transparent text-[11px] font-mono text-[var(--color-text)] outline-none border-b border-[var(--color-border)]"
+                    />
+                  }>
+                    <div class="text-[11px] font-mono text-[var(--color-muted)] truncate">{activeSlug()}</div>
+                  </Show>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleEditToggle}
+                  title={editingSlug() ? t("create.slugDone") : t("create.slugEdit")}
+                  class="shrink-0 p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-primary-strong)] transition-all cursor-pointer"
+                >
+                  <Show when={!editingSlug()} fallback={<IconCheck class="w-3.5 h-3.5" />}>
+                    <IconPencil class="w-3.5 h-3.5" />
+                  </Show>
+                </button>
+              </div>
+            </div>
+          </details>
           <button
             type="submit"
             disabled={auth.status() === "creating" || !canSubmit()}
@@ -201,14 +223,15 @@ export default function CreateVaultScreen() {
 
         <div class="mt-6 text-center border-t border-[var(--color-border)] pt-4">
           <button
+            type="button"
             onClick={() => {
               // The typed master password must not survive the screen.
               auth.setCreatePassword("");
-              auth.setStatus("locked");
+              auth.setStatus(auth.activeVault() ? "locked" : "welcome");
             }}
             class="create-vault-screen__back-btn text-sm font-medium text-[var(--color-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
           >
-            {t("create.alreadyHaveVault")}
+            {auth.activeVault() ? t("create.alreadyHaveVault") : t("create.backToWelcome")}
           </button>
         </div>
       </div>

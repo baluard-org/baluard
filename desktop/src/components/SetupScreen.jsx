@@ -15,9 +15,9 @@ import ExternalLink from "./ExternalLink.jsx";
 import CopyButton from "./CopyButton.jsx";
 
 const PROVIDERS = [
-  { key: "github", label: "providerGitHub", Icon: IconGitHub },
-  { key: "gitlab", label: "providerGitLab", Icon: IconGitLab },
-  { key: "codeberg", label: "providerCodeberg", Icon: IconCodeberg },
+  { key: "github", label: "providerGitHub", hint: "setup.providerGithubHint", Icon: IconGitHub },
+  { key: "gitlab", label: "providerGitLab", hint: "setup.providerGitlabHint", Icon: IconGitLab },
+  { key: "codeberg", label: "providerCodeberg", hint: "setup.providerCodebergHint", Icon: IconCodeberg },
 ];
 
 
@@ -179,10 +179,11 @@ export default function SetupScreen() {
                     <button
                       type="button"
                       onClick={() => connectProvider(p.key)}
-                      class="flex flex-col items-center gap-2 py-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] transition-all cursor-pointer"
+                      class="flex flex-col items-center gap-1.5 py-4 px-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] transition-all cursor-pointer text-center"
                     >
                       <p.Icon class="w-6 h-6 text-[var(--color-text)]" />
-                      <span class="text-xs font-medium text-[var(--color-text)]">{providerLabel(t, p.key)}</span>
+                      <span class="text-xs font-semibold text-[var(--color-text)]">{providerLabel(t, p.key)}</span>
+                      <span class="text-[10px] text-[var(--color-muted)] leading-tight">{t(p.hint)}</span>
                     </button>
                   )}
                 </For>

@@ -237,6 +237,7 @@ fun CreateVaultScreen(
                 Row(Modifier.fillMaxWidth()) {
                     PurposeOption(
                         label = t("onboarding.purposePersonal"),
+                        subtitle = t("onboarding.purposePersonalDesc"),
                         selected = purpose == "personal",
                         enabled = !creating,
                         onClick = { purpose = "personal" },
@@ -245,6 +246,7 @@ fun CreateVaultScreen(
                     Spacer(Modifier.width(8.dp))
                     PurposeOption(
                         label = t("onboarding.purposeFamily"),
+                        subtitle = t("onboarding.purposeFamilyDesc"),
                         selected = purpose == "family",
                         enabled = !creating,
                         onClick = { purpose = "family" },
@@ -310,6 +312,7 @@ private const val MIN_PASSWORD_LEN = 8
 @Composable
 private fun PurposeOption(
     label: String,
+    subtitle: String,
     selected: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -329,11 +332,18 @@ private fun PurposeOption(
                 role = Role.RadioButton,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Spacer(Modifier.width(6.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.width(4.dp))
+        Column {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

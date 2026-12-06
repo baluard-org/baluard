@@ -1,5 +1,6 @@
 package app.baluard.mobile.onboarding
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +77,7 @@ fun ProviderConnectScreen(
     // is correct behavior for a secret.
     var token by remember { mutableStateOf("") }
     var showPat by rememberSaveable { mutableStateOf(false) }
+    var showOtherAuth by rememberSaveable { mutableStateOf(false) }
 
     // ADR 0102: connecting a provider exists to sync, so the whole flow is
     // paid on store builds. Collecting the state lets a purchase from the
@@ -141,7 +144,7 @@ fun ProviderConnectScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ProviderSelectCard(
                         title = t("provider.github"),
-                        subtitle = "Fast device-code login",
+                        subtitle = t("provider.githubDesc"),
                         provider = MobileProvider.GIT_HUB,
                         icon = Icons.Default.Public,
                         selected = vm.provider == MobileProvider.GIT_HUB,
@@ -150,7 +153,7 @@ fun ProviderConnectScreen(
                     )
                     ProviderSelectCard(
                         title = t("provider.gitlab"),
-                        subtitle = "Cloud or self-hosted GitLab",
+                        subtitle = t("provider.gitlabDesc"),
                         provider = MobileProvider.GIT_LAB,
                         icon = Icons.Default.Code,
                         selected = vm.provider == MobileProvider.GIT_LAB,
@@ -159,7 +162,7 @@ fun ProviderConnectScreen(
                     )
                     ProviderSelectCard(
                         title = t("provider.codeberg"),
-                        subtitle = "Personal access token",
+                        subtitle = t("provider.codebergDesc"),
                         provider = MobileProvider.CODEBERG,
                         icon = Icons.Default.Key,
                         selected = vm.provider == MobileProvider.CODEBERG,
@@ -236,21 +239,30 @@ fun ProviderConnectScreen(
                                 text = t("provider.continueWebSignIn"),
                                 onClick = { scope.launch { vm.startWebOAuth() } },
                             )
-                            Spacer(Modifier.height(8.dp))
-                            BaluardOutlinedButton(
-                                text = t("provider.continueBrowser"),
-                                onClick = {
-                                    scope.launch {
-                                        vm.startDeviceFlow()
-                                        if (vm.stage is ProviderFlowViewModel.Stage.DeviceCode) onDeviceCodeStarted()
-                                    }
-                                },
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            BaluardOutlinedButton(
-                                text = t("provider.usePatInstead"),
+                            Spacer(Modifier.height(4.dp))
+                            TextButton(
                                 onClick = { showPat = true },
-                            )
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(t("provider.usePatInstead"))
+                            }
+                            TextButton(
+                                onClick = { showOtherAuth = !showOtherAuth },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(t("provider.otherOptions"))
+                            }
+                            AnimatedVisibility(visible = showOtherAuth) {
+                                BaluardOutlinedButton(
+                                    text = t("provider.continueBrowser"),
+                                    onClick = {
+                                        scope.launch {
+                                            vm.startDeviceFlow()
+                                            if (vm.stage is ProviderFlowViewModel.Stage.DeviceCode) onDeviceCodeStarted()
+                                        }
+                                    },
+                                )
+                            }
                         }
                         else -> {
                             BaluardPrimaryButton(

@@ -1,5 +1,6 @@
 package app.baluard.mobile.onboarding
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,26 +120,7 @@ fun EnrollDeviceScreen(
             Spacer(Modifier.height(28.dp))
 
             BaluardCard(modifier = Modifier.fillMaxWidth()) {
-                BaluardTextField(
-                    value = phrase,
-                    onValueChange = {
-                        phrase = it
-                        error = null
-                    },
-                    label = t("enroll.phraseLabel", wordCount),
-                    placeholder = t("enroll.phrasePlaceholder"),
-                    leadingIcon = Icons.Default.Key,
-                    singleLine = false,
-                    minLines = 3,
-                    keyboardOptions = KeyboardOptions(autoCorrect = false, keyboardType = KeyboardType.Password),
-                    isError = phrase.isNotBlank() && !phraseValid,
-                    supportingText = if (phrase.isNotBlank() && !phraseValid) {
-                        t("enroll.phraseHint")
-                    } else null,
-                    enabled = !enrolling,
-                )
-
-                Spacer(Modifier.height(12.dp))
+                var showPhraseFallback by rememberSaveable { mutableStateOf(false) }
 
                 BaluardTextField(
                     value = password,
@@ -152,19 +135,6 @@ fun EnrollDeviceScreen(
                     enabled = !enrolling,
                 )
 
-                Spacer(Modifier.height(12.dp))
-
-                BaluardTextField(
-                    value = deviceName,
-                    onValueChange = {
-                        deviceName = it
-                        error = null
-                    },
-                    label = t("onboarding.deviceName"),
-                    leadingIcon = Icons.Default.PhoneAndroid,
-                    enabled = !enrolling,
-                )
-
                 (error ?: vm.error)?.let {
                     Spacer(Modifier.height(12.dp))
                     SelectionContainer {
@@ -176,7 +146,7 @@ fun EnrollDeviceScreen(
                     }
                 }
 
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
 
                 if (remoteCode != null) {
                     val displayCode = remoteCode.let {
@@ -203,25 +173,19 @@ fun EnrollDeviceScreen(
                         },
                     )
                 } else {
-                    BaluardPrimaryButton(
-                        text = t("enroll.button"),
-                        onClick = {
-                            enrolling = true
-                            error = null
-                            scope.launch {
-                                val ok = vm.enroll(vaultPath, password, phrase.trim(), deviceName)
-                                enrolling = false
-                                if (ok) onEnrolled() else error = vm.error
-                            }
-                        },
-                        enabled = phraseValid && password.isNotEmpty() && deviceName.isNotBlank(),
-                        loading = enrolling,
-                        leadingIcon = Icons.Default.Key,
+                    Text(
+                        text = t("enroll.approveTitle"),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
-
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = t("enroll.approveDesc"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(10.dp))
-
-                    BaluardOutlinedButton(
+                    BaluardPrimaryButton(
                         text = t("deviceApproval.requestButton"),
                         onClick = {
                             enrolling = true
@@ -239,13 +203,77 @@ fun EnrollDeviceScreen(
                         },
                         enabled = !enrolling && password.isNotEmpty() && deviceName.isNotBlank(),
                     )
+
+                    Spacer(Modifier.height(8.dp))
+
+                    TextButton(
+                        onClick = { showPhraseFallback = !showPhraseFallback },
+                        enabled = !enrolling,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(t("enroll.phraseFallbackTitle"))
+                    }
+
+                    AnimatedVisibility(visible = showPhraseFallback) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            BaluardTextField(
+                                value = phrase,
+                                onValueChange = {
+                                    phrase = it
+                                    error = null
+                                },
+                                label = t("enroll.phraseLabel", wordCount),
+                                placeholder = t("enroll.phrasePlaceholder"),
+                                leadingIcon = Icons.Default.Key,
+                                singleLine = false,
+                                minLines = 3,
+                                keyboardOptions = KeyboardOptions(autoCorrect = false, keyboardType = KeyboardType.Password),
+                                isError = phrase.isNotBlank() && !phraseValid,
+                                supportingText = if (phrase.isNotBlank() && !phraseValid) {
+                                    t("enroll.phraseHint")
+                                } else null,
+                                enabled = !enrolling,
+                            )
+
+                            Spacer(Modifier.height(12.dp))
+
+                            BaluardTextField(
+                                value = deviceName,
+                                onValueChange = {
+                                    deviceName = it
+                                    error = null
+                                },
+                                label = t("onboarding.deviceName"),
+                                leadingIcon = Icons.Default.PhoneAndroid,
+                                enabled = !enrolling,
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+
+                            BaluardOutlinedButton(
+                                text = t("enroll.button"),
+                                onClick = {
+                                    enrolling = true
+                                    error = null
+                                    scope.launch {
+                                        val ok = vm.enroll(vaultPath, password, phrase.trim(), deviceName)
+                                        enrolling = false
+                                        if (ok) onEnrolled() else error = vm.error
+                                    }
+                                },
+                                enabled = phraseValid && password.isNotEmpty() && deviceName.isNotBlank(),
+                                leadingIcon = Icons.Default.Key,
+                            )
+                        }
+                    }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
 
-                androidx.compose.material3.TextButton(
+                TextButton(
                     onClick = { showJoin = true },
                     enabled = !enrolling,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(t("join.entry"))
                 }

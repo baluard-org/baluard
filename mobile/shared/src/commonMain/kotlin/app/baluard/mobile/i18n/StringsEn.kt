@@ -72,9 +72,12 @@ internal val EN: Map<String, String> = mapOf(
     "onboarding.vaultName" to "Vault name",
         "onboarding.purposeLabel" to "Who is this vault for?",
         "onboarding.purposePersonal" to "Personal",
+        "onboarding.purposePersonalDesc" to "Just for you",
         "onboarding.purposeFamily" to "Family",
+        "onboarding.purposeFamilyDesc" to "Share with family; includes a recovery kit",
     "onboarding.openExisting" to "Open an existing vault",
     "onboarding.openExistingHint" to "Opens a vault synced from another device",
+    "onboarding.moreOptions" to "More options",
 
     // onboarding feature highlights (human language: no crypto or git vocabulary)
     "onboarding.featureEncryptTitle" to "Encrypted on your device",
@@ -85,7 +88,7 @@ internal val EN: Map<String, String> = mapOf(
     "onboarding.featureKeysDesc" to "One master password, one recovery phrase. Your vault stays yours.",
 
     // git explainer moved to the website; only the link label stays local
-    "gitWhat.link" to "What is git?",
+    "gitWhat.link" to "How does backup work?",
 
     // create vault
     "onboarding.createButton" to "Create vault",
@@ -126,8 +129,12 @@ internal val EN: Map<String, String> = mapOf(
     "provider.subtitle" to
         "Connect your account to open a vault synced from another device.",
     "provider.github" to "GitHub",
+    "provider.githubDesc" to "Recommended · Quick sign-in",
     "provider.gitlab" to "GitLab",
+    "provider.gitlabDesc" to "Cloud or self-hosted",
     "provider.codeberg" to "Codeberg",
+    "provider.codebergDesc" to "Open-source hosting",
+    "provider.otherOptions" to "Other sign-in options",
     "provider.continueBrowser" to "Continue in browser",
     "provider.continueWebSignIn" to "Use the browser sign-in",
     "provider.webAuthTitle" to "Finish in your browser",
@@ -163,7 +170,10 @@ internal val EN: Map<String, String> = mapOf(
 
     // device enrollment
     "enroll.subtitle" to
-            "phrase and master password to add it.",
+        "Enter your master password to add this device to your vault.",
+    "enroll.approveTitle" to "Already using Baluard on another device?",
+    "enroll.approveDesc" to "Approve this phone from your computer or another device instead of typing 24 words.",
+    "enroll.phraseFallbackTitle" to "Or use your 24-word recovery phrase",
     "enroll.phraseLabel" to "Recovery phrase ({0}/24 words)",
     "enroll.phraseHint" to "Enter all 24 words, in order.",
     "enroll.phrasePlaceholder" to "Enter the 24 recovery words...",

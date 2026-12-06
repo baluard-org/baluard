@@ -72,9 +72,12 @@ internal val ES: Map<String, String> = mapOf(
     "onboarding.vaultName" to "Nombre de la bóveda",
         "onboarding.purposeLabel" to "¿Para quién es esta bóveda?",
         "onboarding.purposePersonal" to "Personal",
+        "onboarding.purposePersonalDesc" to "Solo para ti",
         "onboarding.purposeFamily" to "Familia",
+        "onboarding.purposeFamilyDesc" to "Comparte con tu familia; incluye un kit",
     "onboarding.openExisting" to "Abrir una bóveda existente",
     "onboarding.openExistingHint" to "Abre una bóveda sincronizada desde otro dispositivo",
+    "onboarding.moreOptions" to "Más opciones",
 
     // onboarding feature highlights (human language: no crypto vocabulary; git is allowed)
     "onboarding.featureEncryptTitle" to "Cifrado en tu dispositivo",
@@ -85,7 +88,7 @@ internal val ES: Map<String, String> = mapOf(
     "onboarding.featureKeysDesc" to "Una contraseña maestra, una frase de recuperación. Tu bóveda sigue siendo tuya.",
 
     // git explainer moved to the website; only the link label stays local
-    "gitWhat.link" to "¿Qué es git?",
+    "gitWhat.link" to "¿Cómo funciona la copia de seguridad?",
 
     // create vault
     "onboarding.createButton" to "Crear bóveda",
@@ -127,8 +130,12 @@ internal val ES: Map<String, String> = mapOf(
     "provider.subtitle" to
         "Conecta tu cuenta para abrir una bóveda sincronizada desde otro dispositivo.",
     "provider.github" to "GitHub",
+    "provider.githubDesc" to "Recomendado · Inicio rápido",
     "provider.gitlab" to "GitLab",
+    "provider.gitlabDesc" to "En la nube o propio",
     "provider.codeberg" to "Codeberg",
+    "provider.codebergDesc" to "Alojamiento abierto",
+    "provider.otherOptions" to "Otras opciones de inicio",
     "provider.continueBrowser" to "Continuar en el navegador",
     "provider.continueWebSignIn" to "Usa el inicio de sesión del navegador",
     "provider.webAuthTitle" to "Termina en tu navegador",
@@ -165,8 +172,10 @@ internal val ES: Map<String, String> = mapOf(
 
     // device enrollment
     "enroll.subtitle" to
-        "Este dispositivo aún no es de confianza para la bóveda. Ingresa tu frase de " +
-            "recuperación de 24 palabras y la contraseña maestra para agregarlo.",
+        "Ingresa tu contraseña maestra para agregar este dispositivo a tu bóveda.",
+    "enroll.approveTitle" to "¿Ya usas Baluard en otro dispositivo?",
+    "enroll.approveDesc" to "Aprueba este teléfono desde tu computadora u otro dispositivo sin escribir 24 palabras.",
+    "enroll.phraseFallbackTitle" to "O usa tu frase de recuperación de 24 palabras",
     "enroll.phraseLabel" to "Frase de recuperación ({0}/24 palabras)",
     "enroll.phraseHint" to "Escribe las 24 palabras, en orden.",
     "enroll.phrasePlaceholder" to "Escribe las 24 palabras de recuperación...",

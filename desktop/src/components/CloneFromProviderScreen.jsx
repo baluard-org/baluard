@@ -27,7 +27,11 @@ import {
   IconCodeberg,
 } from "./Icon.jsx";
 
-const PROVIDERS = [{ key: "github" }, { key: "gitlab" }, { key: "codeberg" }];
+const PROVIDERS = [
+  { key: "github", hint: "clone.providerGithubHint" },
+  { key: "gitlab", hint: "clone.providerGitlabHint" },
+  { key: "codeberg", hint: "clone.providerCodebergHint" },
+];
 
 const WARNED_KEY = "baluard.clone2faDismissed";
 
@@ -451,7 +455,10 @@ export default function CloneFromProviderScreen(props) {
                     <Show when={p.key === "codeberg"}>
                       <IconCodeberg class="w-5 h-5 opacity-90 shrink-0" />
                     </Show>
-                    <span>{providerLabel(p.key)}</span>
+                    <div class="min-w-0">
+                      <div>{providerLabel(p.key)}</div>
+                      <div class="text-xs text-[var(--color-muted)] font-normal">{t(p.hint)}</div>
+                    </div>
                   </button>
                 )}
               </For>
@@ -589,29 +596,47 @@ export default function CloneFromProviderScreen(props) {
                 when={remoteEnroll()}
                 fallback={
                   <>
-                    <textarea
-                      ref={(el) => {
-                        phraseRef = el;
-                      }}
-                      rows={3}
-                      autocomplete="off"
-                      spellcheck={false}
-                      placeholder={t("clone.phrasePlaceholder")}
-                      class="w-full px-4 py-3.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] focus:ring-1 focus:ring-[var(--color-primary)] resize-none text-sm"
-                    />
-                    <button
-                      type="submit"
-                      class="w-full py-3.5 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-semibold cursor-pointer"
-                    >
-                      {t("login.enrollAction")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void startRemoteEnroll()}
-                      class="w-full py-2.5 rounded-xl border border-[var(--color-border)] text-sm text-[var(--color-text)] hover:bg-[var(--color-bg)] cursor-pointer"
-                    >
-                      {t("deviceApproval.requestButton")}
-                    </button>
+                    <div class="p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/60 space-y-2.5">
+                      <div>
+                        <div class="text-xs font-semibold text-[var(--color-text)]">
+                          {t("clone.enrollApproveTitle")}
+                        </div>
+                        <div class="text-[11px] text-[var(--color-muted)] mt-0.5">
+                          {t("clone.enrollApproveDesc")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void startRemoteEnroll()}
+                        class="w-full py-3 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] text-sm font-semibold cursor-pointer shadow-md"
+                      >
+                        {t("deviceApproval.requestButton")}
+                      </button>
+                    </div>
+                    <details class="clone-screen__phrase-fallback rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/40">
+                      <summary class="px-3.5 py-2.5 text-xs font-medium text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer select-none list-none flex items-center justify-between">
+                        <span>{t("clone.enrollPhraseSummary")}</span>
+                        <span class="text-[10px] opacity-70">+</span>
+                      </summary>
+                      <div class="px-3.5 pb-3.5 pt-1 space-y-3">
+                        <textarea
+                          ref={(el) => {
+                            phraseRef = el;
+                          }}
+                          rows={3}
+                          autocomplete="off"
+                          spellcheck={false}
+                          placeholder={t("clone.phrasePlaceholder")}
+                          class="w-full px-4 py-3 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-[var(--color-text)] outline-none focus:border-[var(--color-primary)] focus:ring-1 focus:ring-[var(--color-primary)] resize-none text-sm"
+                        />
+                        <button
+                          type="submit"
+                          class="w-full py-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-sm text-[var(--color-text)] font-semibold cursor-pointer"
+                        >
+                          {t("login.enrollAction")}
+                        </button>
+                      </div>
+                    </details>
                   </>
                 }
               >
