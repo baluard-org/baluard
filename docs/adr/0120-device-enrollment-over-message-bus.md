@@ -1,6 +1,6 @@
 # ADR 0120. Persistent Device Enrollment over the Side-Channel Message Bus
 
-> Status: Proposed (2026-12-05). Amends [ADR 0101](0101-domain-appendix.md), [ADR 0107](0107-side-channel-message-bus.md), and [ADR 0119](0119-standalone-ephemeral-access-requests.md).
+> Status: Accepted (2026-12-07; shipped in 0.16.0). Amends [ADR 0101](0101-domain-appendix.md), [ADR 0107](0107-side-channel-message-bus.md), and [ADR 0119](0119-standalone-ephemeral-access-requests.md).
 
 ## Context
 

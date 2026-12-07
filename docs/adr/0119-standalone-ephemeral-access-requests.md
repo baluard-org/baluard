@@ -1,6 +1,6 @@
 # ADR 0119. Standalone Ephemeral Access Requests over the Side-Channel Message Bus
 
-> Status: Proposed (2026-12-05). Amends [ADR 0003](0003-key-hierarchy-device-bootstrapping.md), [ADR 0107](0107-side-channel-message-bus.md), and [ADR 0118](0118-browser-standalone-git-mode.md).
+> Status: Accepted (2026-12-07; shipped in 0.16.0). Amends [ADR 0003](0003-key-hierarchy-device-bootstrapping.md), [ADR 0107](0107-side-channel-message-bus.md), and [ADR 0118](0118-browser-standalone-git-mode.md).
 
 ## Context
 

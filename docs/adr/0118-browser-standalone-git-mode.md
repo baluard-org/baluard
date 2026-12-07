@@ -1,6 +1,6 @@
 # ADR 0118. Browser Extension Standalone Git Mode
 
-> Status: Proposed (2026-12-04). Amends ADR 0024 (adds a third backend mode alongside native messaging and ADR 0114 mobile tethering). Reuses the WASM build pattern proven in ADR 0114 Spike E (`docs/designs/spike-e-snow-wasm.md`).
+> Status: Accepted (2026-12-07; shipped in 0.15.0). Amends ADR 0024 (adds a third backend mode alongside native messaging and ADR 0114 mobile tethering). Reuses the WASM build pattern proven in ADR 0114 Spike E (`docs/designs/spike-e-snow-wasm.md`).
 
 ## Context
 
