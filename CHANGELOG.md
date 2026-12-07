@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Desktop: the updater now refuses update feeds older than 30 days, so a rolled-back release channel cannot serve an old, signed version as an update.
+
 ## 0.17.1 - 2026-12-07
 
 - CLI (`baluard self-update`): prints the platform-specific daemon restart command when `baluard-daemon` is updated so running daemons do not stay on an older binary.

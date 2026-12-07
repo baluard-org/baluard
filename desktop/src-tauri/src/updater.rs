@@ -13,6 +13,7 @@
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::UpdaterExt;
+use time::OffsetDateTime;
 
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
@@ -48,6 +49,22 @@ fn channel_for_version(version: &str) -> &'static str {
     } else {
         "stable"
     }
+}
+
+// The channel manifest is republished the same day as every release, so a
+// pub_date older than this means the channel was rolled back to an old,
+// still-validly-signed manifest; refusing it makes a rollback
+// self-extinguish instead of freezing clients on old versions. The skew
+// floor tolerates skewed client clocks (a future date is not a rollback
+// vector); a missing pub_date is refused outright.
+const MAX_MANIFEST_AGE_DAYS: i64 = 30;
+const MAX_CLOCK_SKEW_DAYS: i64 = 2;
+
+fn manifest_is_fresh(date: Option<OffsetDateTime>, now: OffsetDateTime) -> bool {
+    let Some(date) = date else {
+        return false;
+    };
+    (-MAX_CLOCK_SKEW_DAYS..MAX_MANIFEST_AGE_DAYS).contains(&(now - date).whole_days())
 }
 
 fn channel_endpoint(channel: &str) -> Result<Url, String> {
@@ -128,7 +145,17 @@ pub(crate) async fn updater_check(app: AppHandle) -> Result<Option<UpdateInfo>, 
     }
     let updater = builder(&app)?.build().map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| e.to_string())?;
-    Ok(update.as_ref().map(update_info))
+    let Some(update) = update else {
+        return Ok(None);
+    };
+    if !manifest_is_fresh(update.date, OffsetDateTime::now_utc()) {
+        log::warn!(
+            "update feed manifest for {} is stale; offering no update",
+            update.version
+        );
+        return Ok(None);
+    }
+    Ok(Some(update_info(&update)))
 }
 
 /// Prepare, download, stop the daemon, install, relaunch.
@@ -173,10 +200,16 @@ async fn install_inner(
         return Err("Updates are not configured in this build.".into());
     }
     let updater = builder(&app)?.build().map_err(|e| e.to_string())?;
-    let update = match updater.check().await.map_err(|e| e.to_string())? {
-        Some(update) => update,
-        None => return Err("No update is available.".into()),
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("No update is available.".into());
     };
+    if !manifest_is_fresh(update.date, OffsetDateTime::now_utc()) {
+        log::warn!(
+            "update feed manifest for {} is stale; refusing the install",
+            update.version
+        );
+        return Err("No update is available.".into());
+    }
 
     // 1. Download FIRST, while the app still works: the vaults stay open
     // and usable during the transfer. Only the final install needs the
@@ -329,5 +362,54 @@ mod tests {
             channel_endpoint("beta").unwrap().as_str(),
             "https://github.com/baluard-org/baluard/releases/download/updates-beta/latest.json"
         );
+    }
+
+    fn epoch_now() -> time::OffsetDateTime {
+        time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap()
+    }
+
+    #[test]
+    fn missing_pub_date_is_refused() {
+        assert!(!manifest_is_fresh(None, epoch_now()));
+    }
+
+    #[test]
+    fn recent_manifest_is_fresh() {
+        let now = epoch_now();
+        assert!(manifest_is_fresh(Some(now - time::Duration::hours(1)), now));
+    }
+
+    #[test]
+    fn manifest_under_30_days_is_fresh() {
+        let now = epoch_now();
+        assert!(manifest_is_fresh(Some(now - time::Duration::days(29)), now));
+    }
+
+    #[test]
+    fn manifest_at_or_over_30_days_is_stale() {
+        let now = epoch_now();
+        assert!(!manifest_is_fresh(
+            Some(now - time::Duration::days(30)),
+            now
+        ));
+        assert!(!manifest_is_fresh(
+            Some(now - time::Duration::days(31)),
+            now
+        ));
+    }
+
+    #[test]
+    fn clock_skew_within_tolerance_is_fresh() {
+        let now = epoch_now();
+        assert!(manifest_is_fresh(
+            Some(now + time::Duration::hours(47)),
+            now
+        ));
+    }
+
+    #[test]
+    fn far_future_date_is_stale() {
+        let now = epoch_now();
+        assert!(!manifest_is_fresh(Some(now + time::Duration::days(3)), now));
     }
 }

@@ -33,6 +33,7 @@ tauri-plugin-dialog = "2"
 # security review (2.12 embeds the artifact version in the minisign
 # trusted comment; require_signed_version refuses version-less legacy sigs).
 tauri-plugin-updater = "=2.14.1"
+time = { version = "0.3", default-features = false, features = ["std"] }
 tauri-plugin-biometry = "=0.2.8"
 # Exact pin per audit D10: upgrades are conscious, reviewed bumps.
 tauri-plugin-notification = "=2.8.1"
