@@ -1,6 +1,6 @@
 # Bitbucket Cloud provider
 
-> Status: Draft (2026-11-27). Extends ADR 0088 (git providers multi-vault) and the ForgeProvider seams the GitHub, GitLab, and Codeberg providers already use. Research pass over current Atlassian docs and community answers, dated 2026-11-27. Peer-review pass folded same day; ship gated on the live checks below. Live-gate session 2026-12-06: gates one, two, three, four, five, and six all passed against a real client. Remaining live legs: the scope trim-down probes only.
+> Status: Implemented (2026-12-07) across core, desktop, CLI, mobile, and standalone browser extension. Extends ADR 0088 (git providers multi-vault) and the ForgeProvider seams the GitHub, GitLab, and Codeberg providers already use. Live-gate session 2026-12-06: gates one through six passed against a real client; real consumer credentials live in `~/.secrets` and are wired into release build gates. Remaining optional probes: scope trim-down probes only.
 
 ## Summary
 

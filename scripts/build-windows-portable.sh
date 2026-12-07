@@ -46,7 +46,9 @@ VERSION="$(awk -F'"' '/^\[workspace.package\]/{section=1; next} section && /^ver
 sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
 export BALUARD_GITLAB_CLIENT_ID="$(sec BALUARD_GITLAB_CLIENT_ID)"
 export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
-[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" ]] \
+export BALUARD_BITBUCKET_CLIENT_ID="$(sec BALUARD_BITBUCKET_CLIENT_ID)"
+export BALUARD_BITBUCKET_CLIENT_SECRET="$(sec BALUARD_BITBUCKET_CLIENT_SECRET)"
+[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_SECRET" ]] \
   || { echo "provider client ids missing or empty in ~/.secrets" >&2; exit 1; }
 
 echo "Cross-compiling Windows sidecars ($TRIPLE)..."

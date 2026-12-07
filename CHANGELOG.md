@@ -4,6 +4,7 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Desktop, mobile, CLI, and browser extension (standalone Git mode): Bitbucket Cloud joins GitHub, GitLab, and Codeberg as a supported vault sync provider, using browser OAuth 2.0 on desktop, mobile, and CLI with Atlassian API token (`email:token`) fallback across all surfaces.
 - Desktop and CLI (MCP agent server): the MCP transport SDK moved to the maintained 3.x line, closing its DNS-rebinding and client-buffering advisories instead of carrying recorded exceptions; the loopback guard and per-read approval flow are unchanged.
 
 ## 0.16.0 - 2026-12-06

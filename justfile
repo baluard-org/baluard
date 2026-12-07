@@ -293,7 +293,9 @@ release-post-checks version:
 		|| fail "store APK versionCode is not $code"
 	gid=$(grep -m1 '^export BALUARD_GITLAB_CLIENT_ID=' ~/.secrets | cut -d= -f2- | sed -E 's/^"//; s/"$//')
 	cid=$(grep -m1 '^export BALUARD_CODEBERG_CLIENT_ID=' ~/.secrets | cut -d= -f2- | sed -E 's/^"//; s/"$//')
-	[[ -n "$gid" && -n "$cid" ]] || fail "provider client ids missing in ~/.secrets"
+	bid=$(grep -m1 '^export BALUARD_BITBUCKET_CLIENT_ID=' ~/.secrets | cut -d= -f2- | sed -E 's/^"//; s/"$//')
+	bsec=$(grep -m1 '^export BALUARD_BITBUCKET_CLIENT_SECRET=' ~/.secrets | cut -d= -f2- | sed -E 's/^"//; s/"$//')
+	[[ -n "$gid" && -n "$cid" && -n "$bid" && -n "$bsec" ]] || fail "provider client ids missing in ~/.secrets"
 	sidecars=(
 		desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
 		target/x86_64-pc-windows-msvc/release/baluard-daemon.exe
@@ -305,6 +307,8 @@ release-post-checks version:
 		command -v strings >/dev/null || fail "strings not installed"
 		grep -qF "$gid" <(strings "$bin") || fail "gitlab client id not baked into $bin"
 		grep -qF "$cid" <(strings "$bin") || fail "codeberg client id not baked into $bin"
+		grep -qF "$bid" <(strings "$bin") || fail "bitbucket client id not baked into $bin"
+		grep -qF "$bsec" <(strings "$bin") || fail "bitbucket client secret not baked into $bin"
 		done
 	echo "release-post-checks: all green for {{version}}"
 
@@ -769,7 +773,9 @@ build-linux:
 	sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
 	export BALUARD_GITLAB_CLIENT_ID="$(sec BALUARD_GITLAB_CLIENT_ID)"
 	export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
-	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
+	export BALUARD_BITBUCKET_CLIENT_ID="$(sec BALUARD_BITBUCKET_CLIENT_ID)"
+	export BALUARD_BITBUCKET_CLIENT_SECRET="$(sec BALUARD_BITBUCKET_CLIENT_SECRET)"
+	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_SECRET" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
 	set -a; source ~/.config/environment.d/baluard.conf; set +a
 	export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/baluard-updater.key)"
 	[[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]] || { echo "updater signing key missing"; exit 1; }
@@ -778,6 +784,8 @@ build-linux:
 	bash scripts/build-cli-tarball.sh
 	grep -aq "$BALUARD_GITLAB_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
 	grep -aq "$BALUARD_CODEBERG_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_SECRET" desktop/src-tauri/binaries/baluard-daemon-x86_64-unknown-linux-gnu
 	INNER
 	rm -f /tmp/leg-linux.rc
 	setsid bash -c 'bash -ic "bash /tmp/leg-linux-inner.sh > /tmp/leg-linux.log 2>&1 </dev/null; echo \$? > /tmp/leg-linux.rc"' </dev/null >/dev/null 2>&1 &
@@ -796,7 +804,9 @@ build-windows:
 	sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
 	export BALUARD_GITLAB_CLIENT_ID="$(sec BALUARD_GITLAB_CLIENT_ID)"
 	export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
-	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
+	export BALUARD_BITBUCKET_CLIENT_ID="$(sec BALUARD_BITBUCKET_CLIENT_ID)"
+	export BALUARD_BITBUCKET_CLIENT_SECRET="$(sec BALUARD_BITBUCKET_CLIENT_SECRET)"
+	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_SECRET" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
 	export PATH="$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"
 	set -a; source ~/.config/environment.d/baluard.conf; set +a
 	export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/baluard-updater.key)"
@@ -805,6 +815,8 @@ build-windows:
 	just desktop-windows
 	grep -aq "$BALUARD_GITLAB_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-pc-windows-msvc.exe
 	grep -aq "$BALUARD_CODEBERG_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-pc-windows-msvc.exe
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-x86_64-pc-windows-msvc.exe
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_SECRET" desktop/src-tauri/binaries/baluard-daemon-x86_64-pc-windows-msvc.exe
 	./scripts/build-windows-portable.sh
 	INNER
 	rm -f /tmp/leg-windows.rc
@@ -824,7 +836,9 @@ build-android:
 	sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
 	export BALUARD_GITLAB_CLIENT_ID="$(sec BALUARD_GITLAB_CLIENT_ID)"
 	export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
-	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
+	export BALUARD_BITBUCKET_CLIENT_ID="$(sec BALUARD_BITBUCKET_CLIENT_ID)"
+	export BALUARD_BITBUCKET_CLIENT_SECRET="$(sec BALUARD_BITBUCKET_CLIENT_SECRET)"
+	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_SECRET" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
 	mkdir -p "$HOME/.cache/baluard-tmp"
 	export TMPDIR="$HOME/.cache/baluard-tmp"
 	set -a; source ~/.config/environment.d/baluard.conf; set +a
@@ -850,7 +864,9 @@ build-macos:
 	sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
 	export BALUARD_GITLAB_CLIENT_ID="$(sec BALUARD_GITLAB_CLIENT_ID)"
 	export BALUARD_CODEBERG_CLIENT_ID="$(sec BALUARD_CODEBERG_CLIENT_ID)"
-	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
+	export BALUARD_BITBUCKET_CLIENT_ID="$(sec BALUARD_BITBUCKET_CLIENT_ID)"
+	export BALUARD_BITBUCKET_CLIENT_SECRET="$(sec BALUARD_BITBUCKET_CLIENT_SECRET)"
+	[[ -n "$BALUARD_GITLAB_CLIENT_ID" && -n "$BALUARD_CODEBERG_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_ID" && -n "$BALUARD_BITBUCKET_CLIENT_SECRET" ]] || { echo "provider client ids missing or empty in ~/.secrets"; exit 1; }
 	set -a; source ~/.config/environment.d/baluard.conf; set +a
 	export TAURI_SIGNING_PRIVATE_KEY="$(cat ~/.tauri/baluard-updater.key)"
 	[[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]] || { echo "updater signing key missing"; exit 1; }
@@ -858,6 +874,8 @@ build-macos:
 	scripts/build-macos-aarch64-deliverable.sh
 	grep -aq "$BALUARD_GITLAB_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-aarch64-apple-darwin
 	grep -aq "$BALUARD_CODEBERG_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-aarch64-apple-darwin
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_ID" desktop/src-tauri/binaries/baluard-daemon-aarch64-apple-darwin
+	grep -aq "$BALUARD_BITBUCKET_CLIENT_SECRET" desktop/src-tauri/binaries/baluard-daemon-aarch64-apple-darwin
 	INNER
 	rm -f /tmp/leg-macos.rc
 	setsid bash -c 'bash -ic "bash /tmp/leg-macos-inner.sh > /tmp/leg-macos.log 2>&1 </dev/null; echo \$? > /tmp/leg-macos.rc"' </dev/null >/dev/null 2>&1 &
