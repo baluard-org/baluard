@@ -15,9 +15,8 @@ use secrecy::ExposeSecret;
 
 use super::types::{
     CollaboratorPermission, CollaboratorStatus, ForgeProvider, OAuthStart, Provider,
-    ProviderConfig, ProviderError, ProviderInfo, ProviderToken, VaultRepo, code_challenge_s256,
-    ensure_client_id_configured, generate_code_verifier, generate_state, now_secs,
-    urlencoding_encode,
+    ProviderConfig, ProviderError, ProviderInfo, ProviderToken, VaultRepo,
+    ensure_client_id_configured, generate_state, now_secs, urlencoding_encode,
 };
 
 pub struct BitbucketProvider {
@@ -46,6 +45,14 @@ impl BitbucketProvider {
     }
 
     fn client_secret(&self) -> Option<String> {
+        // Never send the embedded Bitbucket Cloud secret to a custom instance URL.
+        if self.base() != Provider::Bitbucket.default_instance_url() {
+            return self
+                .config
+                .client_secret
+                .clone()
+                .filter(|s| !s.trim().is_empty());
+        }
         self.config
             .effective_client_secret(Provider::Bitbucket)
             .filter(|s| !s.trim().is_empty())
@@ -65,8 +72,8 @@ impl BitbucketProvider {
         }
     }
 
-    fn authed(
-        &self,
+    fn authed_request(
+        http: &reqwest::Client,
         method: reqwest::Method,
         url: &str,
         token: &ProviderToken,
@@ -76,12 +83,18 @@ impl BitbucketProvider {
             && token.expires_at.is_none()
             && let Some((email, secret)) = access.split_once(':')
         {
-            return self
-                .http
-                .request(method, url)
-                .basic_auth(email, Some(secret));
+            return http.request(method, url).basic_auth(email, Some(secret));
         }
-        self.http.request(method, url).bearer_auth(access)
+        http.request(method, url).bearer_auth(access)
+    }
+
+    fn authed(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        token: &ProviderToken,
+    ) -> reqwest::RequestBuilder {
+        Self::authed_request(&self.http, method, url, token)
     }
 
     /// Convert a Bitbucket REST 2.0 repository object into a `VaultRepo`.
@@ -116,17 +129,13 @@ impl BitbucketProvider {
 
     /// Fetch and parse `.baluard` at `HEAD` for one repository.
     async fn read_marker(
-        &self,
+        http: &reqwest::Client,
+        api_base: &str,
         token: &ProviderToken,
         full_name: &str,
     ) -> Option<(Option<String>, Option<String>)> {
-        let url = format!(
-            "{}/repositories/{}/src/HEAD/.baluard",
-            self.api_base(),
-            full_name
-        );
-        let resp = self
-            .authed(reqwest::Method::GET, &url, token)
+        let url = format!("{api_base}/repositories/{full_name}/src/HEAD/.baluard");
+        let resp = Self::authed_request(http, reqwest::Method::GET, &url, token)
             .send()
             .await
             .ok()?;
@@ -139,13 +148,13 @@ impl BitbucketProvider {
         Some((Some(slug), Some(vault_id)))
     }
 
-    /// Paginate `GET /2.0/teams?role=member` to collect workspace slugs.
+    /// Paginate `GET /2.0/user/workspaces` to collect workspace slugs.
     async fn list_workspace_slugs(
         &self,
         token: &ProviderToken,
     ) -> Result<Vec<String>, ProviderError> {
         let mut slugs = Vec::new();
-        let mut next_url = Some(format!("{}/teams?role=member&pagelen=50", self.api_base()));
+        let mut next_url = Some(format!("{}/user/workspaces?pagelen=50", self.api_base()));
         let mut pages = 0u8;
         while let Some(url) = next_url {
             pages = pages.saturating_add(1);
@@ -170,9 +179,9 @@ impl BitbucketProvider {
                 .map_err(|e| ProviderError::Api(e.to_string()))?;
             if let Some(arr) = page_json["values"].as_array() {
                 for item in arr {
-                    if let Some(slug) = item["slug"]
+                    if let Some(slug) = item["workspace"]["slug"]
                         .as_str()
-                        .or_else(|| item["username"].as_str())
+                        .or_else(|| item["slug"].as_str())
                         .filter(|s| !s.is_empty())
                     {
                         slugs.push(slug.to_string());
@@ -242,21 +251,18 @@ impl ForgeProvider for BitbucketProvider {
     }
 
     async fn oauth_start(&self, redirect_uri: &str) -> Result<OAuthStart, ProviderError> {
-        let verifier = generate_code_verifier();
-        let challenge = code_challenge_s256(&verifier);
         let state = generate_state();
         let client_id = self.client_id();
         ensure_client_id_configured(&client_id)?;
 
         // Do not send `scope`: Bitbucket fixes scopes on the OAuth client
         // and rejects any runtime `scope` not present on the registration.
+        // Bitbucket Cloud uses confidential Basic client_secret auth, not PKCE.
         let params = [
             ("client_id", client_id.as_str()),
             ("response_type", "code"),
             ("redirect_uri", redirect_uri),
             ("state", state.as_str()),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", challenge.as_str()),
         ];
 
         let query = params
@@ -268,7 +274,7 @@ impl ForgeProvider for BitbucketProvider {
 
         Ok(OAuthStart {
             auth_url,
-            code_verifier: verifier,
+            code_verifier: String::new(),
             state,
         })
     }
@@ -435,33 +441,46 @@ impl ForgeProvider for BitbucketProvider {
     ) -> Result<Vec<VaultRepo>, ProviderError> {
         let workspaces = self.list_workspace_slugs(token).await?;
         let mut found = Vec::new();
+        let mut succeeded_any = workspaces.is_empty();
+        let mut last_err: Option<ProviderError> = None;
+        let api_base = self.api_base();
 
         for ws in workspaces {
             super::types::assert_safe_segment(&ws, "workspace")?;
             let mut next_url = Some(format!(
                 "{}/repositories/{ws}?role=owner&pagelen=50",
-                self.api_base()
+                api_base
             ));
             let mut pages = 0u8;
+            let mut ws_ok = true;
 
             while let Some(url) = next_url {
                 pages = pages.saturating_add(1);
                 if pages > 20 {
                     break;
                 }
-                let resp = self
-                    .authed(reqwest::Method::GET, &url, token)
-                    .send()
-                    .await
-                    .map_err(|e| ProviderError::Api(e.to_string()))?;
+                let resp = match self.authed(reqwest::Method::GET, &url, token).send().await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        last_err = Some(ProviderError::Api(e.to_string()));
+                        ws_ok = false;
+                        break;
+                    }
+                };
                 if !resp.status().is_success() {
                     let s = resp.status();
-                    return Err(ProviderError::Api(format!("detect_vault_repos HTTP {s}")));
+                    last_err = Some(ProviderError::Api(format!("detect_vault_repos HTTP {s}")));
+                    ws_ok = false;
+                    break;
                 }
-                let page_json: serde_json::Value = resp
-                    .json()
-                    .await
-                    .map_err(|e| ProviderError::Api(e.to_string()))?;
+                let page_json: serde_json::Value = match resp.json().await {
+                    Ok(j) => j,
+                    Err(e) => {
+                        last_err = Some(ProviderError::Api(e.to_string()));
+                        ws_ok = false;
+                        break;
+                    }
+                };
                 let arr = match page_json["values"].as_array() {
                     Some(a) if !a.is_empty() => a.clone(),
                     _ => break,
@@ -471,13 +490,17 @@ impl ForgeProvider for BitbucketProvider {
                     let mut tasks = tokio::task::JoinSet::new();
                     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
                     for r in arr {
-                        let this = std::sync::Arc::new(Self::with_config(self.config.clone()));
+                        let http = self.http.clone();
+                        let api_base = api_base.clone();
                         let token_clone = token.clone();
                         let sem = sem.clone();
                         if let Some(full_name) = r["full_name"].as_str().map(str::to_string) {
                             tasks.spawn(async move {
                                 let _permit = sem.acquire_owned().await;
-                                (r, this.read_marker(&token_clone, &full_name).await)
+                                let marker =
+                                    Self::read_marker(&http, &api_base, &token_clone, &full_name)
+                                        .await;
+                                (r, marker)
                             });
                         }
                     }
@@ -504,6 +527,14 @@ impl ForgeProvider for BitbucketProvider {
 
                 next_url = page_json["next"].as_str().map(str::to_string);
             }
+
+            if ws_ok {
+                succeeded_any = true;
+            }
+        }
+
+        if !succeeded_any && let Some(err) = last_err {
+            return Err(err);
         }
 
         Ok(found)
@@ -886,8 +917,24 @@ mod tests {
                 .auth_url
                 .contains("redirect_uri=http%3A%2F%2Flocalhost%3A17991%2Fcallback")
         );
-        assert!(start.auth_url.contains("code_challenge_method=S256"));
+        assert!(!start.auth_url.contains("code_challenge"));
         assert!(!start.auth_url.contains("scope="));
+    }
+
+    #[tokio::test]
+    async fn custom_instance_url_does_not_use_embedded_secret() {
+        let api = MockApi::start();
+        let bb = BitbucketProvider::with_config(ProviderConfig {
+            client_id: Some("bb-client-id".into()),
+            instance_url: Some(api.base_url.clone()),
+            client_secret: None,
+        });
+        let err = bb
+            .oauth_exchange("auth-code", "", "http://localhost:17991/callback")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProviderError::AuthFailed(_)));
+        assert!(api.requests().is_empty());
     }
 
     #[tokio::test]
@@ -939,12 +986,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn detect_vault_repos_walks_teams_and_probes_marker() {
+    async fn detect_vault_repos_walks_workspaces_and_probes_marker() {
         let api = MockApi::start();
         let bb = bb_at(&api.base_url);
         let tok = ProviderToken::with_refresh("acc-1", "rt-1", u64::MAX, "repository");
 
-        api.push(200, r#"{"values":[{"slug":"ws-one"}]}"#);
+        api.push(200, r#"{"values":[{"workspace":{"slug":"ws-one"}}]}"#);
         api.push(
             200,
             r#"{"values":[
@@ -956,6 +1003,7 @@ mod tests {
         api.push(404, "not found");
 
         let found = bb.detect_vault_repos(&tok).await.unwrap();
+        assert_eq!(api.requests()[0].1, "/2.0/user/workspaces?pagelen=50");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].full_name, "ws-one/vault-repo");
         assert_eq!(found[0].vault_slug.as_deref(), Some("personal"));

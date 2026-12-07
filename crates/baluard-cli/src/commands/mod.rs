@@ -1395,13 +1395,20 @@ pub fn handle_provider(
                 base["client_id"] = serde_json::json!(c);
             }
             if *pat {
-                let token = prompt_password("Personal access token: ")?;
+                let token = prompt_password(if provider.eq_ignore_ascii_case("bitbucket") {
+                    "API token (email:token): "
+                } else {
+                    "Personal access token: "
+                })?;
                 base["token"] = serde_json::json!(token);
                 let data = post(socket, "provider.connect_pat", &base)?;
                 println!("Connected as {}.", data["username"].as_str().unwrap_or("?"));
                 return Ok(());
             }
-            if matches!(provider.to_ascii_lowercase().as_str(), "bitbucket" | "codeberg") {
+            if matches!(
+                provider.to_ascii_lowercase().as_str(),
+                "bitbucket" | "codeberg"
+            ) {
                 let start = post(socket, "provider.oauth_start_web", &base)?;
                 println!(
                     "Open this URL in your browser to authorize:\n    {}",

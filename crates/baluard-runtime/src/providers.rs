@@ -1002,6 +1002,17 @@ pub async fn web_oauth_start(
     // codeberg.org with a live login once the project app is registered.
     // docs/dev/git-provider-apps-and-tokens.md §9.6 tracks the gate. Until
     // verified, Codeberg users fall back to PAT.
+    // Abort any prior session for this provider before binding so a fixed-port
+    // callback listener (Bitbucket) is released before re-binding.
+    let old_task = {
+        let mut sessions = OAUTH_SESSIONS.lock().await;
+        sessions.remove(&provider).and_then(|mut s| s.task.take())
+    };
+    if let Some(t) = old_task {
+        t.abort();
+        let _ = t.await;
+    }
+
     let (listener, redirect_uri) =
         if provider == baluard_core::providers::types::Provider::Bitbucket {
             // Bitbucket OAuth clients enforce strict redirect_uri matching (no
