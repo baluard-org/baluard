@@ -5,8 +5,8 @@
 //! probe against GitHub for manual confirmation of what the providers
 //! actually serve.
 
-use std::io::{Read, Write as IoWrite};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use std::io::{Read, Write as IoWrite};
 use std::sync::Arc;
 
 /// Loopback rustls handshake with the aws-lc-rs provider: the client offers

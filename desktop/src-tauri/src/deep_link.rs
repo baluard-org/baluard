@@ -74,10 +74,7 @@ pub fn parse_new_url(url: &str) -> Option<NewEntryLink> {
     if authority.contains('@') {
         return None;
     }
-    let name = match name {
-        Some(n) => Some(lenient_name(n, 200)),
-        None => None,
-    };
+    let name = name.map(|n| lenient_name(n, 200));
     Some(NewEntryLink {
         slug: slug.to_string(),
         uri,
@@ -312,10 +309,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(link.uri, "https://example.test?email=a@b.test");
-        let link = parse_new_url(
-            "baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%23a%40b",
-        )
-        .unwrap();
+        let link = parse_new_url("baluard://new/baluard-personal?uri=https%3A%2F%2Fx.test%23a%40b")
+            .unwrap();
         assert_eq!(link.uri, "https://x.test#a@b");
     }
 

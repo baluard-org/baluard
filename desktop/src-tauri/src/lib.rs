@@ -692,9 +692,9 @@ async fn daemon_request(
             // the fresh daemon.
             if e.starts_with("Cannot connect to daemon") {
                 let app_for_respawn = app.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                drop(tauri::async_runtime::spawn_blocking(move || {
                     crate::daemon_ctl::ensure_daemon_running(&app_for_respawn);
-                });
+                }));
             }
             // M1: only drop the TARGETED slug's token on a token/lock error.
             // Clearing the whole map on a slug-less error caused a re-unlock
@@ -1240,7 +1240,7 @@ async fn clipboard_write_concealed(
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, value, auto_clear_ms);
-        return Ok(false);
+        Ok(false)
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -2473,10 +2473,10 @@ pub fn run() {
                         blur.blurred
                             .store(true, std::sync::atomic::Ordering::Relaxed);
                         // Cancel any previously-armed lock.
-                        if let Ok(mut pending) = blur.pending.lock() {
-                            if let Some(handle) = pending.take() {
-                                handle.abort();
-                            }
+                        if let Ok(mut pending) = blur.pending.lock()
+                            && let Some(handle) = pending.take()
+                        {
+                            handle.abort();
                         }
                         // The whole debounce (sleep + recheck + lock + clear)
                         // runs on the blocking pool. This avoids needing
@@ -2553,10 +2553,10 @@ pub fn run() {
                     if let Some(blur) = window.app_handle().try_state::<BlurLockState>() {
                         blur.blurred
                             .store(false, std::sync::atomic::Ordering::Relaxed);
-                        if let Ok(mut pending) = blur.pending.lock() {
-                            if let Some(handle) = pending.take() {
-                                handle.abort();
-                            }
+                        if let Ok(mut pending) = blur.pending.lock()
+                            && let Some(handle) = pending.take()
+                        {
+                            handle.abort();
                         }
                     }
                 }
