@@ -48,6 +48,7 @@ local.properties
 # ── SolidJS Tauri Desktop ──
 /desktop/node_modules/
 /desktop/dist/
+/desktop/.vitest/
 /desktop/src-tauri/target/
 /desktop/src-tauri/gen/
 
