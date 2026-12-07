@@ -78,7 +78,7 @@ just build
 just test
 ```
 
-See **[docs/dev/dev-setup.md](docs/dev/dev-setup.md)** for prerequisites, platform setup, and all build commands. For mobile development setup, see **[docs/dev/dev-setup-mobile.md](docs/dev/dev-setup-mobile.md)**.
+See **[../pylos/references/dev-setup.md](../pylos/references/dev-setup.md)** for prerequisites, platform setup, and all build commands. For mobile development setup, see **[../pylos/references/dev-setup-mobile.md](../pylos/references/dev-setup-mobile.md)**.
 
 ### Try the demo vault
 
@@ -97,13 +97,13 @@ For full documentation, see **[docs/index.md](docs/index.md)**.
 | Document | Description |
 |----------|-------------|
 | [Security White Paper](docs/security/security-white-paper.md) | How Baluard protects your data: cryptography, hardware sealing, sync trust, threat model |
-| [Architecture Decisions](docs/adr/) | Design rationale, device fleet, lifecycle, and rotation (ADR 0101) |
-| [Software Architecture](docs/dev/software-architecture.md) | Component diagram, data flows, IPC protocol, key lifecycle, cryptographic ceremonies |
+| [Architecture Decisions](../pylos/decisions/) | Design rationale, device fleet, lifecycle, and rotation (ADR 0001 to ADR 0120) |
+| [Software Architecture](../pylos/references/software-architecture.md) | Component diagram, data flows, IPC protocol, key lifecycle, cryptographic ceremonies |
 | [Threat Model](docs/security/threat-model.md) | Adversaries, attack surfaces, mitigations |
 | [2FA Analysis](docs/security/2fa-analysis.md) | TOTP implementation, RFC 6238/4226 compliance |
-| [Dev Setup & Workflow](docs/dev/dev-setup.md) | Prerequisites, build commands, architecture, testing, troubleshooting |
-| [Mobile Dev Setup](docs/dev/dev-setup-mobile.md) | Android SDK, NDK, OpenJDK 17, and Gradle setup for mobile development |
-| [Translations & Localization](docs/dev/translations.md) | Guide for adding and maintaining desktop and mobile language translations |
+| [Dev Setup & Workflow](../pylos/references/dev-setup.md) | Prerequisites, build commands, architecture, testing, troubleshooting |
+| [Mobile Dev Setup](../pylos/references/dev-setup-mobile.md) | Android SDK, NDK, OpenJDK 17, and Gradle setup for mobile development |
+| [Translations & Localization](../pylos/references/translations.md) | Guide for adding and maintaining desktop and mobile language translations |
 | [Brand Guidelines](docs/brand/brand-guidelines.md) | Color palette, design tokens, visual identity rules |
 
 ## Contributing

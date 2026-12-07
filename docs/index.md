@@ -4,7 +4,7 @@
 
 ## Architecture Decision Records
 
-Every design decision has a numbered record in [docs/adr/](adr/). The numbering follows the design chronology: the original core and platform records, the frontend and sharing series, the larger design records in lineage order, and the domain appendix.
+Every design decision has a numbered record in [../pylos/decisions/](../../pylos/decisions/). The numbering follows the design chronology: the original core and platform records, the frontend and sharing series, the larger design records in lineage order, and the domain appendix.
 
 | Range | Content |
 |-------|---------|
@@ -15,7 +15,7 @@ Every design decision has a numbered record in [docs/adr/](adr/). The numbering 
 | 0101-0116 | Domain appendix; the subscription and entitlement series (0102-0104), vault empty and side channels (0105-0109), desktop UI stack, SSH agent, local folder and P2P sync transports, browser tethering, the dependency advisory backlog, and the MCP agent server |
 | 0117-0120 | Post-quantum transition (hybrid X25519MLKEM768 keywrap, ML-DSA commit signatures), browser standalone Git mode (`baluard-browser-wasm`), standalone ephemeral access requests, and persistent device enrollment over the side-channel message bus |
 
-See [the ADR index](adr/index.md) for the full numbered list.
+See [the ADR index](../../pylos/references/adr-index.md) for the full numbered list.
 
 ## Security
 
@@ -30,29 +30,9 @@ See [the ADR index](adr/index.md) for the full numbered list.
 | [Legacy Contact](security/legacy-contact.md) | The trusted-contact recovery feature: arming, silence windows, the contact's read-only view, and its honest limits (shipped 2026-10-26) |
 | [Emergency Org Identity](security/emergency-org-identity.md) | How the Space Recovery Kit escrows org identity and what recovery restores |
 
-## Architecture
+## Architecture & Development
 
-| Document | Description |
-|----------|-------------|
-| [Software Architecture](dev/software-architecture.md) | Component diagram, data flows, IPC protocol, key lifecycle, cryptographic ceremonies |
-| [Key Concepts & Domain Architecture](dev/key-concepts.md) | Key hierarchy, cipher models, IPC, multi-vault host, auto-sync, passkeys, Android autofill |
-| [Engineering Invariants & Gotchas](dev/gotchas.md) | Core invariants, Git sync mechanics, IPC rules, platform quirks, and implementation edge cases |
-
-## Development
-
-| Document | Description |
-|----------|-------------|
-| [Dev Setup & Workflow](dev/dev-setup.md) | Prerequisites, platform-specific setup, build commands, testing, troubleshooting |
-| [Mobile Dev Setup](dev/dev-setup-mobile.md) | Android SDK, NDK, OpenJDK 17, and Gradle setup for mobile development |
-| [Translations & Localization](dev/translations.md) | Guide for adding and maintaining desktop and mobile language translations |
-| [WebKitGTK Frontend Constraints](dev/webkitgtk-frontend.md) | Desktop frontend layout rules for the WebKitGTK 2.44 floor: no abspos for critical layout, logical-inset shorthand hazards, the search-bar incident record, and the pinned-engine probe rig |
-| [WebView Compatibility & CSS Floor](dev/webview-compatibility.md) | Engine support floors for WebView2, WKWebView, and WebKitGTK, why Tailwind CSS v4 is safe on all of them, and the guardrails that keep the CSS floor honest |
-| [Linux Repositories](dev/linux-repositories.md) | Signed apt, dnf, and Arch pacman package repositories: user setup, key fingerprints, direct-download verification |
-| [F-Droid Repository](dev/fdroid-repository.md) | The project F-Droid repo: setup, signing, and the per-release flow |
-| [Release Smoke Testing](dev/release-smoke-testing.md) | The VM smoke harnesses (`just e2e-windows`, `just e2e-macos`) and how to run a release through them |
-| [Release Protocol](dev/release-protocol.md) | Shipping runbook for every variant: version bump, signing keys and store credentials, build matrix (Linux/macOS/Windows/extension/Android), the release pipeline, store publishing, update channels |
-| [Google Play](dev/google-play.md) | Play Console runbook: signing and version-code rules, testing tracks, console declarations, listing kit, the subscription model, and the per-release flow |
-| [Git Provider Apps & Tokens](dev/git-provider-apps-and-tokens.md) | App registration credentials and token management for GitHub, GitLab, and Codeberg |
+Architecture records, domain entities, plans, quirks, conventions, and developer/release guides live in `../pylos/`.
 
 ## Design
 

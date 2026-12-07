@@ -196,7 +196,7 @@ dist-collect artifacts="dist":
 	./scripts/collect-dist.sh {{ artifacts }}
 
 # Sign release artifacts (minisign sidecars + signed SHA256SUMS). The updater
-# key lives at ~/.tauri/baluard-updater.key; see docs/dev/linux-repositories.md.
+# key lives at ~/.tauri/baluard-updater.key; see ../pylos/references/linux-repositories.md.
 # Defaults to ./dist, the gitignored local staging dir.
 release-sign artifacts="dist":
 	./scripts/sign-release-artifacts.sh {{ artifacts }}
@@ -449,14 +449,14 @@ e2e-desktop *ARGS:
 
 # Windows desktop smoke: drives the quickemu guest's release app over its
 # WebView2 CDP port (SSH-tunneled). Needs the VM running, sshd reachable,
-# app installed, seed vault present; see docs/dev/release-smoke-testing.md.
+# app installed, seed vault present; see ../pylos/references/release-smoke-testing.md.
 e2e-windows *ARGS:
 	bash e2e/windows/run-smoke-windows.sh {{ARGS}}
 
 # macOS release smoke in the quickemu Sequoia guest over the embedded
 # WebDriver port (SSH-tunneled). Same prerequisites shape as e2e-windows:
 # VM running, Remote Login reachable with the smoke key, Baluard-smoke.app
-# installed, seed vault present; see docs/dev/release-smoke-testing.md.
+# installed, seed vault present; see ../pylos/references/release-smoke-testing.md.
 e2e-macos *ARGS:
 	bash e2e/macos/run-smoke-macos.sh {{ARGS}}
 # Extension: real Chromium + real NMH + real daemon + the bridge pairing
@@ -1002,7 +1002,7 @@ smoke-pkg pkg:
 # Upload the play-flavor AAB to a Play testing track through the androidpublisher
 # API (BALUARD_PLAY_SERVICE_ACCOUNT_JSON gated; default ~/.baluard/play-service-account.json).
 # BALUARD_PLAY_TRACK selects internal (default), alpha (closed), or production with
-# BALUARD_PLAY_ALLOW_PRODUCTION=1. Track: https://baluard.app docs/dev/google-play.md
+# BALUARD_PLAY_ALLOW_PRODUCTION=1. Track: https://baluard.app ../pylos/references/google-play.md
 play-submit:
 	./scripts/upload-play-release.sh
 
@@ -1179,7 +1179,7 @@ build-signed: build-release
 # ── Mobile (Android) ────────────────────────────────────────────────────────
 # Build the Android debug APK. Runs on a macOS host: builds the Rust cdylib for
 # all 4 ABIs, writes local.properties, runs `./gradlew :androidApp:assembleFdroidDebug`.
-# Prereqs + flags: see mobile/scripts/build-android-apk.sh and docs/dev/dev-setup-mobile.md.
+# Prereqs + flags: see mobile/scripts/build-android-apk.sh and ../pylos/references/dev-setup-mobile.md.
 android-apk:
 	cd mobile && ./scripts/build-android-apk.sh
 

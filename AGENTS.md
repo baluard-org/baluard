@@ -14,7 +14,7 @@ Baluard is public beta, bug fixing releases. **No breaking changes.** Assume use
 * **DO NOT break:** Crypto and security invariants (AES-256-GCM, Argon2id, X25519/Ed25519, HPKE, zeroize-on-drop, 0600 socket, token-gating; ChaCha20-Poly1305 exception for the ADR 0114 tether channel — see the Security line).
 
 ## STRUCTURE
-For the detailed source tree, see [Software Architecture](docs/dev/software-architecture.md#1-monorepo-structure).
+For the detailed source tree, see [Software Architecture](../pylos/references/software-architecture.md#1-monorepo-structure).
 
 ```text
 baluard/
@@ -80,10 +80,10 @@ Linux build dependencies: `protoc`, WebKitGTK/GTK dev headers. Run `just sysdeps
 ## DOCUMENTATION REFERENCES
 Detailed domain concepts, architecture, and edge cases live in `docs/`:
 * [Documentation Index](docs/index.md): Complete list of ADRs, architecture docs, security specs, and dev guides.
-* [Software Architecture](docs/dev/software-architecture.md): Monorepo structure, protobuf gateway, platform tier architecture, and key lifecycle.
-* [Key Concepts & Domain Architecture](docs/dev/key-concepts.md): Key hierarchy, cipher data models, IPC mechanics, auto-sync, device lifecycle, passkeys, and Android autofill.
-* [Engineering Invariants & Gotchas](docs/dev/gotchas.md): Implementation gotchas, Git sync invariants, IPC safety rules, platform quirks, and release procedures.
-* [Release Protocol](docs/dev/release-protocol.md): Authoritative runbook for version bumps, multi-platform builds, and distribution.
+* [Software Architecture](../pylos/references/software-architecture.md): Monorepo structure, protobuf gateway, platform tier architecture, and key lifecycle.
+* [Key Concepts & Domain Architecture](../pylos/references/key-concepts.md): Key hierarchy, cipher data models, IPC mechanics, auto-sync, device lifecycle, passkeys, and Android autofill.
+* [Engineering Invariants & Gotchas](../pylos/references/gotchas.md): Implementation gotchas, Git sync invariants, IPC safety rules, platform quirks, and release procedures.
+* [Release Protocol](../pylos/references/release-protocol.md): Authoritative runbook for version bumps, multi-platform builds, and distribution.
 * [Security White Paper](docs/security/security-white-paper.md): Trust model, threat analysis, and cryptographic proofs.
 
 ## WHERE TO LOOK
@@ -109,7 +109,7 @@ Detailed domain concepts, architecture, and edge cases live in `docs/`:
 * **Socket Security:** Daemon socket must be created with mode 0600 (`umask(0177)`).
 * **No Private or Sensitive Material in Commits:** Never commit credentials, tokens, API keys, passwords, private keys, signing material, `.env` files, provider tokens, vault data, or anything from machine-local secret stores (`~/.secrets`, vault exports, keychain dumps). Secrets live only in machine-local stores outside the repo. This covers file contents, commit messages, and embedded test fixtures alike; test secrets must be synthetic. If sensitive material ever lands, treat the exposure as real and rotate the credential before rewriting history.
 * **Git Sync Integrity:** Sync cycle must always run `commit -> pull -> push`. Pull operations must use force checkout.
-* For the complete catalog of subsystem gotchas and failure modes, consult [docs/dev/gotchas.md](docs/dev/gotchas.md).
+* For the complete catalog of subsystem gotchas and failure modes, consult [../pylos/references/gotchas.md](../pylos/references/gotchas.md) and `../pylos/quirks/`.
 
 ## DEBUG LOGGING
 `just desktop-debug` runs the desktop app with `BALUARD_DEBUG=1`. Logs go to `./logs/` at cwd.
