@@ -3,6 +3,7 @@
 //! Phase 2: ForgeProvider trait + GitHub provider (device flow + PAT).
 //! Tokens stored in OS keyring. Non-sensitive state in providers.json.
 
+pub mod bitbucket;
 pub mod codeberg;
 pub mod github;
 pub mod gitlab;
@@ -35,6 +36,7 @@ pub fn provider_for(
         Provider::GitHub => Ok(Box::new(github::GitHubProvider::with_config(config))),
         Provider::GitLab => Ok(Box::new(gitlab::GitLabProvider::with_config(config))),
         Provider::Codeberg => Ok(Box::new(codeberg::CodebergProvider::with_config(config))),
+        Provider::Bitbucket => Ok(Box::new(bitbucket::BitbucketProvider::with_config(config))),
     }
 }
 

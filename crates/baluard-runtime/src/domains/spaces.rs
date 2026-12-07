@@ -3267,6 +3267,7 @@ pub(crate) fn vault_transport_coords_by_id(
             "github" => baluard_core::providers::Provider::GitHub,
             "gitlab" => baluard_core::providers::Provider::GitLab,
             "codeberg" => baluard_core::providers::Provider::Codeberg,
+            "bitbucket" => baluard_core::providers::Provider::Bitbucket,
             _ => return None,
         };
         let remote_url = entry.remote_url.clone()?;

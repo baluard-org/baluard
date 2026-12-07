@@ -13,6 +13,7 @@ pub enum Provider {
     GitHub,
     GitLab,
     Codeberg,
+    Bitbucket,
 }
 
 /// GitHub OAuth app client secret. Deliberately embedded: a desktop app
@@ -27,6 +28,7 @@ impl fmt::Display for Provider {
             Self::GitHub => write!(f, "github"),
             Self::GitLab => write!(f, "gitlab"),
             Self::Codeberg => write!(f, "codeberg"),
+            Self::Bitbucket => write!(f, "bitbucket"),
         }
     }
 }
@@ -34,33 +36,41 @@ impl fmt::Display for Provider {
 impl Provider {
     /// All supported providers.
     pub fn all() -> &'static [Provider] {
-        &[Provider::GitHub, Provider::GitLab, Provider::Codeberg]
+        &[
+            Provider::GitHub,
+            Provider::GitLab,
+            Provider::Codeberg,
+            Provider::Bitbucket,
+        ]
     }
 
     /// Auth method label for this provider.
     pub fn auth_method(&self) -> &'static str {
         match self {
             Self::GitHub | Self::GitLab => "device-flow",
-            Self::Codeberg => "web-oauth",
+            Self::Codeberg | Self::Bitbucket => "web-oauth",
         }
     }
 
     /// Whether the provider implements the web application flow (loopback
     /// redirect + PKCE). GitHub ships it for mobile/desktop browsers; Codeberg
-    /// is web-only; GitLab is device-flow only today.
+    /// and Bitbucket are web-only; GitLab is device-flow only today.
     pub fn supports_web_oauth(&self) -> bool {
-        matches!(self, Self::GitHub | Self::Codeberg)
+        matches!(self, Self::GitHub | Self::Codeberg | Self::Bitbucket)
     }
 
     /// Embedded default client_secret for web-flow token exchange.
     /// GitHub's OAuth app requires a secret at exchange time (there is no
     /// PKCE-only mode); native-app secrets are not truly confidential and
     /// shipping them is the norm for GitHub apps (the gh CLI does the same).
-    /// The app registration's secret is embedded for GitHub; the env var
-    /// `BALUARD_GITHUB_CLIENT_SECRET` overrides it per invocation.
+    /// Bitbucket OAuth clients likewise require Basic client_id:client_secret
+    /// at exchange and refresh time (`BALUARD_BITBUCKET_CLIENT_SECRET`).
     pub fn default_client_secret(&self) -> Option<&'static str> {
         match self {
             Self::GitHub => GITHUB_CLIENT_SECRET,
+            Self::Bitbucket => {
+                option_env!("BALUARD_BITBUCKET_CLIENT_SECRET").filter(|s| !s.trim().is_empty())
+            }
             Self::GitLab | Self::Codeberg => None,
         }
     }
@@ -75,15 +85,19 @@ impl Provider {
             // at OAuth/PAT time.
             Self::GitLab => "api",
             Self::Codeberg => "repository",
+            Self::Bitbucket => {
+                "account repository repository:write repository:admin repository:delete project project:write"
+            }
         }
     }
 
-    /// Token generation URL for PAT providers.
+    /// Token generation URL for PAT / API token providers.
     pub fn token_url(&self) -> Option<&'static str> {
         match self {
             Self::GitHub => Some("https://github.com/settings/tokens/new"),
             Self::GitLab => Some("https://gitlab.com/-/user_settings/personal_access_tokens"),
             Self::Codeberg => Some("https://codeberg.org/user/settings/applications"),
+            Self::Bitbucket => Some("https://id.atlassian.com/manage-profile/security/api-tokens"),
         }
     }
 
@@ -93,6 +107,7 @@ impl Provider {
             Self::GitHub => "https://github.com",
             Self::GitLab => "https://gitlab.com",
             Self::Codeberg => "https://codeberg.org",
+            Self::Bitbucket => "https://bitbucket.org",
         }
     }
 
@@ -119,6 +134,7 @@ impl Provider {
             Self::GitHub => "BALUARD_GITHUB_CLIENT_ID",
             Self::GitLab => "BALUARD_GITLAB_CLIENT_ID",
             Self::Codeberg => "BALUARD_CODEBERG_CLIENT_ID",
+            Self::Bitbucket => "BALUARD_BITBUCKET_CLIENT_ID",
         };
         std::env::var(env_var)
             .ok()
@@ -133,6 +149,10 @@ impl Provider {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(CODEBERG_CLIENT_ID_PLACEHOLDER)
                     .to_string(),
+                Self::Bitbucket => option_env!("BALUARD_BITBUCKET_CLIENT_ID")
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(BITBUCKET_CLIENT_ID_PLACEHOLDER)
+                    .to_string(),
             })
     }
 }
@@ -142,14 +162,20 @@ impl Provider {
 /// `ensure_client_id_configured`.
 pub const GITLAB_CLIENT_ID_PLACEHOLDER: &str = "REPLACE_WITH_GITLAB_CLIENT_ID";
 pub const CODEBERG_CLIENT_ID_PLACEHOLDER: &str = "REPLACE_WITH_CODEBERG_CLIENT_ID";
+pub const BITBUCKET_CLIENT_ID_PLACEHOLDER: &str = "REPLACE_WITH_BITBUCKET_CLIENT_ID";
 
 /// Refuse OAuth starts whose client_id is blank or an unconfigured sentinel.
 /// Real project IDs are baked at compile time (`option_env!` in
 /// `Provider::default_client_id`); reaching a placeholder here means a
-/// plain build without `BALUARD_GITLAB_CLIENT_ID` / `BALUARD_CODEBERG_CLIENT_ID`.
+/// plain build without `BALUARD_GITLAB_CLIENT_ID` / `BALUARD_CODEBERG_CLIENT_ID` /
+/// `BALUARD_BITBUCKET_CLIENT_ID`.
 pub fn ensure_client_id_configured(client_id: &str) -> Result<(), ProviderError> {
     let id = client_id.trim();
-    if id.is_empty() || id == GITLAB_CLIENT_ID_PLACEHOLDER || id == CODEBERG_CLIENT_ID_PLACEHOLDER {
+    if id.is_empty()
+        || id == GITLAB_CLIENT_ID_PLACEHOLDER
+        || id == CODEBERG_CLIENT_ID_PLACEHOLDER
+        || id == BITBUCKET_CLIENT_ID_PLACEHOLDER
+    {
         return Err(ProviderError::Other(
             "Sign-in is not configured for this provider. Connect with an access token instead."
                 .into(),
@@ -258,6 +284,7 @@ impl ProviderConfig {
             Provider::GitHub => "BALUARD_GITHUB_CLIENT_SECRET",
             Provider::GitLab => "BALUARD_GITLAB_CLIENT_SECRET",
             Provider::Codeberg => "BALUARD_CODEBERG_CLIENT_SECRET",
+            Provider::Bitbucket => "BALUARD_BITBUCKET_CLIENT_SECRET",
         };
         if let Ok(s) = std::env::var(env_var)
             && !s.trim().is_empty()
@@ -700,8 +727,8 @@ pub fn split_owner_repo(provider: Provider, url: &str) -> Option<(String, String
         return None;
     }
     match provider {
-        // GitHub and Forgejo repos are strictly owner/repo.
-        Provider::GitHub | Provider::Codeberg => {
+        // GitHub, Forgejo, and Bitbucket repos are strictly owner/repo (or workspace/repo).
+        Provider::GitHub | Provider::Codeberg | Provider::Bitbucket => {
             if segments.len() != 1 {
                 return None;
             }
@@ -1160,12 +1187,14 @@ mod tests {
             github: Option<String>,
             gitlab: Option<String>,
             codeberg: Option<String>,
+            bitbucket: Option<String>,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
                 restore("BALUARD_GITHUB_CLIENT_ID", self.github.take());
                 restore("BALUARD_GITLAB_CLIENT_ID", self.gitlab.take());
                 restore("BALUARD_CODEBERG_CLIENT_ID", self.codeberg.take());
+                restore("BALUARD_BITBUCKET_CLIENT_ID", self.bitbucket.take());
             }
         }
         fn restore(key: &str, val: Option<String>) {
@@ -1178,6 +1207,7 @@ mod tests {
             github: std::env::var("BALUARD_GITHUB_CLIENT_ID").ok(),
             gitlab: std::env::var("BALUARD_GITLAB_CLIENT_ID").ok(),
             codeberg: std::env::var("BALUARD_CODEBERG_CLIENT_ID").ok(),
+            bitbucket: std::env::var("BALUARD_BITBUCKET_CLIENT_ID").ok(),
         }
     }
 
@@ -1186,6 +1216,7 @@ mod tests {
         assert!(ensure_client_id_configured("real-client-id").is_ok());
         assert!(ensure_client_id_configured(GITLAB_CLIENT_ID_PLACEHOLDER).is_err());
         assert!(ensure_client_id_configured(CODEBERG_CLIENT_ID_PLACEHOLDER).is_err());
+        assert!(ensure_client_id_configured(BITBUCKET_CLIENT_ID_PLACEHOLDER).is_err());
         // .env ships blank assignments; a build shell that exports them
         // must not produce an empty client_id that bypasses the guard.
         assert!(ensure_client_id_configured("").is_err());
@@ -1207,6 +1238,12 @@ mod tests {
         assert_eq!(
             Provider::Codeberg.default_client_id(),
             "test-codeberg-override"
+        );
+
+        unsafe { std::env::set_var("BALUARD_BITBUCKET_CLIENT_ID", "test-bitbucket-override") };
+        assert_eq!(
+            Provider::Bitbucket.default_client_id(),
+            "test-bitbucket-override"
         );
     }
 
@@ -1250,6 +1287,12 @@ mod tests {
             Provider::Codeberg.default_client_id(),
             option_env!("BALUARD_CODEBERG_CLIENT_ID").unwrap_or(CODEBERG_CLIENT_ID_PLACEHOLDER)
         );
+
+        unsafe { std::env::remove_var("BALUARD_BITBUCKET_CLIENT_ID") };
+        assert_eq!(
+            Provider::Bitbucket.default_client_id(),
+            option_env!("BALUARD_BITBUCKET_CLIENT_ID").unwrap_or(BITBUCKET_CLIENT_ID_PLACEHOLDER)
+        );
     }
 
     #[test]
@@ -1283,6 +1326,18 @@ mod tests {
         assert_eq!(
             split_owner_repo(Provider::Codeberg, "git@codeberg.org:o/r.git"),
             Some(("o".into(), "r".into()))
+        );
+        // Bitbucket: https with userinfo and git@ scp form.
+        assert_eq!(
+            split_owner_repo(
+                Provider::Bitbucket,
+                "https://alice@bitbucket.org/ws/vault.git"
+            ),
+            Some(("ws".into(), "vault".into()))
+        );
+        assert_eq!(
+            split_owner_repo(Provider::Bitbucket, "git@bitbucket.org:ws/vault.git"),
+            Some(("ws".into(), "vault".into()))
         );
         // ssh:// URL with a userinfo + port.
         assert_eq!(

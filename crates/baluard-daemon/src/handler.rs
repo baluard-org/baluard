@@ -529,6 +529,7 @@ fn parse_provider_name(
         "github" => Ok(baluard_core::providers::types::Provider::GitHub),
         "gitlab" => Ok(baluard_core::providers::types::Provider::GitLab),
         "codeberg" => Ok(baluard_core::providers::types::Provider::Codeberg),
+        "bitbucket" => Ok(baluard_core::providers::types::Provider::Bitbucket),
         _ => Err(err_response(format!("Unknown provider: {name}"))),
     }
 }
@@ -2724,6 +2725,7 @@ async fn handle_vault_clone_start(req: GatewayRequest, _host: &SharedVaultHost) 
         "github" => Some(baluard_core::providers::types::Provider::GitHub),
         "gitlab" => Some(baluard_core::providers::types::Provider::GitLab),
         "codeberg" => Some(baluard_core::providers::types::Provider::Codeberg),
+        "bitbucket" => Some(baluard_core::providers::types::Provider::Bitbucket),
         // Custom and folder remotes clone a plain/file:// URL with no provider object.
         "custom" | "folder" => None,
         other => return err_response(format!("Unknown provider: {other}")),

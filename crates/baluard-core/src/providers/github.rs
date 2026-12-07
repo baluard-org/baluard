@@ -1172,7 +1172,8 @@ mod tests {
 
     #[test]
     fn provider_all() {
-        assert_eq!(Provider::all().len(), 3);
+        assert_eq!(Provider::all().len(), 4);
+        assert!(Provider::all().contains(&Provider::Bitbucket));
     }
 
     #[derive(Debug)]

@@ -2740,12 +2740,18 @@ impl From<MobileProvider> for baluard_core::providers::Provider {
     }
 }
 
-impl From<baluard_core::providers::Provider> for MobileProvider {
-    fn from(p: baluard_core::providers::Provider) -> Self {
+// Phase C will add MobileProvider::Bitbucket and regenerate UniFFI bindings.
+impl TryFrom<baluard_core::providers::Provider> for MobileProvider {
+    type Error = BaluardError;
+
+    fn try_from(p: baluard_core::providers::Provider) -> Result<Self, Self::Error> {
         match p {
-            baluard_core::providers::Provider::GitHub => Self::GitHub,
-            baluard_core::providers::Provider::GitLab => Self::GitLab,
-            baluard_core::providers::Provider::Codeberg => Self::Codeberg,
+            baluard_core::providers::Provider::GitHub => Ok(Self::GitHub),
+            baluard_core::providers::Provider::GitLab => Ok(Self::GitLab),
+            baluard_core::providers::Provider::Codeberg => Ok(Self::Codeberg),
+            baluard_core::providers::Provider::Bitbucket => Err(BaluardError::Provider {
+                detail: "Bitbucket mobile support is not wired yet".into(),
+            }),
         }
     }
 }

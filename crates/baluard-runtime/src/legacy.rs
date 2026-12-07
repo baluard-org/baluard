@@ -28,6 +28,7 @@ fn default_host(provider: Provider) -> &'static str {
         Provider::GitHub => "github.com",
         Provider::GitLab => "gitlab.com",
         Provider::Codeberg => "codeberg.org",
+        Provider::Bitbucket => "bitbucket.org",
     }
 }
 
@@ -78,7 +79,7 @@ async fn resolve_remote(vault_path: &std::path::Path) -> Result<ResolvedRemote, 
     let state = ProvidersState::load().map_err(|e| {
         BaluardError::from(VaultError::Metadata(format!("reading provider state: {e}")))
     })?;
-    for provider in [Provider::GitHub, Provider::GitLab, Provider::Codeberg] {
+    for &provider in Provider::all() {
         let Some(info) = state.get(provider) else {
             continue;
         };

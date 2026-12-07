@@ -1002,14 +1002,34 @@ pub async fn web_oauth_start(
     // codeberg.org with a live login once the project app is registered.
     // docs/dev/git-provider-apps-and-tokens.md §9.6 tracks the gate. Until
     // verified, Codeberg users fall back to PAT.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("Failed to bind callback listener: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("Failed to get listener addr: {e}"))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let (listener, redirect_uri) =
+        if provider == baluard_core::providers::types::Provider::Bitbucket {
+            // Bitbucket OAuth clients enforce strict redirect_uri matching (no
+            // random loopback port). Bind the fixed Baluard callback port (17991,
+            // env-overridable) on loopback and send http://localhost:<port>/callback.
+            let fixed_port: u16 = std::env::var("BALUARD_BITBUCKET_CALLBACK_PORT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|&p| p > 0)
+                .unwrap_or(17991);
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", fixed_port))
+                .await
+                .map_err(|e| {
+                    format!("Failed to bind Bitbucket callback listener on port {fixed_port}: {e}")
+                })?;
+            let redirect_uri = format!("http://localhost:{fixed_port}/callback");
+            (listener, redirect_uri)
+        } else {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| format!("Failed to bind callback listener: {e}"))?;
+            let port = listener
+                .local_addr()
+                .map_err(|e| format!("Failed to get listener addr: {e}"))?
+                .port();
+            let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+            (listener, redirect_uri)
+        };
 
     let oauth = prov
         .oauth_start(&redirect_uri)
@@ -1331,6 +1351,10 @@ mod tests {
 
         let lock_codeberg = mgr.lock_for(Provider::Codeberg);
         assert!(!Arc::ptr_eq(&lock1, &lock_codeberg));
+
+        let lock_bitbucket = mgr.lock_for(Provider::Bitbucket);
+        assert!(!Arc::ptr_eq(&lock1, &lock_bitbucket));
+        assert!(!Arc::ptr_eq(&lock_codeberg, &lock_bitbucket));
     }
 
     #[test]

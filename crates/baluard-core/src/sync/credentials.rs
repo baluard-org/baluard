@@ -148,6 +148,11 @@ pub struct CredentialConfig {
     /// Optional username for HTTPS basic auth (custom remotes where the
     /// login name is not "git").
     pub username: Option<String>,
+    /// When true, HTTPS `USER_PASS_PLAINTEXT` uses `username` instead of any
+    /// URL-embedded userinfo (needed for Bitbucket clone URLs that carry the
+    /// account name while HTTP auth requires `x-token-auth` or
+    /// `x-bitbucket-api-token-auth`).
+    pub force_https_username: bool,
     /// Path of the custom SSH private key (meta/git-ssh-key); read at
     /// callback time, never at load.
     pub ssh_key_path: Option<PathBuf>,
@@ -179,6 +184,7 @@ impl CredentialConfig {
                 allowed_hosts: None,
                 bound_host: f.host.clone(),
                 username: f.username.clone(),
+                force_https_username: false,
                 ssh_key_path: {
                     let p = vault_path.join("meta/git-ssh-key");
                     if p.is_file() { Some(p) } else { None }
@@ -192,13 +198,22 @@ impl CredentialConfig {
         let mut allowed_hosts: Option<Vec<String>> = None;
         let mut bound_host: Option<String> = None;
         let mut username: Option<String> = None;
+        let mut force_https_username = false;
         let mut ssh_passphrase: Option<SecretString> = None;
-        if let Some((tok, hosts)) = hint.and_then(Self::load_from_keyring_for) {
+        if let Some((tok, hosts, bb_user)) = hint.and_then(Self::load_from_keyring_for) {
             https_token = Some(tok);
             allowed_hosts = Some(hosts);
-        } else if let Some((tok, hosts)) = Self::load_from_keyring() {
+            if let Some(u) = bb_user {
+                username = Some(u);
+                force_https_username = true;
+            }
+        } else if let Some((tok, hosts, bb_user)) = Self::load_from_keyring() {
             https_token = Some(tok);
             allowed_hosts = Some(hosts);
+            if let Some(u) = bb_user {
+                username = Some(u);
+                force_https_username = true;
+            }
         } else if let Ok(s) = std::env::var("BALUARD_GIT_TOKEN") {
             https_token = Some(SecretString::new(s.into_boxed_str()));
         } else if let Some(ref f) = file {
@@ -216,6 +231,7 @@ impl CredentialConfig {
             allowed_hosts,
             bound_host,
             username: username.or(file.as_ref().and_then(|f| f.username.clone())),
+            force_https_username,
             ssh_key_path,
             ssh_key_pem: None,
             ssh_passphrase,
@@ -237,6 +253,7 @@ impl CredentialConfig {
             allowed_hosts: None,
             bound_host: host,
             username,
+            force_https_username: false,
             ssh_key_path: None,
             ssh_key_pem: ssh_key_pem.map(|s| SecretString::new(s.into_boxed_str())),
             ssh_passphrase: ssh_passphrase.map(|s| SecretString::new(s.into_boxed_str())),
@@ -255,7 +272,27 @@ impl CredentialConfig {
             .map(|t| zeroize::Zeroizing::new(t.expose_secret().to_string()))
     }
 
-    fn load_from_keyring_for(provider: Provider) -> Option<(SecretString, Vec<String>)> {
+    fn bitbucket_git_credential(
+        token: &crate::providers::types::ProviderToken,
+    ) -> (SecretString, Option<String>) {
+        let raw = token.access_token().expose_secret();
+        if token.refresh_token().is_some() || token.expires_at.is_some() {
+            (
+                SecretString::new(raw.to_string().into_boxed_str()),
+                Some("x-token-auth".to_string()),
+            )
+        } else {
+            let password = raw.split_once(':').map(|(_, p)| p).unwrap_or(raw);
+            (
+                SecretString::new(password.to_string().into_boxed_str()),
+                Some("x-bitbucket-api-token-auth".to_string()),
+            )
+        }
+    }
+
+    fn load_from_keyring_for(
+        provider: Provider,
+    ) -> Option<(SecretString, Vec<String>, Option<String>)> {
         let state = crate::providers::token::ProvidersState::load().ok()?;
         let info = state.get(provider)?;
         let token = crate::providers::token::load_token(provider, &info.username).ok()?;
@@ -269,19 +306,24 @@ impl CredentialConfig {
         {
             hosts.push(h);
         }
-        Some((
-            SecretString::new(
-                token
-                    .access_token()
-                    .expose_secret()
-                    .to_string()
-                    .into_boxed_str(),
-            ),
-            hosts,
-        ))
+        let (secret, bb_user) = if provider == Provider::Bitbucket {
+            Self::bitbucket_git_credential(&token)
+        } else {
+            (
+                SecretString::new(
+                    token
+                        .access_token()
+                        .expose_secret()
+                        .to_string()
+                        .into_boxed_str(),
+                ),
+                None,
+            )
+        };
+        Some((secret, hosts, bb_user))
     }
 
-    fn load_from_keyring() -> Option<(SecretString, Vec<String>)> {
+    fn load_from_keyring() -> Option<(SecretString, Vec<String>, Option<String>)> {
         let state = crate::providers::token::ProvidersState::load().ok()?;
         for provider in Provider::all() {
             if let Some(info) = state.get(*provider)
@@ -297,16 +339,21 @@ impl CredentialConfig {
                 {
                     hosts.push(h);
                 }
-                return Some((
-                    SecretString::new(
-                        token
-                            .access_token()
-                            .expose_secret()
-                            .to_string()
-                            .into_boxed_str(),
-                    ),
-                    hosts,
-                ));
+                let (secret, bb_user) = if *provider == Provider::Bitbucket {
+                    Self::bitbucket_git_credential(&token)
+                } else {
+                    (
+                        SecretString::new(
+                            token
+                                .access_token()
+                                .expose_secret()
+                                .to_string()
+                                .into_boxed_str(),
+                        ),
+                        None,
+                    )
+                };
+                return Some((secret, hosts, bb_user));
             }
         }
         None
@@ -461,10 +508,7 @@ fn credentials_attempt(
                     }
                 }
             }
-            let user = username_from_url
-                .map(|s| s.to_string())
-                .or_else(|| cfg.username.clone())
-                .unwrap_or_else(|| "git".to_string());
+            let user = resolve_https_username(cfg, username_from_url);
             return Cred::userpass_plaintext(&user, token.expose_secret());
         }
     }
@@ -474,6 +518,21 @@ fn credentials_attempt(
     }
 
     Err(git2::Error::from_str("no credential source available"))
+}
+
+/// Resolve the HTTP Basic username for `USER_PASS_PLAINTEXT`.
+/// When `force_https_username` is set (Bitbucket), the provider-mandated
+/// username wins over any URL-embedded userinfo.
+#[cfg(feature = "git-sync")]
+fn resolve_https_username(cfg: &CredentialConfig, username_from_url: Option<&str>) -> String {
+    if cfg.force_https_username {
+        cfg.username.clone().unwrap_or_else(|| "git".to_string())
+    } else {
+        username_from_url
+            .map(|s| s.to_string())
+            .or_else(|| cfg.username.clone())
+            .unwrap_or_else(|| "git".to_string())
+    }
 }
 
 /// Token-release gate for callers that build their own callbacks instead of
@@ -1402,5 +1461,44 @@ mod custom_remote_tests {
         assert_eq!(port_of("ssh://git@git.example.com:2222/repo.git"), 2222);
         assert_eq!(port_of("ssh://git@git.example.com/repo.git"), 22);
         assert_eq!(port_of("git@git.example.com:repo.git"), 22);
+    }
+
+    #[test]
+    fn bitbucket_git_credential_selects_expected_username() {
+        use crate::providers::types::ProviderToken;
+        let oauth = ProviderToken::with_refresh("acc-tok", "rt-tok", 9999, "repository");
+        let (sec, user) = CredentialConfig::bitbucket_git_credential(&oauth);
+        assert_eq!(sec.expose_secret(), "acc-tok");
+        assert_eq!(user.as_deref(), Some("x-token-auth"));
+
+        let api_tok = ProviderToken::new("alice@example.com:bb-api-secret", "");
+        let (sec, user) = CredentialConfig::bitbucket_git_credential(&api_tok);
+        assert_eq!(sec.expose_secret(), "bb-api-secret");
+        assert_eq!(user.as_deref(), Some("x-bitbucket-api-token-auth"));
+    }
+
+    #[test]
+    #[cfg(feature = "git-sync")]
+    fn force_https_username_overrides_url_userinfo() {
+        let mut cfg = CredentialConfig::in_memory(
+            Some("tok".into()),
+            Some("x-token-auth".into()),
+            None,
+            None,
+            Some("bitbucket.org".into()),
+        );
+        cfg.force_https_username = true;
+        let ssh = std::cell::Cell::new(0u32);
+        let up = std::cell::Cell::new(0u32);
+        let cred = credentials_attempt(
+            &cfg,
+            "https://alice@bitbucket.org/ws/vault.git",
+            Some("alice"),
+            git2::CredentialType::USER_PASS_PLAINTEXT,
+            &ssh,
+            &up,
+        );
+        assert!(cred.is_ok());
+        assert_eq!(resolve_https_username(&cfg, Some("alice")), "x-token-auth");
     }
 }
