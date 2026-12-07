@@ -99,12 +99,17 @@ async fn vault_state_unlock_then_lock_round_trip() {
 async fn add_cipher_then_list_returns_it() {
     let (_dir, state) = open_unlocked("add-list").await;
     let id = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("GitHub", "octocat")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("GitHub", "octocat")).unwrap())
         .await
         .expect("add_cipher");
     assert!(!id.is_empty(), "add_cipher returns UUID");
 
-    let metas = state.ciphers().list_cipher_meta().await.expect("list_cipher_meta");
+    let metas = state
+        .ciphers()
+        .list_cipher_meta()
+        .await
+        .expect("list_cipher_meta");
     assert_eq!(metas.len(), 1, "list contains the added cipher");
     assert_eq!(metas[0].name, "GitHub");
 }
@@ -116,7 +121,8 @@ async fn add_cipher_rejects_when_vault_locked() {
     state.open().await.expect("open");
     // NOT unlocked.
     let err = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
         .await
         .unwrap_err();
     assert!(err.contains("locked"), "expected locked error, got: {err}");
@@ -126,11 +132,13 @@ async fn add_cipher_rejects_when_vault_locked() {
 async fn get_cipher_returns_decrypted_when_unlocked() {
     let (_dir, state) = open_unlocked("get").await;
     let id = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("GH", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("GH", "u")).unwrap())
         .await
         .unwrap();
     let payload = state
-        .ciphers().get_cipher(&id, true)
+        .ciphers()
+        .get_cipher(&id, true)
         .await
         .expect("get_cipher decrypted");
     let v: serde_json::Value = serde_json::from_str(&payload).expect("json");
@@ -144,7 +152,8 @@ async fn get_cipher_returns_decrypted_when_unlocked() {
 async fn list_full_returns_folders_and_archived() {
     let (_dir, state) = open_unlocked("list-full").await;
     state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
         .await
         .unwrap();
     let payload = state.ciphers().list_all().await.expect("list_all");
@@ -163,7 +172,8 @@ async fn list_ids_snapshots_and_batch_serves_exactly_requested_ids() {
     state.unlock(MASTER).await.unwrap();
     for name in ["Alpha", "Beta", "Gamma"] {
         state
-            .ciphers().add_cipher(&serde_json::to_string(&login_input(name, "u")).unwrap())
+            .ciphers()
+            .add_cipher(&serde_json::to_string(&login_input(name, "u")).unwrap())
             .await
             .unwrap();
     }
@@ -233,7 +243,8 @@ async fn list_ids_snapshots_and_batch_serves_exactly_requested_ids() {
     // the original id set: the walk is client-owned, immune to a sync
     // pull landing mid-walk.
     state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Delta", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Delta", "u")).unwrap())
         .await
         .unwrap();
     let stale_resp = batch(&snap_ids, &token).await;
@@ -297,7 +308,11 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
     let state = Arc::new(VaultState::new(path.clone()));
     state.open().await.expect("reopen");
     state.unlock(MASTER).await.expect("reunlock");
-    let json = state.devices().device_activity().await.expect("device_activity");
+    let json = state
+        .devices()
+        .device_activity()
+        .await
+        .expect("device_activity");
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let devices = v["devices"].as_array().expect("devices array");
     assert_eq!(
@@ -343,7 +358,11 @@ async fn device_activity_lists_enrolled_never_synced_devices() {
         state.devices().pq_rotate_epoch(false).await.is_err(),
         "must refuse completing upgrade while classic device stays unless confirmed"
     );
-    let rot_json = state.devices().pq_rotate_epoch(true).await.expect("pq_rotate_epoch");
+    let rot_json = state
+        .devices()
+        .pq_rotate_epoch(true)
+        .await
+        .expect("pq_rotate_epoch");
     let rot: serde_json::Value = serde_json::from_str(&rot_json).unwrap();
     assert_eq!(rot["excluded_device_ids"].as_array().unwrap().len(), 1);
     assert_eq!(rot["min_client_version_stamped"], true);
@@ -370,7 +389,8 @@ async fn vault_empty_route_phrase_gated_and_wipes_entries() {
     state.unlock(MASTER).await.expect("vault unlock");
 
     let _added = state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             r#"{"name":"GitHub","kind":{"type":"login","data":{"username":"u","password":"p"}}}"#,
         )
         .await
@@ -390,11 +410,18 @@ async fn vault_empty_route_phrase_gated_and_wipes_entries() {
     // The vault's own phrase empties it. This fixture has no git repo,
     // so the note reports a local-only wipe.
     let payload = serde_json::json!({ "phrase": phrase, "rewrite_history": false }).to_string();
-    let out: serde_json::Value =
-        serde_json::from_str(&state.ciphers().vault_empty(&payload).await.expect("vault_empty")).unwrap();
+    let out: serde_json::Value = serde_json::from_str(
+        &state
+            .ciphers()
+            .vault_empty(&payload)
+            .await
+            .expect("vault_empty"),
+    )
+    .unwrap();
     assert_eq!(out["entries"], 1);
     assert_eq!(out["rewritten"], false);
-    let list: serde_json::Value = serde_json::from_str(&state.ciphers().list_all().await.unwrap()).unwrap();
+    let list: serde_json::Value =
+        serde_json::from_str(&state.ciphers().list_all().await.unwrap()).unwrap();
     assert!(list["ciphers"].as_array().unwrap().is_empty());
     assert!(list["trash"].as_array().unwrap().is_empty());
     assert!(list["archived"].as_array().unwrap().is_empty());
@@ -474,7 +501,8 @@ async fn ssh_generate_ed25519_key() {
     let (_dir, state) = open_unlocked("ssh-ed").await;
     let payload = serde_json::json!({ "type": "ed25519" }).to_string();
     let resp = state
-        .devices().ssh_generate_key(&payload)
+        .devices()
+        .ssh_generate_key(&payload)
         .await
         .expect("ssh_generate_key");
     let v: serde_json::Value = serde_json::from_str(&resp).expect("json");
@@ -505,7 +533,8 @@ async fn ssh_generate_ecdsa256_key() {
     let (_dir, state) = open_unlocked("ssh-ec").await;
     let payload = serde_json::json!({ "type": "ecdsa256" }).to_string();
     let resp = state
-        .devices().ssh_generate_key(&payload)
+        .devices()
+        .ssh_generate_key(&payload)
         .await
         .expect("ssh_generate_key");
     let v: serde_json::Value = serde_json::from_str(&resp).expect("json");
@@ -520,7 +549,11 @@ async fn ssh_generate_ecdsa256_key() {
 async fn ssh_generate_rejects_rsa() {
     let (_dir, state) = open_unlocked("ssh-rsa").await;
     let payload = serde_json::json!({ "type": "rsa4096" }).to_string();
-    let err = state.devices().ssh_generate_key(&payload).await.unwrap_err();
+    let err = state
+        .devices()
+        .ssh_generate_key(&payload)
+        .await
+        .unwrap_err();
     assert!(
         err.contains("ed25519") || err.contains("ecdsa256"),
         "expected known-types-only error: {err}"
@@ -539,10 +572,15 @@ async fn generator_history_add_then_list() {
     })
     .to_string();
     state
-        .ciphers().generator_history_add(&add_payload)
+        .ciphers()
+        .generator_history_add(&add_payload)
         .await
         .expect("history_add");
-    let list = state.ciphers().generator_history_list().await.expect("history_list");
+    let list = state
+        .ciphers()
+        .generator_history_list()
+        .await
+        .expect("history_list");
     let arr: Vec<serde_json::Value> = serde_json::from_str(&list).expect("json");
     assert!(!arr.is_empty(), "history list has the added entry");
 }
@@ -753,7 +791,8 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
     state_a.open().await.expect("open a");
     state_a.unlock(MASTER).await.expect("unlock a");
     state_a
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Bank A", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Bank A", "u")).unwrap())
         .await
         .expect("add a");
     register_in_registry("fullall-a", &path_a);
@@ -763,7 +802,8 @@ async fn vaults_list_full_all_merges_and_gates_on_active_token() {
     state_b.open().await.expect("open b");
     state_b.unlock(MASTER).await.expect("unlock b");
     state_b
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Bank B", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Bank B", "u")).unwrap())
         .await
         .expect("add b");
     register_in_registry("fullall-b", &path_b);
@@ -945,14 +985,19 @@ async fn should_auto_lock_immediately_on_fresh_state() {
 async fn archive_unarchive_round_trip() {
     let (_dir, state) = open_unlocked("archive").await;
     let id = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
         .await
         .unwrap();
     state.ciphers().archive_cipher(&id).await.expect("archive");
     // After archive, list_cipher_meta excludes it; list_archived_meta includes it.
     assert_eq!(state.ciphers().list_cipher_meta().await.unwrap().len(), 0);
     assert_eq!(state.ciphers().list_archived_meta().await.unwrap().len(), 1);
-    state.ciphers().unarchive_cipher(&id).await.expect("unarchive");
+    state
+        .ciphers()
+        .unarchive_cipher(&id)
+        .await
+        .expect("unarchive");
     assert_eq!(state.ciphers().list_cipher_meta().await.unwrap().len(), 1);
     assert_eq!(state.ciphers().list_archived_meta().await.unwrap().len(), 0);
 }
@@ -961,7 +1006,8 @@ async fn archive_unarchive_round_trip() {
 async fn archive_unknown_cipher_returns_error() {
     let (_dir, state) = open_unlocked("archive-miss").await;
     let err = state
-        .ciphers().archive_cipher("00000000-0000-0000-0000-000000000000")
+        .ciphers()
+        .archive_cipher("00000000-0000-0000-0000-000000000000")
         .await
         .unwrap_err();
     assert!(!err.is_empty(), "archive of unknown id should fail");
@@ -973,7 +1019,8 @@ async fn archive_unknown_cipher_returns_error() {
 async fn update_cipher_changes_name() {
     let (_dir, state) = open_unlocked("update").await;
     let id = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Old", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Old", "u")).unwrap())
         .await
         .unwrap();
     let payload = serde_json::json!({
@@ -982,7 +1029,11 @@ async fn update_cipher_changes_name() {
         "favorite": true,
     })
     .to_string();
-    state.ciphers().update_cipher(&payload).await.expect("update");
+    state
+        .ciphers()
+        .update_cipher(&payload)
+        .await
+        .expect("update");
     let metas = state.ciphers().list_cipher_meta().await.unwrap();
     assert_eq!(metas.len(), 1);
     assert_eq!(metas[0].name, "New");
@@ -993,7 +1044,8 @@ async fn update_cipher_changes_name() {
 async fn update_cipher_missing_id_field_errors() {
     let (_dir, state) = open_unlocked("update-bad").await;
     state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("X", "u")).unwrap())
         .await
         .unwrap();
     let payload = serde_json::json!({ "name": "New" }).to_string();
@@ -1010,7 +1062,8 @@ async fn update_cipher_missing_id_field_errors() {
 async fn delete_cipher_removes_from_active_list() {
     let (_dir, state) = open_unlocked("delete").await;
     let id = state
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Doomed", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Doomed", "u")).unwrap())
         .await
         .unwrap();
     state.ciphers().delete_cipher(&id).await.expect("delete");
@@ -1021,7 +1074,8 @@ async fn delete_cipher_removes_from_active_list() {
 async fn delete_cipher_unknown_id_errors() {
     let (_dir, state) = open_unlocked("delete-miss").await;
     let err = state
-        .ciphers().delete_cipher("00000000-0000-0000-0000-000000000000")
+        .ciphers()
+        .delete_cipher("00000000-0000-0000-0000-000000000000")
         .await
         .unwrap_err();
     assert!(!err.is_empty());
@@ -1054,7 +1108,11 @@ async fn settings_set_lang_persists() {
 #[tokio::test]
 async fn biometric_status_on_fresh_vault() {
     let (_dir, state) = open_unlocked("bio-status").await;
-    let payload = state.auth().biometric_status().await.expect("biometric_status");
+    let payload = state
+        .auth()
+        .biometric_status()
+        .await
+        .expect("biometric_status");
     let v: serde_json::Value = serde_json::from_str(&payload).expect("json");
     // Fresh vault has no biometric enrollment. The exact field names
     // differ by platform; just confirm a status object came back.
@@ -1074,7 +1132,11 @@ async fn biometric_disable_when_not_enrolled_is_safe() {
 #[tokio::test]
 async fn health_report_on_fresh_vault_empty() {
     let (_dir, state) = open_unlocked("health-empty").await;
-    let payload = state.devices().health_report().await.expect("health_report");
+    let payload = state
+        .devices()
+        .health_report()
+        .await
+        .expect("health_report");
     let v: serde_json::Value = serde_json::from_str(&payload).expect("json");
     assert_eq!(v["weak"].as_array().map(|a| a.len()).unwrap_or(0), 0);
     assert_eq!(v["reused"].as_array().map(|a| a.len()).unwrap_or(0), 0);
@@ -1110,10 +1172,15 @@ async fn health_report_with_short_password_flags_weak() {
         tags: vec![],
     };
     state
-        .ciphers().add_cipher(&serde_json::to_string(&weak_input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&weak_input).unwrap())
         .await
         .unwrap();
-    let payload = state.devices().health_report().await.expect("health_report");
+    let payload = state
+        .devices()
+        .health_report()
+        .await
+        .expect("health_report");
     let v: serde_json::Value = serde_json::from_str(&payload).expect("json");
     // The health report should now surface at least one weak entry. If
     // the threshold is higher than 3 chars in this build, accept any
@@ -1404,7 +1471,8 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     // Role parsing fails closed: a typo'd or missing role must never
     // silently become an Editor invite (write seat + keywrap).
     let err = state
-        .spaces().members_invite(r#"{"role": "view"}"#)
+        .spaces()
+        .members_invite(r#"{"role": "view"}"#)
         .await
         .unwrap_err();
     assert!(err.contains("invalid or missing 'role'"), "err: {err}");
@@ -1415,7 +1483,8 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     // remote reports the seat failure but still creates the invite.
     let invite: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().members_invite(r#"{"role":"editor", "transport_username":"gituser"}"#)
+            .spaces()
+            .members_invite(r#"{"role":"editor", "transport_username":"gituser"}"#)
             .await
             .unwrap(),
     )
@@ -1438,7 +1507,8 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     assert_eq!(list["your_role"], "owner");
 
     // Join queue: empty on a fresh vault.
-    let q: serde_json::Value = serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
+    let q: serde_json::Value =
+        serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
     assert_eq!(q["requests"].as_array().unwrap().len(), 0);
     assert_eq!(q["malformed"], 0);
 
@@ -1488,14 +1558,16 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     // Garbage and foreign-vault replies refuse without staging anything.
     assert!(
         state
-            .spaces().requests_stage(r#"{"intro_code":"not-a-code"}"#)
+            .spaces()
+            .requests_stage(r#"{"intro_code":"not-a-code"}"#)
             .await
             .is_err()
     );
     let mut foreign = intro.clone();
     foreign.vault_id = uuid::Uuid::new_v4();
     let foreign_err = state
-        .spaces().requests_stage(&format!(
+        .spaces()
+        .requests_stage(&format!(
             r#"{{"intro_code":"{}"}}"#,
             foreign.encode().unwrap()
         ))
@@ -1507,13 +1579,15 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     );
     let staged: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().requests_stage(&format!(r#"{{"intro_code":"{intro_code}"}}"#))
+            .spaces()
+            .requests_stage(&format!(r#"{{"intro_code":"{intro_code}"}}"#))
             .await
             .unwrap(),
     )
     .unwrap();
     assert!(!staged["req_id"].as_str().unwrap().is_empty());
-    let q: serde_json::Value = serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
+    let q: serde_json::Value =
+        serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
     let rows = q["requests"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "staged request is listed");
     assert_eq!(rows[0]["display_name"], "Phone B");
@@ -1524,7 +1598,8 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     // No provider remote, so the seat upgrade reports false.
     let approved: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().requests_approve(&format!(
+            .spaces()
+            .requests_approve(&format!(
                 r#"{{"req_id":"{}"}}"#,
                 staged["req_id"].as_str().unwrap()
             ))
@@ -1534,7 +1609,8 @@ async fn sharing_surfaces_happy_path_and_role_guard() {
     .unwrap();
     assert!(!approved["member_id"].as_str().unwrap().is_empty());
     assert_eq!(approved["seat_upgraded"], false);
-    let q: serde_json::Value = serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
+    let q: serde_json::Value =
+        serde_json::from_str(&state.spaces().requests_list().await.unwrap()).unwrap();
     assert_eq!(
         q["requests"].as_array().unwrap().len(),
         0,
@@ -1559,8 +1635,14 @@ async fn unlock_sweeps_expired_grants_and_route_can_invoke() {
     state.unlock(MASTER).await.expect("unlock");
     // Seed: one collection with an expired grant (expires_at 1 = long
     // past) via the normal grant route, plus a live member row.
-    let created: serde_json::Value =
-        serde_json::from_str(&state.spaces().collection_create("Contractors").await.unwrap()).unwrap();
+    let created: serde_json::Value = serde_json::from_str(
+        &state
+            .spaces()
+            .collection_create("Contractors")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     let id = created["id"].as_str().unwrap().to_string();
     let member = uuid::Uuid::new_v4();
     std::fs::create_dir_all(path.join("meta/members")).unwrap();
@@ -1595,7 +1677,8 @@ async fn unlock_sweeps_expired_grants_and_route_can_invoke() {
         "expires_at": now + 1,
     });
     state
-        .spaces().collection_grant(&id, &grant_payload)
+        .spaces()
+        .collection_grant(&id, &grant_payload)
         .await
         .expect("grant");
     std::thread::sleep(std::time::Duration::from_millis(1600));
@@ -1633,14 +1716,24 @@ async fn collections_state_lifecycle_and_locked_rejection() {
     state.open().await.expect("vault open");
     // NOT unlocked: every collection surface refuses.
     assert!(state.spaces().collections_list().await.is_err());
-    assert!(state.spaces().collection_create(r#""Servers""#).await.is_err());
+    assert!(
+        state
+            .spaces()
+            .collection_create(r#""Servers""#)
+            .await
+            .is_err()
+    );
 
     state.unlock(MASTER).await.expect("vault unlock");
     // Owner session: create, rename, list.
     let created: serde_json::Value =
         serde_json::from_str(&state.spaces().collection_create("Servers").await.unwrap()).unwrap();
     let id = created["id"].as_str().expect("collection id");
-    state.spaces().collection_rename(id, "Infra").await.expect("rename");
+    state
+        .spaces()
+        .collection_rename(id, "Infra")
+        .await
+        .expect("rename");
     let list: serde_json::Value =
         serde_json::from_str(&state.spaces().collections_list().await.unwrap()).unwrap();
     let rows = list["collections"].as_array().expect("rows");
@@ -1678,7 +1771,8 @@ async fn collections_state_lifecycle_and_locked_rejection() {
         "access": "write",
     });
     state
-        .spaces().collection_grant(id, &grant_payload)
+        .spaces()
+        .collection_grant(id, &grant_payload)
         .await
         .expect("grant");
     let list: serde_json::Value =
@@ -1688,7 +1782,8 @@ async fn collections_state_lifecycle_and_locked_rejection() {
         1
     );
     state
-        .spaces().collection_revoke(id, &serde_json::json!({ "member_id": member.to_string() }))
+        .spaces()
+        .collection_revoke(id, &serde_json::json!({ "member_id": member.to_string() }))
         .await
         .expect("revoke");
     state.spaces().collection_delete(id).await.expect("delete");
@@ -1697,10 +1792,17 @@ async fn collections_state_lifecycle_and_locked_rejection() {
     assert!(list["collections"].as_array().unwrap().is_empty());
 
     // Bad ids fail closed.
-    assert!(state.spaces().collection_rename("not-a-uuid", "X").await.is_err());
     assert!(
         state
-            .spaces().collection_grant("not-a-uuid", &grant_payload)
+            .spaces()
+            .collection_rename("not-a-uuid", "X")
+            .await
+            .is_err()
+    );
+    assert!(
+        state
+            .spaces()
+            .collection_grant("not-a-uuid", &grant_payload)
             .await
             .is_err()
     );
@@ -1719,7 +1821,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     assert!(state.spaces().collection_catalog_list().await.is_err());
     assert!(
         state
-            .spaces().collection_request_access("{\"collection_id\":\"x\"}")
+            .spaces()
+            .collection_request_access("{\"collection_id\":\"x\"}")
             .await
             .is_err()
     );
@@ -1735,7 +1838,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     // Fail-closed parses: mistyped access, non-UUID collection id.
     assert!(
         state
-            .spaces().collection_request_access(
+            .spaces()
+            .collection_request_access(
                 &serde_json::json!({"collection_id": cid, "access": "admin"}).to_string()
             )
             .await
@@ -1743,7 +1847,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     );
     assert!(
         state
-            .spaces().collection_request_access(
+            .spaces()
+            .collection_request_access(
                 &serde_json::json!({"collection_id": "nope", "access": "read"}).to_string()
             )
             .await
@@ -1752,7 +1857,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
 
     let submitted: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().collection_request_access(
+            .spaces()
+            .collection_request_access(
                 &serde_json::json!({"collection_id": cid, "access": "read", "note": "please"})
                     .to_string(),
             )
@@ -1784,7 +1890,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     .expect("owner member");
     let approved: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().collection_requests_approve(
+            .spaces()
+            .collection_requests_approve(
                 &serde_json::json!({
                     "request_id": rid,
                     "requester_member_id": owner_member.to_string(),
@@ -1805,7 +1912,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     let fid = finance["id"].as_str().unwrap().to_string();
     let second = serde_json::from_str::<serde_json::Value>(
         &state
-            .spaces().collection_request_access(
+            .spaces()
+            .collection_request_access(
                 &serde_json::json!({"collection_id": fid, "access": "read"}).to_string(),
             )
             .await
@@ -1815,7 +1923,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     let rid2 = second["request_id"].as_str().unwrap().to_string();
     assert!(
         state
-            .spaces().collection_requests_approve(
+            .spaces()
+            .collection_requests_approve(
                 &serde_json::json!({
                     "request_id": rid2,
                     "requester_member_id": owner_member.to_string(),
@@ -1827,7 +1936,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
             .is_err()
     );
     state
-        .spaces().collection_requests_deny(
+        .spaces()
+        .collection_requests_deny(
             &serde_json::json!({
                 "request_id": rid2,
                 "requester_member_id": owner_member.to_string()
@@ -1839,7 +1949,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
     // Double-deny refuses (consumed).
     assert!(
         state
-            .spaces().collection_requests_deny(
+            .spaces()
+            .collection_requests_deny(
                 &serde_json::json!({
                     "request_id": rid2,
                     "requester_member_id": owner_member.to_string()
@@ -1879,7 +1990,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
             .is_err()
     );
     state
-        .spaces().collection_catalog_set(
+        .spaces()
+        .collection_catalog_set(
             &serde_json::json!({"entries": [{"collection_id": cid, "name": "Servers"}]})
                 .to_string(),
         )
@@ -1889,7 +2001,8 @@ async fn access_requests_state_lifecycle_and_locked_rejection() {
         serde_json::from_str(&state.spaces().collection_catalog_list().await.unwrap()).unwrap();
     assert_eq!(catalog["catalog"][0]["name"], "Servers");
     state
-        .spaces().collection_catalog_set("{\"entries\": []}")
+        .spaces()
+        .collection_catalog_set("{\"entries\": []}")
         .await
         .expect("catalog clear");
     let catalog: serde_json::Value =
@@ -1905,7 +2018,10 @@ async fn collections_list_admin_shape_and_cipher_collection_ids() {
     let (_dir, vault_path) = make_vault("coll-ui");
     let state = Arc::new(VaultState::new(vault_path.clone()));
     state.open().await.expect("vault open");
-    assert!(state.spaces().collections_list().await.is_err(), "locked refuses");
+    assert!(
+        state.spaces().collections_list().await.is_err(),
+        "locked refuses"
+    );
     state.unlock(MASTER).await.expect("vault unlock");
 
     // Admin branch: rows carry access "admin" and a grants array.
@@ -1953,7 +2069,11 @@ async fn collections_list_admin_shape_and_cipher_collection_ids() {
     // in one op — flat personal entry into the collection and back.
     let personal_id = personal["_meta"]["id"].as_str().unwrap().to_string();
     let move_in = format!(r#"{{"cipher_id":"{personal_id}","collection_id":"{cid}"}}"#);
-    state.spaces().cipher_set_collection(&move_in).await.unwrap();
+    state
+        .spaces()
+        .cipher_set_collection(&move_in)
+        .await
+        .unwrap();
     let envelope = state.ciphers().list_all().await.unwrap();
     let full: serde_json::Value = serde_json::from_str(&envelope).unwrap();
     let ciphers = full["ciphers"].as_array().unwrap();
@@ -1965,7 +2085,11 @@ async fn collections_list_admin_shape_and_cipher_collection_ids() {
     );
 
     let move_out = format!(r#"{{"cipher_id":"{personal_id}","collection_id":null}}"#);
-    state.spaces().cipher_set_collection(&move_out).await.unwrap();
+    state
+        .spaces()
+        .cipher_set_collection(&move_out)
+        .await
+        .unwrap();
     let envelope = state.ciphers().list_all().await.unwrap();
     let full: serde_json::Value = serde_json::from_str(&envelope).unwrap();
     let ciphers = full["ciphers"].as_array().unwrap();
@@ -1978,13 +2102,28 @@ async fn groups_lifecycle_and_locked_rejection() {
     let (_dir, vault_path) = make_vault("groups-ui");
     let state = Arc::new(VaultState::new(vault_path.clone()));
     state.open().await.expect("vault open");
-    assert!(state.spaces().groups_list().await.is_err(), "locked refuses");
+    assert!(
+        state.spaces().groups_list().await.is_err(),
+        "locked refuses"
+    );
     state.unlock(MASTER).await.expect("vault unlock");
 
     // Empty name refuses; create parses.
-    assert!(state.spaces().group_create(r#"{"name":"  "}"#).await.is_err());
-    let created: serde_json::Value =
-        serde_json::from_str(&state.spaces().group_create(r#"{"name":"Ops"}"#).await.unwrap()).unwrap();
+    assert!(
+        state
+            .spaces()
+            .group_create(r#"{"name":"  "}"#)
+            .await
+            .is_err()
+    );
+    let created: serde_json::Value = serde_json::from_str(
+        &state
+            .spaces()
+            .group_create(r#"{"name":"Ops"}"#)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     let gid = created["id"].as_str().unwrap().to_string();
 
     let list: serde_json::Value =
@@ -2034,7 +2173,8 @@ async fn groups_lifecycle_and_locked_rejection() {
     let grant_payload =
         format!(r#"{{"id":"{cid}","kind":"group","target_id":"{gid}","access":"write"}}"#);
     state
-        .spaces().collection_grant(
+        .spaces()
+        .collection_grant(
             &cid,
             &serde_json::from_str::<serde_json::Value>(&grant_payload).unwrap(),
         )
@@ -2044,7 +2184,8 @@ async fn groups_lifecycle_and_locked_rejection() {
         format!(r#"{{"id":"{cid}","kind":"alien","target_id":"{gid}","access":"write"}}"#);
     assert!(
         state
-            .spaces().collection_grant(
+            .spaces()
+            .collection_grant(
                 &cid,
                 &serde_json::from_str::<serde_json::Value>(&bad_kind).unwrap()
             )
@@ -2061,7 +2202,8 @@ async fn groups_lifecycle_and_locked_rejection() {
     // Group revoke via the new target shape.
     let revoke_payload = format!(r#"{{"id":"{cid}","kind":"group","target_id":"{gid}"}}"#);
     state
-        .spaces().collection_revoke(
+        .spaces()
+        .collection_revoke(
             &cid,
             &serde_json::from_str::<serde_json::Value>(&revoke_payload).unwrap(),
         )
@@ -2071,13 +2213,18 @@ async fn groups_lifecycle_and_locked_rejection() {
     // Re-grant, then remove the member: the GK rotation path runs at
     // route level and the group empties.
     state
-        .spaces().collection_grant(
+        .spaces()
+        .collection_grant(
             &cid,
             &serde_json::from_str::<serde_json::Value>(&grant_payload).unwrap(),
         )
         .await
         .unwrap();
-    state.spaces().group_member_remove(&add_payload).await.unwrap();
+    state
+        .spaces()
+        .group_member_remove(&add_payload)
+        .await
+        .unwrap();
     let list: serde_json::Value =
         serde_json::from_str(&state.spaces().groups_list().await.unwrap()).unwrap();
     assert_eq!(list["groups"][0]["members"].as_array().unwrap().len(), 0);
@@ -2089,12 +2236,14 @@ async fn groups_lifecycle_and_locked_rejection() {
     );
     assert!(state.spaces().group_member_add(&missing).await.is_err());
     state
-        .spaces().group_delete(&format!(r#"{{"id":"{gid}"}}"#))
+        .spaces()
+        .group_delete(&format!(r#"{{"id":"{gid}"}}"#))
         .await
         .unwrap();
     assert!(
         state
-            .spaces().group_delete(&format!(r#"{{"id":"{gid}"}}"#))
+            .spaces()
+            .group_delete(&format!(r#"{{"id":"{gid}"}}"#))
             .await
             .is_err()
     );
@@ -2165,7 +2314,8 @@ async fn space_meta_prepare_status_and_locked_rejection() {
 
     state.unlock(MASTER).await.expect("vault unlock");
     // Unprepared vault: status reports readiness zeros.
-    let st: serde_json::Value = serde_json::from_str(&state.spaces().space_status().await.unwrap()).unwrap();
+    let st: serde_json::Value =
+        serde_json::from_str(&state.spaces().space_status().await.unwrap()).unwrap();
     assert_eq!(st["prepared"], false);
     assert_eq!(st["wrapped"], 0);
 
@@ -2184,7 +2334,8 @@ async fn space_meta_prepare_status_and_locked_rejection() {
         serde_json::from_str(&state.spaces().space_prepare().await.unwrap()).unwrap();
     assert_eq!(again["smk_fresh"], false);
 
-    let st: serde_json::Value = serde_json::from_str(&state.spaces().space_status().await.unwrap()).unwrap();
+    let st: serde_json::Value =
+        serde_json::from_str(&state.spaces().space_status().await.unwrap()).unwrap();
     assert_eq!(st["prepared"], true);
     assert_eq!(st["wrapped"], wrapped);
     assert_eq!(st["missing_wrap_pubkey"], missing);
@@ -2205,12 +2356,16 @@ async fn space_meta_prepare_status_and_locked_rejection() {
         .unwrap();
     let state2 = Arc::new(VaultState::new(vp2.clone()));
     state2.open().await.expect("open");
-    assert!(state2.spaces().space_flip().await.is_err(), "locked refusal");
+    assert!(
+        state2.spaces().space_flip().await.is_err(),
+        "locked refusal"
+    );
     state2.unlock(MASTER).await.expect("unlock");
     // Owner row needs a wrap pubkey for its own space.wrap mint; the
     // flip readiness only blocks NON-admin members, so a solo vault
     // flips regardless.
-    let rep: serde_json::Value = serde_json::from_str(&state2.spaces().space_flip().await.unwrap()).unwrap();
+    let rep: serde_json::Value =
+        serde_json::from_str(&state2.spaces().space_flip().await.unwrap()).unwrap();
     assert_eq!(rep["already_flipped"], false);
     assert_eq!(rep["files_reencrypted"], 5);
     let rep2: serde_json::Value =
@@ -2259,7 +2414,8 @@ async fn member_meta_writes_refuse_on_team_vaults() {
     // Same wedge class: contacts mutations and generator-history writes
     // touch git-tracked meta too.
     let err = state
-        .spaces().contacts_remove(r#"{"identity_signing_pubkey":"aabb"}"#)
+        .spaces()
+        .contacts_remove(r#"{"identity_signing_pubkey":"aabb"}"#)
         .await
         .unwrap_err();
     assert!(err.contains("managing device"), "err: {err}");
@@ -2298,7 +2454,8 @@ async fn join_approval_code_auto_approves_manual_queues() {
         .expect("vault creation");
     handle.unlock(MASTER).unwrap();
     let code = handle
-        .spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Editor, None)
+        .spaces_mut()
+        .invite_create(baluard_core::vault::members::MemberRole::Editor, None)
         .expect("invite");
     let mut s = handle.get_settings().unwrap();
     s.join_approval = baluard_core::vault::manifest::JoinApproval::Code;
@@ -2329,7 +2486,10 @@ async fn join_approval_code_auto_approves_manual_queues() {
     // join queue.
     let mut admin = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
     admin.unlock(MASTER).unwrap();
-    let req_id = admin.spaces_mut().join_queue_submit(&intro_code).expect("stage");
+    let req_id = admin
+        .spaces_mut()
+        .join_queue_submit(&intro_code)
+        .expect("stage");
     drop(admin);
 
     // The unlock tail runs the inline (no-remote) sweep: the staged ask
@@ -2354,13 +2514,15 @@ async fn join_approval_code_auto_approves_manual_queues() {
     // Manual leg: with the knob back at manual, a staged ask stays
     // queued across unlock cycles.
     state
-        .spaces().space_settings_set(r#"{"join_approval": "manual"}"#)
+        .spaces()
+        .space_settings_set(r#"{"join_approval": "manual"}"#)
         .await
         .expect("set manual");
     let code2 = {
         let mut h = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
         h.unlock(MASTER).unwrap();
-        h.spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Viewer, None)
+        h.spaces_mut()
+            .invite_create(baluard_core::vault::members::MemberRole::Viewer, None)
             .expect("invite2")
     };
     let clone_dir2 = tempfile::tempdir().unwrap();
@@ -2371,7 +2533,10 @@ async fn join_approval_code_auto_approves_manual_queues() {
             .expect("introduction2");
     let mut admin2 = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
     admin2.unlock(MASTER).unwrap();
-    let req2 = admin2.spaces_mut().join_queue_submit(&intro2).expect("stage2");
+    let req2 = admin2
+        .spaces_mut()
+        .join_queue_submit(&intro2)
+        .expect("stage2");
     drop(admin2);
     state.lock().await.expect("lock");
     state.unlock(MASTER).await.expect("re-unlock");
@@ -2458,7 +2623,11 @@ async fn activity_timeline_locked_solo_and_role_gates() {
         editor_device,
         None,
     );
-    let err = editor_state.spaces().activity_timeline(100).await.unwrap_err();
+    let err = editor_state
+        .spaces()
+        .activity_timeline(100)
+        .await
+        .unwrap_err();
     assert!(err.contains("admin"), "refusal names the gate: {err}");
 }
 
@@ -2478,7 +2647,8 @@ async fn policies_set_list_roundtrip_and_role_gates() {
     state.unlock(MASTER).await.expect("vault unlock");
     // Publish a recommendation set, read it back.
     state
-        .spaces().policies_set(
+        .spaces()
+        .policies_set(
             r#"{"space_invite_authority":"owners","join_approval":"code","quorum_admin_ops":2}"#,
         )
         .await
@@ -2490,11 +2660,18 @@ async fn policies_set_list_roundtrip_and_role_gates() {
     assert_eq!(read["policies"]["quorum_admin_ops"], 2);
 
     // Unknown knob names refuse (fail-closed).
-    assert!(state.spaces().policies_set(r#"{"theme":"dark"}"#).await.is_err());
+    assert!(
+        state
+            .spaces()
+            .policies_set(r#"{"theme":"dark"}"#)
+            .await
+            .is_err()
+    );
     // Mistyped values refuse.
     assert!(
         state
-            .spaces().policies_set(r#"{"quorum_admin_ops":9}"#)
+            .spaces()
+            .policies_set(r#"{"quorum_admin_ops":9}"#)
             .await
             .is_err()
     );
@@ -2512,7 +2689,8 @@ async fn policies_set_list_roundtrip_and_role_gates() {
 
     // Publish again so the Editor-rebind legs have something to read.
     state
-        .spaces().policies_set(r#"{"join_approval":"code"}"#)
+        .spaces()
+        .policies_set(r#"{"join_approval":"code"}"#)
         .await
         .unwrap();
 
@@ -2527,7 +2705,8 @@ async fn policies_set_list_roundtrip_and_role_gates() {
     );
     assert!(state.spaces().policies_list().await.is_ok());
     let err = state
-        .spaces().policies_set(r#"{"join_approval":"code"}"#)
+        .spaces()
+        .policies_set(r#"{"join_approval":"code"}"#)
         .await
         .unwrap_err();
     assert!(err.contains("admin"), "refusal names the gate: {err}");
@@ -2540,13 +2719,18 @@ async fn rotate_recovery_locked_wrong_password_and_roundtrip() {
     state.open().await.unwrap();
 
     // Locked vault refuses before the password is even looked at.
-    let err = state.auth().rotate_recovery_phrase("whatever").await.unwrap_err();
+    let err = state
+        .auth()
+        .rotate_recovery_phrase("whatever")
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("locked"), "locked refusal: {err}");
 
     state.unlock(MASTER).await.unwrap();
 
     let err = state
-        .auth().rotate_recovery_phrase("wrong-password")
+        .auth()
+        .rotate_recovery_phrase("wrong-password")
         .await
         .unwrap_err();
     assert!(
@@ -2706,8 +2890,14 @@ async fn import_skips_subtrees_of_failed_folders() {
         });
     }
 
-    let resp: serde_json::Value =
-        serde_json::from_str(&state.ciphers().import_ciphers(result).await.expect("import")).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(
+        &state
+            .ciphers()
+            .import_ciphers(result)
+            .await
+            .expect("import"),
+    )
+    .unwrap();
     let errors = resp["errors"].as_array().unwrap();
     assert!(
         errors.iter().any(|e| e.as_str().unwrap().contains("L16")),
@@ -2754,8 +2944,14 @@ async fn import_restores_folder_hierarchy() {
     });
     result.cipher_folders.push(Some(1));
 
-    let resp: serde_json::Value =
-        serde_json::from_str(&state.ciphers().import_ciphers(result).await.expect("import")).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(
+        &state
+            .ciphers()
+            .import_ciphers(result)
+            .await
+            .expect("import"),
+    )
+    .unwrap();
     assert_eq!(resp["imported"], 1);
     assert_eq!(resp["folders_created"], 3);
 
@@ -2783,8 +2979,14 @@ async fn import_restores_folder_hierarchy() {
         name: "Sub".into(),
         parent: Some(0),
     });
-    let resp2: serde_json::Value =
-        serde_json::from_str(&state.ciphers().import_ciphers(again).await.expect("reimport")).unwrap();
+    let resp2: serde_json::Value = serde_json::from_str(
+        &state
+            .ciphers()
+            .import_ciphers(again)
+            .await
+            .expect("reimport"),
+    )
+    .unwrap();
     assert_eq!(resp2["folders_created"], 2, "siblings reused");
     let folders2: Vec<serde_json::Value> =
         serde_json::from_str(&state.ciphers().list_folders().await.expect("list2")).unwrap();
@@ -2805,8 +3007,14 @@ async fn import_bulk_ciphers_lands_every_entry() {
         });
     }
 
-    let resp: serde_json::Value =
-        serde_json::from_str(&state.ciphers().import_ciphers(result).await.expect("import")).unwrap();
+    let resp: serde_json::Value = serde_json::from_str(
+        &state
+            .ciphers()
+            .import_ciphers(result)
+            .await
+            .expect("import"),
+    )
+    .unwrap();
     assert_eq!(resp["imported"], 300);
     assert_eq!(resp["skipped"], 0);
     assert_eq!(resp["errors"], serde_json::json!([]));
@@ -2826,7 +3034,8 @@ async fn vaults_copy_items_founds_a_family_vault() {
     state_s.open().await.expect("open source");
     state_s.unlock(MASTER).await.expect("unlock source");
     state_s
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Wi-Fi Router", "admin")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Wi-Fi Router", "admin")).unwrap())
         .await
         .expect("add source");
 
@@ -2968,7 +3177,8 @@ async fn family_default_add_collection_sugar() {
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
     let grant_target = baluard_core::vault::collections::GrantTarget::Member { id: member_id };
     handle
-        .spaces_mut().collection_grant(
+        .spaces_mut()
+        .collection_grant(
             chores,
             grant_target.clone(),
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -2976,7 +3186,8 @@ async fn family_default_add_collection_sugar() {
         )
         .unwrap();
     handle
-        .spaces_mut().collection_grant(
+        .spaces_mut()
+        .collection_grant(
             kids,
             grant_target,
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -2996,7 +3207,8 @@ async fn family_default_add_collection_sugar() {
 
     // Set the knob (admin action) and verify the settings round-trip.
     state
-        .spaces().space_settings_set(
+        .spaces()
+        .space_settings_set(
             &serde_json::json!({ "default_add_collection": chores.to_string() }).to_string(),
         )
         .await
@@ -3010,7 +3222,8 @@ async fn family_default_add_collection_sugar() {
 
     // Unknown collection refused.
     let err = state
-        .spaces().space_settings_set(
+        .spaces()
+        .space_settings_set(
             &serde_json::json!({ "default_add_collection": uuid::Uuid::new_v4().to_string() })
                 .to_string(),
         )
@@ -3047,7 +3260,8 @@ async fn family_default_add_collection_sugar() {
     .unwrap();
     let input = login_input("Chore Login", "alex");
     state
-        .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&input).unwrap())
         .await
         .expect("member add");
     let env = state.ciphers().full_envelope().await.unwrap();
@@ -3085,7 +3299,8 @@ async fn family_default_add_collection_sugar() {
     baluard_core::vault::members::write_member(&path2, &row).unwrap();
     let grant_target_b = baluard_core::vault::collections::GrantTarget::Member { id: member_b };
     handle_b
-        .spaces_mut().collection_grant(
+        .spaces_mut()
+        .collection_grant(
             c1,
             grant_target_b.clone(),
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -3093,7 +3308,8 @@ async fn family_default_add_collection_sugar() {
         )
         .unwrap();
     handle_b
-        .spaces_mut().collection_grant(
+        .spaces_mut()
+        .collection_grant(
             c2,
             grant_target_b,
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -3126,7 +3342,8 @@ async fn family_default_add_collection_sugar() {
     )
     .unwrap();
     let err = state_b
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Second", "alex")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Second", "alex")).unwrap())
         .await
         .unwrap_err();
     assert!(
@@ -3195,7 +3412,8 @@ async fn family_claim_arming_surfaces_as_success() {
 
     // Arming: success-shaped, carrying the window.
     let resp = state
-        .spaces().members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
+        .spaces()
+        .members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
         .await
         .expect("arming must be success-shaped");
     let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -3205,7 +3423,8 @@ async fn family_claim_arming_surfaces_as_success() {
     // Re-touch inside the window: still a refusal (the record is
     // unchanged, so no second cover is needed).
     let err = state
-        .spaces().members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
+        .spaces()
+        .members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
         .await
         .unwrap_err();
     assert!(err.contains("more days"), "{err}");
@@ -3229,7 +3448,8 @@ async fn family_claim_arming_surfaces_as_success() {
     )
     .unwrap();
     let resp = state
-        .spaces().members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
+        .spaces()
+        .members_claim(&serde_json::json!({ "member_id": claimant.id.to_string() }).to_string())
         .await
         .expect("expired execution");
     let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -3294,7 +3514,10 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
         },
     )
     .unwrap();
-    handle.spaces_mut().member_set_minor(member_id, true).unwrap();
+    handle
+        .spaces_mut()
+        .member_set_minor(member_id, true)
+        .unwrap();
     drop(handle);
     let state = Arc::new(VaultState::new(vault_path.clone()));
     state.open().await.expect("vault open");
@@ -3302,7 +3525,8 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
 
     let report: serde_json::Value = serde_json::from_str(
         &state
-            .devices().members_replace_device(&format!(
+            .devices()
+            .members_replace_device(&format!(
                 r#"{{"member_id":"{member_id}","revoke_device":false}}"#
             ))
             .await
@@ -3448,7 +3672,8 @@ async fn family_leave_journey_files_lists_and_approves() {
     // Approve: strike + tombstone left + rotation + kit re-issue.
     let report: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().members_leave_approve(&format!(r#"{{"member_id":"{leaver_id}"}}"#))
+            .spaces()
+            .members_leave_approve(&format!(r#"{{"member_id":"{leaver_id}"}}"#))
             .await
             .unwrap(),
     )
@@ -3511,7 +3736,8 @@ async fn family_add_cipher_defaults_route_by_type() {
 
     // Admin login: routed to Shared (family default).
     let login_id = state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             r#"{"name":"Wifi","kind":{"type":"login","data":{"username":"u","password":"p"}}}"#,
         )
         .await
@@ -3645,7 +3871,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     assert!(state.spaces().space_settings_get().await.is_err());
     assert!(
         state
-            .spaces().space_settings_set(r#"{"guest_enabled":false}"#)
+            .spaces()
+            .space_settings_set(r#"{"guest_enabled":false}"#)
             .await
             .is_err()
     );
@@ -3663,7 +3890,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
 
     // Partial set: one knob at a time, the others untouched.
     state
-        .spaces().space_settings_set(r#"{"space_invite_authority":"owners"}"#)
+        .spaces()
+        .space_settings_set(r#"{"space_invite_authority":"owners"}"#)
         .await
         .unwrap();
     let get: serde_json::Value =
@@ -3672,7 +3900,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     assert_eq!(get["guest_enabled"], false);
 
     state
-        .spaces().space_settings_set(r#"{"guest_enabled":false,"allow_viewer_export":true}"#)
+        .spaces()
+        .space_settings_set(r#"{"guest_enabled":false,"allow_viewer_export":true}"#)
         .await
         .unwrap();
     let get: serde_json::Value =
@@ -3685,31 +3914,36 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     // refuse instead of silently meaning something.
     assert!(
         state
-            .spaces().space_settings_set(r#"{"space_invite_authority":"council"}"#)
+            .spaces()
+            .space_settings_set(r#"{"space_invite_authority":"council"}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"guest_enabled":"no"}"#)
+            .spaces()
+            .space_settings_set(r#"{"guest_enabled":"no"}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"allow_viewer_export":1}"#)
+            .spaces()
+            .space_settings_set(r#"{"allow_viewer_export":1}"#)
             .await
             .is_err()
     );
 
     // §6.5 join_approval: set to code, fail-closed parse, round trip.
     state
-        .spaces().space_settings_set(r#"{"join_approval":"code"}"#)
+        .spaces()
+        .space_settings_set(r#"{"join_approval":"code"}"#)
         .await
         .unwrap();
     assert!(
         state
-            .spaces().space_settings_set(r#"{"join_approval":"auto"}"#)
+            .spaces()
+            .space_settings_set(r#"{"join_approval":"auto"}"#)
             .await
             .is_err()
     );
@@ -3717,7 +3951,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
         serde_json::from_str(&state.spaces().space_settings_get().await.unwrap()).unwrap();
     assert_eq!(get["join_approval"], "code");
     state
-        .spaces().space_settings_set(r#"{"join_approval":"manual"}"#)
+        .spaces()
+        .space_settings_set(r#"{"join_approval":"manual"}"#)
         .await
         .unwrap();
 
@@ -3728,34 +3963,40 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     assert_eq!(get["quorum_admin_ops"], 1);
     assert_eq!(get["collection_create_authority"], "admins");
     state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":2}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":2}"#)
         .await
         .unwrap();
     assert!(
         state
-            .spaces().space_settings_set(r#"{"quorum_admin_ops":0}"#)
+            .spaces()
+            .space_settings_set(r#"{"quorum_admin_ops":0}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"quorum_admin_ops":6}"#)
+            .spaces()
+            .space_settings_set(r#"{"quorum_admin_ops":6}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"quorum_admin_ops":"two"}"#)
+            .spaces()
+            .space_settings_set(r#"{"quorum_admin_ops":"two"}"#)
             .await
             .is_err()
     );
     state
-        .spaces().space_settings_set(r#"{"collection_create_authority":"editors"}"#)
+        .spaces()
+        .space_settings_set(r#"{"collection_create_authority":"editors"}"#)
         .await
         .unwrap();
     assert!(
         state
-            .spaces().space_settings_set(r#"{"collection_create_authority":"anyone"}"#)
+            .spaces()
+            .space_settings_set(r#"{"collection_create_authority":"anyone"}"#)
             .await
             .is_err()
     );
@@ -3770,24 +4011,28 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     // never self-confirm), so the authority resets alone; the knob
     // stays raised for the rest of this test.
     state
-        .spaces().space_settings_set(r#"{"collection_create_authority":"admins"}"#)
+        .spaces()
+        .space_settings_set(r#"{"collection_create_authority":"admins"}"#)
         .await
         .unwrap();
 
     // §6.5 policy knobs: set, fail-closed parse, lock-cycle persistence.
     state
-        .spaces().space_settings_set(r#"{"trash_policy":"admins_only"}"#)
+        .spaces()
+        .space_settings_set(r#"{"trash_policy":"admins_only"}"#)
         .await
         .unwrap();
     assert!(
         state
-            .spaces().space_settings_set(r#"{"trash_policy":"nobody"}"#)
+            .spaces()
+            .space_settings_set(r#"{"trash_policy":"nobody"}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"restore_policy":"write_scope"}"#)
+            .spaces()
+            .space_settings_set(r#"{"restore_policy":"write_scope"}"#)
             .await
             .is_err()
     );
@@ -3798,7 +4043,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     assert_eq!(get["trash_policy"], "admins_only");
     assert_eq!(get["restore_policy"], "admins_only");
     state
-        .spaces().space_settings_set(r#"{"trash_policy":"write_scope_can_trash"}"#)
+        .spaces()
+        .space_settings_set(r#"{"trash_policy":"write_scope_can_trash"}"#)
         .await
         .unwrap();
 
@@ -3827,7 +4073,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     );
     assert!(
         state
-            .spaces().space_settings_set(r#"{"guest_enabled":true}"#)
+            .spaces()
+            .space_settings_set(r#"{"guest_enabled":true}"#)
             .await
             .is_err()
     );
@@ -3841,10 +4088,17 @@ async fn space_settings_lifecycle_and_locked_rejection() {
         None,
     );
     state
-        .spaces().space_settings_set(r#"{"allow_viewer_export":false}"#)
+        .spaces()
+        .space_settings_set(r#"{"allow_viewer_export":false}"#)
         .await
         .expect("admin sets space settings");
-    assert!(state.spaces().members_invite(r#"{"role":"viewer"}"#).await.is_err());
+    assert!(
+        state
+            .spaces()
+            .members_invite(r#"{"role":"viewer"}"#)
+            .await
+            .is_err()
+    );
 
     // Viewer (flag off): export refuses; the viewer cannot flip the flag
     // back on.
@@ -3857,7 +4111,8 @@ async fn space_settings_lifecycle_and_locked_rejection() {
     assert!(state.ciphers().export_bw_json().await.is_err());
     assert!(
         state
-            .spaces().space_settings_set(r#"{"allow_viewer_export":true}"#)
+            .spaces()
+            .space_settings_set(r#"{"allow_viewer_export":true}"#)
             .await
             .is_err()
     );
@@ -3911,7 +4166,8 @@ async fn quorum_lower_ratchet_and_claim_gate() {
     // Locked: claim refuses.
     assert!(
         state
-            .spaces().members_claim(r#"{"member_id":"11111111-1111-1111-1111-111111111111"}"#)
+            .spaces()
+            .members_claim(r#"{"member_id":"11111111-1111-1111-1111-111111111111"}"#)
             .await
             .is_err()
     );
@@ -3919,13 +4175,15 @@ async fn quorum_lower_ratchet_and_claim_gate() {
     state.unlock(MASTER).await.expect("vault unlock");
     // Raising is instant.
     state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":2}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":2}"#)
         .await
         .expect("raise is not gated");
 
     // Lowering is sensitive: refused at the CURRENT bar, ask on file.
     let err = state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":1}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":1}"#)
         .await
         .expect_err("lowering waits for quorum");
     assert!(err.contains("admin approvals"), "{err}");
@@ -3937,7 +4195,8 @@ async fn quorum_lower_ratchet_and_claim_gate() {
 
     // The owner cannot self-confirm the lowering.
     let err = state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":1}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":1}"#)
         .await
         .expect_err("self-confirm");
     assert!(err.contains("different admin"), "{err}");
@@ -3945,7 +4204,8 @@ async fn quorum_lower_ratchet_and_claim_gate() {
     // Raising further stays instant even with the ask pending; the
     // stale ask cannot be confirmed by the same member afterwards.
     state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":3}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":3}"#)
         .await
         .expect("raise while an ask is pending");
     let get: serde_json::Value =
@@ -3955,7 +4215,8 @@ async fn quorum_lower_ratchet_and_claim_gate() {
     // Claim payload contract: a bad id refuses fail-closed.
     assert!(
         state
-            .spaces().members_claim(r#"{"member_id":"nope"}"#)
+            .spaces()
+            .members_claim(r#"{"member_id":"nope"}"#)
             .await
             .is_err()
     );
@@ -3982,7 +4243,8 @@ async fn collection_create_authority_and_approvals_gate() {
 
     // editors authority: the same Editor creates.
     state
-        .spaces().space_settings_set(r#"{"collection_create_authority":"editors"}"#)
+        .spaces()
+        .space_settings_set(r#"{"collection_create_authority":"editors"}"#)
         .await
         .is_err()
         .then_some(())
@@ -3994,7 +4256,8 @@ async fn collection_create_authority_and_approvals_gate() {
         None,
     );
     state
-        .spaces().space_settings_set(r#"{"collection_create_authority":"editors"}"#)
+        .spaces()
+        .space_settings_set(r#"{"collection_create_authority":"editors"}"#)
         .await
         .expect("set editors authority");
     rebind_device(
@@ -4004,7 +4267,8 @@ async fn collection_create_authority_and_approvals_gate() {
         None,
     );
     let created = state
-        .spaces().collection_create("Editors can")
+        .spaces()
+        .collection_create("Editors can")
         .await
         .expect("editor creates");
     assert!(created.contains("id"));
@@ -4018,11 +4282,13 @@ async fn collection_create_authority_and_approvals_gate() {
         None,
     );
     state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":2}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":2}"#)
         .await
         .expect("set quorum 2");
     let err = state
-        .spaces().space_migrate(r#"{"clone_url":"https://example.com/baluard-x.git"}"#)
+        .spaces()
+        .space_migrate(r#"{"clone_url":"https://example.com/baluard-x.git"}"#)
         .await
         .unwrap_err();
     assert!(err.contains("admin approvals"), "pending refusal: {err}");
@@ -4033,7 +4299,8 @@ async fn collection_create_authority_and_approvals_gate() {
     assert_eq!(pending["pending"][0]["required"], 2);
     // Same admin again: already on the record, still refused.
     let err = state
-        .spaces().space_migrate(r#"{"clone_url":"https://example.com/baluard-x.git"}"#)
+        .spaces()
+        .space_migrate(r#"{"clone_url":"https://example.com/baluard-x.git"}"#)
         .await
         .unwrap_err();
     assert!(
@@ -4043,7 +4310,8 @@ async fn collection_create_authority_and_approvals_gate() {
     // S4-3 ratchet: threshold back to 1 is itself a sensitive ask —
     // single-device lowering refuses and queues the ask instead.
     let err = state
-        .spaces().space_settings_set(r#"{"quorum_admin_ops":1}"#)
+        .spaces()
+        .space_settings_set(r#"{"quorum_admin_ops":1}"#)
         .await
         .expect_err("lowering waits for quorum");
     assert!(err.contains("admin approvals"), "{err}");
@@ -4056,7 +4324,13 @@ async fn templates_state_lifecycle_and_fail_closed_parses() {
     state.open().await.expect("vault open");
     // NOT unlocked: every template surface refuses.
     assert!(state.spaces().templates_list().await.is_err());
-    assert!(state.spaces().templates_create(r#"{"name":"X"}"#).await.is_err());
+    assert!(
+        state
+            .spaces()
+            .templates_create(r#"{"name":"X"}"#)
+            .await
+            .is_err()
+    );
 
     state.unlock(MASTER).await.expect("vault unlock");
     // Fail-closed parses: a bad role, a bad grant access, and a
@@ -4064,7 +4338,8 @@ async fn templates_state_lifecycle_and_fail_closed_parses() {
     // downgrade to a template-less invite.
     assert!(
         state
-            .spaces().templates_create(r#"{"name":"C","role":"wizard"}"#)
+            .spaces()
+            .templates_create(r#"{"name":"C","role":"wizard"}"#)
             .await
             .is_err()
     );
@@ -4074,7 +4349,8 @@ async fn templates_state_lifecycle_and_fail_closed_parses() {
         .is_err());
     assert!(
         state
-            .spaces().members_invite(r#"{"role":"viewer","template_id":"not-a-uuid"}"#)
+            .spaces()
+            .members_invite(r#"{"role":"viewer","template_id":"not-a-uuid"}"#)
             .await
             .is_err()
     );
@@ -4092,13 +4368,15 @@ async fn templates_state_lifecycle_and_fail_closed_parses() {
     );
     assert!(
         state
-            .spaces().templates_create(r#"{"name":"C","role":"viewer","grants":"all"}"#)
+            .spaces()
+            .templates_create(r#"{"name":"C","role":"viewer","grants":"all"}"#)
             .await
             .is_err()
     );
     assert!(
         state
-            .spaces().members_invite(r#"{"role":"viewer","template_id":42}"#)
+            .spaces()
+            .members_invite(r#"{"role":"viewer","template_id":42}"#)
             .await
             .is_err()
     );
@@ -4136,13 +4414,15 @@ async fn templates_state_lifecycle_and_fail_closed_parses() {
         "template_id": id,
     });
     state
-        .spaces().members_invite(invite_payload.to_string().as_str())
+        .spaces()
+        .members_invite(invite_payload.to_string().as_str())
         .await
         .expect("templated invite");
     // Role divergence refuses.
     assert!(
         state
-            .spaces().members_invite(
+            .spaces()
+            .members_invite(
                 serde_json::json!({"role":"editor","template_id":id})
                     .to_string()
                     .as_str()
@@ -4165,13 +4445,20 @@ async fn sharing_routes_reject_when_locked() {
     state.open().await.expect("vault open");
     // NOT unlocked.
     assert!(state.spaces().members_list().await.is_err());
-    assert!(state.spaces().members_invite(r#"{"role":"editor"}"#).await.is_err());
+    assert!(
+        state
+            .spaces()
+            .members_invite(r#"{"role":"editor"}"#)
+            .await
+            .is_err()
+    );
     assert!(state.spaces().requests_list().await.is_err());
     assert!(state.spaces().activity_events("{}").await.is_err());
     assert!(state.spaces().activity_refusals("{}").await.is_err());
     assert!(
         state
-            .spaces().members_remove(
+            .spaces()
+            .members_remove(
                 serde_json::json!({ "member_ids": [uuid::Uuid::new_v4().to_string()] })
                     .to_string()
                     .as_str()
@@ -4182,7 +4469,8 @@ async fn sharing_routes_reject_when_locked() {
     assert!(state.spaces().members_reset("{}").await.is_err());
     assert!(
         state
-            .spaces().members_transfer(r#"{"member_id":"00000000-0000-0000-0000-000000000001"}"#)
+            .spaces()
+            .members_transfer(r#"{"member_id":"00000000-0000-0000-0000-000000000001"}"#)
             .await
             .is_err()
     );
@@ -4260,7 +4548,8 @@ async fn notices_aggregate_stale_invites_and_resets() {
     // Transport checks with no provider remote: empty, no error.
     let out2: serde_json::Value = serde_json::from_str(
         &state
-            .spaces().notices_list(r#"{"refresh_transport":true}"#.to_string().as_str())
+            .spaces()
+            .notices_list(r#"{"refresh_transport":true}"#.to_string().as_str())
             .await
             .unwrap(),
     )
@@ -4391,7 +4680,11 @@ async fn bridge_write_gate_follows_member_role() {
     // Fresh creation binds the device to the owner genesis row: writes
     // pass. (On a pre-S1a legacy vault there is no member directory and
     // the same call takes the owner-equivalent path — same Ok.)
-    state.auth().bridge_write_allowed().await.expect("owner allows");
+    state
+        .auth()
+        .bridge_write_allowed()
+        .await
+        .expect("owner allows");
 
     let device_id: uuid::Uuid = state.device_id().await.parse().expect("device uuid");
 
@@ -4413,7 +4706,11 @@ async fn bridge_write_gate_follows_member_role() {
         device_id,
         None,
     );
-    state.auth().bridge_write_allowed().await.expect("editor allows");
+    state
+        .auth()
+        .bridge_write_allowed()
+        .await
+        .expect("editor allows");
 
     // Removed member: fail closed (the row resolves no role).
     rebind_device(
@@ -4439,7 +4736,8 @@ async fn bridge_match_merges_across_eligible_vaults() {
     state_p.open().await.expect("open p");
     state_p.unlock(MASTER).await.expect("unlock p");
     state_p
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "MyBank personal",
                 "favorite": true,
@@ -4458,7 +4756,8 @@ async fn bridge_match_merges_across_eligible_vaults() {
     // A non-favorite whose NAME would sort first: the favorite flag
     // must outrank it (plan §4.11 ordering).
     state_p
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "Aaa personal",
                 "kind": {"type": "login", "data": {
@@ -4490,7 +4789,8 @@ async fn bridge_match_merges_across_eligible_vaults() {
     state_f.open().await.expect("open f");
     state_f.unlock(MASTER).await.expect("unlock f");
     state_f
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "MyBank family",
                 "kind": {"type": "login", "data": {
@@ -4517,7 +4817,8 @@ async fn bridge_match_merges_across_eligible_vaults() {
     register_in_registry("g24o", &path_o);
     baluard_core::vault::space_meta::write_shape_marker(&path_o, 1).unwrap();
     state_o
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("MyBank org", "org")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("MyBank org", "org")).unwrap())
         .await
         .expect("add o");
 
@@ -4740,7 +5041,8 @@ async fn bridge_vault_get_supports_non_login_kinds() {
     state.unlock(MASTER).await.expect("unlock");
     register_in_registry("b10getcard", &path_b);
     state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "B10 Card",
                 "kind": {"type": "card", "data": {
@@ -4788,7 +5090,8 @@ async fn bridge_writes_stay_inside_decision_seven() {
     state.unlock(MASTER).await.expect("unlock");
     register_in_registry("b10write", &path_b);
     state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "B10 Login",
                 "kind": {"type": "login", "data": {
@@ -4893,7 +5196,8 @@ async fn agent_request_accepts_non_login_items() {
     let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
     let (_dir, host, state) = agent_host("agent-card-item").await;
     state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "B10 Card",
                 "kind": {"type": "card", "data": {
@@ -4939,7 +5243,8 @@ async fn bridge_update_refuses_when_the_target_is_not_a_login() {
     state.unlock(MASTER).await.expect("unlock");
     register_in_registry("b10swap", &path_b);
     state
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "B10 Card",
                 "kind": {"type": "card", "data": {
@@ -5001,7 +5306,8 @@ async fn agent_run_captures_output_from_a_slow_command() {
         data.password = Some(format!("slow-password-{}", uuid::Uuid::new_v4()));
     }
     let item_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&input).unwrap())
         .await
         .unwrap();
     let peer = baluard_runtime::agents::PeerBinding::new(
@@ -5091,7 +5397,8 @@ async fn agent_run_output_capture_cannot_hang_on_a_pipe_holder() {
         data.password = Some(format!("hang-password-{}", uuid::Uuid::new_v4()));
     }
     let item_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&input).unwrap())
         .await
         .unwrap();
     let peer = baluard_runtime::agents::PeerBinding::new(
@@ -5195,7 +5502,8 @@ async fn bridge_slug_scoped_reads_fail_closed() {
     state_f.open().await.expect("open f");
     state_f.unlock(MASTER).await.expect("unlock f");
     state_f
-        .ciphers().add_cipher(
+        .ciphers()
+        .add_cipher(
             &serde_json::json!({
                 "name": "Family Wi-Fi",
                 "kind": {"type": "login", "data": {
@@ -5312,7 +5620,8 @@ async fn list_full_all_gates_ineligible_spaces() {
     state_p.open().await.expect("open p");
     state_p.unlock(MASTER).await.expect("unlock p");
     state_p
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Mine", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Mine", "u")).unwrap())
         .await
         .expect("add p");
     register_in_registry("g24lp", &path_p);
@@ -5330,7 +5639,8 @@ async fn list_full_all_gates_ineligible_spaces() {
     state_f.open().await.expect("open f");
     state_f.unlock(MASTER).await.expect("unlock f");
     state_f
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Family item", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Family item", "u")).unwrap())
         .await
         .expect("add f");
 
@@ -5341,7 +5651,8 @@ async fn list_full_all_gates_ineligible_spaces() {
     register_in_registry("g24lo", &path_o);
     baluard_core::vault::space_meta::write_shape_marker(&path_o, 1).unwrap();
     state_o
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Org item", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Org item", "u")).unwrap())
         .await
         .expect("add o");
 
@@ -5498,7 +5809,8 @@ async fn members_remove_preflight_strike_refusal_and_override() {
 
     // Strike fails (no connected token) → refusal; member NOT removed.
     let err = state
-        .spaces().members_remove(
+        .spaces()
+        .members_remove(
             serde_json::json!({ "member_ids": [member_id.to_string()] })
                 .to_string()
                 .as_str(),
@@ -5514,7 +5826,8 @@ async fn members_remove_preflight_strike_refusal_and_override() {
 
     // Explicit offline override removes anyway.
     let resp = state
-        .spaces().members_remove(
+        .spaces()
+        .members_remove(
             serde_json::json!({
                 "member_ids": [member_id.to_string()],
                 "offline_override": true,
@@ -5569,7 +5882,8 @@ async fn join_introduce_validates_consumes_and_polls() {
     handle.unlock(MASTER).unwrap();
     let vault_id = handle.vault_id;
     let code = handle
-        .spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Editor, None)
+        .spaces_mut()
+        .invite_create(baluard_core::vault::members::MemberRole::Editor, None)
         .expect("invite");
     drop(handle);
 
@@ -5841,7 +6155,8 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
     state_a.open().await.expect("open a");
     state_a.unlock(MASTER).await.expect("unlock a");
     state_a
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Alpha Query", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Alpha Query", "u")).unwrap())
         .await
         .expect("add a");
     register_in_registry("search-a", &path_a);
@@ -5851,7 +6166,8 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
     state_b.open().await.expect("open b");
     state_b.unlock(MASTER).await.expect("unlock b");
     state_b
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Beta Query", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Beta Query", "u")).unwrap())
         .await
         .expect("add b");
     register_in_registry("search-b", &path_b);
@@ -5864,7 +6180,8 @@ async fn vault_search_fans_out_and_skips_locked_and_ineligible() {
     state_o.unlock(MASTER).await.expect("unlock org");
     baluard_core::vault::space_meta::write_shape_marker(&path_o, 1).unwrap();
     state_o
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Org Query", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Org Query", "u")).unwrap())
         .await
         .expect("add org");
     register_in_registry("search-org", &path_o);
@@ -6018,7 +6335,8 @@ async fn hw_seal_status_and_fail_closed_toggle() {
     // No platform keystore is installed in tests: capable false, and the
     // status still reports the seal kind honestly.
     assert!(baluard_core::hwkey::installed_all().is_empty());
-    let v: serde_json::Value = serde_json::from_str(&state.auth().hw_status().await.unwrap()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&state.auth().hw_status().await.unwrap()).unwrap();
     assert_eq!(v["capable"], serde_json::Value::Bool(false));
     assert_eq!(v["seal"], "v1");
     assert_eq!(v["enabled"], serde_json::Value::Bool(false));
@@ -6374,7 +6692,8 @@ async fn vault_search_explicit_slug_includes_org_space() {
     state_p.open().await.expect("open personal");
     state_p.unlock(MASTER).await.expect("unlock personal");
     state_p
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Personal Hit", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Personal Hit", "u")).unwrap())
         .await
         .expect("add personal");
     register_in_registry("svp-personal", &path_p);
@@ -6385,7 +6704,8 @@ async fn vault_search_explicit_slug_includes_org_space() {
     state_o.unlock(MASTER).await.expect("unlock org");
     baluard_core::vault::space_meta::write_shape_marker(&path_o, 1).unwrap();
     state_o
-        .ciphers().add_cipher(&serde_json::to_string(&login_input("Org Secret", "u")).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&login_input("Org Secret", "u")).unwrap())
         .await
         .expect("add org");
     register_in_registry("svp-org", &path_o);
@@ -6515,14 +6835,19 @@ async fn bridge_slug_scoped_write_and_request_unlock() {
         "slug-scoped write refused: {}",
         resp.error_message
     );
-    let fam_ciphers = state_f.ciphers().list_cipher_meta().await.expect("family metas");
+    let fam_ciphers = state_f
+        .ciphers()
+        .list_cipher_meta()
+        .await
+        .expect("family metas");
     assert!(
         fam_ciphers.iter().any(|m| m.name == "Family Wifi"),
         "cipher landed in the family vault"
     );
     assert!(
         !state_p
-            .ciphers().list_cipher_meta()
+            .ciphers()
+            .list_cipher_meta()
             .await
             .expect("personal metas")
             .iter()
@@ -6850,7 +7175,9 @@ async fn agent_request_requires_peer_identity_and_an_unlocked_vault() {
 async fn agent_grants_survive_the_desktop_blur_lock() {
     let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
     let (_dir, host, state) = agent_host("agent-blur").await;
-    state.auth().agent_mint(agent_peer(45), vec!["item-1".into()], 60);
+    state
+        .auth()
+        .agent_mint(agent_peer(45), vec!["item-1".into()], 60);
     let locked = host.lock_blur_vaults().await;
     assert!(
         locked.is_empty(),
@@ -7149,7 +7476,8 @@ async fn agent_approval_is_one_time_and_lock_kills_the_grant() {
 
     state.lock().await.unwrap();
     let err = state
-        .auth().verify_agent_token(&agent_token)
+        .auth()
+        .verify_agent_token(&agent_token)
         .unwrap_err()
         .to_string();
     assert!(err.contains("invalidated by a vault lock"), "{err}");
@@ -7291,7 +7619,8 @@ async fn agent_run_honors_the_caller_working_directory() {
         data.password = Some(format!("cwd-password-{}", uuid::Uuid::new_v4()));
     }
     let item_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&input).unwrap())
         .await
         .unwrap();
     let peer =
@@ -7392,7 +7721,8 @@ async fn agent_run_injects_only_approved_fields_and_scrubs_both_streams() {
         data.password = Some(format!("agent-password-{}", uuid::Uuid::new_v4()));
     }
     let item_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&input).unwrap())
         .await
         .unwrap();
     let cipher: serde_json::Value =
@@ -8321,7 +8651,8 @@ async fn f18_agents_camel_case_cipher_types_and_custom_seed_filter() {
         tags: vec![],
     };
     let ssh_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&ssh_input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&ssh_input).unwrap())
         .await
         .unwrap();
 
@@ -8352,7 +8683,8 @@ async fn f18_agents_camel_case_cipher_types_and_custom_seed_filter() {
         tags: vec![],
     };
     let note_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&note_input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&note_input).unwrap())
         .await
         .unwrap();
 
@@ -8384,7 +8716,9 @@ async fn f18_agents_camel_case_cipher_types_and_custom_seed_filter() {
     );
 
     // Mint an agent token directly for note_id to test resolve_item_field via agents.inject.
-    let agent_tok = state.auth().agent_mint(peer.clone(), vec![note_id.clone()], 300);
+    let agent_tok = state
+        .auth()
+        .agent_mint(peer.clone(), vec![note_id.clone()], 300);
 
     // F18b: agents.inject must accept camelCase secureNote (not reject it).
     let inj_ok = route_host_request_with_peer(
@@ -8462,7 +8796,8 @@ async fn h4_agents_pending_summary_redacts_pre_token_and_reveals_authed() {
         tags: vec![],
     };
     let note_id = state
-        .ciphers().add_cipher(&serde_json::to_string(&note_input).unwrap())
+        .ciphers()
+        .add_cipher(&serde_json::to_string(&note_input).unwrap())
         .await
         .unwrap();
 

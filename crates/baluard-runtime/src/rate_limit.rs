@@ -208,6 +208,22 @@ pub fn global() -> &'static RateLimiter {
     GLOBAL.get_or_init(RateLimiter::new)
 }
 
+/// Claim an attempt permit from the global rate limiter, formatting any
+/// backoff or lockout message for caller/wire responses.
+pub fn claim_vault_attempt(vault_key: &str) -> Result<AttemptPermit<'static>, String> {
+    match global().claim_attempt(vault_key) {
+        ClaimResult::Allowed(p) => Ok(p),
+        ClaimResult::Backoff(d) => Err(format!(
+            "Too many failed attempts. Wait {}s before retrying.",
+            d.as_secs()
+        )),
+        ClaimResult::LockedOut(d) => Err(format!(
+            "Vault locked due to too many failed attempts. Wait {}s.",
+            d.as_secs()
+        )),
+    }
+}
+
 /// Exponential backoff: 2^attempt seconds, capped at MAX_BACKOFF.
 fn backoff_for_attempt(attempt: u32) -> Duration {
     if attempt == 0 {

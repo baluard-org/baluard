@@ -205,7 +205,10 @@ pub async fn handle_agent_route(
             let yolo_audit_slug = slug.clone();
             let yolo_audit_items = payload.item_ids.clone();
             if yolo_enabled(&slug) {
-                let token = state.auth().agent_mint(peer.clone(), payload.item_ids, DEFAULT_TTL_SECS);
+                let token =
+                    state
+                        .auth()
+                        .agent_mint(peer.clone(), payload.item_ids, DEFAULT_TTL_SECS);
                 if let Err(error) = audit(
                     "approved",
                     &yolo_audit_slug,
@@ -533,7 +536,8 @@ pub async fn handle_agent_route(
                 return resp;
             }
             let grants: Vec<serde_json::Value> = state
-                .auth().agent_live_grants()
+                .auth()
+                .agent_live_grants()
                 .into_iter()
                 .map(|g| {
                     serde_json::json!({

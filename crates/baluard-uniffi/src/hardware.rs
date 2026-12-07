@@ -296,7 +296,12 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let _operation = MOBILE_OPERATION_LOCK.lock().await;
         let _scope = TransportScope::enter(transport)?;
-        match self.state.auth().hw_enable(false, Some("fido2".into())).await {
+        match self
+            .state
+            .auth()
+            .hw_enable(false, Some("fido2".into()))
+            .await
+        {
             Ok(response) => Ok(response),
             Err(error) => Err(map_runtime_hardware_error(error.to_string())),
         }

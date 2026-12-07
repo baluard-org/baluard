@@ -628,7 +628,7 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     handle.unlock(&password)?;
     password.zeroize();
 
-        {
+    {
         let auth = baluard_runtime::sync::SyncAuth::from_handle(&handle);
         let has_remote = baluard_runtime::sync::has_remote(path).unwrap_or(false);
         if has_remote {
@@ -2976,7 +2976,9 @@ pub fn handle_trash_restore(
             Ok(())
         }
         ConnectMode::Direct => {
-            unlock_vault_direct(vault_path)?.ciphers().restore_cipher(cipher_id)?;
+            unlock_vault_direct(vault_path)?
+                .ciphers()
+                .restore_cipher(cipher_id)?;
             println!("Restored.");
             Ok(())
         }
@@ -3016,7 +3018,9 @@ pub fn handle_trash_purge(
             Ok(())
         }
         ConnectMode::Direct => {
-            let count = unlock_vault_direct(vault_path)?.ciphers().purge_old_trash(days)?;
+            let count = unlock_vault_direct(vault_path)?
+                .ciphers()
+                .purge_old_trash(days)?;
             println!(
                 "{count} entr(y|ies) permanently deleted ({}).",
                 purge_scope(days)
@@ -3111,7 +3115,10 @@ fn vault_empty_direct(
     baluard_core::vault::recovery_kit::verify_recovery_phrase(path, &phrase)
         .map_err(|e| format!("{e}"))?;
 
-    let report = handle.ciphers().empty_entries().map_err(|e| format!("{e}"))?;
+    let report = handle
+        .ciphers()
+        .empty_entries()
+        .map_err(|e| format!("{e}"))?;
 
     let auth = baluard_runtime::sync::SyncAuth::from_handle(&handle);
     let note = match baluard_runtime::sync::finish_empty(path, &auth, rewrite_history) {
@@ -4144,7 +4151,10 @@ fn sync_revoke_direct(
         commit,
         reason,
     )?;
-    println!("Revoked {} (entry #{}). Manifest pushed.", out.commit, out.entry_seq);
+    println!(
+        "Revoked {} (entry #{}). Manifest pushed.",
+        out.commit, out.entry_seq
+    );
     Ok(())
 }
 
@@ -4385,10 +4395,8 @@ fn sync_init_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> 
     // P2: enrolled vaults refuse unsigned commits — unlock to load the
     // signing key (BALUARD_PASSWORD env or TTY prompt).
     let handle = unlock_vault_direct(vault_path)?;
-    let out = baluard_runtime::sync::init(
-        path,
-        &baluard_runtime::sync::SyncAuth::from_handle(&handle),
-    )?;
+    let out =
+        baluard_runtime::sync::init(path, &baluard_runtime::sync::SyncAuth::from_handle(&handle))?;
     println!("Git repo initialized at {}", path.display());
     if let Some(id) = out.initial_commit {
         println!("Initial commit: {}", &id[..7.min(id.len())]);
@@ -4447,7 +4455,10 @@ fn sync_status_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>
         return Err("No git repository initialized.".into());
     }
     if st.dirty {
-        println!("Working tree: dirty ({} staged, {} unstaged)", st.staged, st.unstaged);
+        println!(
+            "Working tree: dirty ({} staged, {} unstaged)",
+            st.staged, st.unstaged
+        );
     } else {
         println!("Working tree: clean");
     }
@@ -4457,7 +4468,12 @@ fn sync_status_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>
             let ts = chrono::DateTime::from_timestamp(c.time, 0)
                 .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_default();
-            println!("  {} {} <{}>", &c.id[..7.min(c.id.len())], c.message.trim(), ts);
+            println!(
+                "  {} {} <{}>",
+                &c.id[..7.min(c.id.len())],
+                c.message.trim(),
+                ts
+            );
         }
     }
     Ok(())
@@ -6092,86 +6108,12 @@ fn vaults_add(
     path_str: &str,
     slug_override: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let raw = Path::new(path_str);
-    if !raw.is_dir() {
-        return Err(format!("Not a directory: {path_str}").into());
-    }
-    let path = std::fs::canonicalize(raw).map_err(|e| format!("Cannot resolve {path_str}: {e}"))?;
-
-    let marker =
-        baluard_core::vault::registry::BaluardMarker::read_from_vault(&path)?.ok_or_else(|| {
-            format!(
-                "Not a Baluard vault: {} has no .baluard marker.",
-                path.display()
-            )
-        })?;
-
-    // Slug: flag > marker slug > directory name. Validated either way —
-    // it keys registry lookups and daemon paths (C11 class).
-    let slug = slug_override
-        .map(str::to_string)
-        .or_else(|| {
-            if marker.slug.is_empty() {
-                None
-            } else {
-                Some(marker.slug.clone())
-            }
-        })
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "vault".to_string())
-        });
-    baluard_core::vault::slug::validate_slug(&slug)
-        .map_err(|e| format!("Invalid vault slug '{slug}': {e}"))?;
-
-    let mut reg = baluard_core::vault::registry::VaultRegistry::load_locked()?;
-    if reg.exists(&slug) {
-        return Err(format!(
-            "A vault '{slug}' is already registered. Pick a different --slug or remove the existing entry first."
-        )
-        .into());
-    }
-    // Same directory under a different slug = double-attach; refuse. Canonicalize
-    // existing registry paths so symlinks and alternate spellings cannot bypass.
-    if reg
-        .vaults
-        .values()
-        .any(|v| std::fs::canonicalize(&v.path).map_or_else(|_| v.path == path, |cp| cp == path))
-    {
-        return Err(
-            "This directory is already registered under a different slug. Detach it first: baluard vaults detach <slug>"
-                .into(),
-        );
-    }
-
-    // Best-effort remote URL (nice for `vaults list`; never fatal).
-    let remote_url = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&path)
-        .args(["config", "--get", "remote.origin.url"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|u| !u.is_empty());
-
-    let vault_id = marker.vault_id;
-    reg.add(baluard_core::vault::registry::VaultEntry {
-        slug: slug.clone(),
-        display_name: slug.clone(),
-        path: path.clone(),
-        provider: None,
-        remote_url,
-        last_synced: None,
-        last_opened: None,
-        vault_id,
-        merge_opt_in: None,
-        merge_ceiling_seen: false,
-    })?;
-    reg.save_locked()?;
-
-    println!("Registered vault '{slug}' at {}.", path.display());
+    let outcome =
+        baluard_runtime::host::register_local_vault(Path::new(path_str), slug_override, false)?;
+    let display_path =
+        std::fs::canonicalize(path_str).unwrap_or_else(|_| std::path::PathBuf::from(path_str));
+    let slug = &outcome.slug;
+    println!("Registered vault '{slug}' at {}.", display_path.display());
     println!("Open it with:     baluard vaults switch {slug}");
     println!(
         "If this device was never enrolled, run: baluard devices enroll-with-phrase --vault {slug}"
@@ -6404,7 +6346,9 @@ fn vaults_prune(dry_run: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     for vid in &pruned_vault_ids {
-        baluard_runtime::host::purge_quick_unlock(&reg, vid);
+        for w in baluard_runtime::host::purge_quick_unlock(&reg, vid) {
+            eprintln!("warning: {w}");
+        }
     }
 
     // Promote a successor if pruning nulled the active pointer.

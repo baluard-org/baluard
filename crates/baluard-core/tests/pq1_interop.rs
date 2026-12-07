@@ -207,7 +207,8 @@ fn gate1_pinned_v3_vault_opens_on_v4_and_preserves_mixed_fleet_compatibility() {
 
     // New cipher written in mixed fleet uses v3 envelope version.
     let cid = handle
-        .ciphers_mut().add_cipher(&login_cipher(
+        .ciphers_mut()
+        .add_cipher(&login_cipher(
             "Mixed Fleet Entry",
             "alice@example.org",
             "pw1",
@@ -321,7 +322,8 @@ fn gate2_v4_vault_and_hybrid_wraps_fail_closed_without_fallback() {
         baluard_core::BALUARD_VERSION
     );
     let cid = handle
-        .ciphers_mut().add_cipher(&login_cipher("PQ Cipher", "bob@example.org", "pw4"))
+        .ciphers_mut()
+        .add_cipher(&login_cipher("PQ Cipher", "bob@example.org", "pw4"))
         .unwrap();
     let bytes = std::fs::read(dir.path().join(format!("ciphers/{cid}.enc"))).unwrap();
     assert_eq!(bytes[0], 4);
@@ -408,7 +410,8 @@ fn gate3_mixed_fleet_sync_ratchet_and_epoch_rotation_cutover() {
         baluard_core::BALUARD_VERSION_LEGACY_V3
     );
     let c1 = handle1
-        .ciphers_mut().add_cipher(&login_cipher("Shared Bank", "alice", "s3cr3t"))
+        .ciphers_mut()
+        .add_cipher(&login_cipher("Shared Bank", "alice", "s3cr3t"))
         .unwrap();
     eng1.commit_all(&repo1, COMMIT_MESSAGE).unwrap();
     eng1.push(&repo1, "origin").unwrap();
@@ -504,7 +507,10 @@ fn gate3_mixed_fleet_sync_ratchet_and_epoch_rotation_cutover() {
     drop(handle1);
     let mut reopened = VaultHandle::open(dev1_dir.path()).unwrap();
     reopened.unlock(MASTER_PW).unwrap();
-    assert_eq!(cipher_name(reopened.ciphers().get_cipher(c1).unwrap()), "Shared Bank");
+    assert_eq!(
+        cipher_name(reopened.ciphers().get_cipher(c1).unwrap()),
+        "Shared Bank"
+    );
 }
 
 /// Gate 1 against REAL pre-PQ bytes: the committed v096 interop fixture
@@ -618,7 +624,8 @@ fn gate4_dual_signature_publish_downgrade_and_floor() {
     let repo = eng.init_repo().unwrap();
     eng.commit_all(&repo, COMMIT_MESSAGE).unwrap();
     let _ = handle
-        .ciphers_mut().add_cipher(&login_cipher("PQ2 Site", "alice", "pq-pass"))
+        .ciphers_mut()
+        .add_cipher(&login_cipher("PQ2 Site", "alice", "pq-pass"))
         .unwrap();
     eng.commit_all(&repo, COMMIT_MESSAGE).unwrap();
     let dual_oid = repo.head().unwrap().peel_to_commit().unwrap().id();

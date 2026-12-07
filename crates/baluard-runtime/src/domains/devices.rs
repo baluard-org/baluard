@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use zeroize::Zeroize;
 
-use crate::state::{compact_keep_pins, VaultState};
+use crate::state::{VaultState, compact_keep_pins};
 
 /// In-memory state for a new device awaiting Owner approval over the message bus (ADR 0120).
 pub(crate) struct PendingRemoteEnrollState {
@@ -225,13 +225,13 @@ impl<'a> DevicesHandle<'a> {
             return Err("Source vault is locked. Unlock it first.".into());
         }
         Ok(handle
-            .ciphers().list_cipher_meta()
+            .ciphers()
+            .list_cipher_meta()
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|m| m.id)
             .collect())
     }
-
 
     pub async fn msg_board_status(&self, _payload: &str) -> Result<String, String> {
         let guard = self.0.inner.read().await;
@@ -1462,7 +1462,8 @@ impl<'a> DevicesHandle<'a> {
         match outcome {
             PollOutcome::Approved(handle) => {
                 *self.0.pending_enroll.lock().await = None;
-                self.0.finish_unlock(*handle)
+                self.0
+                    .finish_unlock(*handle)
                     .await
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({
@@ -1553,13 +1554,15 @@ impl<'a> DevicesHandle<'a> {
         // Mirror the ack into the sync cycle so mid-session compactions
         // are caught at the next cycle, not only at the next poll.
         let ack_path = Self::line_ack_path(vault_id);
-        self.0.autosync
+        self.0
+            .autosync
             .set_line_ack_context(Some(ack_path), Self::read_line_ack(vault_id))
             .await;
         // Arm the write lock while a rewrite is unresolved: entries go
         // read-only and sync cycles drop their push leg, so the stale
         // local blob copies cannot republish and undo the cleanup.
-        self.0.autosync
+        self.0
+            .autosync
             .set_line_rewrite_pending(status.rewritten && !status.foreign)
             .await;
 
@@ -1650,8 +1653,16 @@ impl<'a> DevicesHandle<'a> {
         let (keep_pins, protected_ids) = {
             let guard = self.0.inner.read().await;
             let handle = guard.as_ref().ok_or("Vault not opened")?;
-            let mut ids = handle.ciphers().list_cipher_ids().map_err(|e| e.to_string())?;
-            ids.extend(handle.ciphers().list_trash_ids().map_err(|e| e.to_string())?);
+            let mut ids = handle
+                .ciphers()
+                .list_cipher_ids()
+                .map_err(|e| e.to_string())?;
+            ids.extend(
+                handle
+                    .ciphers()
+                    .list_trash_ids()
+                    .map_err(|e| e.to_string())?,
+            );
             let mut keep = std::collections::HashSet::new();
             let mut protected = std::collections::HashSet::new();
             for id in ids {
@@ -1762,7 +1773,8 @@ impl<'a> DevicesHandle<'a> {
         };
 
         Self::write_line_ack(vault_id, &tip)?;
-        self.0.autosync
+        self.0
+            .autosync
             .set_line_ack_context(Some(Self::line_ack_path(vault_id)), Some(tip.clone()))
             .await;
         self.0.autosync.set_line_rewrite_pending(false).await;
@@ -1789,8 +1801,16 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
 
-        let mut ids = handle.ciphers().list_cipher_ids().map_err(|e| e.to_string())?;
-        ids.extend(handle.ciphers().list_trash_ids().map_err(|e| e.to_string())?);
+        let mut ids = handle
+            .ciphers()
+            .list_cipher_ids()
+            .map_err(|e| e.to_string())?;
+        ids.extend(
+            handle
+                .ciphers()
+                .list_trash_ids()
+                .map_err(|e| e.to_string())?,
+        );
         let vault_path = handle.path.clone();
         let device_id = handle.device_id.to_string();
         let devkey_seal = handle.devkey_seal();
@@ -1849,7 +1869,10 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
 
-        let metas = handle.ciphers().list_cipher_meta_full().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta_full()
+            .map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -2015,7 +2038,8 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
         let status = handle
-            .keys().pq_fleet_status()
+            .keys()
+            .pq_fleet_status()
             .map_err(|e| format!("security status failed: {e}"))?;
         let mut val = serde_json::to_value(&status).map_err(|e| format!("{e}"))?;
         if let Some(obj) = val.as_object_mut() {
@@ -2038,7 +2062,8 @@ impl<'a> DevicesHandle<'a> {
         }
         let self_device_id = handle.device_id.to_string();
         let report = handle
-            .keys_mut().rotate_pq_epoch(exclude_classic_devices)
+            .keys_mut()
+            .rotate_pq_epoch(exclude_classic_devices)
             .map_err(|e| format!("{e}"))?;
         for excluded_id in &report.excluded_device_ids {
             if let Err(e) = baluard_core::device_manager::DeviceActivityIndex::remove_device(
@@ -2102,7 +2127,9 @@ impl<'a> DevicesHandle<'a> {
                 return Err("resetting your own member row would lock you out".into());
             }
             (
-                crate::domains::spaces::SpacesHandle::replacement_grants_for_member(handle, member_id)?,
+                crate::domains::spaces::SpacesHandle::replacement_grants_for_member(
+                    handle, member_id,
+                )?,
                 baluard_core::vault::recovery_kit::kit_exists(&handle.path).unwrap_or(false),
                 handle.vault_id,
             )
@@ -2129,7 +2156,8 @@ impl<'a> DevicesHandle<'a> {
             let mut guard = self.0.inner.write().await;
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             handle
-                .spaces_mut().member_reset(member_id, Some(replacement))
+                .spaces_mut()
+                .member_reset(member_id, Some(replacement))
                 .map_err(|e| e.to_string())?
         };
 
@@ -2188,7 +2216,10 @@ impl<'a> DevicesHandle<'a> {
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             if handle.is_unlocked() {
                 for (cid, _access) in &grants_to_restore {
-                    if let Err(e) = handle.spaces_mut().collection_rotate_key(*cid, Some(member_id)) {
+                    if let Err(e) = handle
+                        .spaces_mut()
+                        .collection_rotate_key(*cid, Some(member_id))
+                    {
                         rotation_failed.push(format!("{cid}: {e}"));
                     }
                 }
@@ -2237,7 +2268,8 @@ impl<'a> DevicesHandle<'a> {
 
         // Revoke + rekey: rotates root key, re-encrypts ciphers, writes keywrap
         let result = handle
-            .keys_mut().revoke_device_and_rekey(device_id)
+            .keys_mut()
+            .revoke_device_and_rekey(device_id)
             .map_err(|e| format!("Revocation failed: {e}"))?;
 
         // Clean activity index
@@ -2268,7 +2300,6 @@ impl<'a> DevicesHandle<'a> {
         }
         Ok(json.to_string())
     }
-
 
     /// List enrolled devices.
     pub async fn list(&self) -> Result<String, String> {
@@ -2461,6 +2492,4 @@ impl<'a> DevicesHandle<'a> {
         });
         Ok(json.to_string())
     }
-
-
 }

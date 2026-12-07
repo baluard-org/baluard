@@ -8,9 +8,7 @@
 use crate::host::{SharedVaultHost, SnapshotError, VaultPresence};
 use crate::proto::{GatewayRequest, GatewayResponse};
 use crate::state::{SharedVaultState, VaultState};
-use baluard_runtime::bridge_policy::{
-    after_mutation, merge_fanout_rows,
-};
+use baluard_runtime::bridge_policy::{after_mutation, merge_fanout_rows};
 
 use std::sync::Arc;
 
@@ -108,7 +106,6 @@ struct CloneFinalizePayload {
     #[serde(default)]
     master_password: Option<zeroize::Zeroizing<String>>,
 }
-
 
 /// Maximum frame size: 4MB (largest bucket is 1MB, leave headroom)
 const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
@@ -685,21 +682,7 @@ pub(crate) async fn verify_seal_change_password(
         return Err("Master password required to change the hardware seal".into());
     }
     let vault_key = state.vault_path.to_string_lossy().into_owned();
-    let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-        crate::rate_limit::ClaimResult::Allowed(p) => p,
-        crate::rate_limit::ClaimResult::Backoff(d) => {
-            return Err(format!(
-                "Too many failed attempts. Wait {}s before retrying.",
-                d.as_secs()
-            ));
-        }
-        crate::rate_limit::ClaimResult::LockedOut(d) => {
-            return Err(format!(
-                "Vault locked due to too many failed attempts. Wait {}s.",
-                d.as_secs()
-            ));
-        }
-    };
+    let permit = baluard_runtime::rate_limit::claim_vault_attempt(&vault_key)?;
     match state.auth().verify_master_password(master_password).await {
         Ok(()) => {
             permit.commit_success();
@@ -1161,10 +1144,7 @@ async fn route_host_request_inner(
                 confirm: payload.get("confirm").cloned(),
             };
             return match host.detach_vault(opts).await {
-                Ok(outcome) => ok_resp(
-                    serde_json::to_string(&outcome).unwrap_or_default(),
-                    None,
-                ),
+                Ok(outcome) => ok_resp(serde_json::to_string(&outcome).unwrap_or_default(), None),
                 Err(e) => err_response(e),
             };
         }
@@ -2075,7 +2055,7 @@ async fn handle_vault_pin_unlock(req: GatewayRequest, host: &SharedVaultHost) ->
         .and_then(|v| {
             v["pin"]
                 .as_str()
-                .map(str::to_string)
+                .map(|s| zeroize::Zeroizing::new(s.to_string()))
                 .ok_or_else(|| "missing pin".to_string())
         });
     match host.pin_unlock_vault(slug.as_deref(), pin).await {
@@ -2318,9 +2298,9 @@ fn handle_git_probe(mut req: GatewayRequest) -> GatewayResponse {
             serde_json::json!({ "ok": false, "kind": kind, "detail": detail }).to_string(),
             None,
         ),
-        Err(baluard_runtime::sync::BaluardError::Sync(
-            baluard_runtime::sync::SyncError::Busy,
-        )) => err_response("too many pending connection tests; try again in a moment".to_string()),
+        Err(baluard_runtime::sync::BaluardError::Sync(baluard_runtime::sync::SyncError::Busy)) => {
+            err_response("too many pending connection tests; try again in a moment".to_string())
+        }
         Err(baluard_runtime::sync::BaluardError::Sync(
             baluard_runtime::sync::SyncError::TimedOut,
         )) => err_response(
@@ -2436,29 +2416,18 @@ async fn handle_enroll_with_phrase(
         }
     };
     let vault_key = state.vault_path.to_string_lossy().into_owned();
-    let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-        crate::rate_limit::ClaimResult::Allowed(p) => p,
-        crate::rate_limit::ClaimResult::Backoff(d) => {
+    let permit = match baluard_runtime::rate_limit::claim_vault_attempt(&vault_key) {
+        Ok(p) => p,
+        Err(msg) => {
             if inserted_fresh {
                 host.close_if_same(&target_slug, &state).await;
             }
-            return err_response(format!(
-                "Too many failed attempts. Wait {}s before retrying.",
-                d.as_secs()
-            ));
-        }
-        crate::rate_limit::ClaimResult::LockedOut(d) => {
-            if inserted_fresh {
-                host.close_if_same(&target_slug, &state).await;
-            }
-            return err_response(format!(
-                "Vault locked due to too many failed attempts. Wait {}s.",
-                d.as_secs()
-            ));
+            return err_response(msg);
         }
     };
     let result = state
-        .devices().enroll_with_recovery_phrase(&phrase, &master_password)
+        .devices()
+        .enroll_with_recovery_phrase(&phrase, &master_password)
         .await;
     match result {
         Ok(json) => {
@@ -2603,21 +2572,11 @@ async fn handle_recover_kit(mut req: GatewayRequest, host: &SharedVaultHost) -> 
     // keyed on the vault path; the 24-word entropy stays the real
     // defense since the kit rides the public git repo.
     let vault_key = path.to_string_lossy().into_owned();
-    let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-        crate::rate_limit::ClaimResult::Allowed(p) => p,
-        crate::rate_limit::ClaimResult::Backoff(d) => {
+    let permit = match baluard_runtime::rate_limit::claim_vault_attempt(&vault_key) {
+        Ok(p) => p,
+        Err(msg) => {
             req.payload.zeroize();
-            return err_response(format!(
-                "Too many failed attempts. Wait {}s before retrying.",
-                d.as_secs()
-            ));
-        }
-        crate::rate_limit::ClaimResult::LockedOut(d) => {
-            req.payload.zeroize();
-            return err_response(format!(
-                "Vault locked due to too many failed attempts. Wait {}s.",
-                d.as_secs()
-            ));
+            return err_response(msg);
         }
     };
     // Evict any live handle before rewriting meta files (review S7):
@@ -2625,14 +2584,16 @@ async fn handle_recover_kit(mut req: GatewayRequest, host: &SharedVaultHost) -> 
     // stale device keys in memory. The next unlock reloads from disk.
     host.close(&slug).await;
     let result = match password {
-        Some(password) => baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
-            &path,
-            &phrase,
-            &password,
-            &device_name,
-        )
-        .map(|device_id| serde_json::json!({ "device_id": device_id.to_string() }).to_string())
-        .map_err(|e| e.to_string()),
+        Some(password) => {
+            baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
+                &path,
+                &phrase,
+                &password,
+                &device_name,
+            )
+            .map(|device_id| serde_json::json!({ "device_id": device_id.to_string() }).to_string())
+            .map_err(|e| e.to_string())
+        }
         None => Err("Missing 'password' in recovery payload".to_string()),
     };
     req.payload.zeroize();
@@ -2711,7 +2672,8 @@ async fn handle_join_poll(req: GatewayRequest, host: &SharedVaultHost) -> Gatewa
     }
 
     let outcome = baluard_runtime::sync::join_poll(&path);
-    let payload = serde_json::json!({ "introduced": outcome.introduced, "approved": outcome.approved });
+    let payload =
+        serde_json::json!({ "introduced": outcome.introduced, "approved": outcome.approved });
     ok_resp(payload.to_string(), None)
 }
 
@@ -3117,10 +3079,8 @@ async fn handle_vault_clone_finalize(
 
 /// Route a GatewayRequest to the appropriate baluard-core function.
 ///
-/// R7-2: Protected actions require a valid session token obtained at unlock.
-/// Phase 6: the caller already resolved the target `Arc<VaultState>`; the
-/// token check here is per-vault (constant-time compare against THIS vault's
-/// token only). A vault-A token is rejected for a vault-B operation.
+/// Daemon-side hooks for `WireAdapter::dispatch`: token refresh before
+/// network sync and registry provider metadata persistence on remote setup.
 struct DaemonWireHooks;
 
 impl baluard_runtime::wire::WireHooks for DaemonWireHooks {
@@ -3143,15 +3103,7 @@ impl baluard_runtime::wire::WireHooks for DaemonWireHooks {
             let _ = tokio::task::spawn_blocking(move || {
                 if let Ok(mut reg) = baluard_core::vault::registry::VaultRegistry::load_locked() {
                     let slug = reg.slug_for_path(&reg_path);
-                    let provider = if remote_url.contains("github.com") {
-                        Some("github".to_string())
-                    } else if remote_url.contains("gitlab.com") {
-                        Some("gitlab".to_string())
-                    } else if remote_url.contains("codeberg.org") {
-                        Some("codeberg".to_string())
-                    } else {
-                        None
-                    };
+                    let provider = baluard_runtime::sync::infer_provider_from_url(&remote_url);
                     if let Some(slug) = slug.filter(|_| provider.is_some())
                         && let Some(entry) = reg.vaults.get_mut(&slug)
                     {
@@ -3241,14 +3193,12 @@ async fn route_request_inner(
         // (before the token gate). Any further routing bug fails closed via
         // the default-deny token check or the `_ =>` arm below.
 
-
         // vault.biometric_unlock is intercepted at host level
         // (handle_vault_biometric_unlock) because it needs the resolved
         // slug to satisfy the desktop's {slug} token-filing contract.
 
         // Validate master password without storing to keychain.
         // Used by the Tauri biometry plugin flow: validate here, store there.
-
         "sync.disconnect" => match sync_disconnect(&state.vault_path, &req.payload).await {
             Ok(json) => ok_resp(json, token_str),
             Err(e) => err_response(e),
@@ -3712,7 +3662,11 @@ async fn route_request_inner(
             }
         }
 
-        action => match state.wire().dispatch(action, &mut req.payload, &DaemonWireHooks).await {
+        action => match state
+            .wire()
+            .dispatch(action, &mut req.payload, &DaemonWireHooks)
+            .await
+        {
             Ok(reply) => ok_resp(reply.body, token_str),
             Err(e) => err_response(e.to_string()),
         },
@@ -3787,15 +3741,20 @@ async fn sync_disconnect(
         let confirm = payload.get("confirm").cloned();
         let gate_path = vault_path.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            baluard_runtime::host::verify_destroy_confirm(&gate_path, vault_id, confirm.as_ref(), true)
+            baluard_runtime::host::verify_destroy_confirm(
+                &gate_path,
+                vault_id,
+                confirm.as_ref(),
+                true,
+            )
         })
         .await
         .map_err(|e| format!("verification task failed: {e}"))
         .and_then(|r| r)?;
     }
 
-    let status = baluard_runtime::sync::status(vault_path)
-        .map_err(|e| format!("No git repo: {e}"))?;
+    let status =
+        baluard_runtime::sync::status(vault_path).map_err(|e| format!("No git repo: {e}"))?;
     if !status.initialized {
         return Err("No git repo initialized".to_string());
     }
@@ -4130,10 +4089,8 @@ fn clone_refusal_prefixes_match_the_frontend_matcher() {
 mod tests {
     use super::{
         HOST_ACTIONS, HOST_ONLY_ACTIONS, SENTINEL_FORWARDED_ACTIONS, TOKEN_EXEMPT_ACTIONS,
-        action_requires_session_token, repo_web_url_from_remote,
-        route_request,
+        action_requires_session_token, repo_web_url_from_remote, route_request,
     };
-    use baluard_runtime::host::parse_repo_owner_name;
     use crate::proto::GatewayRequest;
     use crate::state::VaultState;
 
@@ -4556,51 +4513,6 @@ mod tests {
         // The synthesized fallback shape and a normal user slug must pass.
         assert!(validate_slug("vault-1a2b3c4d").is_ok());
         assert!(validate_slug("my-vault").is_ok());
-    }
-
-    /// Covers the URL forms `sync_disconnect` must extract owner/name from.
-    /// If this breaks, the destructive delete-remote path silently no-ops
-    /// (returns Err on the now-unparseable URL instead of deleting).
-    #[test]
-    fn parse_repo_owner_name_handles_common_forms() {
-        // SSH (git@)
-        assert_eq!(
-            parse_repo_owner_name("git@github.com:alice/vault.git"),
-            Some(("alice".into(), "vault".into()))
-        );
-        // HTTPS, no .git
-        assert_eq!(
-            parse_repo_owner_name("https://gitlab.com/bob/secrets"),
-            Some(("bob".into(), "secrets".into()))
-        );
-        // HTTPS with .git suffix stripped
-        assert_eq!(
-            parse_repo_owner_name("https://codeberg.org/carol/data.git"),
-            Some(("carol".into(), "data".into()))
-        );
-        // Self-hosted GitLab with a port
-        assert_eq!(
-            parse_repo_owner_name("https://git.example.com:8443/dan/proj.git"),
-            Some(("dan".into(), "proj".into()))
-        );
-    }
-
-    /// Garbage in -> None out. The caller turns this into an explicit error,
-    /// never a silent skip of the destructive op.
-    #[test]
-    fn parse_repo_owner_name_rejects_garbage() {
-        // GitLab subgroup paths refuse rather than delete a truncated
-        // (wrong) project path.
-        assert_eq!(
-            parse_repo_owner_name("https://gitlab.com/group/sub/repo.git"),
-            None
-        );
-        assert_eq!(
-            parse_repo_owner_name("git@gitlab.com:group/sub/repo.git"),
-            None
-        );
-        assert_eq!(parse_repo_owner_name("not-a-url"), None);
-        assert_eq!(parse_repo_owner_name(""), None);
     }
 
     /// The manual-delete link offered when provider-side delete fails must

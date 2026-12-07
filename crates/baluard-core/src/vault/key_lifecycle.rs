@@ -8,11 +8,15 @@ use uuid::Uuid;
 use zeroize::Zeroize;
 
 use super::cipher;
-use super::handle::{cache_device_signing_key, cached_device_signing_key, identity_artifact_snapshots, load_device_privkeys, parse_privkey_json, remove_tmp_files, remove_tmp_files_recursive, set_owner_only, UnlockedState, VaultHandle, VaultState};
-use crate::types::CipherInput;
+use super::handle::{
+    UnlockedState, VaultHandle, VaultState, cache_device_signing_key, cached_device_signing_key,
+    identity_artifact_snapshots, load_device_privkeys, parse_privkey_json, remove_tmp_files,
+    remove_tmp_files_recursive, set_owner_only,
+};
 use crate::crypto::{hkdf_derive, hpke_wrap, kdf, signature};
 use crate::error::{BaluardError, VaultError};
 use crate::keys::hierarchy::RootKey;
+use crate::types::CipherInput;
 
 pub use super::space_access::{MemberRemovalReport, SpaceFlipReport};
 
@@ -90,7 +94,7 @@ impl Drop for RotationGuard {
     }
 }
 
-/// Remove .tmp files in a single directory (non-recursive).
+/// Read-only view of key lifecycle, identity, and rotation operations on a [`VaultHandle`].
 #[derive(Clone, Copy)]
 pub struct KeyLifecycleView<'a>(pub(crate) &'a VaultHandle);
 
@@ -136,7 +140,8 @@ impl<'a> KeyLifecycleMut<'a> {
         // (meta/members/<m>/), never in the synced meta/ root (meta/**
         // is admin-only and identity artifacts are per-member state).
         // Founder/legacy devices keep the meta/ paths.
-        let member_scoped = crate::vault::members::member_id_for_device(&self.0.path, self.0.device_id);
+        let member_scoped =
+            crate::vault::members::member_id_for_device(&self.0.path, self.0.device_id);
         // S1a-5/S1a-6: a tombstoned member (reset OR removal) cannot
         // rotate — the row is dead (their commits are refused at
         // verification anyway).
@@ -152,7 +157,8 @@ impl<'a> KeyLifecycleMut<'a> {
             }
         }
         let identity_path = match member_scoped {
-            Some(m) => self.0
+            Some(m) => self
+                .0
                 .path
                 .join(crate::vault::members::MEMBERS_DIR)
                 .join(m.to_string())
@@ -160,7 +166,8 @@ impl<'a> KeyLifecycleMut<'a> {
             None => self.0.path.join("meta/identity.enc"),
         };
         let escrow_path = match member_scoped {
-            Some(m) => self.0
+            Some(m) => self
+                .0
                 .path
                 .join(crate::vault::members::MEMBERS_DIR)
                 .join(m.to_string())
@@ -323,7 +330,6 @@ impl<'a> KeyLifecycleMut<'a> {
         );
         Ok(())
     }
-
 
     /// Unlock the vault using a pre-derived KEK, skipping the expensive
     /// Argon2id derivation. Runs the shared unlock tail: derive session/sync
@@ -516,7 +522,6 @@ impl<'a> KeyLifecycleMut<'a> {
         Ok(phrase.phrase())
     }
 
-
     /// Change the master password. Requires unlocked vault.
     ///
     /// H1 fix: Re-derives KEK, re-wraps the Root Key, re-encrypts the KEK canary,
@@ -553,7 +558,6 @@ impl<'a> KeyLifecycleMut<'a> {
         Ok(())
     }
 
-
     /// Commit the keys a completed change_master_password_files produced.
     /// A no-op on a locked vault: the files already carry the new keys
     /// and the next unlock verifies them.
@@ -567,7 +571,6 @@ impl<'a> KeyLifecycleMut<'a> {
             u.devkey_seal = new_devkey_seal;
         }
     }
-
 
     /// Complete the post-quantum upgrade by rotating to a fresh hybrid-only Root
     /// Key epoch and stamping `meta/min-client-version.json`. When
@@ -649,7 +652,8 @@ impl<'a> KeyLifecycleMut<'a> {
             excluded_device_ids,
             skipped_entries,
             migrated_files,
-            min_client_version_stamped: self.0
+            min_client_version_stamped: self
+                .0
                 .path
                 .join(super::min_version::MIN_CLIENT_VERSION_FILE)
                 .exists(),
@@ -665,17 +669,17 @@ impl<'a> KeyLifecycleMut<'a> {
         })
     }
 
-
     /// Lock the vault: zeroize all key material.
     /// File timestamp normalization runs in a background thread to avoid
     /// blocking the lock operation on large vaults.
     ///
     /// Requires unlocked vault.
     pub fn rotate_root_key(&mut self) -> Result<(), BaluardError> {
-        self.0.spaces().quorum_gate("rotate_root_key", &serde_json::json!({}))?;
+        self.0
+            .spaces()
+            .quorum_gate("rotate_root_key", &serde_json::json!({}))?;
         self.rotate_root_key_internal(&[]).map(|_| ())
     }
-
 
     /// The un-gated rotation worker. Internal callers that run under a
     /// DIFFERENT op's already-approved quorum (member removal's
@@ -768,10 +772,15 @@ impl<'a> KeyLifecycleMut<'a> {
             // A corrupt entry must not abort the rotation mid-offboarding:
             // after the tombstone there is no retry, so the damaged file is
             // named loudly and left behind instead (2026-10-01 review).
-            let mut existing = match self.0.ciphers()
+            let mut existing = match self
+                .0
+                .ciphers()
                 .ensure_item_schema_writable(unlocked, &file_path, &file)
-                .and_then(|()| self.0.ciphers().try_decrypt_cipher_at(unlocked, &file_path, &file))
-            {
+                .and_then(|()| {
+                    self.0
+                        .ciphers()
+                        .try_decrypt_cipher_at(unlocked, &file_path, &file)
+                }) {
                 Ok(c) => c,
                 Err(e) => {
                     // Bytes-level rewrap for entries this build cannot
@@ -810,7 +819,8 @@ impl<'a> KeyLifecycleMut<'a> {
                     .id
                     .parse()
                     .map_err(|e| VaultError::Corrupt(format!("attachment id not a uuid: {e}")))?;
-                let attach_dir = self.0
+                let attach_dir = self
+                    .0
                     .path
                     .join("entries")
                     .join(cipher_id.to_string())
@@ -882,7 +892,7 @@ impl<'a> KeyLifecycleMut<'a> {
             // Zeroize decrypted plaintext after re-encrypt (B-5: rotate_root_key
             // previously skipped this, leaving every secret in freed heap
             // after a routine non-revocation rotation).
-            KeyLifecycleView::zeroize_decrypted_cipher(&mut existing);
+            zeroize_decrypted_cipher(&mut existing);
 
             // Write to .tmp path (staged)
             let tmp_path = file_path.with_extension("enc.tmp");
@@ -924,20 +934,21 @@ impl<'a> KeyLifecycleMut<'a> {
 
         // Phase 3: Write new keywrap file (staged)
         let seal_key = self.0.devkey_seal();
-        let privkeys = match load_device_privkeys(&self.0.path, self.0.device_id, seal_key.as_deref()) {
-            Ok(k) => k,
-            Err(_) => {
-                // Cleanup staged files on error
-                for (tmp, _) in &staged_renames {
-                    let _ = std::fs::remove_file(tmp);
+        let privkeys =
+            match load_device_privkeys(&self.0.path, self.0.device_id, seal_key.as_deref()) {
+                Ok(k) => k,
+                Err(_) => {
+                    // Cleanup staged files on error
+                    for (tmp, _) in &staged_renames {
+                        let _ = std::fs::remove_file(tmp);
+                    }
+                    let _ = std::fs::remove_file(&canary_tmp);
+                    return Err(VaultError::NotFound(
+                        "device private key not found for keywrap".into(),
+                    )
+                    .into());
                 }
-                let _ = std::fs::remove_file(&canary_tmp);
-                return Err(VaultError::NotFound(
-                    "device private key not found for keywrap".into(),
-                )
-                .into());
-            }
-        };
+            };
         let x25519_public = x25519_dalek::PublicKey::from(&privkeys.x25519);
         let self_hybrid_pub = privkeys
             .hybrid
@@ -951,7 +962,8 @@ impl<'a> KeyLifecycleMut<'a> {
             &x25519_public,
             self_hybrid_pub.as_deref(),
         )?;
-        let keywrap_path = self.0
+        let keywrap_path = self
+            .0
             .path
             .join(format!("meta/keywrap/{}.json", self.0.device_id));
         let keywrap_tmp = keywrap_path.with_extension("json.tmp");
@@ -971,7 +983,9 @@ impl<'a> KeyLifecycleMut<'a> {
         let recipient_keys = self.0.device_manager.registry.device_recipient_keys();
         for (dev_id, dev_classic, dev_hybrid) in
             recipient_keys.into_iter().filter(|(dev_id, _, _)| {
-                (*dev_id == self.0.device_id || !flipped || self.0.spaces().device_maps_to_admin(*dev_id))
+                (*dev_id == self.0.device_id
+                    || !flipped
+                    || self.0.spaces().device_maps_to_admin(*dev_id))
                     && !skip_wrapping.contains(dev_id)
             })
         {
@@ -1028,8 +1042,10 @@ impl<'a> KeyLifecycleMut<'a> {
         let old_templates = self.0.peers().templates_list()?;
         // S3-1 rotation coverage: decrypt collection content keys with the
         // outgoing SGK before the swap (rewrapped post-swap).
-        let old_collection_keys =
-            crate::vault::collections::collect_content_keys(&self.0.path, self.0.unlocked().sgk()?)?;
+        let old_collection_keys = crate::vault::collections::collect_content_keys(
+            &self.0.path,
+            self.0.unlocked().sgk()?,
+        )?;
         // S3-7a: open the SMK with the OUTGOING root (the store is sealed
         // under it). Any failure means no usable SMK rides this rotation:
         // unprepared (NotFound) or already-dead (damaged by a previous
@@ -1057,9 +1073,12 @@ impl<'a> KeyLifecycleMut<'a> {
         // S1b-1: the activity log rides the meta IKM — read pre-swap.
         // Local-only per-device file: an unreadable log (key-source
         // transition) reads as empty; the post-swap save re-seals it.
-        let old_events =
-            crate::vault::events::load(&self.0.path, self.0.vault_id, &self.0.unlocked().meta_ikm())
-                .unwrap_or_default();
+        let old_events = crate::vault::events::load(
+            &self.0.path,
+            self.0.vault_id,
+            &self.0.unlocked().meta_ikm(),
+        )
+        .unwrap_or_default();
         // S4-2 rotation coverage: group keys ride the same pre-swap read
         // (gk_wrapped is SGK-epoch-sealed; gkwraps and ckwraps are
         // identity/GK-keyed and rotation-invariant).
@@ -1089,12 +1108,15 @@ impl<'a> KeyLifecycleMut<'a> {
 
         // H4 fix: proper epoch lifecycle through DeviceManager
         // Clean transition: old ACTIVE -> new ACTIVE (single-device shortcut)
-        self.0.device_manager
+        self.0
+            .device_manager
             .single_device_commit_rotation(new_epoch)?;
 
         // Fire observer hook
         if let Some(vp) = self.0.vault_path_as_ref() {
-            self.0.device_manager.notify_rotation_committed(new_epoch, vp);
+            self.0
+                .device_manager
+                .notify_rotation_committed(new_epoch, vp);
         }
 
         // Re-encrypt folders/tags/profile/settings/generator history with the
@@ -1127,7 +1149,11 @@ impl<'a> KeyLifecycleMut<'a> {
         // S1a-3: address book re-encrypted under the new contacts key.
         self.0.peers().save_contacts(&old_contacts)?;
         // S2 IS-4b: outbox registries re-encrypted under the new key.
-        crate::vault::outbox::save_owner_registry(&self.0.path, &*self.0.peers().outbox_key()?, &old_outboxes)?;
+        crate::vault::outbox::save_owner_registry(
+            &self.0.path,
+            &*self.0.peers().outbox_key()?,
+            &old_outboxes,
+        )?;
         crate::vault::outbox::save_links(&self.0.path, &*self.0.peers().outbox_key()?, &old_links)?;
         crate::vault::templates::save_templates(
             &self.0.path,
@@ -1186,7 +1212,6 @@ impl<'a> KeyLifecycleMut<'a> {
 
         Ok(skipped_entries)
     }
-
 
     ///
     /// Generates a new Root Key, wraps it for all enrolled devices,
@@ -1250,7 +1275,8 @@ impl<'a> KeyLifecycleMut<'a> {
         let mut _guard = RotationGuard::new(&self.0.path);
 
         // ── Commit: revoke in registry and get new root key ──
-        let mut result = self.0
+        let mut result = self
+            .0
             .device_manager
             .revoke_device_and_rotate(target_device_id, self.0.device_id)?;
         let new_root_key = result
@@ -1308,10 +1334,15 @@ impl<'a> KeyLifecycleMut<'a> {
             )?;
             // Same corrupt-entry skip as the twin loop above: one garbage
             // file must not brick a removal's rotation.
-            let mut existing = match self.0.ciphers()
+            let mut existing = match self
+                .0
+                .ciphers()
                 .ensure_item_schema_writable(unlocked, &file_path, &file)
-                .and_then(|()| self.0.ciphers().try_decrypt_cipher_at(unlocked, &file_path, &file))
-            {
+                .and_then(|()| {
+                    self.0
+                        .ciphers()
+                        .try_decrypt_cipher_at(unlocked, &file_path, &file)
+                }) {
                 Ok(c) => c,
                 Err(e) => {
                     // Bytes-level rewrap for entries this build cannot
@@ -1345,7 +1376,8 @@ impl<'a> KeyLifecycleMut<'a> {
                     .id
                     .parse()
                     .map_err(|e| VaultError::Corrupt(format!("attachment id not a uuid: {e}")))?;
-                let attach_dir = self.0
+                let attach_dir = self
+                    .0
                     .path
                     .join("entries")
                     .join(cipher_id.to_string())
@@ -1416,7 +1448,7 @@ impl<'a> KeyLifecycleMut<'a> {
 
             // Zeroize decrypted plaintext after use (B-5: shared helper so
             // rotate_root_key and revoke_device_and_rekey cannot drift).
-            KeyLifecycleView::zeroize_decrypted_cipher(&mut existing);
+            zeroize_decrypted_cipher(&mut existing);
 
             let tmp_path = file_path.with_extension("enc.tmp");
             std::fs::write(&tmp_path, &new_file.envelope_bytes)?;
@@ -1468,7 +1500,8 @@ impl<'a> KeyLifecycleMut<'a> {
             &x25519_public,
             self_hybrid_pub.as_deref(),
         )?;
-        let keywrap_path = self.0
+        let keywrap_path = self
+            .0
             .path
             .join(format!("meta/keywrap/{}.json", self.0.device_id));
         let keywrap_tmp = keywrap_path.with_extension("json.tmp");
@@ -1485,7 +1518,8 @@ impl<'a> KeyLifecycleMut<'a> {
         std::fs::rename(&keywrap_tmp, &keywrap_path)?;
 
         // ── Remove revoked device's keywrap file ──
-        let revoked_keywrap = self.0
+        let revoked_keywrap = self
+            .0
             .path
             .join(format!("meta/keywrap/{target_device_id}.json"));
         let _ = std::fs::remove_file(&revoked_keywrap);
@@ -1519,8 +1553,10 @@ impl<'a> KeyLifecycleMut<'a> {
         let old_templates = self.0.peers().templates_list()?;
         // S3-1 rotation coverage: decrypt collection content keys with the
         // outgoing SGK before the swap (rewrapped post-swap).
-        let old_collection_keys =
-            crate::vault::collections::collect_content_keys(&self.0.path, self.0.unlocked().sgk()?)?;
+        let old_collection_keys = crate::vault::collections::collect_content_keys(
+            &self.0.path,
+            self.0.unlocked().sgk()?,
+        )?;
         // S3-7a: open the SMK with the OUTGOING root (the store is sealed
         // under it). Any failure means no usable SMK rides this rotation:
         // unprepared (NotFound) or already-dead (damaged by a previous
@@ -1548,9 +1584,12 @@ impl<'a> KeyLifecycleMut<'a> {
         // S1b-1: the activity log rides the meta IKM — read pre-swap.
         // Local-only per-device file: an unreadable log (key-source
         // transition) reads as empty; the post-swap save re-seals it.
-        let old_events =
-            crate::vault::events::load(&self.0.path, self.0.vault_id, &self.0.unlocked().meta_ikm())
-                .unwrap_or_default();
+        let old_events = crate::vault::events::load(
+            &self.0.path,
+            self.0.vault_id,
+            &self.0.unlocked().meta_ikm(),
+        )
+        .unwrap_or_default();
         // S4-2 rotation coverage: group keys ride the same pre-swap read
         // (gk_wrapped is SGK-epoch-sealed; gkwraps and ckwraps are
         // identity/GK-keyed and rotation-invariant).
@@ -1584,7 +1623,9 @@ impl<'a> KeyLifecycleMut<'a> {
         self.0.sync_registry_from_device_manager();
 
         if let Some(vp) = self.0.vault_path_as_ref() {
-            self.0.device_manager.notify_rotation_committed(new_epoch, vp);
+            self.0
+                .device_manager
+                .notify_rotation_committed(new_epoch, vp);
         }
 
         // Re-encrypt folders/tags/profile/settings/generator history with the
@@ -1617,7 +1658,11 @@ impl<'a> KeyLifecycleMut<'a> {
         // S1a-3: address book re-encrypted under the new contacts key.
         self.0.peers().save_contacts(&old_contacts)?;
         // S2 IS-4b: outbox registries re-encrypted under the new key.
-        crate::vault::outbox::save_owner_registry(&self.0.path, &*self.0.peers().outbox_key()?, &old_outboxes)?;
+        crate::vault::outbox::save_owner_registry(
+            &self.0.path,
+            &*self.0.peers().outbox_key()?,
+            &old_outboxes,
+        )?;
         crate::vault::outbox::save_links(&self.0.path, &*self.0.peers().outbox_key()?, &old_links)?;
         crate::vault::templates::save_templates(
             &self.0.path,
@@ -1675,7 +1720,6 @@ impl<'a> KeyLifecycleMut<'a> {
         Ok(result)
     }
 
-
     /// Finalize a rotation after quorum is reached (or single-device self-ack).
     ///
     /// This method:
@@ -1714,7 +1758,7 @@ impl<'a> KeyLifecycleMut<'a> {
             }
         };
 
-                let ack_sig = signature::sign(&signing_key, &sign_input)?;
+        let ack_sig = signature::sign(&signing_key, &sign_input)?;
 
         let ack = crate::device_manager::RotationAck {
             epoch: tx.new_epoch,
@@ -1725,7 +1769,6 @@ impl<'a> KeyLifecycleMut<'a> {
 
         self.0.device_manager.record_ack(ack)
     }
-
 }
 
 impl<'a> KeyLifecycleView<'a> {
@@ -1867,7 +1910,6 @@ impl<'a> KeyLifecycleView<'a> {
         Ok((new_session_key, new_devkey_seal))
     }
 
-
     /// Migrate plaintext metadata files to encrypted format.
     /// Inspect the vault's post-quantum rollout state across enrolled devices,
     /// including mixed-fleet grace period tracking (14 days default).
@@ -1900,7 +1942,8 @@ impl<'a> KeyLifecycleView<'a> {
             .unwrap_or(0);
         let all_hybrid = classic_device_ids.is_empty();
         let grace_expired = !all_hybrid && grace_elapsed_secs >= PQ_MIXED_FLEET_GRACE_SECS;
-        let min_client_version_stamped = self.0
+        let min_client_version_stamped = self
+            .0
             .path
             .join(super::min_version::MIN_CLIENT_VERSION_FILE)
             .exists();
@@ -1918,12 +1961,10 @@ impl<'a> KeyLifecycleView<'a> {
         })
     }
 
-
     /// Backwards-compatible wrapper for [`Self::migrate_vault_to_v4`].
     pub fn migrate_vault_to_v3(&self) -> Result<usize, BaluardError> {
         self.migrate_vault_to_v4()
     }
-
 
     /// Transparently migrate v1, v2, and v3 envelopes to `BALUARD_VERSION` (v4),
     /// and stamp `meta/min-client-version.json` once the vault is ready for v4.
@@ -2057,7 +2098,10 @@ impl<'a> KeyLifecycleView<'a> {
                 }
 
                 if let Ok(key) = hkdf_derive::derive_activity_key(root.as_bytes())
-                    && Self::rewrap_meta_envelope_to_v4(&self.0.path.join("meta/activity.enc"), &key)
+                    && Self::rewrap_meta_envelope_to_v4(
+                        &self.0.path.join("meta/activity.enc"),
+                        &key,
+                    )
                 {
                     git_migrated += 1;
                 }
@@ -2086,7 +2130,8 @@ impl<'a> KeyLifecycleView<'a> {
                 if Self::rewrap_meta_envelope_to_v4(&self.0.path.join("meta/folders.enc"), &key) {
                     git_migrated += 1;
                 }
-                git_migrated += Self::rewrap_meta_dir_to_v4(&self.0.path.join("meta/folders"), &key);
+                git_migrated +=
+                    Self::rewrap_meta_dir_to_v4(&self.0.path.join("meta/folders"), &key);
             }
             if let Ok(key) = hkdf_derive::derive_tags_key(&meta_ikm) {
                 if Self::rewrap_meta_envelope_to_v4(&self.0.path.join("meta/tags.enc"), &key) {
@@ -2097,7 +2142,8 @@ impl<'a> KeyLifecycleView<'a> {
             let events_path = self.0.path.join("meta/share-events.enc");
             if let Ok(bytes) = std::fs::read(&events_path)
                 && bytes.first().is_some_and(|&v| v < crate::BALUARD_VERSION)
-                && let Ok(events) = crate::vault::events::load(&self.0.path, self.0.vault_id, &meta_ikm)
+                && let Ok(events) =
+                    crate::vault::events::load(&self.0.path, self.0.vault_id, &meta_ikm)
                 && crate::vault::events::save_with_version(
                     crate::BALUARD_VERSION,
                     &self.0.path,
@@ -2115,7 +2161,10 @@ impl<'a> KeyLifecycleView<'a> {
             // and this admin device holds its Ed25519 signing key. Prefer the
             // session's cached signing key so unlocked hardware-key handles never
             // re-tap the security key when the floor already needs stamping.
-            let min_ver_path = self.0.path.join(super::min_version::MIN_CLIENT_VERSION_FILE);
+            let min_ver_path = self
+                .0
+                .path
+                .join(super::min_version::MIN_CLIENT_VERSION_FILE);
             let had_min_ver = min_ver_path.exists();
             let needs_min_ver_bump = if !had_min_ver {
                 true
@@ -2133,7 +2182,8 @@ impl<'a> KeyLifecycleView<'a> {
                     .is_some_and(|(cur, tgt)| cur < tgt)
             };
             if needs_min_ver_bump
-                && self.0
+                && self
+                    .0
                     .device_manager
                     .registry
                     .devices
@@ -2169,7 +2219,6 @@ impl<'a> KeyLifecycleView<'a> {
         Ok(git_migrated)
     }
 
-
     fn migrate_cipher_file_to_v4(&self, unlocked: &UnlockedState, file_path: &Path) -> bool {
         let Some(cipher_id) = file_path
             .file_name()
@@ -2188,9 +2237,12 @@ impl<'a> KeyLifecycleView<'a> {
         let Ok(enc_env) = crate::vault::envelope::deserialize(&bytes) else {
             return false;
         };
-        let Ok(item_key) =
-            self.0.ciphers().resolve_item_key(unlocked, file_path, cipher_id, enc_env.header.key_epoch)
-        else {
+        let Ok(item_key) = self.0.ciphers().resolve_item_key(
+            unlocked,
+            file_path,
+            cipher_id,
+            enc_env.header.key_epoch,
+        ) else {
             return false;
         };
         let file = crate::vault::cipher::CipherFile {
@@ -2216,7 +2268,6 @@ impl<'a> KeyLifecycleView<'a> {
         };
         super::write_vault_file(file_path, &new_file.envelope_bytes).is_ok()
     }
-
 
     fn migrate_attachment_file_to_v4(
         &self,
@@ -2244,9 +2295,12 @@ impl<'a> KeyLifecycleView<'a> {
         let Some(cipher_path) = self.find_cipher_file_path(cipher_id) else {
             return false;
         };
-        let Ok(item_key) =
-            self.0.ciphers().resolve_item_key(unlocked, &cipher_path, cipher_id, enc_env.header.key_epoch)
-        else {
+        let Ok(item_key) = self.0.ciphers().resolve_item_key(
+            unlocked,
+            &cipher_path,
+            cipher_id,
+            enc_env.header.key_epoch,
+        ) else {
             return false;
         };
         let Ok(pt) = crate::vault::attachment::decrypt_attachment(
@@ -2273,7 +2327,6 @@ impl<'a> KeyLifecycleView<'a> {
         super::write_vault_file(att_path, &new_bytes).is_ok()
     }
 
-
     fn find_cipher_file_path(&self, cipher_id: Uuid) -> Option<std::path::PathBuf> {
         let filename = format!("{cipher_id}.enc");
         for root_dir in ["ciphers", "trash"] {
@@ -2293,7 +2346,6 @@ impl<'a> KeyLifecycleView<'a> {
         }
         None
     }
-
 
     fn rewrap_meta_envelope_to_v4(path: &Path, key: &[u8; 32]) -> bool {
         let Ok(bytes) = std::fs::read(path) else {
@@ -2321,7 +2373,6 @@ impl<'a> KeyLifecycleView<'a> {
         super::write_vault_file(path, &new_bytes).is_ok()
     }
 
-
     fn rewrap_meta_dir_to_v4(dir: &Path, key: &[u8; 32]) -> usize {
         if !dir.is_dir() {
             return 0;
@@ -2341,7 +2392,6 @@ impl<'a> KeyLifecycleView<'a> {
         count
     }
 
-
     /// Zeroize sensitive plaintext fields of a decrypted cipher in place.
     ///
     /// Shared by `rotate_root_key` and `revoke_device_and_rekey` so the
@@ -2352,120 +2402,6 @@ impl<'a> KeyLifecycleView<'a> {
     /// Mirrors the field set in [`crate::sync::conflict::ConflictInfo::drop`].
     /// Notes, custom-field hidden values, and the kind-specific secret fields
     /// (Login password/TOTP/passkey keys, Card number/code, SshKey private
-    /// key) are zeroized. Public/non-secret fields (names, URIs, etc.) are
-    /// left for the caller to drop normally.
-    pub(crate) fn zeroize_decrypted_cipher(existing: &mut crate::types::Cipher) {
-        use zeroize::Zeroize;
-        if let Some(n) = existing.notes.as_mut() {
-            n.zeroize();
-        }
-        for cf in existing.custom_fields.iter_mut() {
-            if matches!(cf.field_type, crate::types::CustomFieldType::Hidden) {
-                cf.value.zeroize();
-            }
-        }
-        match &mut existing.kind {
-            crate::types::CipherKind::Login(d) => {
-                if let Some(p) = d.password.as_mut() {
-                    p.zeroize();
-                }
-                if let Some(u) = d.username.as_mut() {
-                    u.zeroize();
-                }
-                if let Some(t) = d.totp_uri.as_mut() {
-                    t.zeroize();
-                }
-                if let Some(ref mut fido2_list) = d.fido2_credentials {
-                    for pk in fido2_list.iter_mut() {
-                        if let Some(k) = pk.private_key.as_mut() {
-                            k.zeroize();
-                        }
-                        if let Some(k) = pk.prf_key.as_mut() {
-                            k.zeroize();
-                        }
-                        // BW imports keep the PKCS#8 private key in key_value.
-                        pk.key_value.zeroize();
-                    }
-                }
-            }
-            crate::types::CipherKind::Card(d) => {
-                if let Some(n) = d.number.as_mut() {
-                    n.zeroize();
-                }
-                if let Some(c) = d.code.as_mut() {
-                    c.zeroize();
-                }
-            }
-            crate::types::CipherKind::SshKey(d) => {
-                if let Some(k) = d.private_key.as_mut() {
-                    k.zeroize();
-                }
-            }
-            crate::types::CipherKind::SigningKey(d) => {
-                if let Some(k) = d.private_key.as_mut() {
-                    k.zeroize();
-                }
-                if let Some(k) = d.passphrase.as_mut() {
-                    k.zeroize();
-                }
-            }
-            crate::types::CipherKind::Identity(d) => {
-                for secret in [
-                    d.username.as_mut(),
-                    d.email.as_mut(),
-                    d.passport_number.as_mut(),
-                    d.license_number.as_mut(),
-                    d.ssn.as_mut(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    secret.zeroize();
-                }
-            }
-            crate::types::CipherKind::BankAccount(d) => {
-                for secret in [
-                    d.account_number.as_mut(),
-                    d.routing_number.as_mut(),
-                    d.branch_number.as_mut(),
-                    d.pin.as_mut(),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    secret.zeroize();
-                }
-            }
-            crate::types::CipherKind::DriversLicense(d) => {
-                for secret in [d.license_number.as_mut(), d.date_of_birth.as_mut()]
-                    .into_iter()
-                    .flatten()
-                {
-                    secret.zeroize();
-                }
-            }
-            crate::types::CipherKind::Passport(d) => {
-                for secret in [d.passport_number.as_mut(), d.date_of_birth.as_mut()]
-                    .into_iter()
-                    .flatten()
-                {
-                    secret.zeroize();
-                }
-            }
-            crate::types::CipherKind::SecureNote => {}
-        }
-        // URIs and history carry account identifiers too.
-        if let crate::types::CipherKind::Login(d) = &mut existing.kind {
-            for uri in d.uris.iter_mut() {
-                uri.uri.zeroize();
-            }
-        }
-        for entry in existing.password_history.iter_mut() {
-            entry.password.zeroize();
-        }
-    }
-
-
     /// Re-wrap the Root Key in meta/recovery.json after rotation.
     /// Reads the stored recovery X25519 public key and HPKE-wraps the new Root Key.
     /// If recovery.json doesn't exist or lacks the pubkey field, silently skips.
@@ -2539,16 +2475,125 @@ impl<'a> KeyLifecycleView<'a> {
         Ok(())
     }
 
-
     /// Check if there is a pending rotation that needs processing.
     pub fn has_pending_rotation(&self) -> bool {
         self.0.device_manager.epoch_state() == crate::keys::epoch::EpochState::Rotating
     }
 
-
     /// Get the current epoch state from DeviceManager.
     pub fn epoch_state(&self) -> crate::keys::epoch::EpochState {
         self.0.device_manager.epoch_state()
     }
+}
 
+/// Zeroize decrypted secret fields on a cipher in place after re-encryption.
+pub(crate) fn zeroize_decrypted_cipher(existing: &mut crate::types::Cipher) {
+    use zeroize::Zeroize;
+    if let Some(n) = existing.notes.as_mut() {
+        n.zeroize();
+    }
+    for cf in existing.custom_fields.iter_mut() {
+        if matches!(cf.field_type, crate::types::CustomFieldType::Hidden) {
+            cf.value.zeroize();
+        }
+    }
+    match &mut existing.kind {
+        crate::types::CipherKind::Login(d) => {
+            if let Some(p) = d.password.as_mut() {
+                p.zeroize();
+            }
+            if let Some(u) = d.username.as_mut() {
+                u.zeroize();
+            }
+            if let Some(t) = d.totp_uri.as_mut() {
+                t.zeroize();
+            }
+            if let Some(ref mut fido2_list) = d.fido2_credentials {
+                for pk in fido2_list.iter_mut() {
+                    if let Some(k) = pk.private_key.as_mut() {
+                        k.zeroize();
+                    }
+                    if let Some(k) = pk.prf_key.as_mut() {
+                        k.zeroize();
+                    }
+                    // BW imports keep the PKCS#8 private key in key_value.
+                    pk.key_value.zeroize();
+                }
+            }
+        }
+        crate::types::CipherKind::Card(d) => {
+            if let Some(n) = d.number.as_mut() {
+                n.zeroize();
+            }
+            if let Some(c) = d.code.as_mut() {
+                c.zeroize();
+            }
+        }
+        crate::types::CipherKind::SshKey(d) => {
+            if let Some(k) = d.private_key.as_mut() {
+                k.zeroize();
+            }
+        }
+        crate::types::CipherKind::SigningKey(d) => {
+            if let Some(k) = d.private_key.as_mut() {
+                k.zeroize();
+            }
+            if let Some(k) = d.passphrase.as_mut() {
+                k.zeroize();
+            }
+        }
+        crate::types::CipherKind::Identity(d) => {
+            for secret in [
+                d.username.as_mut(),
+                d.email.as_mut(),
+                d.passport_number.as_mut(),
+                d.license_number.as_mut(),
+                d.ssn.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                secret.zeroize();
+            }
+        }
+        crate::types::CipherKind::BankAccount(d) => {
+            for secret in [
+                d.account_number.as_mut(),
+                d.routing_number.as_mut(),
+                d.branch_number.as_mut(),
+                d.pin.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                secret.zeroize();
+            }
+        }
+        crate::types::CipherKind::DriversLicense(d) => {
+            for secret in [d.license_number.as_mut(), d.date_of_birth.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                secret.zeroize();
+            }
+        }
+        crate::types::CipherKind::Passport(d) => {
+            for secret in [d.passport_number.as_mut(), d.date_of_birth.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                secret.zeroize();
+            }
+        }
+        crate::types::CipherKind::SecureNote => {}
+    }
+    // URIs and history carry account identifiers too.
+    if let crate::types::CipherKind::Login(d) = &mut existing.kind {
+        for uri in d.uris.iter_mut() {
+            uri.uri.zeroize();
+        }
+    }
+    for entry in existing.password_history.iter_mut() {
+        entry.password.zeroize();
+    }
 }

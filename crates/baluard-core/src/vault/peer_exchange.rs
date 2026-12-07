@@ -1,9 +1,9 @@
 //! Peer exchange domain facade: contacts, outboxes, packages, reveals,
 //! templates, and invites.
 
-use uuid::Uuid;
-use base64::Engine as _;
 use super::ciphers::CipherRead;
+use base64::Engine as _;
+use uuid::Uuid;
 
 use super::handle::VaultHandle;
 use crate::error::{BaluardError, VaultError};
@@ -49,7 +49,6 @@ impl<'a> PeerExchangeMut<'a> {
         )
     }
 
-
     /// S1a-3: import a joiner's contact card from their introduction
     /// code. Signature is verified against the card's own identity key;
     /// the entry lands at Channel (Level 1) until the code check.
@@ -81,7 +80,6 @@ impl<'a> PeerExchangeMut<'a> {
         )
     }
 
-
     /// S1a-3: record the Level 2 code check — both sides displayed the
     /// verification code and confirmed the match. Upgrades the contact
     /// to Verified.
@@ -99,7 +97,6 @@ impl<'a> PeerExchangeMut<'a> {
         )
     }
 
-
     /// Remove a contact from the address book. The dial position is
     /// local state; removing a contact never revokes anything the
     /// contact already received.
@@ -113,7 +110,6 @@ impl<'a> PeerExchangeMut<'a> {
             identity_signing_pubkey,
         )
     }
-
 
     /// S2 IS-3: open an item package and import the item as a fresh
     /// entry (new id, this vault's keys). Returns (new cipher id, sender
@@ -143,7 +139,6 @@ impl<'a> PeerExchangeMut<'a> {
         let cipher_id = self.0.ciphers_mut().add_cipher(&item)?;
         Ok((cipher_id, payload.sender_card.card.display_name.clone()))
     }
-
 
     /// Mint a role template (admin-gated). Names and grant structure
     /// are sealed inside meta/templates.enc, never on disk in the clear.
@@ -178,7 +173,6 @@ impl<'a> PeerExchangeMut<'a> {
         Ok(template)
     }
 
-
     /// Delete a role template (admin-gated). Pending invites keep their
     /// embedded copy — the invite is the contract.
     pub fn template_delete(&mut self, template_id: uuid::Uuid) -> Result<(), BaluardError> {
@@ -197,7 +191,6 @@ impl<'a> PeerExchangeMut<'a> {
         }
         crate::vault::templates::save_templates(&self.0.path, root_key, &all)
     }
-
 
     /// Invite from a role template: the template's role must match the
     /// requested role (fail closed on divergence), and the template's
@@ -238,7 +231,6 @@ impl<'a> PeerExchangeMut<'a> {
             minor,
         )
     }
-
 
     pub fn invite_create_with_template(
         &mut self,
@@ -281,7 +273,6 @@ impl<'a> PeerExchangeMut<'a> {
             false,
         )
     }
-
 
     /// Publish (or re-publish) one cipher into a recipient's outbox.
     /// The entry is sealed from the CURRENT cipher state, so calling
@@ -327,7 +318,6 @@ impl<'a> PeerExchangeMut<'a> {
         Ok(report)
     }
 
-
     /// Live-mirror tick: re-publish EVERY published entry from the
     /// current cipher state. Called best-effort after cipher CRUD (the
     /// daemon's COVER_MUTATION hook) and on the explicit resync route.
@@ -343,7 +333,8 @@ impl<'a> PeerExchangeMut<'a> {
         let key = self.as_view().outbox_key()?;
         // A trashed source is a deletion for mirror purposes: the
         // recipient must not keep serving stale bytes.
-        let trashed: std::collections::HashSet<Uuid> = self.0.ciphers().list_trash_ids()?.into_iter().collect();
+        let trashed: std::collections::HashSet<Uuid> =
+            self.0.ciphers().list_trash_ids()?.into_iter().collect();
         let mut results = Vec::new();
         for record in crate::vault::outbox::load_owner_registry(&self.0.path, &key)? {
             let path = std::path::Path::new(&record.path);
@@ -422,7 +413,6 @@ impl<'a> PeerExchangeMut<'a> {
         Ok(results)
     }
 
-
     /// Remove one published entry from a recipient's outbox
     /// (source-deleted → entry unpublished).
     pub fn outbox_unpublish(
@@ -441,16 +431,18 @@ impl<'a> PeerExchangeMut<'a> {
         )
     }
 
-
     /// Revoke a whole outbox: unpublish everything, drop the keywrap,
     /// forget the record. Provider seat removal is the runtime's job.
     pub fn outbox_revoke(&mut self, outbox_path: &std::path::Path) -> Result<(), BaluardError> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
-        crate::vault::outbox::revoke_outbox(&self.0.path, outbox_path, &*self.as_view().outbox_key()?)
+        crate::vault::outbox::revoke_outbox(
+            &self.0.path,
+            outbox_path,
+            &*self.as_view().outbox_key()?,
+        )
     }
-
 
     /// Recipient side: link an outbox folder (view-only; nothing is
     /// imported — reads resolve live against the folder).
@@ -464,9 +456,13 @@ impl<'a> PeerExchangeMut<'a> {
         let identity = self.0.identity().ok_or_else(|| {
             VaultError::InvalidOperation("identity not available on this device".into())
         })?;
-        crate::vault::outbox::link_outbox(&self.0.path, &*self.as_view().outbox_key()?, identity, outbox_path)
+        crate::vault::outbox::link_outbox(
+            &self.0.path,
+            &*self.as_view().outbox_key()?,
+            identity,
+            outbox_path,
+        )
     }
-
 
     pub fn outbox_forget(&mut self, outbox_id: Uuid) -> Result<(), BaluardError> {
         if !self.0.is_unlocked() {
@@ -474,7 +470,6 @@ impl<'a> PeerExchangeMut<'a> {
         }
         crate::vault::outbox::forget_link(&self.0.path, &*self.as_view().outbox_key()?, outbox_id)
     }
-
 }
 
 impl<'a> PeerExchangeView<'a> {
@@ -483,11 +478,11 @@ impl<'a> PeerExchangeView<'a> {
             .map_err(BaluardError::from)
     }
 
-
-    pub(crate) fn load_contacts(&self) -> Result<Vec<crate::vault::contacts::ContactEntry>, BaluardError> {
+    pub(crate) fn load_contacts(
+        &self,
+    ) -> Result<Vec<crate::vault::contacts::ContactEntry>, BaluardError> {
         crate::vault::contacts::load_contacts(&self.0.path, &*self.contacts_key()?)
     }
-
 
     pub(crate) fn save_contacts(
         &self,
@@ -495,7 +490,6 @@ impl<'a> PeerExchangeView<'a> {
     ) -> Result<(), BaluardError> {
         crate::vault::contacts::save_contacts(&self.0.path, &*self.contacts_key()?, entries)
     }
-
 
     /// S2: this vault member's identity-signed contact card (card v2,
     /// carries the X25519 wrap pubkey so item packages can be sent to
@@ -508,7 +502,8 @@ impl<'a> PeerExchangeView<'a> {
         })?;
         let vk_hex = hex::encode(identity.signing_key().verifying_key().as_bytes());
         let wrap_hex = hex::encode(identity.wrapping_pub_bytes());
-        let display_name = self.0
+        let display_name = self
+            .0
             .load_profile()
             .ok()
             .and_then(|p| p.display_name)
@@ -527,7 +522,6 @@ impl<'a> PeerExchangeView<'a> {
         )
     }
 
-
     /// S1a-3: export this vault member's identity-signed contact card
     /// (out-of-band code). Requires the identity to be available on this
     /// device.
@@ -537,7 +531,6 @@ impl<'a> PeerExchangeView<'a> {
             .map_err(|e| VaultError::Metadata(format!("encode card: {e}")))?;
         Ok(base64::engine::general_purpose::URL_SAFE.encode(code_bytes))
     }
-
 
     /// S2 IS-3: export a cipher as a one-shot item package, HPKE-wrapped
     /// to the recipient contact's identity wrap pubkey. The copy is
@@ -618,7 +611,6 @@ impl<'a> PeerExchangeView<'a> {
         )
     }
 
-
     /// S2 IS-6: pull the revealable fields out of a Login cipher.
     /// Only Login ciphers reveal: the field set is login-shaped (url,
     /// username, password, TOTP opt-in).
@@ -643,7 +635,6 @@ impl<'a> PeerExchangeView<'a> {
         })
     }
 
-
     fn checked_reveal_expiry(expires_at: u64) -> Result<(), BaluardError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -656,7 +647,6 @@ impl<'a> PeerExchangeView<'a> {
         }
         Ok(())
     }
-
 
     /// S2 IS-6 contact-key flavor: seal the reveal fields of a Login
     /// cipher to a contact card's wrap pubkey (Level 1 trust).
@@ -722,7 +712,6 @@ impl<'a> PeerExchangeView<'a> {
         )
     }
 
-
     /// S2 IS-6 passphrase-guest flavor: seal the reveal fields of a
     /// Login cipher under an app-generated passphrase (Level 0). The
     /// passphrase travels by voice, never beside the file.
@@ -755,7 +744,6 @@ impl<'a> PeerExchangeView<'a> {
         crate::vault::reveals::seal_guest_reveal(&cipher.name, &fields, expires_at)
     }
 
-
     /// S2 IS-6: open a contact-key reveal with this vault's identity
     /// (the recipient side). Never mutates the vault.
     pub fn open_contact_reveal(
@@ -775,7 +763,6 @@ impl<'a> PeerExchangeView<'a> {
         crate::vault::reveals::open_contact_reveal(reveal_bytes, identity, now)
     }
 
-
     /// S1a-3: address book contents (People screen, thin).
     pub fn contacts_list(&self) -> Result<Vec<crate::vault::contacts::ContactEntry>, BaluardError> {
         if !self.0.is_unlocked() {
@@ -786,12 +773,10 @@ impl<'a> PeerExchangeView<'a> {
 
     // ── S2 IS-4b: per-recipient outboxes (live mirror) ──
 
-
     pub(crate) fn outbox_key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, BaluardError> {
         crate::crypto::hkdf_derive::derive_outbox_key(self.0.unlocked().root()?.as_bytes())
             .map_err(BaluardError::from)
     }
-
 
     /// S3-4: role templates — named presets bundling a vault role plus
     /// collection grants, applied at invite time (see templates.rs).
@@ -804,7 +789,6 @@ impl<'a> PeerExchangeView<'a> {
         crate::vault::templates::load_templates(&self.0.path, self.0.unlocked().root()?.as_bytes())
     }
 
-
     /// Mirror hygiene shared by publish and resync: view-only reads never
     /// need passkey material, so the embedded credentials are stripped
     /// before an item is sealed into any outbox.
@@ -813,7 +797,6 @@ impl<'a> PeerExchangeView<'a> {
             login.fido2_credentials = None;
         }
     }
-
 
     /// The owner's outbox records (which folder belongs to whom, what
     /// is published, the dirty-check digests).
@@ -824,14 +807,12 @@ impl<'a> PeerExchangeView<'a> {
         crate::vault::outbox::load_owner_registry(&self.0.path, &*self.outbox_key()?)
     }
 
-
     pub fn outbox_links(&self) -> Result<Vec<crate::vault::outbox::OutboxLink>, BaluardError> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
         crate::vault::outbox::load_links(&self.0.path, &*self.outbox_key()?)
     }
-
 
     /// Read one shared entry from a linked outbox (view-only; the item
     /// is NOT imported). Sender name comes from the verified card.
@@ -852,7 +833,6 @@ impl<'a> PeerExchangeView<'a> {
         crate::vault::outbox::open_entry(std::path::Path::new(&link.path), &link, cipher_id)
     }
 
-
     /// List the entries of one linked outbox (view-only).
     pub fn outbox_list_entries(
         &self,
@@ -869,5 +849,4 @@ impl<'a> PeerExchangeView<'a> {
             })?;
         crate::vault::outbox::list_entries(std::path::Path::new(&link.path), &link)
     }
-
 }

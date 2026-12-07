@@ -37,9 +37,9 @@ use crate::vault::ciphers::{CipherDomain, CiphersView};
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
-/// Vault session state.
 pub use super::ciphers::{CipherRead, EmptyReport, LockedCipherInfo};
 
+/// Vault session state.
 pub struct VaultHandle {
     /// Path to the vault directory on disk.
     pub path: PathBuf,
@@ -183,7 +183,9 @@ impl Drop for UnlockedState {
     }
 }
 
-pub use super::key_lifecycle::{MasterDerivationPair, PqEpochRotationReport, PqFleetStatus, PQ_MIXED_FLEET_GRACE_SECS};
+pub use super::key_lifecycle::{
+    MasterDerivationPair, PQ_MIXED_FLEET_GRACE_SECS, PqEpochRotationReport, PqFleetStatus,
+};
 
 impl VaultHandle {
     pub fn ciphers(&self) -> super::ciphers::CiphersView<'_> {
@@ -760,7 +762,10 @@ impl VaultHandle {
     /// save pass runs after the swap, so everything re-seals under the
     /// new key. Returns false when any re-save failed — the caller keeps
     /// the pending marker so the next admin unlock retries the heal.
-    pub(crate) fn reseal_meta_after_smk_rotate(&mut self, new_smk: zeroize::Zeroizing<[u8; 32]>) -> bool {
+    pub(crate) fn reseal_meta_after_smk_rotate(
+        &mut self,
+        new_smk: zeroize::Zeroizing<[u8; 32]>,
+    ) -> bool {
         let folders = self.ciphers().list_folders().ok();
         let tags = self.ciphers().list_tags().ok();
         let profile = self.load_profile().ok();
@@ -2176,7 +2181,6 @@ impl VaultHandle {
 
     // ── Generator History ──
 
-
     fn adopt_rekey_txn_root(
         &self,
         hw_ck_out: &mut Option<zeroize::Zeroizing<[u8; 32]>>,
@@ -2826,7 +2830,10 @@ static DEVICE_SIGNING_KEYS: std::sync::OnceLock<DeviceKeyCache> = std::sync::Onc
 
 /// Byte snapshots of every identity artifact rotate_seal_key rebinds, so
 /// change_master_password can roll them back with the device file.
-pub(crate) fn identity_artifact_snapshots(vault_path: &Path, device_id: Uuid) -> Vec<(PathBuf, Vec<u8>)> {
+pub(crate) fn identity_artifact_snapshots(
+    vault_path: &Path,
+    device_id: Uuid,
+) -> Vec<(PathBuf, Vec<u8>)> {
     let mut paths = vec![
         vault_path.join("meta/member-unlock.json"),
         vault_path.join("meta/identity.enc"),
@@ -3299,11 +3306,11 @@ fn scan_and_heal_integrity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vault::cipher;
     use crate::types::CipherInput;
-    use crate::vault::index;
     use crate::types::KdfProfile;
+    use crate::vault::cipher;
     use crate::vault::creation;
+    use crate::vault::index;
 
     #[test]
     fn integrity_scan_counts_trash_and_heals_absent_checkpoints() {
@@ -3438,7 +3445,8 @@ mod tests {
         handle.unlock("owner-pass").unwrap();
         let owner_seal = handle.devkey_seal();
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         let engine_o = crate::sync::engine::SyncEngine::new(
             &owner_path,
@@ -3486,7 +3494,8 @@ mod tests {
         let sgk = handle.unlocked().sgk().expect("sgk in test").clone();
         let work = crate::vault::collections::create_collection(&owner_path, &sgk, "Work").unwrap();
         let template = handle
-            .peers_mut().template_create(
+            .peers_mut()
+            .template_create(
                 "Contractor",
                 crate::vault::members::MemberRole::Viewer,
                 vec![crate::vault::templates::TemplateGrant {
@@ -3500,7 +3509,8 @@ mod tests {
         // Viewer template, an Editor role must not ride it.
         assert!(
             handle
-                .peers_mut().invite_create_with_template(
+                .peers_mut()
+                .invite_create_with_template(
                     crate::vault::members::MemberRole::Editor,
                     None,
                     template.id
@@ -3508,7 +3518,8 @@ mod tests {
                 .is_err()
         );
         let code = handle
-            .peers_mut().invite_create_with_template(
+            .peers_mut()
+            .invite_create_with_template(
                 crate::vault::members::MemberRole::Viewer,
                 None,
                 template.id,
@@ -3543,7 +3554,8 @@ mod tests {
         // The grant landed from the embedded copy with a ~30-day window.
         let now = crate::vault::templates::now_secs();
         let grants = handle
-            .spaces().collections_list()
+            .spaces()
+            .collections_list()
             .unwrap()
             .into_iter()
             .find(|(id, _, _)| *id == work.id)
@@ -3572,7 +3584,8 @@ mod tests {
         let mut h = VaultHandle::open(dir.path()).unwrap();
         h.unlock(&password).unwrap();
         let t = h
-            .peers_mut().template_create("Auditor", crate::vault::members::MemberRole::Viewer, vec![])
+            .peers_mut()
+            .template_create("Auditor", crate::vault::members::MemberRole::Viewer, vec![])
             .unwrap();
         h.keys_mut().rotate_root_key().unwrap();
         let listed = h.peers().templates_list().unwrap();
@@ -3591,7 +3604,8 @@ mod tests {
         let mut h = VaultHandle::open(dir.path()).unwrap();
         h.unlock(&password).unwrap();
         let id = h
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Release Key".into();
                 ci.kind = crate::types::CipherKind::SigningKey(crate::types::SigningKeyData {
@@ -3631,7 +3645,8 @@ mod tests {
             "intermediate",
         );
         let id = h
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Release Key".into();
                 ci.kind = crate::types::CipherKind::SigningKey(crate::types::SigningKeyData {
@@ -3671,7 +3686,8 @@ mod tests {
         // intermediate would mislabel the entry, so the user-typed fields
         // stand untouched.
         let id = h
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Broken Chain".into();
                 ci.kind = crate::types::CipherKind::SigningKey(crate::types::SigningKeyData {
@@ -3814,13 +3830,14 @@ mod tests {
         h.unlock(password).unwrap();
         engine.commit_all(&repo, "collection").unwrap();
 
-        h.spaces_mut().collection_grant(
-            cid,
-            crate::vault::collections::GrantTarget::Member { id: member_id },
-            crate::vault::collections::CollectionAccess::Write,
-            None,
-        )
-        .unwrap();
+        h.spaces_mut()
+            .collection_grant(
+                cid,
+                crate::vault::collections::GrantTarget::Member { id: member_id },
+                crate::vault::collections::CollectionAccess::Write,
+                None,
+            )
+            .unwrap();
         drop(h);
         engine.commit_all(&repo, "grant").unwrap();
 
@@ -3961,7 +3978,8 @@ mod tests {
         .unwrap();
         let foreign_folder = Uuid::new_v4();
         let source_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Bank".into();
                 ci.folder_id = Some(foreign_folder);
@@ -3979,10 +3997,16 @@ mod tests {
         a.peers_mut().contacts_import_card(&card_code).unwrap();
         let contact_card = a.peers().contacts_list().unwrap()[0].card.clone();
 
-        let bytes = a.peers().export_item_package(source_id, &contact_card).unwrap();
+        let bytes = a
+            .peers()
+            .export_item_package(source_id, &contact_card)
+            .unwrap();
         let (new_id, sender) = b.peers_mut().import_item_package(&bytes).unwrap();
         assert_ne!(new_id, source_id, "import must be a fresh copy");
-        assert_eq!(sender, a.peers().contacts_list().unwrap()[0].card.display_name);
+        assert_eq!(
+            sender,
+            a.peers().contacts_list().unwrap()[0].card.display_name
+        );
 
         match b.ciphers().get_cipher(new_id).unwrap() {
             CipherRead::Decrypted(c) => {
@@ -4019,7 +4043,8 @@ mod tests {
             serde_json::from_str(r#"{"type":"login","data":{"username":"u","password":"p"}}"#)
                 .unwrap();
         let source_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Bank".into();
                 ci.kind = kind;
@@ -4036,7 +4061,8 @@ mod tests {
             created_at: 1,
         };
         let err = a
-            .peers().export_item_package(source_id, &legacy)
+            .peers()
+            .export_item_package(source_id, &legacy)
             .unwrap_err()
             .to_string();
         assert!(err.contains("share their card again"), "err: {err}");
@@ -4089,7 +4115,8 @@ mod tests {
         login_data.fido2_credentials = Some(vec![passkey]);
         let kind = crate::types::CipherKind::Login(login_data);
         let source_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Bank".into();
                 ci.kind = kind;
@@ -4104,7 +4131,8 @@ mod tests {
         let ob_dir = tempfile::TempDir::new().unwrap();
         let outbox_dir = ob_dir.path().join("outbox-mirror");
         let report = a
-            .peers_mut().outbox_publish(&outbox_dir, source_id, &contact_card)
+            .peers_mut()
+            .outbox_publish(&outbox_dir, source_id, &contact_card)
             .unwrap();
         assert!(report.committed);
 
@@ -4126,13 +4154,14 @@ mod tests {
             r#"{"type":"login","data":{"username":"u","password":"new-pass"}}"#,
         )
         .unwrap();
-        a.ciphers_mut().update_cipher(source_id, &{
-            let mut ci = crate::types::CipherInput::default();
-            ci.name = "Bank".into();
-            ci.kind = kind2;
-            ci
-        })
-        .unwrap();
+        a.ciphers_mut()
+            .update_cipher(source_id, &{
+                let mut ci = crate::types::CipherInput::default();
+                ci.name = "Bank".into();
+                ci.kind = kind2;
+                ci
+            })
+            .unwrap();
         let resync = a.peers_mut().outbox_resync_all().unwrap();
         assert!(
             resync
@@ -4181,29 +4210,46 @@ mod tests {
                 ci
             }
         };
-        let id = h.ciphers_mut().add_cipher(&mk_input("Corrupt Source", "p")).unwrap();
+        let id = h
+            .ciphers_mut()
+            .add_cipher(&mk_input("Corrupt Source", "p"))
+            .unwrap();
         let flat = dir.path().join(format!("ciphers/{id}.enc"));
         let good = std::fs::read(&flat).unwrap();
         let col = h.spaces_mut().collection_create("W").unwrap();
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         let dirs = crate::vault::collections::load_dir_map(dir.path());
         let scoped = dir.path().join(format!("ciphers/{}/{}.enc", dirs[0].0, id));
         // Crash residue: the source copy is corrupt, the target copy is
         // the only good one.
         std::fs::write(&flat, b"garbage-not-an-envelope").unwrap();
         // Resolution skips the corrupt copy and reads the good one.
-        assert!(matches!(h.ciphers().get_cipher(id), Ok(CipherRead::Decrypted(_))));
+        assert!(matches!(
+            h.ciphers().get_cipher(id),
+            Ok(CipherRead::Decrypted(_))
+        ));
         // A same-collection assign converges nothing here: the corrupt
         // residue may be a newer envelope version, so it stays on disk
         // (resolution already skips it) and the good copy is untouched.
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         assert!(flat.exists());
         assert!(scoped.exists());
-        assert!(matches!(h.ciphers().get_cipher(id), Ok(CipherRead::Decrypted(_))));
+        assert!(matches!(
+            h.ciphers().get_cipher(id),
+            Ok(CipherRead::Decrypted(_))
+        ));
         // Every copy unreadable: the move refuses rather than guessing.
         std::fs::write(&scoped, b"garbage-two").unwrap();
         std::fs::write(&flat, b"garbage-three").unwrap();
-        assert!(h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).is_err());
+        assert!(
+            h.ciphers_mut()
+                .assign_cipher_to_collection(id, Some(col))
+                .is_err()
+        );
         let _ = good;
     }
 
@@ -4231,22 +4277,34 @@ mod tests {
                 ci
             }
         };
-        let id = h.ciphers_mut().add_cipher(&mk_input("Unassign Crash", "p")).unwrap();
+        let id = h
+            .ciphers_mut()
+            .add_cipher(&mk_input("Unassign Crash", "p"))
+            .unwrap();
         let flat = dir.path().join(format!("ciphers/{id}.enc"));
         let col = h.spaces_mut().collection_create("W").unwrap();
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         let dirs = crate::vault::collections::load_dir_map(dir.path());
         let scoped = dir.path().join(format!("ciphers/{}/{}.enc", dirs[0].0, id));
         let scoped_bytes = std::fs::read(&scoped).unwrap();
         // Crash mid-unassign: the fresh flat copy exists, the stale
         // scoped copy was never removed.
-        h.ciphers_mut().assign_cipher_to_collection(id, None).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, None)
+            .unwrap();
         std::fs::write(&scoped, &scoped_bytes).unwrap();
         // A retry converges: the stale scoped copy is dropped.
-        h.ciphers_mut().assign_cipher_to_collection(id, None).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, None)
+            .unwrap();
         assert!(!scoped.exists());
         assert!(flat.exists());
-        assert!(matches!(h.ciphers().get_cipher(id), Ok(CipherRead::Decrypted(_))));
+        assert!(matches!(
+            h.ciphers().get_cipher(id),
+            Ok(CipherRead::Decrypted(_))
+        ));
     }
 
     #[test]
@@ -4273,12 +4331,17 @@ mod tests {
                 ci
             }
         };
-        let id = h.ciphers_mut().add_cipher(&mk_input("Crash Window", "p")).unwrap();
+        let id = h
+            .ciphers_mut()
+            .add_cipher(&mk_input("Crash Window", "p"))
+            .unwrap();
 
         let flat = dir.path().join(format!("ciphers/{id}.enc"));
         let stale = std::fs::read(&flat).unwrap();
         let col = h.spaces_mut().collection_create("W").unwrap();
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         let dirs = crate::vault::collections::load_dir_map(dir.path());
         let scoped = dir.path().join(format!("ciphers/{}/{}.enc", dirs[0].0, id));
         // Crash simulation: the stale flat envelope is back on disk
@@ -4289,10 +4352,15 @@ mod tests {
         assert_eq!(h.ciphers().cipher_file_path(id).unwrap(), scoped);
         // Assigning to the same collection again converges: the stale
         // flat copy is removed.
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         assert!(!flat.exists());
         assert!(scoped.exists());
-        assert!(matches!(h.ciphers().get_cipher(id), Ok(CipherRead::Decrypted(_))));
+        assert!(matches!(
+            h.ciphers().get_cipher(id),
+            Ok(CipherRead::Decrypted(_))
+        ));
     }
 
     #[test]
@@ -4319,12 +4387,17 @@ mod tests {
                 ci
             }
         };
-        let id = h.ciphers_mut().add_cipher(&mk_input("In Collection", "p")).unwrap();
+        let id = h
+            .ciphers_mut()
+            .add_cipher(&mk_input("In Collection", "p"))
+            .unwrap();
 
         let col = h.spaces_mut().collection_create("Work").unwrap();
         let flat = dir.path().join(format!("ciphers/{id}.enc"));
         assert!(flat.exists());
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         assert!(!flat.exists());
         // The file now lives in the collection's scoped directory.
         let dirs = crate::vault::collections::load_dir_map(dir.path());
@@ -4332,20 +4405,29 @@ mod tests {
         let scoped_path = dir.path().join(format!("ciphers/{}/{}.enc", dirs[0].0, id));
         assert!(scoped_path.exists());
         // Reads, updates, and trash flows work through the scoped path.
-        assert!(matches!(h.ciphers().get_cipher(id), Ok(CipherRead::Decrypted(_))));
+        assert!(matches!(
+            h.ciphers().get_cipher(id),
+            Ok(CipherRead::Decrypted(_))
+        ));
         let upd = mk_input("In Collection", "new-pass");
         h.ciphers_mut().update_cipher(id, &upd).unwrap();
         // Unassign moves it back to the personal flat path.
-        h.ciphers_mut().assign_cipher_to_collection(id, None).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, None)
+            .unwrap();
         assert!(flat.exists());
         assert!(!scoped_path.exists());
         // Assign to a missing collection fails closed.
         let ghost = Uuid::new_v4();
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(ghost)).unwrap_err();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(ghost))
+            .unwrap_err();
         // Delete from the collection dir lands in trash PRESERVING the
         // collection subdir (S3-7c: same-domain restore); restore returns
         // it to the collection dir it came from.
-        h.ciphers_mut().assign_cipher_to_collection(id, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(id, Some(col))
+            .unwrap();
         h.ciphers().delete_cipher(id).unwrap();
         let dir_name = scoped_path
             .parent()
@@ -4432,7 +4514,8 @@ mod tests {
             fido2_credentials: Default::default(),
         });
         let cid = h
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "E".into();
                 ci.kind = kind;
@@ -4440,7 +4523,9 @@ mod tests {
             })
             .unwrap();
         // No grant: refused before any commit can be created.
-        h.ciphers_mut().assign_cipher_to_collection(cid, Some(col)).unwrap_err();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(cid, Some(col))
+            .unwrap_err();
         // Grant write on the collection, directly on disk (the editor
         // session cannot call collection_grant).
         let sgk = h.unlocked().sgk().expect("sgk in test").clone();
@@ -4455,7 +4540,9 @@ mod tests {
             },
         )
         .unwrap();
-        h.ciphers_mut().assign_cipher_to_collection(cid, Some(col)).unwrap();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(cid, Some(col))
+            .unwrap();
         // Moving out also needs the write grant; revoke it first.
         crate::vault::collections::revoke_grant(
             dir.path(),
@@ -4464,7 +4551,9 @@ mod tests {
             &crate::vault::collections::GrantTarget::Member { id: editor },
         )
         .unwrap();
-        h.ciphers_mut().assign_cipher_to_collection(cid, None).unwrap_err();
+        h.ciphers_mut()
+            .assign_cipher_to_collection(cid, None)
+            .unwrap_err();
     }
 
     #[test]
@@ -4505,25 +4594,28 @@ mod tests {
             },
         )
         .unwrap();
-        a.spaces_mut().collection_grant(
-            id,
-            crate::vault::collections::GrantTarget::Member { id: member },
-            crate::vault::collections::CollectionAccess::Write,
-            None,
-        )
-        .unwrap();
+        a.spaces_mut()
+            .collection_grant(
+                id,
+                crate::vault::collections::GrantTarget::Member { id: member },
+                crate::vault::collections::CollectionAccess::Write,
+                None,
+            )
+            .unwrap();
         assert_eq!(a.spaces().collections_list().unwrap()[0].2.len(), 1);
-        a.spaces_mut().collection_revoke(
-            id,
-            crate::vault::collections::GrantTarget::Member { id: member },
-        )
-        .unwrap();
+        a.spaces_mut()
+            .collection_revoke(
+                id,
+                crate::vault::collections::GrantTarget::Member { id: member },
+            )
+            .unwrap();
         assert_eq!(a.spaces().collections_list().unwrap()[0].2.len(), 0);
 
         // Rotation: the content keys must re-wrap under the new SGK.
         a.keys_mut().rotate_root_key().unwrap();
         let names: Vec<String> = a
-            .spaces().collections_list()
+            .spaces()
+            .collections_list()
             .unwrap()
             .into_iter()
             .map(|(_, n, _)| n)
@@ -4592,20 +4684,22 @@ mod tests {
         assert!(a.spaces_mut().collection_rename(fake, "X").is_err());
         assert!(a.spaces_mut().collection_delete(fake).is_err());
         assert!(
-            a.spaces_mut().collection_grant(
-                fake,
-                crate::vault::collections::GrantTarget::Member { id: member },
-                crate::vault::collections::CollectionAccess::Read,
-                None
-            )
-            .is_err()
+            a.spaces_mut()
+                .collection_grant(
+                    fake,
+                    crate::vault::collections::GrantTarget::Member { id: member },
+                    crate::vault::collections::CollectionAccess::Read,
+                    None
+                )
+                .is_err()
         );
         assert!(
-            a.spaces_mut().collection_revoke(
-                fake,
-                crate::vault::collections::GrantTarget::Member { id: member }
-            )
-            .is_err()
+            a.spaces_mut()
+                .collection_revoke(
+                    fake,
+                    crate::vault::collections::GrantTarget::Member { id: member }
+                )
+                .is_err()
         );
     }
     #[test]
@@ -4646,7 +4740,8 @@ mod tests {
         )
         .unwrap();
         owner
-            .spaces_mut().collection_grant(
+            .spaces_mut()
+            .collection_grant(
                 c1,
                 crate::vault::collections::GrantTarget::Member { id: member },
                 crate::vault::collections::CollectionAccess::Manage,
@@ -4711,36 +4806,42 @@ mod tests {
         .unwrap();
         // Manager powers on the managed collection: grant, rename,
         // revoke.
-        m.spaces_mut().collection_grant(
-            c1,
-            crate::vault::collections::GrantTarget::Member { id: stranger },
-            crate::vault::collections::CollectionAccess::Read,
-            None,
-        )
-        .unwrap();
-        m.spaces_mut().collection_rename(c1, "Servers Renamed").unwrap();
-        m.spaces_mut().collection_revoke(
-            c1,
-            crate::vault::collections::GrantTarget::Member { id: stranger },
-        )
-        .unwrap();
+        m.spaces_mut()
+            .collection_grant(
+                c1,
+                crate::vault::collections::GrantTarget::Member { id: stranger },
+                crate::vault::collections::CollectionAccess::Read,
+                None,
+            )
+            .unwrap();
+        m.spaces_mut()
+            .collection_rename(c1, "Servers Renamed")
+            .unwrap();
+        m.spaces_mut()
+            .collection_revoke(
+                c1,
+                crate::vault::collections::GrantTarget::Member { id: stranger },
+            )
+            .unwrap();
         // Outside the managed scope everything refuses: grants on the
         // other collection, and create/delete stay admin-only.
         assert!(
-            m.spaces_mut().collection_grant(
-                c2,
-                crate::vault::collections::GrantTarget::Member { id: stranger },
-                crate::vault::collections::CollectionAccess::Read,
-                None
-            )
-            .is_err()
+            m.spaces_mut()
+                .collection_grant(
+                    c2,
+                    crate::vault::collections::GrantTarget::Member { id: stranger },
+                    crate::vault::collections::CollectionAccess::Read,
+                    None
+                )
+                .is_err()
         );
         assert!(
-            m.spaces_mut().collection_revoke(
-                c2,
-                crate::vault::collections::GrantTarget::Member { id: stranger }
-            )
-            .is_err()
+            m.spaces_mut()
+                .collection_revoke(
+                    c2,
+                    crate::vault::collections::GrantTarget::Member { id: stranger }
+                )
+                .is_err()
         );
         assert!(m.spaces_mut().collection_rename(c2, "Nope").is_err());
         assert!(m.spaces_mut().collection_create("Nope").is_err());
@@ -4760,7 +4861,8 @@ mod tests {
             serde_json::from_str(r#"{"type":"login","data":{"username":"u","password":"p"}}"#)
                 .unwrap();
         let source_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Bank".into();
                 ci.kind = kind;
@@ -4772,7 +4874,8 @@ mod tests {
         let contact_card = a.peers().contacts_list().unwrap()[0].card.clone();
         let ob_dir = tempfile::TempDir::new().unwrap();
         let outbox_dir = ob_dir.path().join("outbox-purge");
-        a.peers_mut().outbox_publish(&outbox_dir, source_id, &contact_card)
+        a.peers_mut()
+            .outbox_publish(&outbox_dir, source_id, &contact_card)
             .unwrap();
 
         a.ciphers().delete_cipher(source_id).unwrap();
@@ -4801,7 +4904,8 @@ mod tests {
             serde_json::from_str(r#"{"type":"login","data":{"username":"u","password":"p"}}"#)
                 .unwrap();
         let source_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Bank".into();
                 ci.kind = kind;
@@ -4813,7 +4917,8 @@ mod tests {
         let contact_card = a.peers().contacts_list().unwrap()[0].card.clone();
         let ob_dir = tempfile::TempDir::new().unwrap();
         let outbox_dir = ob_dir.path().join("outbox-rot");
-        a.peers_mut().outbox_publish(&outbox_dir, source_id, &contact_card)
+        a.peers_mut()
+            .outbox_publish(&outbox_dir, source_id, &contact_card)
             .unwrap();
 
         a.keys_mut().rotate_root_key().unwrap();
@@ -4872,7 +4977,8 @@ mod tests {
 
         // Contact flavor: TOTP opted in, recipient opens with identity.
         let bytes = a
-            .peers().export_contact_reveal(source_id, &contact, expires, true)
+            .peers()
+            .export_contact_reveal(source_id, &contact, expires, true)
             .unwrap();
         let opened = b.peers().open_contact_reveal(&bytes).unwrap();
         assert_eq!(opened.item_name, "Team login");
@@ -4897,7 +5003,10 @@ mod tests {
         );
 
         // Guest flavor: TOTP not opted in, no sender, passphrase opens.
-        let (guest_bytes, passphrase) = a.peers().export_guest_reveal(source_id, expires, false).unwrap();
+        let (guest_bytes, passphrase) = a
+            .peers()
+            .export_guest_reveal(source_id, expires, false)
+            .unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -4910,7 +5019,8 @@ mod tests {
 
         // Non-Login ciphers refuse.
         let note_id = a
-            .ciphers_mut().add_cipher(&{
+            .ciphers_mut()
+            .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Note".into();
                 ci.kind = serde_json::from_str(r#"{"type":"secureNote"}"#).unwrap();
@@ -4918,14 +5028,16 @@ mod tests {
             })
             .unwrap();
         let err = a
-            .peers().export_guest_reveal(note_id, expires, false)
+            .peers()
+            .export_guest_reveal(note_id, expires, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("Only logins"), "err: {err}");
 
         // Past expiry refuses at export.
         let err = a
-            .peers().export_guest_reveal(source_id, now - 60, false)
+            .peers()
+            .export_guest_reveal(source_id, now - 60, false)
             .unwrap_err()
             .to_string();
         assert!(err.contains("future"), "err: {err}");
@@ -4956,7 +5068,8 @@ mod tests {
         // 2026-10-03: guests OFF by default — sharing is opt-in now.
         assert_ne!(settings.guest_enabled, Some(true));
 
-        let source_id = handle.ciphers_mut()
+        let source_id = handle
+            .ciphers_mut()
             .add_cipher(&{
                 let mut ci = crate::types::CipherInput::default();
                 ci.name = "Team login".into();
@@ -4977,7 +5090,8 @@ mod tests {
 
         // Default: guests OFF — new reveals refuse in plain language.
         let err = handle
-            .peers().export_guest_reveal(source_id, expires, false)
+            .peers()
+            .export_guest_reveal(source_id, expires, false)
             .unwrap_err();
         assert!(format!("{err}").contains("Guest sharing is turned off"));
 
@@ -4988,7 +5102,8 @@ mod tests {
         settings.allow_viewer_export = true;
         handle.save_settings(&settings).unwrap();
         let (guest_bytes, _passphrase) = handle
-            .peers().export_guest_reveal(source_id, expires, false)
+            .peers()
+            .export_guest_reveal(source_id, expires, false)
             .unwrap();
 
         // Close the door again: new reveals refuse.
@@ -4996,7 +5111,8 @@ mod tests {
         settings.guest_enabled = Some(false);
         handle.save_settings(&settings).unwrap();
         let err = handle
-            .peers().export_guest_reveal(source_id, expires, false)
+            .peers()
+            .export_guest_reveal(source_id, expires, false)
             .unwrap_err();
         assert!(format!("{err}").contains("Guest sharing is turned off"));
 
@@ -5021,7 +5137,8 @@ mod tests {
         assert!(reloaded.allow_viewer_export);
         assert_eq!(reloaded.guest_enabled, Some(false));
         handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Viewer, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Viewer, None)
             .expect("founder invites under owners-only");
     }
 
@@ -5063,7 +5180,8 @@ mod tests {
         };
         crate::vault::members::write_member(dir.path(), &mk_row(None)).unwrap();
         handle
-            .spaces_mut().collection_grant(
+            .spaces_mut()
+            .collection_grant(
                 work,
                 crate::vault::collections::GrantTarget::Member { id: member_id },
                 crate::vault::collections::CollectionAccess::Write,
@@ -5124,7 +5242,8 @@ mod tests {
 
         // Wrong password refuses before anything is written.
         let err = handle
-            .keys_mut().rotate_recovery_phrase("not-the-password")
+            .keys_mut()
+            .rotate_recovery_phrase("not-the-password")
             .unwrap_err();
         assert!(format!("{err}").contains("old master password incorrect"));
 
@@ -5158,7 +5277,10 @@ mod tests {
         // Space Recovery Kit, and the personal recovery would reset the
         // roster (review F6/F4).
         crate::vault::space_meta::write_shape_marker(dir.path(), 1).unwrap();
-        let err = handle.keys_mut().rotate_recovery_phrase(&password).unwrap_err();
+        let err = handle
+            .keys_mut()
+            .rotate_recovery_phrase(&password)
+            .unwrap_err();
         assert!(
             format!("{err}").contains("Space Recovery Kit"),
             "team refusal: {err}"
@@ -5210,9 +5332,13 @@ mod tests {
         // has exactly one live admin row (the founder), so the recovered
         // device takes ownership and the founder is tombstoned with the
         // reset-successor marker — phrase-only, no founding password.
-        let device_id =
-            crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone_path, &phrase, &password, "Recovered Mac")
-                .expect("recovery on a fresh clone");
+        let device_id = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone_path,
+            &phrase,
+            &password,
+            "Recovered Mac",
+        )
+        .expect("recovery on a fresh clone");
         assert_eq!(
             crate::vault::members::member_role_for_device(&clone_path, device_id),
             Some(crate::vault::members::MemberRole::Owner)
@@ -5258,7 +5384,13 @@ mod tests {
         // In-place re-recovery (review B1): running again on a device
         // that already holds keys succeeds, backing the old keys aside
         // instead of clobbering them.
-        crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone_path, &phrase, &password, "again").unwrap();
+        crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone_path,
+            &phrase,
+            &password,
+            "again",
+        )
+        .unwrap();
         let backups: Vec<_> = std::fs::read_dir(clone_path.join("meta"))
             .unwrap()
             .filter_map(|e| e.ok())
@@ -5286,10 +5418,14 @@ mod tests {
         let wrong_phrase = crate::recovery::RecoveryPhrase::generate()
             .unwrap()
             .phrase();
-        let err =
-            crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone2_path, &wrong_phrase, &password, "nope")
-                .unwrap_err()
-                .to_string();
+        let err = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone2_path,
+            &wrong_phrase,
+            &password,
+            "nope",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
             err.contains("does not open this vault's recovery kit"),
             "err: {err}"
@@ -5300,18 +5436,28 @@ mod tests {
         // phrase-only contract there is no "wrong" password to reject,
         // so the floor is what keeps the recovered device from becoming
         // the vault's weakest door.
-        let err = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone2_path, &phrase, "short", "nope")
-            .unwrap_err()
-            .to_string();
+        let err = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone2_path,
+            &phrase,
+            "short",
+            "nope",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("at least 8 characters"), "err: {err}");
         assert!(!clone2_path.join("meta/device-privkey.json").exists());
 
         // No kit refuses in plain language (remove the kit from the
         // same keystore-less clone).
         std::fs::remove_file(clone2_path.join("meta/recovery-kit.json")).unwrap();
-        let err = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone2_path, &phrase, &password, "third")
-            .unwrap_err()
-            .to_string();
+        let err = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone2_path,
+            &phrase,
+            &password,
+            "third",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("No recovery kit"), "err: {err}");
     }
 
@@ -5360,9 +5506,13 @@ mod tests {
         assert!(!clone_path.join("meta/device-privkey.json").exists());
 
         // Recover on the clone (phrase + master password), unlock.
-        let device_id =
-            crate::vault::space_access::SpaceAccessView::recover_device_with_kit(&clone_path, &phrase, &password, "Recovered Mac")
-                .expect("recovery on a fresh clone");
+        let device_id = crate::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &clone_path,
+            &phrase,
+            &password,
+            "Recovered Mac",
+        )
+        .expect("recovery on a fresh clone");
         let mut clone = VaultHandle::open(&clone_path).unwrap();
         clone.unlock(&password).unwrap();
 
@@ -5418,7 +5568,8 @@ mod tests {
         // kit file's verifier key (the signing key is in no roster).
         engine_o.pull(&repo_o, "origin").unwrap();
         assert!(
-            handle.ciphers()
+            handle
+                .ciphers()
                 .list_cipher_meta()
                 .unwrap()
                 .iter()
@@ -5526,9 +5677,17 @@ mod tests {
             crate::vault::members::member_role_for_device(dir.path(), device_id),
             Some(crate::vault::members::MemberRole::Editor)
         );
-        let err = handle.spaces().space_recovery_kit_enable().unwrap_err().to_string();
+        let err = handle
+            .spaces()
+            .space_recovery_kit_enable()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Only the owner or an admin"), "err: {err}");
-        let err = handle.spaces().space_recovery_kit_disable().unwrap_err().to_string();
+        let err = handle
+            .spaces()
+            .space_recovery_kit_disable()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Only the owner or an admin"), "err: {err}");
 
         // Rebind back to the owner row (the Editor binding must go first
@@ -5906,7 +6065,10 @@ mod tests {
         let old_phrase = secrets.recovery_phrase.phrase();
         handle.unlock("original-password").unwrap();
 
-        let new_phrase = handle.keys_mut().rotate_recovery_phrase("original-password").unwrap();
+        let new_phrase = handle
+            .keys_mut()
+            .rotate_recovery_phrase("original-password")
+            .unwrap();
         assert_ne!(old_phrase, new_phrase);
 
         // The retired phrase opens nothing; the new one recovers the same
@@ -5963,10 +6125,12 @@ mod tests {
             .unwrap();
             ci
         };
-        let t1 = handle.ciphers_mut()
+        let t1 = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk_login("One"), Some(work))
             .unwrap();
-        let t2 = handle.ciphers_mut()
+        let t2 = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk_login("Two"), Some(work))
             .unwrap();
 
@@ -5996,7 +6160,8 @@ mod tests {
         )
         .unwrap();
         handle
-            .spaces_mut().collection_grant(
+            .spaces_mut()
+            .collection_grant(
                 work,
                 crate::vault::collections::GrantTarget::Member { id: member_id },
                 crate::vault::collections::CollectionAccess::Write,
@@ -6147,7 +6312,8 @@ mod tests {
         let mut settings = handle.get_settings().unwrap();
         settings.lang = Some("es".to_string());
         handle.save_settings(&settings).unwrap();
-        handle.ciphers()
+        handle
+            .ciphers()
             .add_generator_history_entry(GeneratorHistoryEntry {
                 value: "gen-pw".into(),
                 kind: GeneratorKind::Password,
@@ -6171,7 +6337,8 @@ mod tests {
 
         // Cipher with one attachment blob on disk.
         let attach_uuid = uuid::Uuid::new_v4();
-        let cipher_id = handle.ciphers_mut()
+        let cipher_id = handle
+            .ciphers_mut()
             .add_cipher(&crate::types::CipherInput {
                 name: "with-attach".into(),
                 folder_id: None,
@@ -6287,13 +6454,20 @@ mod tests {
 
         // Metadata artifacts readable at the new epoch.
         assert!(
-            handle.ciphers()
+            handle
+                .ciphers()
                 .list_folders()
                 .unwrap()
                 .iter()
                 .any(|f| f.name == "folders-f")
         );
-        assert!(handle.ciphers().list_tags().unwrap().contains(&"art-tag".to_string()));
+        assert!(
+            handle
+                .ciphers()
+                .list_tags()
+                .unwrap()
+                .contains(&"art-tag".to_string())
+        );
         assert_eq!(handle.get_settings().unwrap().lang, Some("es".to_string()));
         let history = handle.ciphers().load_generator_history().unwrap();
         assert_eq!(history.len(), 1);
@@ -6493,9 +6667,13 @@ mod tests {
         assert_eq!(std::fs::read_dir(&fdir).unwrap().count(), 3);
         assert!(!dir.path().join("meta/folders.enc").exists());
 
-        handle.ciphers_mut().rename_folder(f1, "alpha-renamed").unwrap();
+        handle
+            .ciphers_mut()
+            .rename_folder(f1, "alpha-renamed")
+            .unwrap();
 
-        let names: Vec<String> = handle.ciphers()
+        let names: Vec<String> = handle
+            .ciphers()
             .list_folders()
             .unwrap()
             .into_iter()
@@ -6533,7 +6711,10 @@ mod tests {
         let file_for = |id: uuid::Uuid| fdir.join(format!("{id}.enc"));
         let f2_before = std::fs::read(file_for(f2)).unwrap();
 
-        handle.ciphers_mut().rename_folder(f1, "one-renamed").unwrap();
+        handle
+            .ciphers_mut()
+            .rename_folder(f1, "one-renamed")
+            .unwrap();
 
         // f2's file is byte-identical (skip-if-unchanged), f1's changed.
         assert_eq!(
@@ -6833,11 +7014,17 @@ mod tests {
         let unknown_dir = dir.path().join("ciphers/dead00beefdead00beefdead00beef00");
         std::fs::create_dir_all(&unknown_dir).unwrap();
         std::fs::write(unknown_dir.join(format!("{stray}.enc")), b"x").unwrap();
-        let (metas, skipped) = handle.ciphers().list_cipher_meta_full_with_skipped().unwrap();
+        let (metas, skipped) = handle
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
+            .unwrap();
         assert_eq!(metas.len(), 0);
         assert_eq!(skipped, 1, "unmapped dir entry must count as unreadable");
         // The index must not permanently diverge from disk on it.
-        let (_, skipped) = handle.ciphers().list_cipher_meta_full_with_skipped().unwrap();
+        let (_, skipped) = handle
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
+            .unwrap();
         assert_eq!(skipped, 1);
     }
 
@@ -6888,13 +7075,19 @@ mod tests {
             }
         }
 
-        let (metas, skipped) = handle.ciphers().list_cipher_meta_full_with_skipped().unwrap();
+        let (metas, skipped) = handle
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
+            .unwrap();
         assert_eq!(metas.len(), 1, "damaged entry must not render");
         assert_eq!(skipped, 1, "damaged entry must be counted");
 
         // The skip persists into the rebuilt index: the fast path must
         // report the same count without rescanning.
-        let (metas, skipped) = handle.ciphers().list_cipher_meta_full_with_skipped().unwrap();
+        let (metas, skipped) = handle
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
+            .unwrap();
         assert_eq!(metas.len(), 1);
         assert_eq!(skipped, 1);
     }
@@ -6943,7 +7136,8 @@ mod tests {
             VaultState::Unlocked(u) => u,
             _ => panic!("vault should be unlocked"),
         };
-        let item_key = handle.ciphers()
+        let item_key = handle
+            .ciphers()
             .resolve_item_key(unlocked, &file_path, cipher_id, envelope.header.key_epoch)
             .unwrap();
         let json =
@@ -6965,7 +7159,10 @@ mod tests {
 
         // The edit must fail loudly instead of silently stripping the
         // newer client's fields on re-encrypt.
-        let err = handle.ciphers_mut().update_cipher(cipher_id, &input).unwrap_err();
+        let err = handle
+            .ciphers_mut()
+            .update_cipher(cipher_id, &input)
+            .unwrap_err();
         assert!(
             matches!(err, BaluardError::Vault(VaultError::ItemSchemaTooNew(_))),
             "expected ItemSchemaTooNew, got: {err}"
@@ -7091,10 +7288,12 @@ mod tests {
             tags: vec![],
             reprompt: false,
         };
-        let live = handle.ciphers_mut()
+        let live = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk_input("InSweep"), Some(cid))
             .unwrap();
-        let trashed = handle.ciphers_mut()
+        let trashed = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk_input("Trashed"), Some(cid))
             .unwrap();
         handle.ciphers().delete_cipher(trashed).unwrap();
@@ -7176,7 +7375,8 @@ mod tests {
             tags: vec![],
             reprompt: false,
         };
-        let entry = handle.ciphers_mut()
+        let entry = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk("L1"), Some(live))
             .unwrap();
 
@@ -7196,7 +7396,12 @@ mod tests {
         .unwrap();
 
         // The stale row must not block a healthy rotation.
-        assert!(handle.spaces_mut().collection_rotate_key(live, None).unwrap());
+        assert!(
+            handle
+                .spaces_mut()
+                .collection_rotate_key(live, None)
+                .unwrap()
+        );
         assert!(crate::vault::collections::read_sweep_pending(dir.path()).is_empty());
         match handle.ciphers().get_cipher(entry).unwrap() {
             CipherRead::Decrypted(c) => assert_eq!(c.name, "L1"),
@@ -7239,13 +7444,20 @@ mod tests {
         };
 
         let a = handle.spaces_mut().collection_create("Alpha").unwrap();
-        let entry_a = handle.ciphers_mut().add_cipher_in_collection(&mk("A1"), Some(a)).unwrap();
+        let entry_a = handle
+            .ciphers_mut()
+            .add_cipher_in_collection(&mk("A1"), Some(a))
+            .unwrap();
         let b = handle.spaces_mut().collection_create("Beta").unwrap();
-        let entry_b = handle.ciphers_mut().add_cipher_in_collection(&mk("B1"), Some(b)).unwrap();
+        let entry_b = handle
+            .ciphers_mut()
+            .add_cipher_in_collection(&mk("B1"), Some(b))
+            .unwrap();
 
         // Make Alpha's carry fail: the dir stays readable, writes are
         // denied, so the definition flips but the entry cannot re-key.
-        let dir_a = handle.ciphers()
+        let dir_a = handle
+            .ciphers()
             .cipher_file_path(entry_a)
             .unwrap()
             .parent()
@@ -7321,10 +7533,12 @@ mod tests {
             tags: vec![],
             reprompt: false,
         };
-        let good = handle.ciphers_mut()
+        let good = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk("Good"), Some(cid))
             .unwrap();
-        let bad = handle.ciphers_mut()
+        let bad = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk("Bad"), Some(cid))
             .unwrap();
         let bad_path = handle.ciphers().cipher_file_path(bad).unwrap();
@@ -7393,7 +7607,8 @@ mod tests {
         handle.unlock(&password).unwrap();
 
         let cid = handle.spaces_mut().collection_create("Moves").unwrap();
-        let scoped = handle.ciphers_mut()
+        let scoped = handle
+            .ciphers_mut()
             .add_cipher_in_collection(
                 &CipherInput {
                     name: "Scoped".into(),
@@ -7413,7 +7628,8 @@ mod tests {
                 Some(cid),
             )
             .unwrap();
-        let flat = handle.ciphers_mut()
+        let flat = handle
+            .ciphers_mut()
             .add_cipher(&CipherInput {
                 name: "Flat".into(),
                 folder_id: None,
@@ -7468,7 +7684,8 @@ mod tests {
         std::fs::remove_file(dir.path().join("meta/kek-canary.enc")).unwrap();
         assert!(
             handle
-                .keys_mut().change_master_password(&password, "new-password-123")
+                .keys_mut()
+                .change_master_password(&password, "new-password-123")
                 .is_err()
         );
     }
@@ -7644,14 +7861,27 @@ mod tests {
         let mut handle = VaultHandle::open(dir.path()).unwrap();
         handle.unlock(&password).unwrap();
 
-        let a = handle.ciphers_mut().add_cipher(&login_cipher_input("A")).unwrap();
-        handle.ciphers_mut().add_cipher(&login_cipher_input("B")).unwrap();
-        let c = handle.ciphers_mut().add_cipher(&login_cipher_input("C")).unwrap();
+        let a = handle
+            .ciphers_mut()
+            .add_cipher(&login_cipher_input("A"))
+            .unwrap();
+        handle
+            .ciphers_mut()
+            .add_cipher(&login_cipher_input("B"))
+            .unwrap();
+        let c = handle
+            .ciphers_mut()
+            .add_cipher(&login_cipher_input("C"))
+            .unwrap();
         handle.ciphers_mut().archive_cipher(c).unwrap();
-        let d = handle.ciphers_mut().add_cipher(&login_cipher_input("D")).unwrap();
+        let d = handle
+            .ciphers_mut()
+            .add_cipher(&login_cipher_input("D"))
+            .unwrap();
         handle.ciphers().delete_cipher(d).unwrap(); // pre-existing trash
 
-        handle.ciphers()
+        handle
+            .ciphers()
             .save_folders(&[crate::vault::manifest::Folder {
                 id: uuid::Uuid::new_v4(),
                 name: "Work".into(),
@@ -7659,7 +7889,8 @@ mod tests {
                 icon: None,
             }])
             .unwrap();
-        handle.ciphers()
+        handle
+            .ciphers()
             .save_tags_enc(&crate::vault::manifest::TagIndex {
                 tags: vec!["work".into()],
                 updated_at: 0,
@@ -7708,7 +7939,10 @@ mod tests {
         let (dir, password) = create_test_vault();
         let mut handle = VaultHandle::open(dir.path()).unwrap();
         handle.unlock(&password).unwrap();
-        handle.ciphers_mut().add_cipher(&login_cipher_input("A")).unwrap();
+        handle
+            .ciphers_mut()
+            .add_cipher(&login_cipher_input("A"))
+            .unwrap();
         std::fs::remove_dir_all(dir.path().join("meta/members")).unwrap();
 
         let report = handle.ciphers().empty_entries().unwrap();
@@ -8219,7 +8453,10 @@ mod tests {
         assert!(names.contains(&"Personal"));
 
         // Rename
-        handle.ciphers_mut().rename_folder(id1, "Work - Renamed").unwrap();
+        handle
+            .ciphers_mut()
+            .rename_folder(id1, "Work - Renamed")
+            .unwrap();
         let folders = handle.ciphers().list_folders().unwrap();
         let renamed = folders.iter().find(|f| f.id == id1).unwrap();
         assert_eq!(renamed.name, "Work - Renamed");
@@ -8327,7 +8564,10 @@ mod tests {
             tags: vec![],
             reprompt: false,
         };
-        handle.ciphers_mut().update_cipher(cipher_id, &updated).unwrap();
+        handle
+            .ciphers_mut()
+            .update_cipher(cipher_id, &updated)
+            .unwrap();
 
         // Verify
         let cipher = handle.ciphers().get_cipher(cipher_id).unwrap();
@@ -8538,7 +8778,8 @@ mod tests {
         assert!(index_path.exists());
 
         // 2. Add some ciphers - should automatically update index
-        let _id1 = handle.ciphers_mut()
+        let _id1 = handle
+            .ciphers_mut()
             .add_cipher(&{
                 let mut ci = CipherInput::default();
                 ci.name = "GH1".into();
@@ -8546,7 +8787,8 @@ mod tests {
             })
             .unwrap();
 
-        let _id2 = handle.ciphers_mut()
+        let _id2 = handle
+            .ciphers_mut()
             .add_cipher(&{
                 let mut ci = CipherInput::default();
                 ci.name = "AWS1".into();
@@ -8699,7 +8941,8 @@ mod tests {
 
         // Owner: invite an editor. The code travels out-of-band.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
 
         let engine_o = crate::sync::engine::SyncEngine::new(
@@ -8851,7 +9094,8 @@ mod tests {
         let owner_seal = handle.devkey_seal();
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
 
         let engine_o = crate::sync::engine::SyncEngine::new(
@@ -8882,7 +9126,10 @@ mod tests {
 
         // Owner imports the joiner's card (Level 1: Channel), runs the
         // code check (both sides derive the same code), marks Verified.
-        let trust = handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        let trust = handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         assert_eq!(
             trust,
             crate::vault::contacts::ContactTrust::Channel,
@@ -8890,9 +9137,11 @@ mod tests {
         );
         let intro = crate::vault::members::Introduction::decode(&intro_code).unwrap();
         let card = intro.contact_card.as_ref().unwrap();
-        let owner_view =
-            crate::vault::contacts::load_contacts(&owner_path, &handle.peers().contacts_key().unwrap())
-                .unwrap();
+        let owner_view = crate::vault::contacts::load_contacts(
+            &owner_path,
+            &handle.peers().contacts_key().unwrap(),
+        )
+        .unwrap();
         let imported = owner_view
             .iter()
             .find(|e| e.card.identity_signing_pubkey == card.card.identity_signing_pubkey)
@@ -8903,7 +9152,8 @@ mod tests {
             "code check must derive the same code on both sides"
         );
         handle
-            .peers_mut().contacts_mark_verified(&card.card.identity_signing_pubkey)
+            .peers_mut()
+            .contacts_mark_verified(&card.card.identity_signing_pubkey)
             .unwrap();
 
         // Gate 2: verified contact → approval succeeds.
@@ -9157,7 +9407,8 @@ mod tests {
         // approver). The invite reaches the clone because it commits
         // before the clone.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -9171,14 +9422,18 @@ mod tests {
         .unwrap();
         // S1a: elevated roles require a Verified contact — import the
         // joiner's card from the intro and run the Level 2 upgrade.
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let contacts = handle.peers().contacts_list().unwrap();
         let joiner_card = contacts
             .iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .expect("imported joiner card");
         handle
-            .peers_mut().contacts_mark_verified(&joiner_card.card.identity_signing_pubkey)
+            .peers_mut()
+            .contacts_mark_verified(&joiner_card.card.identity_signing_pubkey)
             .unwrap();
         handle.spaces_mut().approve_join(&intro_code).unwrap();
         // Raise the threshold BEFORE the joiner's first pull so both
@@ -9200,7 +9455,8 @@ mod tests {
 
         // First admin raises the ask: refused, record on file.
         let err = handle
-            .keys_mut().rotate_root_key()
+            .keys_mut()
+            .rotate_root_key()
             .expect_err("solo rotation must wait for quorum");
         assert!(err.to_string().contains("admin approvals"), "{err}");
         let pending = handle.spaces().pending_op_approvals();
@@ -9208,7 +9464,10 @@ mod tests {
         assert_eq!(pending[0].kind, "rotate_root_key");
         assert_eq!(pending[0].required, 2);
         // Same admin again: cannot self-confirm.
-        let err = handle.keys_mut().rotate_root_key().expect_err("self-confirm");
+        let err = handle
+            .keys_mut()
+            .rotate_root_key()
+            .expect_err("self-confirm");
         assert!(err.to_string().contains("different admin"), "{err}");
 
         // The record rides git: ship it, the second admin pulls, and
@@ -9217,7 +9476,10 @@ mod tests {
         let repo_j = engine_j.open_repo().unwrap();
         engine_j.pull(&repo_j, "origin").unwrap();
         drop(repo_j);
-        joiner.keys_mut().rotate_root_key().expect("second admin confirms");
+        joiner
+            .keys_mut()
+            .rotate_root_key()
+            .expect("second admin confirms");
         assert!(joiner.spaces().pending_op_approvals().is_empty());
 
         // The confirming rotation mutated the JOINER's clone; ship it
@@ -9243,7 +9505,8 @@ mod tests {
         // internal-rotation regression legs): the extra Editor is the
         // removal target.
         let code_e = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite extra").unwrap();
         let extra_path = temp.path().join("extra");
@@ -9260,7 +9523,8 @@ mod tests {
 
         // Owner initiates the removal: refused, ask on file.
         let err = handle
-            .spaces_mut().member_remove(&[extra_id])
+            .spaces_mut()
+            .member_remove(&[extra_id])
             .expect_err("solo removal must wait for quorum");
         assert!(err.to_string().contains("admin approvals"), "{err}");
         engine_o.commit_all(&repo_o, "pending removal ask").unwrap();
@@ -9271,7 +9535,10 @@ mod tests {
         let repo_j = engine_j.open_repo().unwrap();
         engine_j.pull(&repo_j, "origin").unwrap();
         drop(repo_j);
-        joiner.spaces_mut().member_remove(&[extra_id]).expect("removal confirms");
+        joiner
+            .spaces_mut()
+            .member_remove(&[extra_id])
+            .expect("removal confirms");
         assert!(joiner.spaces().pending_op_approvals().is_empty());
         let extra_row = crate::vault::members::member_file_by_id(&joiner_path, extra_id).unwrap();
         assert!(extra_row.removed.is_some(), "target tombstoned");
@@ -9305,7 +9572,8 @@ mod tests {
         let repo_o = engine_o.open_repo().unwrap();
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -9317,14 +9585,18 @@ mod tests {
             "MemberDevice",
         )
         .unwrap();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let contacts = handle.peers().contacts_list().unwrap();
         let joiner_card = contacts
             .iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .expect("imported joiner card");
         handle
-            .peers_mut().contacts_mark_verified(&joiner_card.card.identity_signing_pubkey)
+            .peers_mut()
+            .contacts_mark_verified(&joiner_card.card.identity_signing_pubkey)
             .unwrap();
         let joiner_member_id = handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve").unwrap();
@@ -9338,7 +9610,8 @@ mod tests {
 
         let old_owner_member_id = crate::vault::members::owner_member_id(&owner_path).unwrap();
         joiner
-            .spaces_mut().ownership_claim(joiner_member_id)
+            .spaces_mut()
+            .ownership_claim(joiner_member_id)
             .expect("threshold-1 claim executes");
 
         // The swap mutated the JOINER's clone; ship it back so the
@@ -9369,20 +9642,28 @@ mod tests {
         assert_eq!(old_row.role, crate::vault::members::MemberRole::Admin);
         assert!(joiner.spaces().pending_op_approvals().is_empty());
         assert_eq!(
-            joiner.spaces().share_events(50).unwrap().last().unwrap().kind,
+            joiner
+                .spaces()
+                .share_events(50)
+                .unwrap()
+                .last()
+                .unwrap()
+                .kind,
             crate::vault::events::ShareEventKind::OwnershipClaimed
         );
 
         // The new owner is not an admin: cannot claim (no-op for them).
         let err = joiner
-            .spaces_mut().ownership_claim(joiner_member_id)
+            .spaces_mut()
+            .ownership_claim(joiner_member_id)
             .expect_err("owner cannot claim");
         assert!(err.to_string().contains("only an admin"), "{err}");
 
         // The demoted owner (now admin) resets the new owner's row; the
         // successor inherits the Owner role, so the owner rejoins as self.
         let (successor_id, _reset_code) = handle
-            .spaces_mut().member_reset(joiner_member_id, None)
+            .spaces_mut()
+            .member_reset(joiner_member_id, None)
             .expect("admin resets an owner row per the family path");
         let successor =
             crate::vault::members::member_file_by_id(&owner_path, successor_id).unwrap();
@@ -9393,7 +9674,10 @@ mod tests {
             crate::vault::members::member_id_for_device(&joiner_path, joiner.device_id);
         assert_eq!(joiner_member, Some(joiner_member_id));
         assert!(
-            joiner.spaces_mut().member_reset(joiner_member_id, None).is_err(),
+            joiner
+                .spaces_mut()
+                .member_reset(joiner_member_id, None)
+                .is_err(),
             "self-reset"
         );
     }
@@ -9429,7 +9713,8 @@ mod tests {
         let mut joiner_members = Vec::new();
         for i in 0..2 {
             let code = handle
-                .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+                .spaces_mut()
+                .invite_create(crate::vault::members::MemberRole::Admin, None)
                 .unwrap();
             engine_o.commit_all(&repo_o, "invite").unwrap();
             let joiner_path = temp.path().join(format!("joiner{i}")).into_boxed_path();
@@ -9441,14 +9726,18 @@ mod tests {
                 &format!("MemberDevice{i}"),
             )
             .unwrap();
-            handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+            handle
+                .peers_mut()
+                .contacts_import_intro(&intro_code)
+                .unwrap();
             let contacts = handle.peers().contacts_list().unwrap();
             let card = contacts
                 .iter()
                 .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
                 .expect("imported joiner card");
             handle
-                .peers_mut().contacts_mark_verified(&card.card.identity_signing_pubkey)
+                .peers_mut()
+                .contacts_mark_verified(&card.card.identity_signing_pubkey)
                 .unwrap();
             joiner_members.push(handle.spaces_mut().approve_join(&intro_code).unwrap());
             engine_o.commit_all(&repo_o, "approve").unwrap();
@@ -9483,7 +9772,8 @@ mod tests {
 
         // Ask: refused solo, record on file at the live bar.
         let err = admin1
-            .spaces_mut().ownership_claim(joiner_members[0])
+            .spaces_mut()
+            .ownership_claim(joiner_members[0])
             .expect_err("solo claim must wait for quorum");
         assert!(err.to_string().contains("admin approvals"), "{err}");
         let pending = admin1.spaces().pending_op_approvals();
@@ -9491,7 +9781,8 @@ mod tests {
         assert_eq!(pending[0].kind, "ownership_claim");
         assert_eq!(pending[0].required, 2);
         let err = admin1
-            .spaces_mut().ownership_claim(joiner_members[0])
+            .spaces_mut()
+            .ownership_claim(joiner_members[0])
             .expect_err("self-confirm");
         assert!(err.to_string().contains("different admin"), "{err}");
 
@@ -9499,7 +9790,8 @@ mod tests {
         // single admin this vault would stall — the UI surfaces the
         // pending ask; the doctrine answers with "raise admins first".
         let err = handle
-            .spaces_mut().ownership_claim(joiner_members[0])
+            .spaces_mut()
+            .ownership_claim(joiner_members[0])
             .expect_err("owner cannot approve");
         assert!(err.to_string().contains("only an admin"), "{err}");
 
@@ -9529,7 +9821,8 @@ mod tests {
         drop(repo2);
 
         joiner_handles[1]
-            .spaces_mut().ownership_claim(joiner_members[0])
+            .spaces_mut()
+            .ownership_claim(joiner_members[0])
             .expect("second admin confirms the SAME ask");
         assert!(joiner_handles[1].spaces().pending_op_approvals().is_empty());
         // The ask names the CLAIMANT: the confirming admin executes
@@ -9570,7 +9863,8 @@ mod tests {
         // One admin joiner through the standard ceremony (Admin needs a
         // Verified contact); the threshold rises before the pull.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -9582,14 +9876,18 @@ mod tests {
             "MemberDevice",
         )
         .unwrap();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let contacts = handle.peers().contacts_list().unwrap();
         let card = contacts
             .iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .expect("imported joiner card");
         handle
-            .peers_mut().contacts_mark_verified(&card.card.identity_signing_pubkey)
+            .peers_mut()
+            .contacts_mark_verified(&card.card.identity_signing_pubkey)
             .unwrap();
         let admin1_member = handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve").unwrap();
@@ -9609,7 +9907,8 @@ mod tests {
         // An admin cannot START a voluntary transfer — the consent is
         // the owner's call.
         let err = admin1
-            .spaces_mut().transfer_ownership(admin1_member)
+            .spaces_mut()
+            .transfer_ownership(admin1_member)
             .expect_err("admin cannot initiate");
         assert!(err.to_string().contains("no pending"), "{err}");
 
@@ -9633,7 +9932,8 @@ mod tests {
         // The owner initiates: at threshold 2 this records a pending ask
         // (the owner's own approval is one of the required two).
         handle
-            .spaces_mut().transfer_ownership(editor_id)
+            .spaces_mut()
+            .transfer_ownership(editor_id)
             .expect_err("ask waits for quorum");
         let pending = handle.spaces().pending_op_approvals();
         assert_eq!(pending.len(), 1);
@@ -9670,7 +9970,8 @@ mod tests {
         )
         .unwrap();
         handle
-            .spaces_mut().transfer_ownership(second_id)
+            .spaces_mut()
+            .transfer_ownership(second_id)
             .expect_err("second ask waits for quorum");
         let pending = handle.spaces().pending_op_approvals();
         assert_eq!(pending.len(), 1, "the second ask superseded the first");
@@ -9679,7 +9980,8 @@ mod tests {
             Some(second_id.to_string().as_str()),
         );
         handle
-            .spaces_mut().transfer_ownership(editor_id)
+            .spaces_mut()
+            .transfer_ownership(editor_id)
             .expect_err("re-ask waits for quorum");
         let pending = handle.spaces().pending_op_approvals();
         assert_eq!(pending.len(), 1, "the re-ask superseded the second ask");
@@ -9704,7 +10006,8 @@ mod tests {
         let row_bytes = std::fs::read(&row_path).unwrap();
         std::fs::write(&row_path, "not json").unwrap();
         let err = admin1
-            .spaces_mut().transfer_ownership(editor_id)
+            .spaces_mut()
+            .transfer_ownership(editor_id)
             .expect_err("dead target refuses");
         assert!(err.to_string().contains("does not exist"), "{err}");
         assert_eq!(
@@ -9715,7 +10018,8 @@ mod tests {
         std::fs::write(&row_path, row_bytes).unwrap();
 
         admin1
-            .spaces_mut().transfer_ownership(editor_id)
+            .spaces_mut()
+            .transfer_ownership(editor_id)
             .expect("admin confirms the owner's ask");
         assert!(admin1.spaces().pending_op_approvals().is_empty());
         assert_eq!(
@@ -9741,11 +10045,16 @@ mod tests {
         let owner_id = crate::vault::members::owner_member_id(dir.path()).unwrap();
 
         // Self-transfer refuses before the gate.
-        let err = handle.spaces_mut().transfer_ownership(owner_id).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .transfer_ownership(owner_id)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("you already own"), "err: {err}");
         // A bogus target refuses before the gate.
         let err = handle
-            .spaces_mut().transfer_ownership(uuid::Uuid::new_v4())
+            .spaces_mut()
+            .transfer_ownership(uuid::Uuid::new_v4())
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not exist"), "err: {err}");
@@ -9769,7 +10078,10 @@ mod tests {
         // signature, format 2 so it parses. The digest folds in the
         // gate's prestate fingerprint exactly as a raised ask does.
         let mut gate_params = serde_json::json!({});
-        if let Some(pre) = handle.spaces().approval_prestate("rotate_root_key", &serde_json::json!({})) {
+        if let Some(pre) = handle
+            .spaces()
+            .approval_prestate("rotate_root_key", &serde_json::json!({}))
+        {
             gate_params["__prestate"] = pre;
         }
         let digest = crate::vault::approvals::op_digest("rotate_root_key", &gate_params);
@@ -9833,7 +10145,8 @@ mod tests {
 
         // Standard join ceremony: one Editor member.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -9966,7 +10279,8 @@ mod tests {
         // approval ships no Root Key keywrap, yet join_status must
         // report approved and the new member must unlock.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Viewer, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Viewer, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite 2").unwrap();
         let joiner2_path = temp.path().join("joiner2");
@@ -10036,7 +10350,8 @@ mod tests {
 
         // Invite an ADMIN on the flipped vault.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite admin").unwrap();
 
@@ -10058,15 +10373,22 @@ mod tests {
         }
 
         // Elevated approval needs a Verified contact.
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let unverified = handle
-            .peers().contacts_list()
+            .peers()
+            .contacts_list()
             .unwrap()
             .into_iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .map(|c| c.card.identity_signing_pubkey)
             .unwrap();
-        handle.peers_mut().contacts_mark_verified(&unverified).unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&unverified)
+            .unwrap();
         handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve admin join").unwrap();
 
@@ -10123,7 +10445,8 @@ mod tests {
         // is still listed by name.
         assert!(
             joiner
-                .spaces().collections_list()
+                .spaces()
+                .collections_list()
                 .unwrap()
                 .iter()
                 .any(|c| c.0 == cid)
@@ -10133,7 +10456,8 @@ mod tests {
         // An EDITOR invited on the same flipped vault (after rotation)
         // still takes the member path: rootless, member-only powers.
         let code2 = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite editor").unwrap();
         let joiner3_path = temp.path().join("joiner3");
@@ -10195,7 +10519,8 @@ mod tests {
 
         // Admin joiner ceremony (verified contact required for the role).
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite admin").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -10207,15 +10532,22 @@ mod tests {
             "Admin2Device",
         )
         .unwrap();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let unverified = handle
-            .peers().contacts_list()
+            .peers()
+            .contacts_list()
             .unwrap()
             .into_iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .map(|c| c.card.identity_signing_pubkey)
             .unwrap();
-        handle.peers_mut().contacts_mark_verified(&unverified).unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&unverified)
+            .unwrap();
         handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve admin join").unwrap();
         let engine_j = crate::sync::engine::SyncEngine::new(&joiner_path, "joiner", None);
@@ -10232,7 +10564,10 @@ mod tests {
         // the Root Key is deliberately not rotated.
         let admin_member =
             crate::vault::members::member_id_for_device(&owner_path, joiner_device).unwrap();
-        handle.spaces_mut().member_reset(admin_member, None).unwrap();
+        handle
+            .spaces_mut()
+            .member_reset(admin_member, None)
+            .unwrap();
         engine_o.commit_all(&repo_o, "reset admin").unwrap();
 
         // The old device pulls the tombstone and must NOT unlock: the
@@ -10286,7 +10621,8 @@ mod tests {
 
         // Second admin through the standard verified-contact ceremony.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite admin").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -10298,15 +10634,22 @@ mod tests {
             "Admin2Device",
         )
         .unwrap();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let unverified = handle
-            .peers().contacts_list()
+            .peers()
+            .contacts_list()
             .unwrap()
             .into_iter()
             .find(|c| c.trust == crate::vault::contacts::ContactTrust::Channel)
             .map(|c| c.card.identity_signing_pubkey)
             .unwrap();
-        handle.peers_mut().contacts_mark_verified(&unverified).unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&unverified)
+            .unwrap();
         handle.spaces_mut().approve_join(&intro_code).unwrap();
         // Raise the threshold BEFORE the joiner's first pull so both
         // devices read the same setting from disk.
@@ -10339,7 +10682,8 @@ mod tests {
 
         // Owner raises the ask; a solo rotation must not run.
         let err = handle
-            .keys_mut().rotate_root_key()
+            .keys_mut()
+            .rotate_root_key()
             .expect_err("solo rotation must wait for quorum");
         assert!(err.to_string().contains("admin approvals"), "{err}");
         let pending = handle.spaces().pending_op_approvals();
@@ -10353,7 +10697,10 @@ mod tests {
         let repo_j = engine_j.open_repo().unwrap();
         engine_j.pull(&repo_j, "origin").unwrap();
         drop(repo_j);
-        joiner.keys_mut().rotate_root_key().expect("second admin confirms");
+        joiner
+            .keys_mut()
+            .rotate_root_key()
+            .expect("second admin confirms");
         assert!(joiner.spaces().pending_op_approvals().is_empty());
         let joiner_root_bytes = handle_root_key_for_test(&joiner);
         let new_root =
@@ -10467,7 +10814,8 @@ mod tests {
         let repo_o = engine_o.open_repo().unwrap();
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -10625,7 +10973,8 @@ mod tests {
         crate::vault::members::write_member(&owner_path, &owner_row).unwrap();
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -10707,17 +11056,22 @@ mod tests {
         let joiner_member =
             crate::vault::members::member_id_for_device(&owner_path, joiner_device).unwrap();
         handle
-            .spaces_mut().collection_grant(
+            .spaces_mut()
+            .collection_grant(
                 work,
                 crate::vault::collections::GrantTarget::Member { id: joiner_member },
                 crate::vault::collections::CollectionAccess::Write,
                 None,
             )
             .unwrap();
-        let seed_id = handle.ciphers_mut()
+        let seed_id = handle
+            .ciphers_mut()
             .add_cipher_in_collection(&mk_login("Seeded", "seed-pass"), Some(work))
             .unwrap();
-        let personal_id = handle.ciphers_mut().add_cipher(&mk_login("Personal", "pw")).unwrap();
+        let personal_id = handle
+            .ciphers_mut()
+            .add_cipher(&mk_login("Personal", "pw"))
+            .unwrap();
         engine_o.commit_all(&repo_o, "seed").unwrap();
 
         // Joiner pulls: the collection cipher is readable via the grant
@@ -10751,11 +11105,18 @@ mod tests {
         // Member writes: create inside the collection, update the seeded
         // cipher. A flat create refuses (no group key).
         let own_id = joiner
-            .ciphers_mut().add_cipher_in_collection(&mk_login("Mine", "mine-pass"), Some(work))
+            .ciphers_mut()
+            .add_cipher_in_collection(&mk_login("Mine", "mine-pass"), Some(work))
             .unwrap();
-        assert!(joiner.ciphers_mut().add_cipher(&mk_login("Flat", "x")).is_err());
+        assert!(
+            joiner
+                .ciphers_mut()
+                .add_cipher(&mk_login("Flat", "x"))
+                .is_err()
+        );
         joiner
-            .ciphers_mut().update_cipher(seed_id, &mk_login("Seeded", "rotated-pass"))
+            .ciphers_mut()
+            .update_cipher(seed_id, &mk_login("Seeded", "rotated-pass"))
             .unwrap();
 
         // Member trash + restore: same-domain, back inside the dir.
@@ -10770,7 +11131,11 @@ mod tests {
         // §6.5 restore_policy: restoring is admin-only by default — the
         // member's restore refuses even with a live Write grant (trash
         // itself stays write-scope under the default trash_policy).
-        let err = joiner.ciphers().restore_cipher(own_id).unwrap_err().to_string();
+        let err = joiner
+            .ciphers()
+            .restore_cipher(own_id)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("Restoring is limited to admins"), "err: {err}");
         drop(joiner);
 
@@ -10869,7 +11234,8 @@ mod tests {
 
         // Standard join ceremony: the asker is a live Editor member.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -10895,14 +11261,16 @@ mod tests {
         let mut joiner = VaultHandle::open(&joiner_path).unwrap();
         joiner.unlock("member-pass").unwrap();
         let req_id = joiner
-            .spaces_mut().collection_access_request(
+            .spaces_mut()
+            .collection_access_request(
                 work.id,
                 crate::vault::collections::CollectionAccess::Read,
                 "need the servers",
             )
             .unwrap();
         let req_denied = joiner
-            .spaces_mut().collection_access_request(
+            .spaces_mut()
+            .collection_access_request(
                 finance.id,
                 crate::vault::collections::CollectionAccess::Read,
                 "",
@@ -10942,7 +11310,8 @@ mod tests {
 
         // Approve with an access override (asked read, granted write).
         let granted = handle
-            .spaces_mut().approve_access_request(
+            .spaces_mut()
+            .approve_access_request(
                 joiner_member,
                 req_id,
                 Some(crate::vault::collections::CollectionAccess::Write),
@@ -10953,17 +11322,20 @@ mod tests {
         // The request is consumed: double-approve is a refusal.
         assert!(
             handle
-                .spaces_mut().approve_access_request(joiner_member, req_id, None, None)
+                .spaces_mut()
+                .approve_access_request(joiner_member, req_id, None, None)
                 .is_err()
         );
         // The deny leg: the second ask dies by denial, no grant issued.
         handle
-            .spaces_mut().deny_access_request(joiner_member, req_denied)
+            .spaces_mut()
+            .deny_access_request(joiner_member, req_denied)
             .unwrap();
         // Double-deny is a refusal (the file is consumed).
         assert!(
             handle
-                .spaces_mut().deny_access_request(joiner_member, req_denied)
+                .spaces_mut()
+                .deny_access_request(joiner_member, req_denied)
                 .is_err()
         );
         engine_o.commit_all(&repo_o, "decide requests").unwrap();
@@ -11037,7 +11409,8 @@ mod tests {
 
         // Genesis: owner member record carries the creation identity vk.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         let engine_o = crate::sync::engine::SyncEngine::new(
             &owner_path,
@@ -11065,9 +11438,15 @@ mod tests {
             .identity_signing_pubkey
             .clone();
 
-        let trust = handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        let trust = handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         assert_eq!(trust, crate::vault::contacts::ContactTrust::Channel);
-        handle.peers_mut().contacts_mark_verified(&joiner_old_identity).unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&joiner_old_identity)
+            .unwrap();
         handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve join").unwrap();
 
@@ -11111,7 +11490,10 @@ mod tests {
             .remote("joiner", joiner_path.to_str().unwrap())
             .unwrap();
         engine_o.pull(&repo_o, "joiner").unwrap();
-        let downgraded = handle.spaces_mut().reconcile_stale_member_contacts().unwrap();
+        let downgraded = handle
+            .spaces_mut()
+            .reconcile_stale_member_contacts()
+            .unwrap();
         assert_eq!(
             downgraded,
             vec![joiner_old_identity],
@@ -11162,7 +11544,8 @@ mod tests {
         let owner_seal = handle.devkey_seal();
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         let engine_o = crate::sync::engine::SyncEngine::new(
             &owner_path,
@@ -11189,8 +11572,14 @@ mod tests {
             .card
             .identity_signing_pubkey
             .clone();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
-        handle.peers_mut().contacts_mark_verified(&old_identity).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&old_identity)
+            .unwrap();
         let old_member_id = handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve join").unwrap();
 
@@ -11206,21 +11595,46 @@ mod tests {
         // approve joins, or reset members.
         assert!(
             joiner
-                .spaces_mut().invite_create(crate::vault::members::MemberRole::Viewer, None)
+                .spaces_mut()
+                .invite_create(crate::vault::members::MemberRole::Viewer, None)
                 .is_err()
         );
-        assert!(joiner.spaces_mut().member_reset(old_member_id, None).is_err());
+        assert!(
+            joiner
+                .spaces_mut()
+                .member_reset(old_member_id, None)
+                .is_err()
+        );
 
         // Gates: unknown reset and self reset refuse; the OWNER row is
         // now resettable by an admin (S13) but the owner resetting their
         // own row is still the self guard.
-        assert!(handle.spaces_mut().member_reset(uuid::Uuid::new_v4(), None).is_err());
-        let (successor_id, reset_code) = handle.spaces_mut().member_reset(old_member_id, None).unwrap();
+        assert!(
+            handle
+                .spaces_mut()
+                .member_reset(uuid::Uuid::new_v4(), None)
+                .is_err()
+        );
+        let (successor_id, reset_code) = handle
+            .spaces_mut()
+            .member_reset(old_member_id, None)
+            .unwrap();
         // Double reset refused.
-        assert!(handle.spaces_mut().member_reset(old_member_id, None).is_err());
+        assert!(
+            handle
+                .spaces_mut()
+                .member_reset(old_member_id, None)
+                .is_err()
+        );
         // S1b-1: the reset landed in the activity log.
         assert_eq!(
-            handle.spaces().share_events(50).unwrap().last().unwrap().kind,
+            handle
+                .spaces()
+                .share_events(50)
+                .unwrap()
+                .last()
+                .unwrap()
+                .kind,
             crate::vault::events::ShareEventKind::MemberReset
         );
 
@@ -11257,7 +11671,8 @@ mod tests {
         // the tombstone from local history sticks through the walk even
         // though the rogue commit's own ancestry predates the reset.
         joiner
-            .ciphers_mut().add_cipher(&crate::types::CipherInput {
+            .ciphers_mut()
+            .add_cipher(&crate::types::CipherInput {
                 name: "rogue-after-reset".into(),
                 folder_id: None,
                 collection_id: None,
@@ -11299,7 +11714,10 @@ mod tests {
         assert_eq!(head_before, head_after, "HEAD must not move on refusal");
 
         // Trust reset: the dead identity's contact entry drops to Channel.
-        let downgraded = handle.spaces_mut().reconcile_stale_member_contacts().unwrap();
+        let downgraded = handle
+            .spaces_mut()
+            .reconcile_stale_member_contacts()
+            .unwrap();
         assert_eq!(downgraded, vec![old_identity]);
 
         // Re-join: a fresh device uses the reset invite; the approval
@@ -11370,7 +11788,8 @@ mod tests {
         let mut joiner2 = VaultHandle::open(&joiner2_path).unwrap();
         joiner2.unlock("member-pass2").unwrap();
         joiner2
-            .ciphers_mut().add_cipher(&crate::types::CipherInput {
+            .ciphers_mut()
+            .add_cipher(&crate::types::CipherInput {
                 name: "after-reset-entry".into(),
                 folder_id: None,
                 collection_id: None,
@@ -11447,7 +11866,8 @@ mod tests {
         };
 
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         let engine_o = crate::sync::engine::SyncEngine::new(
             &owner_path,
@@ -11474,8 +11894,14 @@ mod tests {
             .card
             .identity_signing_pubkey
             .clone();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
-        handle.peers_mut().contacts_mark_verified(&old_identity).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
+        handle
+            .peers_mut()
+            .contacts_mark_verified(&old_identity)
+            .unwrap();
         let old_member_id = handle.spaces_mut().approve_join(&intro_code).unwrap();
         engine_o.commit_all(&repo_o, "approve join").unwrap();
 
@@ -11493,7 +11919,8 @@ mod tests {
         let mut member_devices = vec![joiner_device];
         for name in ["MemberC", "MemberD"] {
             let code_n = handle
-                .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+                .spaces_mut()
+                .invite_create(crate::vault::members::MemberRole::Editor, None)
                 .unwrap();
             engine_o.commit_all(&repo_o, "invite").unwrap();
             let path_n = temp.path().join(name.to_lowercase());
@@ -11517,7 +11944,8 @@ mod tests {
             );
             handle.peers_mut().contacts_import_intro(&intro_n).unwrap();
             handle
-                .peers_mut().contacts_mark_verified(identities.last().unwrap())
+                .peers_mut()
+                .contacts_mark_verified(identities.last().unwrap())
                 .unwrap();
             let id_n = handle.spaces_mut().approve_join(&intro_n).unwrap();
             members.push(id_n);
@@ -11538,15 +11966,38 @@ mod tests {
 
         // Gates: Editor cannot remove; empty batch, owner row, unknown
         // member, duplicate entries all refused.
-        assert!(joiner.spaces_mut().member_remove(&[owner_member_id]).is_err());
+        assert!(
+            joiner
+                .spaces_mut()
+                .member_remove(&[owner_member_id])
+                .is_err()
+        );
         assert!(handle.spaces_mut().member_remove(&[]).is_err());
-        assert!(handle.spaces_mut().member_remove(&[owner_member_id]).is_err());
-        assert!(handle.spaces_mut().member_remove(&[uuid::Uuid::new_v4()]).is_err());
+        assert!(
+            handle
+                .spaces_mut()
+                .member_remove(&[owner_member_id])
+                .is_err()
+        );
+        assert!(
+            handle
+                .spaces_mut()
+                .member_remove(&[uuid::Uuid::new_v4()])
+                .is_err()
+        );
         let unknown = uuid::Uuid::new_v4();
-        assert!(handle.spaces_mut().member_remove(&[unknown, unknown]).is_err());
+        assert!(
+            handle
+                .spaces_mut()
+                .member_remove(&[unknown, unknown])
+                .is_err()
+        );
 
         // Offboard A + C in one batch call.
-        let report = handle.spaces_mut().member_remove(&[old_member_id, member_c]).unwrap();
+        let report = handle
+            .spaces_mut()
+            .member_remove(&[old_member_id, member_c])
+            .unwrap();
         assert_eq!(report.removed_members, vec![old_member_id, member_c]);
         // Double removal + re-removal refused.
         assert!(handle.spaces_mut().member_remove(&[old_member_id]).is_err());
@@ -11595,7 +12046,10 @@ mod tests {
         // Contact dial reset for BOTH removed members (walk order is not
         // deterministic — compare as sets). The survivor's Channel entry
         // never downgrades.
-        let mut downgraded = handle.spaces_mut().reconcile_stale_member_contacts().unwrap();
+        let mut downgraded = handle
+            .spaces_mut()
+            .reconcile_stale_member_contacts()
+            .unwrap();
         downgraded.sort();
         let mut expected = vec![identities[0].clone(), identities[1].clone()];
         expected.sort();
@@ -11649,7 +12103,8 @@ mod tests {
         assert_eq!(head_before, head_after, "HEAD must not move on refusal");
 
         // Owner still healthy after the rotation: another cipher lands.
-        handle.ciphers_mut()
+        handle
+            .ciphers_mut()
             .add_cipher(&crate::types::CipherInput {
                 name: "post-removal-entry".into(),
                 folder_id: None,
@@ -11703,7 +12158,8 @@ mod tests {
         let mut members = Vec::new();
         for (name, pass) in [("MemberC", "pass-C"), ("MemberD", "pass-D")] {
             let code_n = handle
-                .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+                .spaces_mut()
+                .invite_create(crate::vault::members::MemberRole::Editor, None)
                 .unwrap();
             engine_o.commit_all(&repo_o, "invite").unwrap();
             let path_n = temp.path().join(name.to_lowercase());
@@ -11727,18 +12183,34 @@ mod tests {
 
         // Gates: unknown target, self-target, non-owner actor, tombstoned
         // target, locked handle, Owner-role invites unmintable.
-        assert!(handle.spaces_mut().transfer_ownership(uuid::Uuid::new_v4()).is_err());
-        assert!(handle.spaces_mut().transfer_ownership(old_owner_id).is_err());
+        assert!(
+            handle
+                .spaces_mut()
+                .transfer_ownership(uuid::Uuid::new_v4())
+                .is_err()
+        );
+        assert!(
+            handle
+                .spaces_mut()
+                .transfer_ownership(old_owner_id)
+                .is_err()
+        );
         let mut c_handle = VaultHandle::open(&c_path).unwrap();
         c_handle.unlock(c_pass).unwrap();
-        assert!(c_handle.spaces_mut().transfer_ownership(old_owner_id).is_err());
+        assert!(
+            c_handle
+                .spaces_mut()
+                .transfer_ownership(old_owner_id)
+                .is_err()
+        );
         handle.spaces_mut().member_remove(&[member_d_id]).unwrap();
         assert!(handle.spaces_mut().transfer_ownership(member_d_id).is_err());
         let mut locked = VaultHandle::open(&owner_path).unwrap();
         assert!(locked.spaces_mut().transfer_ownership(member_c_id).is_err());
         assert!(
             handle
-                .spaces_mut().invite_create(crate::vault::members::MemberRole::Owner, None)
+                .spaces_mut()
+                .invite_create(crate::vault::members::MemberRole::Owner, None)
                 .is_err()
         );
 
@@ -11757,7 +12229,13 @@ mod tests {
         assert_eq!(new_row.trust, crate::vault::members::TrustLevel::SelfTrust);
         // S1b-1: the transfer landed in the activity log.
         assert_eq!(
-            handle.spaces().share_events(50).unwrap().last().unwrap().kind,
+            handle
+                .spaces()
+                .share_events(50)
+                .unwrap()
+                .last()
+                .unwrap()
+                .kind,
             crate::vault::events::ShareEventKind::OwnershipTransferred
         );
 
@@ -11783,7 +12261,10 @@ mod tests {
         drop(c_handle);
         let mut c_handle = VaultHandle::open(&c_path).unwrap();
         c_handle.unlock(c_pass).unwrap();
-        c_handle.spaces_mut().transfer_ownership(old_owner_id).unwrap();
+        c_handle
+            .spaces_mut()
+            .transfer_ownership(old_owner_id)
+            .unwrap();
         assert_eq!(
             crate::vault::members::owner_member_id(&c_path),
             Some(old_owner_id),
@@ -11842,7 +12323,8 @@ mod tests {
 
         // Editor invite + introduction (the code travels out-of-band).
         let code1 = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -11895,7 +12377,12 @@ mod tests {
         // path bypasses staging), before any mutation.
         let mut nl_intro = crate::vault::members::Introduction::decode(&intro1).unwrap();
         nl_intro.display_name = "bad\nname".into();
-        assert!(handle.spaces_mut().approve_join(&nl_intro.encode().unwrap()).is_err());
+        assert!(
+            handle
+                .spaces_mut()
+                .approve_join(&nl_intro.encode().unwrap())
+                .is_err()
+        );
 
         // Approve through the queue: full standard verification, request
         // consumed on success.
@@ -11919,7 +12406,10 @@ mod tests {
         // stays queued.
         let mut bad = crate::vault::members::Introduction::decode(&intro1).unwrap();
         bad.secret = "deadbeef".into();
-        let req_bad = handle.spaces_mut().join_queue_submit(&bad.encode().unwrap()).unwrap();
+        let req_bad = handle
+            .spaces_mut()
+            .join_queue_submit(&bad.encode().unwrap())
+            .unwrap();
         let (queued, _) = handle.spaces().join_queue_list().unwrap();
         let bad_entry = queued.iter().find(|q| q.req_id == req_bad).unwrap();
         assert!(!bad_entry.secret_ok, "tampered secret must flag suspect");
@@ -11933,7 +12423,8 @@ mod tests {
         // Elevated gate through the queue: an Admin invite without a
         // verified card refuses, and the request stays queued for retry.
         let code3 = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Admin, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Admin, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite 3").unwrap();
         let joiner3_path = temp.path().join("joiner3");
@@ -11985,7 +12476,8 @@ mod tests {
 
         // Join a member: MemberJoined lands.
         let code = handle
-            .spaces_mut().invite_create(crate::vault::members::MemberRole::Editor, None)
+            .spaces_mut()
+            .invite_create(crate::vault::members::MemberRole::Editor, None)
             .unwrap();
         engine_o.commit_all(&repo_o, "invite").unwrap();
         let joiner_path = temp.path().join("joiner");
@@ -11997,10 +12489,14 @@ mod tests {
             "MemberDevice",
         )
         .unwrap();
-        handle.peers_mut().contacts_import_intro(&intro_code).unwrap();
+        handle
+            .peers_mut()
+            .contacts_import_intro(&intro_code)
+            .unwrap();
         let intro = crate::vault::members::Introduction::decode(&intro_code).unwrap();
         handle
-            .peers_mut().contacts_mark_verified(
+            .peers_mut()
+            .contacts_mark_verified(
                 &intro
                     .contact_card
                     .as_ref()
@@ -12051,7 +12547,10 @@ mod tests {
             .remote("joiner", joiner_path.to_str().unwrap())
             .unwrap();
         engine_o.pull(&repo_o, "joiner").unwrap();
-        let downgraded = handle.spaces_mut().reconcile_stale_member_contacts().unwrap();
+        let downgraded = handle
+            .spaces_mut()
+            .reconcile_stale_member_contacts()
+            .unwrap();
         assert_eq!(downgraded.len(), 1);
         let events = handle.spaces().share_events(50).unwrap();
         assert_eq!(
@@ -12718,7 +13217,9 @@ mod tests {
             "attachment file should exist after rekey"
         );
         let new_enc_blob = std::fs::read(&attach_path).unwrap();
-        let new_item_key = handle.ciphers().derive_item_key(id1, handle.unlocked().current_epoch);
+        let new_item_key = handle
+            .ciphers()
+            .derive_item_key(id1, handle.unlocked().current_epoch);
         let decrypted = crate::vault::attachment::decrypt_attachment(
             handle.vault_id,
             id1,
@@ -12870,7 +13371,8 @@ mod tests {
         handle.unlock(&password).unwrap();
 
         // Seed via the regular add so a real on-disk index exists.
-        handle.ciphers_mut()
+        handle
+            .ciphers_mut()
             .add_cipher(&{
                 let mut ci = CipherInput::default();
                 ci.name = "Seed".into();
@@ -12890,7 +13392,8 @@ mod tests {
         assert_eq!(count_indexed(&handle), 1, "seed add must build the index");
 
         for i in 0..4 {
-            handle.ciphers_mut()
+            handle
+                .ciphers_mut()
                 .add_cipher_batch(&{
                     let mut ci = CipherInput::default();
                     ci.name = format!("Batch {i}");
@@ -12973,7 +13476,10 @@ mod tests {
         let id1 = handle.ciphers_mut().add_cipher(&input1).unwrap();
         let id2 = handle.ciphers_mut().add_cipher(&input2).unwrap();
 
-        let count = handle.ciphers_mut().rename_tag("old-tag", "new-tag").unwrap();
+        let count = handle
+            .ciphers_mut()
+            .rename_tag("old-tag", "new-tag")
+            .unwrap();
         assert_eq!(count, 2);
 
         // Verify cipher 1
@@ -13356,7 +13862,8 @@ mod tests {
                 .unwrap();
         handle.unlock("owner-pass").unwrap();
         let code = handle
-            .spaces_mut().invite_create(
+            .spaces_mut()
+            .invite_create(
                 crate::vault::members::MemberRole::Editor,
                 Some("gituser".into()),
             )
@@ -13447,10 +13954,12 @@ mod tests {
             archived: false,
             tags: Vec::new(),
         };
-        let id1 = handle.ciphers_mut()
+        let id1 = handle
+            .ciphers_mut()
             .add_cipher(&make_input("v1-note", "secret-1"))
             .unwrap();
-        let id2 = handle.ciphers_mut()
+        let id2 = handle
+            .ciphers_mut()
             .add_cipher(&make_input("v2-note", "secret-2"))
             .unwrap();
 
@@ -13459,7 +13968,8 @@ mod tests {
             let p = handle.path.join("ciphers").join(format!("{cid}.enc"));
             let bytes = std::fs::read(&p).unwrap();
             let env = crate::vault::envelope::deserialize(&bytes).unwrap();
-            let item_key = handle.ciphers()
+            let item_key = handle
+                .ciphers()
                 .resolve_item_key(handle.unlocked(), &p, cid, env.header.key_epoch)
                 .unwrap();
             let pt = crate::vault::cipher::decrypt_cipher_raw(

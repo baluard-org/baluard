@@ -7,12 +7,12 @@ use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::cipher;
-use super::handle::{load_device_privkeys, VaultHandle, VaultState};
-use crate::types::CipherInput;
+use super::handle::{VaultHandle, VaultState, load_device_privkeys};
 use crate::crypto::{hpke_wrap, signature};
 use crate::error::{BaluardError, VaultError};
+use crate::types::CipherInput;
 
-/// Key domain of a cipher file, decided by its on-disk location (S3-7c).
+/// Report from flipping a personal vault to team shape.
 #[derive(Debug, Clone)]
 pub struct SpaceFlipReport {
     /// True when the vault was already in team shape (idempotent call).
@@ -47,7 +47,6 @@ pub(crate) struct QuorumGrant {
     pub nonce: String,
     pub ask_initiated_at: u64,
 }
-
 
 #[derive(Clone, Copy)]
 pub struct SpaceAccessView<'a>(pub(crate) &'a VaultHandle);
@@ -105,7 +104,6 @@ impl<'a> SpaceAccessMut<'a> {
             minor,
         )
     }
-
 
     /// Change a member's role (admin surface). The family-rules mirror
     /// of invites: no second Owner ever (ownership moves via transfer
@@ -205,14 +203,16 @@ impl<'a> SpaceAccessMut<'a> {
             } else if new_role == MemberRole::Admin {
                 let root = self.0.unlocked().root()?.clone();
                 let recipient_keys: std::collections::HashMap<Uuid, ([u8; 32], Option<Vec<u8>>)> =
-                    self.0.device_manager
+                    self.0
+                        .device_manager
                         .registry
                         .device_recipient_keys()
                         .into_iter()
                         .map(|(id, c, h)| (id, (c, h)))
                         .collect();
                 let ratchet = super::pq_ratchet::PqRatchetState::load_or_default(&self.0.path)?;
-                for binding in crate::vault::members::list_device_bindings(&self.0.path, member_id) {
+                for binding in crate::vault::members::list_device_bindings(&self.0.path, member_id)
+                {
                     let Some((classic_arr, hybrid_pk)) = recipient_keys.get(&binding.device_id)
                     else {
                         skipped_devices += 1;
@@ -268,7 +268,6 @@ impl<'a> SpaceAccessMut<'a> {
         }))
     }
 
-
     /// Mint a collection (admin-gated). Entries keep their personal keys;
     /// the collection is the grant/organization layer for now.
     pub fn collection_create(&mut self, name: &str) -> Result<Uuid, BaluardError> {
@@ -283,9 +282,16 @@ impl<'a> SpaceAccessMut<'a> {
                 self.as_view().assert_can_manage_members()?
             }
             crate::vault::manifest::CollectionCreateAuthority::Editors => {
-                if self.0.path.join(crate::vault::members::MEMBERS_DIR).exists() {
-                    match crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id)
-                    {
+                if self
+                    .0
+                    .path
+                    .join(crate::vault::members::MEMBERS_DIR)
+                    .exists()
+                {
+                    match crate::vault::members::member_role_for_device(
+                        &self.0.path,
+                        self.0.device_id,
+                    ) {
                         Some(crate::vault::members::MemberRole::Viewer) => {
                             return Err(VaultError::InvalidOperation(
                                 "creating collections is limited to admins in this space.".into(),
@@ -303,12 +309,14 @@ impl<'a> SpaceAccessMut<'a> {
                 }
             }
         }
-        let file =
-            crate::vault::collections::create_collection(&self.0.path, self.0.unlocked().sgk()?, name)?;
+        let file = crate::vault::collections::create_collection(
+            &self.0.path,
+            self.0.unlocked().sgk()?,
+            name,
+        )?;
 
         Ok(file.id)
     }
-
 
     /// Rename a collection (admin, or the collection's delegated
     /// manager — S3-5).
@@ -326,7 +334,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// Delete a collection (admin-gated). Entries stay; grants die.
     /// Family-spaces §3: the family `Shared` collection is a system
     /// collection (its id lives in encrypted settings) and can never be
@@ -343,15 +350,21 @@ impl<'a> SpaceAccessMut<'a> {
             )
             .into());
         }
-        let occupied = self.0.ciphers()
+        let occupied = self
+            .0
+            .ciphers()
             .list_cipher_meta()?
             .iter()
             .any(|m| m.collection_id == Some(id))
-            || self.0.ciphers()
+            || self
+                .0
+                .ciphers()
                 .list_archived_meta()?
                 .iter()
                 .any(|m| m.collection_id == Some(id))
-            || self.0.ciphers()
+            || self
+                .0
+                .ciphers()
                 .list_trash_entries()?
                 .iter()
                 .any(|(_, cid)| *cid == Some(id));
@@ -366,15 +379,14 @@ impl<'a> SpaceAccessMut<'a> {
 
     // ── Groups (S4-2) ─────────────────────────────────────────────────
 
-
     /// Mint a group: random Group Key, SGK-sealed, name sealed under
     /// the GK, empty membership.
     pub fn group_create(&mut self, name: &str) -> Result<Uuid, BaluardError> {
         self.as_view().assert_group_admin()?;
-        let file = crate::vault::groups::create_group(&self.0.path, self.0.unlocked().sgk()?, name)?;
+        let file =
+            crate::vault::groups::create_group(&self.0.path, self.0.unlocked().sgk()?, name)?;
         Ok(file.id)
     }
-
 
     /// Rename a group (re-seals the name under the GK).
     pub fn group_rename(&mut self, id: Uuid, name: &str) -> Result<(), BaluardError> {
@@ -383,14 +395,12 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// Delete a group. Collection grants naming it are pruned; entries
     /// stay.
     pub fn group_delete(&mut self, id: Uuid) -> Result<(), BaluardError> {
         self.as_view().assert_group_admin()?;
         crate::vault::groups::delete_group(&self.0.path, self.0.unlocked().sgk()?, &id)
     }
-
 
     /// Add a member to a group: membership row + gkwrap mint.
     pub fn group_member_add(&mut self, id: Uuid, member_id: Uuid) -> Result<(), BaluardError> {
@@ -403,7 +413,6 @@ impl<'a> SpaceAccessMut<'a> {
         )?;
         Ok(())
     }
-
 
     /// Remove a member from a group: the GK rotates (ckwraps re-seal
     /// under it; collection CKs stay invariant) and the leaver's gkwrap
@@ -418,7 +427,6 @@ impl<'a> SpaceAccessMut<'a> {
         )?;
         Ok(())
     }
-
 
     /// Grant or update access on a collection (admin, or the
     /// collection's delegated manager — S3-5). The target names a
@@ -458,7 +466,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// Revoke one grant (a member's or a group's) on a collection
     /// (admin, or the collection's delegated manager — S3-5).
     pub fn collection_revoke(
@@ -485,7 +492,8 @@ impl<'a> SpaceAccessMut<'a> {
             crate::vault::collections::GrantTarget::Member { id: member } => {
                 // Loud no-access error must survive: a member holding no
                 // grant is a caller mistake, not a rotation candidate.
-                let (file, _) = crate::vault::collections::open_collection(&self.0.path, &sgk, &id)?;
+                let (file, _) =
+                    crate::vault::collections::open_collection(&self.0.path, &sgk, &id)?;
                 if !file
                     .grants
                     .iter()
@@ -526,7 +534,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     pub fn collections_sweep(
         &mut self,
     ) -> Result<Vec<crate::vault::collections::ExpiredGrant>, BaluardError> {
@@ -547,7 +554,6 @@ impl<'a> SpaceAccessMut<'a> {
         crate::vault::collections::clear_sweep_pending(&self.0.path);
         Ok(swept.removed)
     }
-
 
     /// Family-spaces §6: rotate one collection's key now, optionally
     /// evicting a member's grants and wrap in the same pass. Approval
@@ -584,7 +590,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(true)
     }
 
-
     /// Mint (or idempotently refresh) the SMK store + per-member wraps.
     /// Admin-gated. The report names live members that can never be
     /// wrapped (legacy rows without an identity wrap pubkey); the 7b
@@ -598,7 +603,6 @@ impl<'a> SpaceAccessMut<'a> {
         self.as_view().assert_can_manage_members()?;
         crate::vault::space_meta::prepare(&self.0.path, self.0.unlocked().root()?)
     }
-
 
     /// S3-7b: flip the vault to team shape. After this commit:
     /// - the seven member-visible meta derivations take HKDF(SMK);
@@ -666,7 +670,6 @@ impl<'a> SpaceAccessMut<'a> {
         }
         crate::vault::space::set_purpose(&self.0.path, parsed)
     }
-
 
     pub fn space_flip(&mut self) -> Result<SpaceFlipReport, BaluardError> {
         if !self.0.is_unlocked() {
@@ -772,7 +775,10 @@ impl<'a> SpaceAccessMut<'a> {
         // Point of no return: the marker switches every device's unlock
         // and meta derivation. Files converge after (crash-safe: the next
         // admin unlock re-runs convergence).
-        crate::vault::space_meta::write_shape_marker(&self.0.path, self.0.unlocked().current_epoch)?;
+        crate::vault::space_meta::write_shape_marker(
+            &self.0.path,
+            self.0.unlocked().current_epoch,
+        )?;
         let smk = crate::vault::space_meta::open_store(&self.0.path, self.0.unlocked().root()?)?;
         self.0.unlocked_mut().smk = Some(smk);
 
@@ -823,7 +829,6 @@ impl<'a> SpaceAccessMut<'a> {
         })
     }
 
-
     /// Submit a JIT ask for collection access (any live member, any role).
     /// The ask ships to the repo via autosync; approvers see it in
     /// [`Self::access_requests_inbox`] after their next pull.
@@ -854,7 +859,6 @@ impl<'a> SpaceAccessMut<'a> {
         )
     }
 
-
     /// Withdraw one of the caller's own pending asks.
     pub fn withdraw_access_request(&mut self, request_id: Uuid) -> Result<(), BaluardError> {
         if !self.0.is_unlocked() {
@@ -866,7 +870,6 @@ impl<'a> SpaceAccessMut<'a> {
             })?;
         crate::vault::access_requests::withdraw_request(&self.0.path, member_id, request_id)
     }
-
 
     /// Approve a JIT ask: issue the grant (the admin may override access
     /// and set an expiry; the granted collection and requester always come
@@ -944,7 +947,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(row)
     }
 
-
     /// Deny a JIT ask: consume the request file, grant nothing. Admin-gated
     /// (same reason as approval).
     pub fn deny_access_request(
@@ -972,7 +974,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// Publish (or replace/clear) the plaintext collection catalog (admin
     /// surface; the git policy's meta/collections/** Admin row is the
     /// enforcement twin).
@@ -987,7 +988,6 @@ impl<'a> SpaceAccessMut<'a> {
         crate::vault::access_requests::catalog_set(&self.0.path, self.0.unlocked().sgk()?, entries)
     }
 
-
     /// S1a-4: reconcile the address book against member identity records
     /// after a sync. A Verified contact whose pubkey no longer matches
     /// its member's current identity (the member rotated) drops to
@@ -997,8 +997,10 @@ impl<'a> SpaceAccessMut<'a> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
-        let downgraded =
-            crate::vault::contacts::reconcile_stale_contacts(&self.0.path, &*self.0.peers().contacts_key()?)?;
+        let downgraded = crate::vault::contacts::reconcile_stale_contacts(
+            &self.0.path,
+            &*self.0.peers().contacts_key()?,
+        )?;
         // S1b-1: activity log (best-effort).
         if !downgraded.is_empty() {
             self.as_view().emit_share_event(
@@ -1011,7 +1013,6 @@ impl<'a> SpaceAccessMut<'a> {
         }
         Ok(downgraded)
     }
-
 
     /// S1a-2: mint a one-time member invite (owner side). The returned
     /// code travels out-of-band; the repo-side pending file records only
@@ -1036,7 +1037,6 @@ impl<'a> SpaceAccessMut<'a> {
             false,
         )
     }
-
 
     /// S1a-5: member reset (§5.F-8 / scenario L — "tablet died, phrase
     /// gone", the #1 family ticket). Admin-only, never on the owner row,
@@ -1104,14 +1104,12 @@ impl<'a> SpaceAccessMut<'a> {
         Ok((successor, code))
     }
 
-
     pub fn member_remove(
         &mut self,
         member_ids: &[uuid::Uuid],
     ) -> Result<MemberRemovalReport, BaluardError> {
         self.member_remove_with_reason(member_ids, "removed")
     }
-
 
     /// Family-spaces §6: the tombstone reason distinguishes an approved
     /// departure ("left") from an admin removal ("removed"); it rides the
@@ -1131,7 +1129,12 @@ impl<'a> SpaceAccessMut<'a> {
                 "member_remove",
                 &serde_json::json!({ "member_ids": sorted }),
             );
-            if self.0.quorum_satisfied.lock().expect("quorum flag").as_ref()
+            if self
+                .0
+                .quorum_satisfied
+                .lock()
+                .expect("quorum flag")
+                .as_ref()
                 == Some(&("member_remove".to_string(), digest.clone()))
             {
                 *self.0.quorum_satisfied.lock().expect("quorum flag") = None;
@@ -1147,7 +1150,9 @@ impl<'a> SpaceAccessMut<'a> {
         // to strike. The daemon route calls THIS SAME fn before its
         // provider strikes, so seat ops can never run for an
         // unauthorized caller or an invalid batch.
-        let transport_usernames = self.as_view().member_remove_precheck_inner(member_ids, false)?;
+        let transport_usernames = self
+            .as_view()
+            .member_remove_precheck_inner(member_ids, false)?;
 
         // ── Offboard: tombstone rows, strike seats, rotate once ──
         let mut removed_members = Vec::new();
@@ -1178,7 +1183,8 @@ impl<'a> SpaceAccessMut<'a> {
                 }
                 let _ = self.0.device_manager.registry.revoke(device);
                 activity.devices.remove(&device.to_string());
-                let _ = std::fs::remove_file(self.0.path.join(format!("meta/keywrap/{device}.json")));
+                let _ =
+                    std::fs::remove_file(self.0.path.join(format!("meta/keywrap/{device}.json")));
                 removed_devices_set.insert(device);
             }
         }
@@ -1241,7 +1247,6 @@ impl<'a> SpaceAccessMut<'a> {
         })
     }
 
-
     /// S1a-7: ownership transfer (§4.2, first-class action). Owner-only:
     /// the actor's member row must carry the Owner role (disk-backed).
     /// Demotes the old owner to Admin, promotes the successor to Owner
@@ -1259,7 +1264,8 @@ impl<'a> SpaceAccessMut<'a> {
         // resolves arbitrarily, and an equality gate would strand the
         // recovery. An owner-role actor can always re-run the transfer,
         // which demotes the extra owner.
-        let actor_role = crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
+        let actor_role =
+            crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
         if actor_role != Some(crate::vault::members::MemberRole::Owner)
             && actor_role != Some(crate::vault::members::MemberRole::Admin)
         {
@@ -1353,13 +1359,13 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     pub fn ownership_claim(&mut self, new_owner_id: uuid::Uuid) -> Result<(), BaluardError> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
         self.as_view().assert_can_manage_members()?;
-        let actor_role = crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
+        let actor_role =
+            crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
         if actor_role != Some(crate::vault::members::MemberRole::Admin) {
             return Err(
                 VaultError::InvalidOperation("only an admin can claim ownership".into()).into(),
@@ -1428,7 +1434,11 @@ impl<'a> SpaceAccessMut<'a> {
                     "new_owner_id": new_owner_id,
                     "old_owner_id": old_member_id,
                 });
-                if self.as_view().verify_contest_approvals(&record, &ask).is_err() {
+                if self
+                    .as_view()
+                    .verify_contest_approvals(&record, &ask)
+                    .is_err()
+                {
                     crate::vault::members::consume_ownership_contest(&self.0.path);
                 } else {
                     crate::vault::members::consume_ownership_contest(&self.0.path);
@@ -1447,7 +1457,8 @@ impl<'a> SpaceAccessMut<'a> {
                     );
                     return Ok(());
                 }
-            } else if let Some(pending) = crate::vault::members::load_ownership_contest(&self.0.path)
+            } else if let Some(pending) =
+                crate::vault::members::load_ownership_contest(&self.0.path)
                 && pending.old_owner_id == old_member_id
                 && pending.new_owner_id == new_owner_id
             {
@@ -1510,7 +1521,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// D61 contest window, owner side: the current owner cancels a
     /// pending ownership claim, killing its contest record. Owner-only
     /// by role; any pending record dies even if it names another
@@ -1522,7 +1532,8 @@ impl<'a> SpaceAccessMut<'a> {
             return Err(VaultError::Locked.into());
         }
         self.as_view().assert_can_manage_members()?;
-        let actor_role = crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
+        let actor_role =
+            crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id);
         if actor_role != Some(crate::vault::members::MemberRole::Owner) {
             return Err(VaultError::InvalidOperation(
                 "only the current owner can cancel a claim".into(),
@@ -1545,7 +1556,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(())
     }
 
-
     /// S1a-8: stage a received introduction into the repo-backed join
     /// queue (meta/requests/). The admin received the intro code
     /// out-of-band; staging makes the handoff listable, deniable, and
@@ -1565,7 +1575,6 @@ impl<'a> SpaceAccessMut<'a> {
         crate::vault::members::submit_request(&self.0.path, &intro)
     }
 
-
     /// S1a-8: approve a queued request through the STANDARD approval
     /// path (all verification — secret, elevated-role dial gate,
     /// identity binding — happens there). The request file is consumed
@@ -1582,7 +1591,6 @@ impl<'a> SpaceAccessMut<'a> {
         Ok(member_id)
     }
 
-
     /// S1a-8: deny (drop) a queued request. Admin-gated.
     pub fn deny_queued_join(&mut self, req_id: uuid::Uuid) -> Result<(), BaluardError> {
         if !self.0.is_unlocked() {
@@ -1591,7 +1599,6 @@ impl<'a> SpaceAccessMut<'a> {
         self.as_view().assert_can_manage_members()?;
         crate::vault::members::consume_request(&self.0.path, req_id)
     }
-
 
     /// S1a-2: approve a joiner's introduction (owner side, unlocked).
     /// Verifies the code against the repo-side pending invite, enrolls
@@ -1677,12 +1684,13 @@ impl<'a> SpaceAccessMut<'a> {
         // burn the invite) and the introduced key hex (parse failures
         // must not strand a half-approval). Mutations start at consume.
         if let Some(target) = invite.target_member {
-            let row =
-                crate::vault::members::member_file_by_id(&self.0.path, target).ok_or_else(|| {
+            let row = crate::vault::members::member_file_by_id(&self.0.path, target).ok_or_else(
+                || {
                     VaultError::InvalidOperation(
                         "reset invite names a successor row that does not exist".into(),
                     )
-                })?;
+                },
+            )?;
             if row.reset.is_some() || row.removed.is_some() {
                 return Err(VaultError::InvalidOperation(
                     "reset invite names a tombstoned row".into(),
@@ -1883,8 +1891,8 @@ impl<'a> SpaceAccessMut<'a> {
             // Successor-row health was validated in the peek phase
             // (S1a-8 review) — refusal there leaves the invite
             // retryable. Here: only the writes.
-            let mut row =
-                crate::vault::members::member_file_by_id(&self.0.path, target).ok_or_else(|| {
+            let mut row = crate::vault::members::member_file_by_id(&self.0.path, target)
+                .ok_or_else(|| {
                     VaultError::InvalidOperation(
                         "reset invite names a successor row that does not exist".into(),
                     )
@@ -1898,7 +1906,8 @@ impl<'a> SpaceAccessMut<'a> {
             row.identity_rotated_at = None;
             row.identity_wrap_pubkey = identity_wrap;
             row.identity_hybrid_wrap_pubkey = identity_hybrid_wrap.clone();
-            let path = self.0
+            let path = self
+                .0
                 .path
                 .join(crate::vault::members::MEMBERS_DIR)
                 .join(format!("{}.json", row.id));
@@ -1964,8 +1973,12 @@ impl<'a> SpaceAccessMut<'a> {
             // Best-effort by design: the store exists but a wrap
             // write failing must not fail the approval. status()
             // counts the gap and prepare closes it.
-            let _ =
-                crate::vault::space_meta::write_space_wrap(&self.0.path, &member.id, wrap_hex, &smk);
+            let _ = crate::vault::space_meta::write_space_wrap(
+                &self.0.path,
+                &member.id,
+                wrap_hex,
+                &smk,
+            );
         }
         // S3-4: apply the invite's embedded template grants. The invite
         // is the contract (resolved at mint time), so a template
@@ -2027,8 +2040,8 @@ impl<'a> SpaceAccessMut<'a> {
         }
         self.as_view().assert_can_manage_members()?;
         let email = crate::vault::members::normalize_email(email)?;
-        let mut row =
-            crate::vault::members::member_file_by_id(&self.0.path, member_id).ok_or_else(|| {
+        let mut row = crate::vault::members::member_file_by_id(&self.0.path, member_id)
+            .ok_or_else(|| {
                 BaluardError::from(VaultError::NotFound(
                     "that member row does not exist".into(),
                 ))
@@ -2037,7 +2050,8 @@ impl<'a> SpaceAccessMut<'a> {
             return Ok(());
         }
         row.email = email;
-        let path = self.0
+        let path = self
+            .0
             .path
             .join(crate::vault::members::MEMBERS_DIR)
             .join(format!("{}.json", row.id));
@@ -2051,13 +2065,17 @@ impl<'a> SpaceAccessMut<'a> {
         );
         Ok(())
     }
-
 }
 
 impl<'a> SpaceAccessView<'a> {
     pub fn assert_can_manage_members(&self) -> Result<(), BaluardError> {
         // Legacy vault (no member directory): the founder manages.
-        if !self.0.path.join(crate::vault::members::MEMBERS_DIR).exists() {
+        if !self
+            .0
+            .path
+            .join(crate::vault::members::MEMBERS_DIR)
+            .exists()
+        {
             return Ok(());
         }
         // Strict vault: the device's OWN binding decides. Unbound =
@@ -2076,7 +2094,6 @@ impl<'a> SpaceAccessView<'a> {
             }
         }
     }
-
 
     /// Space policy (§6.5 invite_authority): after the manage floor, an
     /// Owners-only Space additionally requires the actor's member row to
@@ -2097,7 +2114,6 @@ impl<'a> SpaceAccessView<'a> {
         }
     }
 
-
     /// Sensitive-op quorum (§6.5 `quorum_admin_ops`, decided 2026-09-27).
     /// Threshold 1 (the default): one admin acts alone, pass. Above 1,
     /// the op must collect DISTINCT admin approvals — see
@@ -2108,11 +2124,14 @@ impl<'a> SpaceAccessView<'a> {
     /// read the encrypted threshold); the pending record itself is
     /// plaintext under `meta/approvals/` and rides the meta/** Admin
     /// sync row, so every admin device sees the ask on its next pull.
-    pub(crate) fn quorum_gate(&self, kind: &str, params: &serde_json::Value) -> Result<(), BaluardError> {
+    pub(crate) fn quorum_gate(
+        &self,
+        kind: &str,
+        params: &serde_json::Value,
+    ) -> Result<(), BaluardError> {
         let required = self.0.get_settings()?.quorum_admin_ops.unwrap_or(1).max(1);
         self.run_approval_gate(kind, params, required).map(|_| ())
     }
-
 
     /// Gate variant that hands back the collected signatures, for ops
     /// whose authorization must outlive the consumed record (the
@@ -2126,7 +2145,6 @@ impl<'a> SpaceAccessView<'a> {
         let required = self.0.get_settings()?.quorum_admin_ops.unwrap_or(1).max(1);
         self.run_approval_gate(kind, params, required)
     }
-
 
     /// Fixed kit threshold (family-spaces section 7): 2 bounded by the
     /// live-admin count, so a sole guardian confirms alone (founding,
@@ -2158,7 +2176,6 @@ impl<'a> SpaceAccessView<'a> {
         self.run_approval_gate(kind, params, required).map(|_| ())
     }
 
-
     /// Shared ask/approve machinery. `required` is the threshold for
     /// this op class: the space knob for general admin ops, the fixed
     /// kit threshold for kit replacements and disable.
@@ -2189,7 +2206,12 @@ impl<'a> SpaceAccessView<'a> {
         // the default knob — a latent hole the surface exposed
         // (2026-10-01 fix-7 review). Legacy founder: no member directory
         // means the founding device is the admin by construction.
-        if !self.0.path.join(crate::vault::members::MEMBERS_DIR).exists() {
+        if !self
+            .0
+            .path
+            .join(crate::vault::members::MEMBERS_DIR)
+            .exists()
+        {
             if required <= 1 {
                 crate::vault::approvals::consume_matching(&self.0.path, kind, params)?;
             }
@@ -2379,7 +2401,6 @@ impl<'a> SpaceAccessView<'a> {
         }
     }
 
-
     /// The ask digest the gate stores: op params folded with the
     /// prestate fingerprint. Every site that must agree with a stored
     /// record's digest (supersession keep-digests, confirmer matching)
@@ -2394,7 +2415,6 @@ impl<'a> SpaceAccessView<'a> {
             None => crate::vault::approvals::op_digest(kind, params),
         }
     }
-
 
     /// Fingerprint of the state a gated op will mutate, folded into the
     /// ask digest. An executed op moves its own prestate, so the
@@ -2469,7 +2489,6 @@ impl<'a> SpaceAccessView<'a> {
         }
     }
 
-
     /// Public gate for runtime callers (e.g. `space.migrate`).
     pub fn assert_op_quorum(
         &self,
@@ -2479,12 +2498,10 @@ impl<'a> SpaceAccessView<'a> {
         self.quorum_gate(kind, params)
     }
 
-
     /// Pending sensitive-op asks, for the admin surface.
     pub fn pending_op_approvals(&self) -> Vec<crate::vault::approvals::PendingOp> {
         crate::vault::approvals::list_pending(&self.0.path)
     }
-
 
     /// Create or rotate the Space Recovery Kit (admin-only). Returns
     /// the 24-word phrase, which the caller must show exactly once and
@@ -2516,7 +2533,6 @@ impl<'a> SpaceAccessView<'a> {
         Self::rewrap_recovery_json_with(&self.0.path, self.0.unlocked().root()?, &phrase)?;
         Ok(phrase)
     }
-
 
     /// Re-wrap meta/recovery.json (and its stored wrap pubkey) under a
     /// new phrase, mirroring creation's Step 7 shape. Snapshot-and-restore
@@ -2565,7 +2581,6 @@ impl<'a> SpaceAccessView<'a> {
         Ok(())
     }
 
-
     /// Remove the kit (admin-only). Returns whether a kit existed.
     pub fn space_recovery_kit_disable(&self) -> Result<bool, BaluardError> {
         if !self.0.is_unlocked() {
@@ -2585,7 +2600,6 @@ impl<'a> SpaceAccessView<'a> {
         crate::vault::recovery_kit::disable_kit(&self.0.path)
     }
 
-
     /// Whether a kit is set up (admin-only; the file's existence is
     /// already locally readable, so this gates nothing secret).
     pub fn space_recovery_kit_status(&self) -> Result<bool, BaluardError> {
@@ -2595,7 +2609,6 @@ impl<'a> SpaceAccessView<'a> {
         Self::assert_kit_admin(&self.0.path, self.0.device_id)?;
         crate::vault::recovery_kit::kit_exists(&self.0.path)
     }
-
 
     /// Owner/Admin gate shared by the kit surfaces, with the legacy
     /// no-member-directory founder equivalence (same shape as the
@@ -2621,7 +2634,6 @@ impl<'a> SpaceAccessView<'a> {
 
     // ── Family: the sealed minor flag (ADR 0086 §5) ─────────
 
-
     /// Read the minor flag back (admin surface; absence = false). A
     /// damaged record errors instead of silently clearing the flag.
     pub fn member_minor_status(&self, member_id: Uuid) -> Result<bool, BaluardError> {
@@ -2637,7 +2649,6 @@ impl<'a> SpaceAccessView<'a> {
         self.assert_can_manage_members()?;
         crate::vault::family::read_minor_record(&self.0.path, self.0.unlocked().root()?, &member_id)
     }
-
 
     /// Recover a lost admin device with the kit phrase: unwrap the Root
     /// Key, verify both canaries, enroll a fresh device, and bind it to
@@ -3136,7 +3147,6 @@ impl<'a> SpaceAccessView<'a> {
         Ok(device_id)
     }
 
-
     /// Publish (or clear) the advisory org policies (S4-6). Owner/Admin
     /// gated with the legacy-founder equivalence; the file rides the
     /// meta/** Admin row, values validate fail-closed in the module.
@@ -3165,7 +3175,6 @@ impl<'a> SpaceAccessView<'a> {
         crate::vault::policies::write_policies(&self.0.path, policies)
     }
 
-
     /// Read the published advisory policies. Any unlocked device may
     /// read (member surfaces render the hints); no keys involved.
     pub fn policies_list(&self) -> Result<Option<serde_json::Value>, BaluardError> {
@@ -3174,7 +3183,6 @@ impl<'a> SpaceAccessView<'a> {
         }
         crate::vault::policies::read_policies(&self.0.path)
     }
-
 
     /// Access review (S4-4, ADR 0087 §3): one admin-facing JSON
     /// report answering "who can see what". Computed on demand from
@@ -3200,7 +3208,6 @@ impl<'a> SpaceAccessView<'a> {
         let entries = crate::sync::engine::SyncEngine::derive_timeline(&repo, limit)?;
         Ok(serde_json::json!({ "timeline": entries }))
     }
-
 
     pub fn access_review(&self) -> Result<serde_json::Value, BaluardError> {
         if !self.0.is_unlocked() {
@@ -3393,7 +3400,6 @@ impl<'a> SpaceAccessView<'a> {
         }))
     }
 
-
     /// Delegated manage (S3-5): Owner/Admin pass structurally; a legacy
     /// vault (no member directory) is admin-equivalent; otherwise the
     /// device's member must hold a LIVE `manage` grant on this exact
@@ -3402,7 +3408,12 @@ impl<'a> SpaceAccessView<'a> {
     /// grants), so a commit this gate allows is verifiable on every
     /// peer and can never wedge the vault's sync.
     pub(crate) fn assert_can_manage_collection(&self, id: Uuid) -> Result<(), BaluardError> {
-        if !self.0.path.join(crate::vault::members::MEMBERS_DIR).exists() {
+        if !self
+            .0
+            .path
+            .join(crate::vault::members::MEMBERS_DIR)
+            .exists()
+        {
             return Ok(());
         }
         match crate::vault::members::member_role_for_device(&self.0.path, self.0.device_id) {
@@ -3420,9 +3431,11 @@ impl<'a> SpaceAccessView<'a> {
             Some(_) => {
                 let member_id =
                     crate::vault::members::member_id_for_device(&self.0.path, self.0.device_id);
-                let collections =
-                    crate::vault::collections::list_collections(&self.0.path, self.0.unlocked().sgk()?)
-                        .unwrap_or_default();
+                let collections = crate::vault::collections::list_collections(
+                    &self.0.path,
+                    self.0.unlocked().sgk()?,
+                )
+                .unwrap_or_default();
                 let manages = member_id.is_some_and(|m| {
                     collections.into_iter().any(|(f, _)| {
                         f.id == id
@@ -3455,9 +3468,7 @@ impl<'a> SpaceAccessView<'a> {
         }
     }
 
-
     // ── Collections (S3-1) ──────────────────────────────────────────────
-
 
     /// List collections with decrypted names (any unlocked member).
     pub fn collections_list(
@@ -3480,7 +3491,6 @@ impl<'a> SpaceAccessView<'a> {
                 .collect(),
         )
     }
-
 
     /// S3-7c / 4.8: the member-side listing — collections this device's
     /// member can open, names decrypted through the per-member grant
@@ -3513,7 +3523,6 @@ impl<'a> SpaceAccessView<'a> {
         )
     }
 
-
     /// Admin-gated throughout: group management is the admin surface
     /// (who may do what defaults to admins per the power-pack doctrine).
     fn assert_group_admin(&self) -> Result<(), BaluardError> {
@@ -3522,7 +3531,6 @@ impl<'a> SpaceAccessView<'a> {
         }
         self.assert_can_manage_members()
     }
-
 
     /// List groups with decrypted names (any unlocked member — the
     /// membership lists are plaintext and the names ride the GK, which
@@ -3539,7 +3547,6 @@ impl<'a> SpaceAccessView<'a> {
                 .collect(),
         )
     }
-
 
     /// Expiry-that-rotates (plan line 153): drop grants whose
     /// `expires_at` has passed and rotate the affected collections'
@@ -3622,7 +3629,6 @@ impl<'a> SpaceAccessView<'a> {
         }
     }
 
-
     /// Re-encrypt every entry and trash item under one swept collection's
     /// directory from the outgoing CK's item key to the new CK's, at the
     /// envelope's own epoch and seq (content unchanged). Per-file
@@ -3668,7 +3674,6 @@ impl<'a> SpaceAccessView<'a> {
             .into())
         }
     }
-
 
     fn reencrypt_one_after_sweep(
         &self,
@@ -3772,7 +3777,8 @@ impl<'a> SpaceAccessView<'a> {
         // they ride the same CK rotation (the mirror of the rotation
         // twins' attachment block — without this every blob is stranded).
         for (attach_idx, attach_meta) in existing.attachments.iter().enumerate() {
-            let attach_path = self.0
+            let attach_path = self
+                .0
                 .path
                 .join("entries")
                 .join(cipher_id.to_string())
@@ -3839,7 +3845,7 @@ impl<'a> SpaceAccessView<'a> {
             key_epoch,
             existing.update_seq,
         )?;
-        super::key_lifecycle::KeyLifecycleView::zeroize_decrypted_cipher(&mut existing);
+        super::key_lifecycle::zeroize_decrypted_cipher(&mut existing);
         let tmp_path = path.with_extension("enc.tmp");
         std::fs::write(&tmp_path, &new_file.envelope_bytes)?;
         std::fs::rename(&tmp_path, path)?;
@@ -3847,7 +3853,6 @@ impl<'a> SpaceAccessView<'a> {
     }
 
     // ── S3-7a: Space Meta Key groundwork ──
-
 
     /// Readiness counts for the Team-shape flip. Admin-gated.
     pub fn space_status(&self) -> Result<crate::vault::space_meta::SpaceStatus, BaluardError> {
@@ -3864,7 +3869,6 @@ impl<'a> SpaceAccessView<'a> {
         Ok(st)
     }
 
-
     /// S3-7b: whether this device belongs to an Owner/Admin member (or
     /// to no member row — legacy/founding devices are admin-equivalent).
     pub(crate) fn device_maps_to_admin(&self, dev_id: Uuid) -> bool {
@@ -3875,7 +3879,12 @@ impl<'a> SpaceAccessView<'a> {
         // let a reset admin's tombstoned resolution ride the admin unlock
         // path again (the 2026-10-01 fix round; same class as the
         // bc38e16 tombstone fix).
-        if !self.0.path.join(crate::vault::members::MEMBERS_DIR).exists() {
+        if !self
+            .0
+            .path
+            .join(crate::vault::members::MEMBERS_DIR)
+            .exists()
+        {
             return true;
         }
         crate::vault::members::member_id_for_device(&self.0.path, dev_id)
@@ -3901,7 +3910,6 @@ impl<'a> SpaceAccessView<'a> {
             })
             .unwrap_or(false)
     }
-
 
     /// Delete the device keywraps of non-admin members' devices (S3-7b:
     /// their unlock path no longer needs — and must no longer hold — the
@@ -3939,7 +3947,6 @@ impl<'a> SpaceAccessView<'a> {
 
     // ── S3-6: request-access JIT ──
 
-
     /// The caller's own pending asks.
     pub fn my_access_requests(
         &self,
@@ -3953,7 +3960,6 @@ impl<'a> SpaceAccessView<'a> {
             })?;
         crate::vault::access_requests::list_own_requests(&self.0.path, member_id)
     }
-
 
     /// The approver inbox (admin surface): decrypted pending asks plus a
     /// count of inert files (malformed, tampered, or not addressed to this
@@ -3980,7 +3986,6 @@ impl<'a> SpaceAccessView<'a> {
         )
     }
 
-
     /// The catalog as requesters see it (any unlocked member; empty when
     /// the org has not published one).
     pub fn catalog_entries(
@@ -3991,7 +3996,6 @@ impl<'a> SpaceAccessView<'a> {
         }
         Ok(crate::vault::access_requests::catalog_list(&self.0.path))
     }
-
 
     /// S1a-6: member removal + offboarding (§4.2, scenario J; the
     /// boundary S1a-5 documented). Admin-only batch: tombstones each
@@ -4014,7 +4018,6 @@ impl<'a> SpaceAccessView<'a> {
     ) -> Result<Vec<String>, BaluardError> {
         self.member_remove_precheck_inner(member_ids, true)
     }
-
 
     fn member_remove_precheck_inner(
         &self,
@@ -4050,7 +4053,8 @@ impl<'a> SpaceAccessView<'a> {
             ));
         }
         self.assert_can_manage_members()?;
-        let actor_member = crate::vault::members::member_id_for_device(&self.0.path, self.0.device_id);
+        let actor_member =
+            crate::vault::members::member_id_for_device(&self.0.path, self.0.device_id);
 
         // S1a-6 review: the offboarding rotation's own preconditions are
         // checked HERE, before any row/seam mutation — otherwise a
@@ -4112,7 +4116,6 @@ impl<'a> SpaceAccessView<'a> {
         Ok(transport_usernames)
     }
 
-
     /// §13: an admin claims ownership when the Owner cannot act
     /// (incapacitated, gone, or lost device AND recovery phrase). The
     /// voluntary transfer gate stays untouched; this op is its own
@@ -4142,7 +4145,6 @@ impl<'a> SpaceAccessView<'a> {
         let y = if m <= 2 { y + 1 } else { y };
         format!("{y:04}-{m:02}-{d:02}")
     }
-
 
     /// Re-verify a contest record's embedded approvals against the
     /// live roster, live threshold, and this exact ask. The record file
@@ -4237,7 +4239,6 @@ impl<'a> SpaceAccessView<'a> {
         Ok(())
     }
 
-
     /// D61 contest window, visibility: the pending claim (if any) for
     /// owner-device notice surfaces. Returns (old_owner, new_owner,
     /// window_until unix seconds).
@@ -4252,7 +4253,6 @@ impl<'a> SpaceAccessView<'a> {
             .map(|p| (p.old_owner_id, p.new_owner_id, p.window_until)))
     }
 
-
     /// S1a-8: list queued join requests. Returns the well-shaped
     /// requests (secret state included) plus a count of malformed files
     /// (skipped, inert until denied). Admin-gated.
@@ -4265,7 +4265,6 @@ impl<'a> SpaceAccessView<'a> {
         self.assert_can_manage_members()?;
         crate::vault::members::list_requests(&self.0.path)
     }
-
 
     pub(crate) fn emit_share_event(
         &self,
@@ -4286,7 +4285,6 @@ impl<'a> SpaceAccessView<'a> {
         );
     }
 
-
     /// S1b-1: the Activity surface — up to `limit` most recent sharing
     /// events in CHRONOLOGICAL order (oldest first at index 0). Errors
     /// propagate (corrupt log = tamper, fail closed).
@@ -4306,7 +4304,6 @@ impl<'a> SpaceAccessView<'a> {
         }
         Ok(events)
     }
-
 
     /// S1b-1: this device's local refusal log — human lines recording
     /// commits THIS client refused during verification (policy or
@@ -4355,7 +4352,8 @@ impl<'a> SpaceAccessView<'a> {
         };
         // S3-7c: read the collection file's plaintext grant rows directly
         // — no SGK needed, so member devices can run this gate.
-        let file_path = crate::vault::collections::collections_file_path(&self.0.path, collection_id);
+        let file_path =
+            crate::vault::collections::collections_file_path(&self.0.path, collection_id);
         let bytes = std::fs::read(&file_path).map_err(|_| {
             BaluardError::from(VaultError::InvalidOperation(
                 "That collection no longer exists.".into(),
@@ -4393,5 +4391,4 @@ impl<'a> SpaceAccessView<'a> {
         }
         Ok(())
     }
-
 }

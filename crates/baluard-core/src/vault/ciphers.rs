@@ -89,8 +89,6 @@ pub struct LockedCipherInfo {
     pub ciphertext_len: usize,
 }
 
-
-
 #[derive(Clone, Copy)]
 pub struct CiphersView<'a>(pub(crate) &'a VaultHandle);
 
@@ -108,7 +106,6 @@ impl<'a> CiphersMut<'a> {
 
     /// Maximum folder nesting depth.
     const MAX_FOLDER_DEPTH: usize = 16;
-
 
     /// Create a new folder with optional parent.
     pub fn create_folder_with_parent(
@@ -171,7 +168,6 @@ impl<'a> CiphersMut<'a> {
         Ok(id)
     }
 
-
     /// Rename a folder by ID.
     pub fn rename_folder(&mut self, folder_id: Uuid, new_name: &str) -> Result<(), BaluardError> {
         if new_name.trim().is_empty() {
@@ -214,7 +210,6 @@ impl<'a> CiphersMut<'a> {
         Ok(())
     }
 
-
     /// Delete a folder by ID. Cascades to child folders.
     /// All ciphers with this folder_id (or any child's) become unassigned.
     pub fn delete_folder(&mut self, folder_id: Uuid) -> Result<(), BaluardError> {
@@ -255,7 +250,10 @@ impl<'a> CiphersMut<'a> {
                 // S3-7c: skip ciphers this device cannot resolve (a member
                 // device cannot read personal-flat ciphers; the owning
                 // device converges the folder unassignment for those).
-                match self.as_view().try_decrypt_cipher_at(unlocked, &file_path, &existing_file) {
+                match self
+                    .as_view()
+                    .try_decrypt_cipher_at(unlocked, &file_path, &existing_file)
+                {
                     Ok(c) => c,
                     Err(_) => continue,
                 }
@@ -290,7 +288,6 @@ impl<'a> CiphersMut<'a> {
 
         Ok(())
     }
-
 
     /// Assign (or unassign) a live cipher to a collection by MOVING its
     /// file to the collection's scoped directory (plan P5: the path is
@@ -446,9 +443,12 @@ impl<'a> CiphersMut<'a> {
             id: cipher_id,
             envelope_bytes: std::fs::read(&current)?,
         };
-        let existing = self.as_view().try_decrypt_cipher_at(unlocked, &current, &existing_file)?;
+        let existing = self
+            .as_view()
+            .try_decrypt_cipher_at(unlocked, &current, &existing_file)?;
         let existing_envelope = crate::vault::envelope::deserialize(&existing_file.envelope_bytes)?;
-        self.as_view().ensure_item_schema_writable(unlocked, &current, &existing_file)?;
+        self.as_view()
+            .ensure_item_schema_writable(unlocked, &current, &existing_file)?;
         // Fields clone rather than move: Cipher wipes on drop now.
         let input = CipherInput {
             name: existing.name.clone(),
@@ -494,12 +494,10 @@ impl<'a> CiphersMut<'a> {
         Ok(())
     }
 
-
     /// Add a cipher (requires unlocked vault).
     pub fn add_cipher(&mut self, input: &CipherInput) -> Result<Uuid, BaluardError> {
         self.add_cipher_in_collection(input, None)
     }
-
 
     /// Add a cipher, optionally inside a collection (S3-7c). A collection
     /// cipher is keyed by that collection's content key, so granted
@@ -515,7 +513,6 @@ impl<'a> CiphersMut<'a> {
         Ok(cipher_id)
     }
 
-
     /// Batch import add: same gates and on-disk result as
     /// [Self::add_cipher], minus the per-add index rebuild — that rebuild
     /// rescans the whole vault, so an N-record import with it is O(N²).
@@ -524,7 +521,6 @@ impl<'a> CiphersMut<'a> {
     pub fn add_cipher_batch(&mut self, input: &CipherInput) -> Result<Uuid, BaluardError> {
         self.write_new_cipher(input, None)
     }
-
 
     fn write_new_cipher(
         &mut self,
@@ -559,12 +555,17 @@ impl<'a> CiphersMut<'a> {
                     .ok_or_else(|| {
                         VaultError::InvalidOperation("That collection no longer exists.".into())
                     })?;
-                self.0.path
+                self.0
+                    .path
                     .join(format!("ciphers/{dir_name}/{cipher_id}.enc"))
             }
         };
-        let item_key =
-            self.as_view().resolve_item_key(unlocked, &file_path, cipher_id, unlocked.current_epoch)?;
+        let item_key = self.as_view().resolve_item_key(
+            unlocked,
+            &file_path,
+            cipher_id,
+            unlocked.current_epoch,
+        )?;
 
         let env_version = self.0.write_envelope_version();
         let file = cipher::encrypt_cipher_with_version(
@@ -582,7 +583,6 @@ impl<'a> CiphersMut<'a> {
 
         Ok(cipher_id)
     }
-
 
     /// Update an existing cipher (requires unlocked vault).
     /// Re-encrypts with incremented update_seq.
@@ -603,7 +603,8 @@ impl<'a> CiphersMut<'a> {
             VaultState::Locked => return Err(VaultError::Locked.into()),
         };
 
-        let file_path = self.as_view()
+        let file_path = self
+            .as_view()
             .cipher_file_path(cipher_id)
             .ok_or_else(|| VaultError::NotFound(format!("cipher {cipher_id}")))?;
 
@@ -630,10 +631,13 @@ impl<'a> CiphersMut<'a> {
         let new_update_seq = existing_envelope.header.update_seq + 1;
         let key_epoch = existing_envelope.header.key_epoch;
 
-        self.as_view().ensure_item_schema_writable(unlocked, &file_path, &existing_file)?;
+        self.as_view()
+            .ensure_item_schema_writable(unlocked, &file_path, &existing_file)?;
 
         // Read existing cipher to preserve created_at (S3-7c: domain-aware)
-        let existing_cipher = self.as_view().try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
+        let existing_cipher =
+            self.as_view()
+                .try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
 
         let mut input_owned = input.clone();
         input_owned.created_at = Some(existing_cipher.created_at);
@@ -708,7 +712,9 @@ impl<'a> CiphersMut<'a> {
             }
         }
 
-        let item_key = self.as_view().resolve_item_key(unlocked, &file_path, cipher_id, key_epoch)?;
+        let item_key = self
+            .as_view()
+            .resolve_item_key(unlocked, &file_path, cipher_id, key_epoch)?;
 
         let env_version = self.0.write_envelope_version();
         let file = cipher::encrypt_cipher_with_version(
@@ -723,11 +729,11 @@ impl<'a> CiphersMut<'a> {
 
         super::write_vault_file(&file_path, &file.envelope_bytes)?;
         self.as_view().rebuild_index()?;
-        self.0.record_integrity(&cipher_id.to_string(), new_update_seq);
+        self.0
+            .record_integrity(&cipher_id.to_string(), new_update_seq);
 
         Ok(())
     }
-
 
     /// Clone a cipher: duplicate with new UUID, empty password history, reset update_seq.
     pub fn clone_cipher(&mut self, cipher_id: Uuid) -> Result<Uuid, BaluardError> {
@@ -739,7 +745,8 @@ impl<'a> CiphersMut<'a> {
             VaultState::Locked => return Err(VaultError::Locked.into()),
         };
 
-        let file_path = self.as_view()
+        let file_path = self
+            .as_view()
             .cipher_file_path(cipher_id)
             .ok_or_else(|| VaultError::NotFound(format!("cipher {cipher_id}")))?;
 
@@ -749,8 +756,11 @@ impl<'a> CiphersMut<'a> {
         };
         // A clone re-encrypts typed: refuse when this build cannot model
         // the source, or the copy silently drops the newer fields.
-        self.as_view().ensure_item_schema_writable(unlocked, &file_path, &existing_file)?;
-        let existing = self.as_view().try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
+        self.as_view()
+            .ensure_item_schema_writable(unlocked, &file_path, &existing_file)?;
+        let existing =
+            self.as_view()
+                .try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
 
         // Fields clone rather than move: Cipher wipes on drop now.
         let input = CipherInput {
@@ -781,7 +791,6 @@ impl<'a> CiphersMut<'a> {
         self.add_cipher_in_collection(&input, source_collection)
     }
 
-
     /// Archive a cipher: sets `archived: true`, hides from main list.
     /// Re-encrypts with updated flag.
     pub fn archive_cipher(&mut self, cipher_id: Uuid) -> Result<(), BaluardError> {
@@ -793,7 +802,8 @@ impl<'a> CiphersMut<'a> {
             VaultState::Locked => return Err(VaultError::Locked.into()),
         };
 
-        let file_path = self.as_view()
+        let file_path = self
+            .as_view()
             .cipher_file_path(cipher_id)
             .ok_or_else(|| VaultError::CipherNotFound(cipher_id.to_string()))?;
 
@@ -801,7 +811,9 @@ impl<'a> CiphersMut<'a> {
             id: cipher_id,
             envelope_bytes: std::fs::read(&file_path)?,
         };
-        let existing = self.as_view().try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
+        let existing =
+            self.as_view()
+                .try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
 
         if existing.archived {
             return Ok(()); // Already archived, idempotent
@@ -826,7 +838,6 @@ impl<'a> CiphersMut<'a> {
         self.update_cipher(cipher_id, &input)
     }
 
-
     /// Unarchive a cipher: sets `archived: false`, restores to main list.
     pub fn unarchive_cipher(&mut self, cipher_id: Uuid) -> Result<(), BaluardError> {
         if !self.0.device_manager.writes_allowed() {
@@ -837,7 +848,8 @@ impl<'a> CiphersMut<'a> {
             VaultState::Locked => return Err(VaultError::Locked.into()),
         };
 
-        let file_path = self.as_view()
+        let file_path = self
+            .as_view()
             .cipher_file_path(cipher_id)
             .ok_or_else(|| VaultError::CipherNotFound(cipher_id.to_string()))?;
 
@@ -845,7 +857,9 @@ impl<'a> CiphersMut<'a> {
             id: cipher_id,
             envelope_bytes: std::fs::read(&file_path)?,
         };
-        let existing = self.as_view().try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
+        let existing =
+            self.as_view()
+                .try_decrypt_cipher_at(unlocked, &file_path, &existing_file)?;
 
         if !existing.archived {
             return Ok(()); // Already unarchived, idempotent
@@ -869,7 +883,6 @@ impl<'a> CiphersMut<'a> {
         };
         self.update_cipher(cipher_id, &input)
     }
-
 
     /// Create a new tag in the index (without assigning to any cipher).
     pub fn create_tag(&mut self, name: &str) -> Result<(), BaluardError> {
@@ -895,7 +908,6 @@ impl<'a> CiphersMut<'a> {
         self.as_view().save_tags_enc(&index)?;
         Ok(())
     }
-
 
     /// Rename a tag across all ciphers. Returns count of affected ciphers.
     pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<usize, BaluardError> {
@@ -968,7 +980,6 @@ impl<'a> CiphersMut<'a> {
         Ok(affected)
     }
 
-
     /// Delete a tag from all ciphers. Returns count of affected ciphers.
     pub fn delete_tag(&mut self, name: &str) -> Result<usize, BaluardError> {
         let normalized = CiphersView::validate_tag(name)?;
@@ -1026,7 +1037,6 @@ impl<'a> CiphersMut<'a> {
         self.as_view().rebuild_tag_index()?;
         Ok(affected)
     }
-
 }
 
 impl<'a> CiphersView<'a> {
@@ -1058,7 +1068,6 @@ impl<'a> CiphersView<'a> {
         Ok(entries)
     }
 
-
     /// Append a generator history entry, enforce FIFO cap, persist.
     /// Returns the updated list (capped to DISPLAY_GENERATOR_HISTORY).
     pub fn add_generator_history_entry(
@@ -1077,7 +1086,6 @@ impl<'a> CiphersView<'a> {
         Ok(display)
     }
 
-
     /// Clear all generator history (deletes the encrypted file).
     pub fn clear_generator_history(&self) -> Result<(), BaluardError> {
         let enc_path = self.0.path.join("meta/generator-history.enc");
@@ -1087,7 +1095,6 @@ impl<'a> CiphersView<'a> {
         Ok(())
     }
 
-
     /// Get latest DISPLAY_GENERATOR_HISTORY entries (newest first).
     pub fn list_generator_history_display(
         &self,
@@ -1095,7 +1102,6 @@ impl<'a> CiphersView<'a> {
         let history = self.load_generator_history()?;
         Ok(Self::display_slice(&history))
     }
-
 
     /// Merge histories from two sync sides by timestamp, dedupe, cap at MAX.
     /// Returns merged list sorted newest-first.
@@ -1127,7 +1133,6 @@ impl<'a> CiphersView<'a> {
         merged
     }
 
-
     /// Save generator history to meta/generator-history.enc (atomic write).
     pub(crate) fn save_generator_history(
         &self,
@@ -1145,10 +1150,10 @@ impl<'a> CiphersView<'a> {
         let json = serde_json::to_vec(entries)
             .map_err(|e| VaultError::Metadata(format!("generator history serialization: {e}")))?;
         let enc_path = self.0.path.join("meta/generator-history.enc");
-        self.0.encrypt_and_write_meta(&key, &json, &enc_path, unlocked.current_epoch)?;
+        self.0
+            .encrypt_and_write_meta(&key, &json, &enc_path, unlocked.current_epoch)?;
         Ok(())
     }
-
 
     /// Return the display-capped slice of history (newest first).
     fn display_slice(
@@ -1163,7 +1168,6 @@ impl<'a> CiphersView<'a> {
     }
 
     // ── Folder CRUD ──
-
 
     /// List all folders. P5b per-fact layout: one encrypted file per folder
     /// (`meta/folders/<uuid>.enc`). Falls back to the legacy single-envelope
@@ -1252,14 +1256,16 @@ impl<'a> CiphersView<'a> {
         Ok(Vec::new())
     }
 
-
     /// Save folders to disk (P5b per-fact layout: one encrypted file per
     /// folder). Skip-if-unchanged: an identical folder entry is NOT rewritten
     /// (random nonces would otherwise churn every file on every mutation —
     /// the multi-writer conflict pattern P5 exists to kill). Orphaned files
     /// from deleted folders are pruned. The legacy single-envelope and
     /// plaintext files are removed once per-fact files exist.
-    pub(crate) fn save_folders(&self, folders: &[crate::vault::manifest::Folder]) -> Result<(), BaluardError> {
+    pub(crate) fn save_folders(
+        &self,
+        folders: &[crate::vault::manifest::Folder],
+    ) -> Result<(), BaluardError> {
         let unlocked = match &self.0.state {
             VaultState::Unlocked(u) => u,
             VaultState::Locked => return Err(VaultError::Locked.into()),
@@ -1285,7 +1291,8 @@ impl<'a> CiphersView<'a> {
                 Err(_) => true, // new folder
             };
             if changed {
-                self.0.encrypt_and_write_meta(&key, &json, &path, unlocked.current_epoch)?;
+                self.0
+                    .encrypt_and_write_meta(&key, &json, &path, unlocked.current_epoch)?;
             }
         }
 
@@ -1312,7 +1319,6 @@ impl<'a> CiphersView<'a> {
         let _ = std::fs::remove_file(self.0.path.join("meta/folders.json"));
         Ok(())
     }
-
 
     /// List cipher IDs from filenames in ciphers/ directory.
     /// The on-disk path for an active cipher file: the personal flat
@@ -1346,12 +1352,14 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     /// Cipher ids this device can actually resolve: everything for an
     /// admin (or pre-flip) device; only wrap-covered collection ciphers
     /// for a flipped member. Review F4: the heal/rebuild scan set MUST
     /// equal the staleness scan set, or every list re-heals forever.
-    pub(crate) fn scannable_cipher_ids(&self, unlocked: &UnlockedState) -> Result<Vec<Uuid>, BaluardError> {
+    pub(crate) fn scannable_cipher_ids(
+        &self,
+        unlocked: &UnlockedState,
+    ) -> Result<Vec<Uuid>, BaluardError> {
         if unlocked.holds_root() {
             return self.list_cipher_ids();
         }
@@ -1368,7 +1376,6 @@ impl<'a> CiphersView<'a> {
         Ok(ids)
     }
 
-
     /// S3-7c / 4.8: fill each meta's collection id from the on-disk
     /// path (index contents can predate the field). Review F6: one
     /// dir-map parse per list and one stat per unresolved meta — never
@@ -1384,7 +1391,8 @@ impl<'a> CiphersView<'a> {
                 continue;
             }
             for (dir, cid) in &dirs {
-                if self.0
+                if self
+                    .0
                     .path
                     .join(format!("ciphers/{dir}/{}.enc", meta.id))
                     .exists()
@@ -1395,7 +1403,6 @@ impl<'a> CiphersView<'a> {
             }
         }
     }
-
 
     /// Cipher ids inside one collection directory (`ciphers/<dir>/`).
     pub fn list_cipher_ids_in_dir(&self, dir: &str) -> Result<Vec<Uuid>, BaluardError> {
@@ -1413,7 +1420,6 @@ impl<'a> CiphersView<'a> {
         }
         Ok(ids)
     }
-
 
     pub fn list_cipher_ids(&self) -> Result<Vec<Uuid>, BaluardError> {
         let ciphers_dir = self.0.path.join("ciphers");
@@ -1450,7 +1456,6 @@ impl<'a> CiphersView<'a> {
         Ok(ids)
     }
 
-
     /// List cipher metadata (requires unlocked vault for full CipherMeta).
     /// Decrypts from index.enc if available, otherwise auto-heals by scanning directory.
     /// List cipher metadata (non-archived only). Requires unlocked vault.
@@ -1462,7 +1467,6 @@ impl<'a> CiphersView<'a> {
             .filter(|m| !m.archived)
             .collect())
     }
-
 
     /// List ALL cipher metadata (including archived). Exposed for export, health, and sync.
     /// Metas plus the count of on-disk entries this build cannot decrypt
@@ -1628,11 +1632,9 @@ impl<'a> CiphersView<'a> {
         Ok((metas, skipped.len()))
     }
 
-
     pub fn list_cipher_meta_full(&self) -> Result<Vec<crate::types::CipherMeta>, BaluardError> {
         self.list_cipher_meta_full_with_skipped().map(|(m, _)| m)
     }
-
 
     /// P3: adopt this device's fresh Root Key wrap from the committed rekey
     /// transaction for the CURRENT epoch (`meta/rekey/<epoch>.txn`).
@@ -1683,7 +1685,6 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     /// Derive an item key from the cached Space Group Key in UnlockedState.
     /// DESIGN-3: Uses the SGK already held in UnlockedState, avoiding redundant derivation.
     ///
@@ -1706,10 +1707,13 @@ impl<'a> CiphersView<'a> {
         })
     }
 
-
     /// Fallback: derive item key from RootKey by first deriving an SGK.
     /// Used only when we have a RootKey but no cached SGK (e.g., verify_root_key).
-    pub(crate) fn derive_item_key_from_root(root_key: &RootKey, cipher_id: Uuid, epoch: u64) -> ItemKey {
+    pub(crate) fn derive_item_key_from_root(
+        root_key: &RootKey,
+        cipher_id: Uuid,
+        epoch: u64,
+    ) -> ItemKey {
         let sgk = crate::keys::hierarchy::SpaceGroupKey::derive_from_root_key(root_key, epoch);
         sgk.derive_item_key(cipher_id, epoch)
     }
@@ -1723,7 +1727,6 @@ impl<'a> CiphersView<'a> {
     // wrap can decrypt without any group or root key material. Trash
     // preserves the origin directory so restore is always same-domain.
 
-
     pub(crate) fn cipher_domain(&self, file_path: &Path) -> CipherDomain {
         let rel = file_path.strip_prefix(&self.0.path).unwrap_or(file_path);
         let segs: Vec<&str> = rel.iter().map(|s| s.to_str().unwrap_or("")).collect();
@@ -1735,14 +1738,12 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     pub(crate) fn collection_id_for_dir(&self, dir: &str) -> Option<Uuid> {
         crate::vault::collections::load_dir_map(&self.0.path)
             .into_iter()
             .find(|(name, _)| name == dir)
             .map(|(_, id)| id)
     }
-
 
     /// The trash location for a cipher, mirroring its origin layout.
     /// Falls back to scanning trash/ subdirectories directly, so entries
@@ -1773,7 +1774,6 @@ impl<'a> CiphersView<'a> {
         }
         None
     }
-
 
     /// Resolve one collection's content key for THIS device: admins (and
     /// pre-flip members holding the SGK) unwrap it from the collection
@@ -1836,7 +1836,6 @@ impl<'a> CiphersView<'a> {
         })
     }
 
-
     /// Derive the item key for a cipher at its on-disk location.
     pub(crate) fn resolve_item_key(
         &self,
@@ -1893,7 +1892,6 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     /// Decrypt a cipher file at its on-disk location (domain-aware).
     pub(crate) fn try_decrypt_cipher_at(
         &self,
@@ -1906,7 +1904,6 @@ impl<'a> CiphersView<'a> {
             self.resolve_item_key(unlocked, file_path, file.id, envelope.header.key_epoch)?;
         crate::vault::cipher::decrypt_cipher(self.0.vault_id, file.id, file, &item_key)
     }
-
 
     /// Refuse to replace an item whose stored schema this build cannot
     /// fully model: a typed re-encrypt would silently strip the newer
@@ -1924,7 +1921,6 @@ impl<'a> CiphersView<'a> {
             self.resolve_item_key(unlocked, file_path, file.id, envelope.header.key_epoch)?;
         cipher::ensure_schema_writable_raw(self.0.vault_id, file.id, file, &item_key)
     }
-
 
     /// Rewrap an entry whose ciphertext decrypts but whose kind this build
     /// cannot model (a newer client wrote it). Rotation must still move the
@@ -1978,7 +1974,8 @@ impl<'a> CiphersView<'a> {
             // Attachment blobs always live under the vault-root entries/
             // directory, keyed by cipher id, wherever the cipher FILE sits
             // (ciphers/<id>.enc flat, collections/<dir>/<id>.enc, trash/).
-            let attach_dir = self.0
+            let attach_dir = self
+                .0
                 .path
                 .join("entries")
                 .join(file.id.to_string())
@@ -2029,7 +2026,6 @@ impl<'a> CiphersView<'a> {
         result
     }
 
-
     /// Remove the staged tmp files of a failed rewrap. The rotation
     /// continues past a skipped entry, so nothing else sweeps these.
     pub(crate) fn discard_staged(staged: &[(PathBuf, PathBuf)]) {
@@ -2037,7 +2033,6 @@ impl<'a> CiphersView<'a> {
             let _ = std::fs::remove_file(tmp);
         }
     }
-
 
     /// Item key for a cipher wherever it lives (flat or collection)
     /// without requiring an SGK-holding device. Collection
@@ -2060,7 +2055,6 @@ impl<'a> CiphersView<'a> {
         self.resolve_item_key(unlocked, &path, cipher_id, key_epoch)
     }
 
-
     /// Derive item key for a cipher (requires unlocked vault).
     pub fn derive_item_key(
         &self,
@@ -2081,7 +2075,6 @@ impl<'a> CiphersView<'a> {
         Self::derive_item_key_from_sgk(sgk, cipher_id, key_epoch)
             .expect("derive_item_key: key_epoch does not match held SpaceGroupKey epoch")
     }
-
 
     /// The currently-held epoch (the RootKey/SGK this device has in memory).
     /// None when locked. Used by Phase 2b conflict merge to stamp re-encrypted
@@ -2122,7 +2115,6 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     /// Plaintext of one attachment. Offline paths (backup extract) use
     /// this instead of reimplementing the domain-aware item-key resolution.
     /// Torn root rotations can leave a blob on either the old or the new
@@ -2149,7 +2141,8 @@ impl<'a> CiphersView<'a> {
         let cipher_epoch = crate::vault::envelope::deserialize(&cipher_bytes)?
             .header
             .key_epoch;
-        let blob_path = self.0
+        let blob_path = self
+            .0
             .path
             .join("entries")
             .join(cipher_id.to_string())
@@ -2187,7 +2180,6 @@ impl<'a> CiphersView<'a> {
             ))
         }))
     }
-
 
     /// Verify a master password against the KEK canary without changing
     /// session state. `Ok(false)` means this vault copy carries no canary
@@ -2234,7 +2226,6 @@ impl<'a> CiphersView<'a> {
             crate::vault::cipher::decrypt_cipher_raw(self.0.vault_id, cipher_id, &file, &item_key)?;
         crate::vault::cipher::stored_item_schema(&json)
     }
-
 
     /// Decrypt a cipher from raw envelope bytes (e.g. read from a specific git
     /// commit via `SyncEngine::read_blob_from_commit`), rather than from the
@@ -2298,13 +2289,11 @@ impl<'a> CiphersView<'a> {
         crate::vault::cipher::decrypt_cipher(self.0.vault_id, cipher_id, &file, &item_key)
     }
 
-
     /// Delete a cipher by ID. By default, moves it to trash.
     /// If it is already in trash, deletes it permanently.
     pub fn delete_cipher(&self, cipher_id: Uuid) -> Result<(), BaluardError> {
         self.delete_cipher_inner(cipher_id, true)
     }
-
 
     /// rebuild=false defers the per-delete index rescan to the caller
     /// (an N-entry empty loop is O(N) instead of O(N²); same trade
@@ -2432,7 +2421,6 @@ impl<'a> CiphersView<'a> {
         }
     }
 
-
     /// Local write-scope gate for one collection: admins (and legacy
     /// vaults without a member directory) pass; everyone else needs a
     /// live write-or-manage grant. Mirrors the assign gate so a refused
@@ -2445,7 +2433,6 @@ impl<'a> CiphersView<'a> {
             .map(|(id, _)| id)
             .collect())
     }
-
 
     /// Trash rows with their origin collection, when the entry was
     /// trashed from a collection directory (§4.8-5). A row sitting
@@ -2501,7 +2488,6 @@ impl<'a> CiphersView<'a> {
         }
         Ok(rows)
     }
-
 
     /// Restore a deleted cipher from trash back to active. S3-7c: trash
     /// preserves the origin layout, so restore is always same-domain —
@@ -2581,14 +2567,12 @@ impl<'a> CiphersView<'a> {
         Ok(())
     }
 
-
     /// Purge deleted entries from trash that were deleted more than `days` ago.
     pub fn purge_old_trash(&self, days: u32) -> Result<usize, BaluardError> {
         let limit =
             std::time::SystemTime::now() - std::time::Duration::from_secs(days as u64 * 86400);
         self.purge_trash_impl(Some(limit))
     }
-
 
     /// Permanent purge. `None` cutoff = everything, ignoring mtimes —
     /// [Self::empty_entries] must not let a future-dated trash file
@@ -2684,7 +2668,6 @@ impl<'a> CiphersView<'a> {
         Ok(count)
     }
 
-
     /// Personal-vault fresh start: permanently remove every entry (live,
     /// archived, trashed) plus folders and the tag store. Semantic meta
     /// (settings, devices, collections, members, KDF, canaries) survives;
@@ -2735,7 +2718,6 @@ impl<'a> CiphersView<'a> {
         })
     }
 
-
     /// List archived cipher metadata (ciphers with `archived: true`).
     pub fn list_archived_meta(&self) -> Result<Vec<crate::types::CipherMeta>, BaluardError> {
         Ok(self
@@ -2746,7 +2728,6 @@ impl<'a> CiphersView<'a> {
     }
 
     // ── Tag operations ──
-
 
     /// Validate a single tag name: trim, reject empty/whitespace, max 64 chars, lowercase.
     pub fn validate_tag(name: &str) -> Result<String, BaluardError> {
@@ -2761,7 +2742,6 @@ impl<'a> CiphersView<'a> {
         }
         Ok(trimmed.to_lowercase())
     }
-
 
     /// Validate a slice of tags: each validated, case-insensitive dedup, max 20.
     pub fn validate_tags(tags: &[String]) -> Result<Vec<String>, BaluardError> {
@@ -2778,7 +2758,6 @@ impl<'a> CiphersView<'a> {
         }
         Ok(validated)
     }
-
 
     /// List all tags. P5b per-fact layout: one encrypted file per tag
     /// (`meta/tags/<sha256(name) prefix>.enc`, name stored inside — the
@@ -2863,7 +2842,6 @@ impl<'a> CiphersView<'a> {
         Ok(vec![])
     }
 
-
     /// Rebuild tag index from all decrypted cipher metas (encrypted).
     pub fn rebuild_tag_index(&self) -> Result<(), BaluardError> {
         let metas = self.list_cipher_meta_full()?;
@@ -2890,13 +2868,15 @@ impl<'a> CiphersView<'a> {
         Ok(())
     }
 
-
     /// Save tag index (P5b per-fact layout: one encrypted file per tag,
     /// filename = sha256(name) prefix — never user-controlled text; the name
     /// is stored inside). Skip-if-unchanged kills the rewrite churn; removed
     /// tags are pruned. Legacy single-envelope and plaintext files are
     /// removed once per-fact files exist.
-    pub(crate) fn save_tags_enc(&self, index: &crate::vault::manifest::TagIndex) -> Result<(), BaluardError> {
+    pub(crate) fn save_tags_enc(
+        &self,
+        index: &crate::vault::manifest::TagIndex,
+    ) -> Result<(), BaluardError> {
         use sha2::{Digest, Sha256};
         let unlocked = match &self.0.state {
             VaultState::Unlocked(u) => u,
@@ -2927,7 +2907,8 @@ impl<'a> CiphersView<'a> {
                 Err(_) => true,
             };
             if changed {
-                self.0.encrypt_and_write_meta(&key, &json, &path, unlocked.current_epoch)?;
+                self.0
+                    .encrypt_and_write_meta(&key, &json, &path, unlocked.current_epoch)?;
             }
         }
 
@@ -2947,7 +2928,6 @@ impl<'a> CiphersView<'a> {
         let _ = std::fs::remove_file(self.0.path.join("meta/tag_index.json"));
         Ok(())
     }
-
 
     /// Rebuild index.enc from active ciphers on disk.
     pub fn rebuild_index(&self) -> Result<(), BaluardError> {
@@ -3055,5 +3035,4 @@ impl<'a> CiphersView<'a> {
 
         Ok(())
     }
-
 }

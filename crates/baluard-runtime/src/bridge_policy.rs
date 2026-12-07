@@ -974,10 +974,12 @@ impl MobileDispatcher {
                     Err(e) => err_response(e),
                 }
             }
-            "generator.history_add" => match state.ciphers().generator_history_add(&req.payload).await {
-                Ok(json) => ok_resp(json, None),
-                Err(e) => err_response(e),
-            },
+            "generator.history_add" => {
+                match state.ciphers().generator_history_add(&req.payload).await {
+                    Ok(json) => ok_resp(json, None),
+                    Err(e) => err_response(e),
+                }
+            }
             "generator.history_clear" => match state.ciphers().generator_history_clear().await {
                 Ok(()) => ok_resp("{}", None),
                 Err(e) => err_response(e),
@@ -988,7 +990,8 @@ impl MobileDispatcher {
                         return err_response(gate);
                     }
                     match state
-                        .ciphers().passkey_provider_register(
+                        .ciphers()
+                        .passkey_provider_register(
                             &request_json,
                             &origin,
                             cdj.as_deref(),
@@ -1009,7 +1012,8 @@ impl MobileDispatcher {
                         return err_response(gate);
                     }
                     match state
-                        .ciphers().passkey_provider_assert(
+                        .ciphers()
+                        .passkey_provider_assert(
                             &request_json,
                             &origin,
                             &cred,
@@ -1028,7 +1032,8 @@ impl MobileDispatcher {
             "passkey.store_registered" => match store_registered_args(&req.payload) {
                 Ok((ceremony_id, cipher_id, new_login)) => {
                     match state
-                        .ciphers().passkey_store_registered(
+                        .ciphers()
+                        .passkey_store_registered(
                             &ceremony_id,
                             cipher_id.as_deref(),
                             new_login.as_deref(),
@@ -1053,7 +1058,11 @@ impl MobileDispatcher {
                 if ceremony_id.is_empty() {
                     err_response("Missing 'ceremony_id'")
                 } else {
-                    match state.ciphers().passkey_consume_assertion(&ceremony_id).await {
+                    match state
+                        .ciphers()
+                        .passkey_consume_assertion(&ceremony_id)
+                        .await
+                    {
                         Ok(json) => ok_resp(json, None),
                         Err(e) => err_response(e),
                     }
@@ -2044,7 +2053,8 @@ mod mobile_dispatcher_tests {
             tags: vec![],
         };
         state
-            .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+            .ciphers()
+            .add_cipher(&serde_json::to_string(&input).unwrap())
             .await
             .unwrap();
     }
@@ -2214,7 +2224,8 @@ mod mobile_dispatcher_tests {
                 tags: vec![],
             };
             state
-                .ciphers().add_cipher(&serde_json::to_string(&input).unwrap())
+                .ciphers()
+                .add_cipher(&serde_json::to_string(&input).unwrap())
                 .await
                 .unwrap();
         }

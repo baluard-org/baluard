@@ -606,7 +606,8 @@ impl MobileVault {
             }
         };
         self.state
-            .ciphers().import_ciphers(parsed)
+            .ciphers()
+            .import_ciphers(parsed)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -621,17 +622,20 @@ impl MobileVault {
         match format.as_str() {
             "baluard" | "baluard-backup" | "baluard.vault" => self
                 .state
-                .ciphers().export_backup_json()
+                .ciphers()
+                .export_backup_json()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             "bw-json" => self
                 .state
-                .ciphers().export_bw_json()
+                .ciphers()
+                .export_bw_json()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             "bw-csv" => self
                 .state
-                .ciphers().export_bw_csv()
+                .ciphers()
+                .export_bw_csv()
                 .await
                 .map_err(|e| BaluardError::Vault { detail: e }),
             other => Err(BaluardError::InvalidInput {
@@ -652,7 +656,8 @@ impl MobileVault {
     ) -> Result<EncryptedBackup, BaluardError> {
         let (container, entries) = self
             .state
-            .ciphers().export_backup_encrypted(&passphrase)
+            .ciphers()
+            .export_backup_encrypted(&passphrase)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })?;
         Ok(EncryptedBackup { container, entries })
@@ -666,7 +671,8 @@ impl MobileVault {
         container: Vec<u8>,
     ) -> Result<String, BaluardError> {
         self.state
-            .ciphers().import_backup_encrypted(&passphrase, &container)
+            .ciphers()
+            .import_backup_encrypted(&passphrase, &container)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -706,7 +712,8 @@ impl MobileVault {
     /// the artifacts are gitignored device-local state.
     pub async fn git_credentials_set(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .sync().git_credentials_set(&payload)
+            .sync()
+            .git_credentials_set(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -714,7 +721,8 @@ impl MobileVault {
     /// The vault's origin remote URL, for credential and sync UIs.
     pub async fn git_remote_url(&self) -> Result<String, BaluardError> {
         self.state
-            .sync().git_remote_url()
+            .sync()
+            .git_remote_url()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -805,7 +813,8 @@ impl MobileVault {
     /// total}. Key material is masked daemon-side.
     pub async fn devices_list(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().list()
+            .devices()
+            .list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -815,7 +824,8 @@ impl MobileVault {
     /// should surface a busy state. Refuses the current device.
     pub async fn device_revoke(&self, device_id: String) -> Result<String, BaluardError> {
         self.state
-            .devices().device_revoke(&device_id)
+            .devices()
+            .device_revoke(&device_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -823,7 +833,8 @@ impl MobileVault {
     /// Space Recovery Kit status: {enabled}.
     pub async fn space_kit_status(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_kit_status()
+            .spaces()
+            .space_kit_status()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -832,7 +843,8 @@ impl MobileVault {
     /// approval). Returns {phrase} shown exactly once.
     pub async fn space_kit_enable(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_kit_enable()
+            .spaces()
+            .space_kit_enable()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -841,7 +853,8 @@ impl MobileVault {
     /// Returns {removed}.
     pub async fn space_kit_disable(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_kit_disable()
+            .spaces()
+            .space_kit_disable()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -854,7 +867,8 @@ impl MobileVault {
     /// List user groups. Returns {"groups": [{id, name, members: [uuid]}]}.
     pub async fn groups_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().groups_list()
+            .spaces()
+            .groups_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -862,7 +876,8 @@ impl MobileVault {
     /// Create a group. Payload {"name"}. Returns {"id"}.
     pub async fn group_create(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().group_create(&payload)
+            .spaces()
+            .group_create(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -870,7 +885,8 @@ impl MobileVault {
     /// Rename a group. Payload {"id", "name"}.
     pub async fn group_rename(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().group_rename(&payload)
+            .spaces()
+            .group_rename(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -880,7 +896,8 @@ impl MobileVault {
     /// Payload {"id"}.
     pub async fn group_delete(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().group_delete(&payload)
+            .spaces()
+            .group_delete(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -888,7 +905,8 @@ impl MobileVault {
     /// Add a member to a group. Payload {"id", "member_id"}.
     pub async fn group_member_add(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().group_member_add(&payload)
+            .spaces()
+            .group_member_add(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -896,7 +914,8 @@ impl MobileVault {
     /// Remove a member from a group. Payload {"id", "member_id"}.
     pub async fn group_member_remove(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().group_member_remove(&payload)
+            .spaces()
+            .group_member_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -905,7 +924,8 @@ impl MobileVault {
     /// with entries {cipher_id, name, reason}. Decrypts the whole vault.
     pub async fn health_report(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().health_report()
+            .devices()
+            .health_report()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -933,7 +953,8 @@ impl MobileVault {
     /// Returns the import summary JSON ({item_name, sender, ...}).
     pub async fn import_shared_package(&self, package_b64: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().import_item_package(&package_b64)
+            .spaces()
+            .import_item_package(&package_b64)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -944,7 +965,8 @@ impl MobileVault {
     /// boundary; only the current code does).
     pub async fn open_shared_contact(&self, reveal_b64: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().open_contact_reveal(&reveal_b64)
+            .spaces()
+            .open_contact_reveal(&reveal_b64)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -962,7 +984,8 @@ impl MobileVault {
         include_totp: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().export_guest_reveal(&cipher_id, expires_at, include_totp)
+            .spaces()
+            .export_guest_reveal(&cipher_id, expires_at, include_totp)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -994,7 +1017,8 @@ impl MobileVault {
     ) -> Result<(), BaluardError> {
         Ok(self
             .state
-            .ciphers().autofill_app_trust_set(&package, &domain, true)
+            .ciphers()
+            .autofill_app_trust_set(&package, &domain, true)
             .await?)
     }
 
@@ -1007,7 +1031,8 @@ impl MobileVault {
     ) -> Result<(), BaluardError> {
         Ok(self
             .state
-            .ciphers().autofill_app_trust_set(&package, &domain, false)
+            .ciphers()
+            .autofill_app_trust_set(&package, &domain, false)
             .await?)
     }
 
@@ -1061,7 +1086,8 @@ impl MobileVault {
     /// `{tip, rewritten, foreign, rewrite_signed, compaction}`.
     pub async fn msg_board_status(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().msg_board_status("{}")
+            .devices()
+            .msg_board_status("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1072,7 +1098,8 @@ impl MobileVault {
     pub async fn msg_board_ack(&self, tip: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "tip": tip }).to_string();
         self.state
-            .devices().msg_board_ack(&payload)
+            .devices()
+            .msg_board_ack(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1083,7 +1110,8 @@ impl MobileVault {
     /// the write lock. Returns JSON `{discarded}`.
     pub async fn attach_resolve(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().attach_resolve("{}")
+            .devices()
+            .attach_resolve("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1439,7 +1467,8 @@ impl MobileVault {
     /// they can open (grant-wrapped names), no grants key.
     pub async fn collections_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().collections_list()
+            .spaces()
+            .collections_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1461,7 +1490,8 @@ impl MobileVault {
         );
         let payload = serde_json::Value::Object(obj).to_string();
         self.state
-            .spaces().cipher_set_collection(&payload)
+            .spaces()
+            .cipher_set_collection(&payload)
             .await
             .map(|_| ())
             .map_err(|e| BaluardError::Vault { detail: e })
@@ -1472,7 +1502,8 @@ impl MobileVault {
     /// `{request_id}`.
     pub async fn collection_request_access(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_request_access(&payload)
+            .spaces()
+            .collection_request_access(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1481,7 +1512,8 @@ impl MobileVault {
     /// access, created_at}]}`.
     pub async fn collection_requests_mine(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_requests_mine()
+            .spaces()
+            .collection_requests_mine()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1493,7 +1525,8 @@ impl MobileVault {
         payload: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_requests_withdraw(&payload)
+            .spaces()
+            .collection_requests_withdraw(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1501,7 +1534,8 @@ impl MobileVault {
     /// Admin access-request inbox: `{requests: [...], malformed}`.
     pub async fn collection_requests_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_requests_list()
+            .spaces()
+            .collection_requests_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1513,7 +1547,8 @@ impl MobileVault {
         payload: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_requests_approve(&payload)
+            .spaces()
+            .collection_requests_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1521,7 +1556,8 @@ impl MobileVault {
     /// Admin deny. Payload: `{request_id, requester_member_id}`.
     pub async fn collection_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_requests_deny(&payload)
+            .spaces()
+            .collection_requests_deny(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1530,7 +1566,8 @@ impl MobileVault {
     /// `{catalog: [{collection_id, name}]}`.
     pub async fn collection_catalog_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_catalog_list()
+            .spaces()
+            .collection_catalog_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1542,7 +1579,8 @@ impl MobileVault {
     /// removed, identity_rotated_at, is_self}], your_role}`.
     pub async fn members_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().members_list()
+            .spaces()
+            .members_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1552,7 +1590,8 @@ impl MobileVault {
     /// Returns `{code, seat_granted, seat_error}`.
     pub async fn member_invite(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().members_invite(&payload)
+            .spaces()
+            .members_invite(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1562,7 +1601,8 @@ impl MobileVault {
     /// secret_ok}], malformed}`.
     pub async fn join_requests_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().requests_list()
+            .spaces()
+            .requests_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1573,7 +1613,8 @@ impl MobileVault {
     /// `{intro_code}`; returns `{req_id}`.
     pub async fn join_requests_stage(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().requests_stage(&payload)
+            .spaces()
+            .requests_stage(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1582,7 +1623,8 @@ impl MobileVault {
     /// verification path; consumed only on success.
     pub async fn join_requests_approve(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().requests_approve(&payload)
+            .spaces()
+            .requests_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1590,7 +1632,8 @@ impl MobileVault {
     /// Deny a queued join. Payload: `{req_id}`.
     pub async fn join_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().requests_deny(&payload)
+            .spaces()
+            .requests_deny(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1599,7 +1642,8 @@ impl MobileVault {
     /// Returns `{can_approve, requests: [{req_id, epoch, expires_in_secs}]}`.
     pub async fn standalone_requests(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().standalone_requests("{}")
+            .devices()
+            .standalone_requests("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1664,7 +1708,8 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .devices().deny_standalone(&payload)
+            .devices()
+            .deny_standalone(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1672,7 +1717,8 @@ impl MobileVault {
     /// List pending persistent device enrollment requests (ADR 0120).
     pub async fn enroll_requests(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().enroll_requests("{}")
+            .devices()
+            .enroll_requests("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1731,7 +1777,8 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .devices().deny_enroll(&payload)
+            .devices()
+            .deny_enroll(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1784,7 +1831,8 @@ impl MobileVault {
     /// Poll for remote device enrollment completion (ADR 0120).
     pub async fn poll_remote_enroll(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().poll_remote_enroll("{}")
+            .devices()
+            .poll_remote_enroll("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1792,7 +1840,8 @@ impl MobileVault {
     /// Cancel an in-flight remote device enrollment request (ADR 0120).
     pub async fn cancel_remote_enroll(&self) -> Result<String, BaluardError> {
         self.state
-            .devices().cancel_remote_enroll("{}")
+            .devices()
+            .cancel_remote_enroll("{}")
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1809,7 +1858,8 @@ impl MobileVault {
             detail: "missing id".into(),
         })?;
         self.state
-            .spaces().collection_grant(id, &v)
+            .spaces()
+            .collection_grant(id, &v)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1824,7 +1874,8 @@ impl MobileVault {
             detail: "missing id".into(),
         })?;
         self.state
-            .spaces().collection_revoke(id, &v)
+            .spaces()
+            .collection_revoke(id, &v)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1834,14 +1885,16 @@ impl MobileVault {
     /// flipped Space an admin holds no Root Key by design.
     pub async fn my_role(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().my_role()
+            .spaces()
+            .my_role()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
 
     pub async fn is_admin_device(&self) -> Result<bool, BaluardError> {
         self.state
-            .spaces().is_admin_device()
+            .spaces()
+            .is_admin_device()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1850,7 +1903,8 @@ impl MobileVault {
     /// emits: {space_invite_authority, allow_viewer_export, guest_enabled}.
     pub async fn space_settings_get(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_settings_get()
+            .spaces()
+            .space_settings_get()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1898,7 +1952,8 @@ impl MobileVault {
         }
         let payload = serde_json::Value::Object(map);
         self.state
-            .spaces().space_settings_set(&payload.to_string())
+            .spaces()
+            .space_settings_set(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1907,7 +1962,8 @@ impl MobileVault {
     /// wrapped, missing_wrap_pubkey, pending_wrap, flipped}.
     pub async fn space_status(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_status()
+            .spaces()
+            .space_status()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1917,7 +1973,8 @@ impl MobileVault {
     /// approvals}]}. Read-only, unlocked-gated.
     pub async fn approvals_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().approvals_pending()
+            .spaces()
+            .approvals_pending()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1927,7 +1984,8 @@ impl MobileVault {
     /// unlocked-gated; member surfaces render the hints.
     pub async fn policies_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().policies_list()
+            .spaces()
+            .policies_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1937,7 +1995,8 @@ impl MobileVault {
     /// that still need to sign in with a current app version.
     pub async fn space_prepare(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_prepare()
+            .spaces()
+            .space_prepare()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1947,7 +2006,8 @@ impl MobileVault {
     /// from their next unlock. Admin-gated at the core layer.
     pub async fn space_flip(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().space_flip()
+            .spaces()
+            .space_flip()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1957,7 +2017,8 @@ impl MobileVault {
     pub async fn notices_list(&self, refresh_transport: bool) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "refresh_transport": refresh_transport });
         self.state
-            .spaces().notices_list(&payload.to_string())
+            .spaces()
+            .notices_list(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1968,7 +2029,8 @@ impl MobileVault {
     pub async fn activity_events(&self, limit: u64) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "limit": limit });
         self.state
-            .spaces().activity_events(&payload.to_string())
+            .spaces()
+            .activity_events(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1978,7 +2040,8 @@ impl MobileVault {
     pub async fn activity_refusals(&self, limit: u64) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "limit": limit });
         self.state
-            .spaces().activity_refusals(&payload.to_string())
+            .spaces()
+            .activity_refusals(&payload.to_string())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1986,7 +2049,8 @@ impl MobileVault {
     /// Mint a collection (admin-gated core). Returns `{id}`.
     pub async fn collection_create(&self, name: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_create(&name)
+            .spaces()
+            .collection_create(&name)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -1998,7 +2062,8 @@ impl MobileVault {
         name: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_rename(&id, &name)
+            .spaces()
+            .collection_rename(&id, &name)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2007,7 +2072,8 @@ impl MobileVault {
     /// entries are preserved). Returns `{ok: true}`.
     pub async fn collection_delete(&self, id: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().collection_delete(&id)
+            .spaces()
+            .collection_delete(&id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2027,7 +2093,8 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .spaces().collection_catalog_set(&payload)
+            .spaces()
+            .collection_catalog_set(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2038,7 +2105,8 @@ impl MobileVault {
     pub async fn member_reset(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .spaces().members_reset(&payload)
+            .spaces()
+            .members_reset(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2056,7 +2124,8 @@ impl MobileVault {
         let payload = serde_json::json!({ "member_id": member_id, "revoke_device": revoke_device })
             .to_string();
         self.state
-            .devices().members_replace_device(&payload)
+            .devices()
+            .members_replace_device(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2066,7 +2135,8 @@ impl MobileVault {
     pub async fn member_transfer(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .spaces().members_transfer(&payload)
+            .spaces()
+            .members_transfer(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2078,7 +2148,8 @@ impl MobileVault {
     pub async fn member_claim(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
         self.state
-            .spaces().members_claim(&payload)
+            .spaces()
+            .members_claim(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2098,7 +2169,8 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .spaces().members_remove(&payload)
+            .spaces()
+            .members_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2107,7 +2179,8 @@ impl MobileVault {
     /// the Owner row (transfer first); idempotent on re-file.
     pub async fn member_leave_file(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().members_leave_file()
+            .spaces()
+            .members_leave_file()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2116,7 +2189,8 @@ impl MobileVault {
     /// Returns `{pending: [{member_id, display_name, role, requested_at}]}`.
     pub async fn member_leave_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().members_leave_list()
+            .spaces()
+            .members_leave_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2136,7 +2210,8 @@ impl MobileVault {
         })
         .to_string();
         self.state
-            .spaces().members_leave_approve(&payload)
+            .spaces()
+            .members_leave_approve(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2151,7 +2226,8 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id, "role": role }).to_string();
         self.state
-            .spaces().member_set_role(&payload)
+            .spaces()
+            .member_set_role(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2177,7 +2253,8 @@ impl MobileVault {
         user_verified: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .ciphers().passkey_provider_register(
+            .ciphers()
+            .passkey_provider_register(
                 &request_json,
                 &origin,
                 client_data_json.as_deref(),
@@ -2200,7 +2277,8 @@ impl MobileVault {
         user_verified: bool,
     ) -> Result<String, BaluardError> {
         self.state
-            .ciphers().passkey_provider_assert(
+            .ciphers()
+            .passkey_provider_assert(
                 &request_json,
                 &origin,
                 &credential_id,
@@ -2221,7 +2299,8 @@ impl MobileVault {
         new_login: Option<String>,
     ) -> Result<String, BaluardError> {
         self.state
-            .ciphers().passkey_store_registered(&ceremony_id, cipher_id.as_deref(), new_login.as_deref())
+            .ciphers()
+            .passkey_store_registered(&ceremony_id, cipher_id.as_deref(), new_login.as_deref())
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2233,7 +2312,8 @@ impl MobileVault {
         ceremony_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .ciphers().passkey_consume_assertion(&ceremony_id)
+            .ciphers()
+            .passkey_consume_assertion(&ceremony_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2242,7 +2322,8 @@ impl MobileVault {
     /// verification code both sides compare out-of-band.
     pub async fn contacts_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().contacts_list()
+            .spaces()
+            .contacts_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2251,7 +2332,8 @@ impl MobileVault {
     /// The code is what the Level 2 check compares.
     pub async fn my_contact_card(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().my_contact_card()
+            .spaces()
+            .my_contact_card()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2261,7 +2343,8 @@ impl MobileVault {
     pub async fn contact_import_card(&self, card: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "card": card }).to_string();
         self.state
-            .spaces().contacts_import_card(&payload)
+            .spaces()
+            .contacts_import_card(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2271,7 +2354,8 @@ impl MobileVault {
     pub async fn contact_mark_verified(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
         self.state
-            .spaces().contacts_mark_verified(&payload)
+            .spaces()
+            .contacts_mark_verified(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2280,7 +2364,8 @@ impl MobileVault {
     pub async fn contact_remove(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
         self.state
-            .spaces().contacts_remove(&payload)
+            .spaces()
+            .contacts_remove(&payload)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2293,7 +2378,8 @@ impl MobileVault {
         contact_pubkey: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_publish(&outbox_path, &cipher_id, &contact_pubkey)
+            .spaces()
+            .outbox_publish(&outbox_path, &cipher_id, &contact_pubkey)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2305,7 +2391,8 @@ impl MobileVault {
         cipher_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_unpublish(&outbox_path, &cipher_id)
+            .spaces()
+            .outbox_unpublish(&outbox_path, &cipher_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2313,7 +2400,8 @@ impl MobileVault {
     /// Revoke an outbox folder and forget its owner record.
     pub async fn outbox_revoke(&self, outbox_path: String) -> Result<(), BaluardError> {
         self.state
-            .spaces().outbox_revoke(&outbox_path)
+            .spaces()
+            .outbox_revoke(&outbox_path)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2321,7 +2409,8 @@ impl MobileVault {
     /// List owner-side outboxes (symmetric content keys are stripped).
     pub async fn outbox_list(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_list()
+            .spaces()
+            .outbox_list()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2329,7 +2418,8 @@ impl MobileVault {
     /// Link a received outbox folder for view-only access (key stripped).
     pub async fn outbox_link(&self, outbox_path: String) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_link(&outbox_path)
+            .spaces()
+            .outbox_link(&outbox_path)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2337,7 +2427,8 @@ impl MobileVault {
     /// List linked received outbox folders (keys stripped).
     pub async fn outbox_links(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_links()
+            .spaces()
+            .outbox_links()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2345,7 +2436,8 @@ impl MobileVault {
     /// Forget a linked received outbox folder without touching files.
     pub async fn outbox_forget(&self, outbox_id: String) -> Result<(), BaluardError> {
         self.state
-            .spaces().outbox_forget(&outbox_id)
+            .spaces()
+            .outbox_forget(&outbox_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2357,7 +2449,8 @@ impl MobileVault {
         cipher_id: String,
     ) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_read(&outbox_id, &cipher_id)
+            .spaces()
+            .outbox_read(&outbox_id, &cipher_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }
@@ -2366,7 +2459,8 @@ impl MobileVault {
     pub async fn outbox_entries(&self, outbox_id: String) -> Result<String, BaluardError> {
         let raw = self
             .state
-            .spaces().outbox_entries(&outbox_id)
+            .spaces()
+            .outbox_entries(&outbox_id)
             .await
             .map_err(|e| BaluardError::Vault { detail: e })?;
         let parsed: Vec<serde_json::Value> =
@@ -2397,7 +2491,8 @@ impl MobileVault {
     /// Re-mirror all dirty outboxes against current vault entries.
     pub async fn outbox_resync(&self) -> Result<String, BaluardError> {
         self.state
-            .spaces().outbox_resync()
+            .spaces()
+            .outbox_resync()
             .await
             .map_err(|e| BaluardError::Vault { detail: e })
     }

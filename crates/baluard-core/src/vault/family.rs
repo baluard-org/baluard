@@ -132,7 +132,8 @@ pub(crate) fn setup_family_vault(
         Some(id) => id,
         None => {
             let existing = handle
-                .spaces().collections_list()?
+                .spaces()
+                .collections_list()?
                 .into_iter()
                 .find(|(_, name, _)| name == "Shared")
                 .map(|(id, _, _)| id);
@@ -145,7 +146,8 @@ pub(crate) fn setup_family_vault(
 
     // Guardians group: the member boundary for restricted collections.
     let guardians = match handle
-        .spaces().groups_list()?
+        .spaces()
+        .groups_list()?
         .iter()
         .find(|(_, name, _)| name == "Guardians")
     {
@@ -206,7 +208,8 @@ mod tests {
         );
         assert!(crate::vault::space_meta::shape_flipped(&handle.path));
         let names: Vec<String> = handle
-            .spaces().collections_list()
+            .spaces()
+            .collections_list()
             .unwrap()
             .into_iter()
             .map(|(_, n, _)| n)
@@ -214,7 +217,8 @@ mod tests {
         assert!(names.contains(&"Shared".to_string()));
         assert!(
             handle
-                .spaces().groups_list()
+                .spaces()
+                .groups_list()
                 .unwrap()
                 .iter()
                 .any(|(_, n, _)| n == "Guardians")
@@ -308,7 +312,11 @@ mod tests {
             .unwrap()
             .created_at;
         let params = serde_json::json!({ "created_at": kit_created_at });
-        let err = handle.spaces().space_recovery_kit_enable().unwrap_err().to_string();
+        let err = handle
+            .spaces()
+            .space_recovery_kit_enable()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("2 admin approvals"), "{err}");
 
         // The co-guardian confirms: sign the ask's own timestamp and
@@ -387,11 +395,19 @@ mod tests {
 
         // A consumed ask never approves twice: the founder's re-raise
         // pends again under a fresh nonce (old signatures never carry).
-        let err = handle.spaces().space_recovery_kit_enable().unwrap_err().to_string();
+        let err = handle
+            .spaces()
+            .space_recovery_kit_enable()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("2 admin approvals"), "{err}");
 
         // Disable runs the same fixed threshold at two admins.
-        let err = handle.spaces().space_recovery_kit_disable().unwrap_err().to_string();
+        let err = handle
+            .spaces()
+            .space_recovery_kit_disable()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("2 admin approvals"), "{err}");
     }
 
@@ -401,7 +417,8 @@ mod tests {
         let (_shared, _kit) = setup_family_vault(&mut handle).unwrap();
         // Mint gate: a minor invite can never carry admin rank.
         let err = handle
-            .peers_mut().invite_create_with_embedded_grants(
+            .peers_mut()
+            .invite_create_with_embedded_grants(
                 crate::vault::members::MemberRole::Admin,
                 None,
                 crate::vault::templates::EmbeddedTemplate {
@@ -415,7 +432,8 @@ mod tests {
         assert!(err.contains("editors or viewers"), "{err}");
         // Editor rank is the wizard's child shape and works.
         handle
-            .peers_mut().invite_create_with_embedded_grants(
+            .peers_mut()
+            .invite_create_with_embedded_grants(
                 crate::vault::members::MemberRole::Editor,
                 None,
                 crate::vault::templates::EmbeddedTemplate {
@@ -429,7 +447,8 @@ mod tests {
         let owner_id =
             crate::vault::members::member_id_for_device(&handle.path, handle.device_id).unwrap();
         let err = handle
-            .spaces_mut().member_set_minor(owner_id, true)
+            .spaces_mut()
+            .member_set_minor(owner_id, true)
             .unwrap_err()
             .to_string();
         assert!(err.contains("cannot be flagged as minors"), "{err}");
@@ -574,7 +593,11 @@ mod tests {
         let owner = founder_id;
 
         // First claim: confirmed, window armed, NOT executed.
-        let err = handle.spaces_mut().ownership_claim(claimant.id).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .ownership_claim(claimant.id)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("contest window"), "{err}");
         let pending = crate::vault::members::load_ownership_contest(&path).unwrap();
         assert_eq!(pending.new_owner_id, claimant.id);
@@ -586,12 +609,20 @@ mod tests {
         );
 
         // Immediate re-touch: still inside the window.
-        let err = handle.spaces_mut().ownership_claim(claimant.id).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .ownership_claim(claimant.id)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("more days"), "{err}");
 
         // The acting device is the ADMIN claimant, so its cancel is
         // refused: only the current owner may cancel.
-        let err = handle.spaces_mut().ownership_contest_cancel().unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .ownership_contest_cancel()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("only the current owner"), "{err}");
 
         // Rebind the device to the founder Owner row and cancel: the
@@ -615,7 +646,11 @@ mod tests {
         handle.spaces_mut().ownership_contest_cancel().unwrap();
         assert!(crate::vault::members::load_ownership_contest(&path).is_none());
         // With nothing pending, a second cancel is refused.
-        let err = handle.spaces_mut().ownership_contest_cancel().unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .ownership_contest_cancel()
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no ownership claim is pending"), "{err}");
 
         // Back to the claimant: a fresh claim re-arms a new window
@@ -636,7 +671,10 @@ mod tests {
             },
         )
         .unwrap();
-        let _ = handle.spaces_mut().ownership_claim(claimant.id).unwrap_err();
+        let _ = handle
+            .spaces_mut()
+            .ownership_claim(claimant.id)
+            .unwrap_err();
         assert!(crate::vault::members::load_ownership_contest(&path).is_some());
 
         // Expiry executes through the re-touch: rewind the record's
@@ -718,7 +756,8 @@ mod tests {
         std::fs::write(&contest_file, forged.to_string()).unwrap();
 
         let err = handle
-            .spaces_mut().ownership_claim(claimant.id)
+            .spaces_mut()
+            .ownership_claim(claimant.id)
             .expect_err("a forged contest record must never execute");
         // The forged record fails verification, is consumed, and the
         // claim falls through to a fresh gated arm — ownership never
@@ -788,7 +827,11 @@ mod tests {
         row.removed = Some(0);
         row.removed_reason = None;
         crate::vault::members::write_member(&path, &row).unwrap();
-        let err = handle.spaces_mut().ownership_claim(claimant.id).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .ownership_claim(claimant.id)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no owner member row"), "{err}");
         assert!(crate::vault::members::load_ownership_contest(&path).is_none());
     }
@@ -798,7 +841,11 @@ mod tests {
         let (_temp, mut handle, _pw) = family_vault();
         let (shared, _kit) = setup_family_vault(&mut handle).unwrap();
         // Shared is a system collection: deletion refused.
-        let err = handle.spaces_mut().collection_delete(shared).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .collection_delete(shared)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("system collection"), "{err}");
         // A fresh second collection deletes fine while empty.
         let scratch = handle.spaces_mut().collection_create("Scratch").unwrap();
@@ -823,9 +870,14 @@ mod tests {
         // add_cipher files flat (collection_id ignored there); the
         // collection-scoped creation path is what marks occupancy.
         handle
-            .ciphers_mut().add_cipher_in_collection(&input, Some(other))
+            .ciphers_mut()
+            .add_cipher_in_collection(&input, Some(other))
             .unwrap();
-        let err = handle.spaces_mut().collection_delete(other).unwrap_err().to_string();
+        let err = handle
+            .spaces_mut()
+            .collection_delete(other)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("still has entries"), "{err}");
     }
 
@@ -858,7 +910,8 @@ mod tests {
 
         // Demote, promote, and a no-op no-change answer.
         let out = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Viewer)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Viewer)
             .unwrap();
         assert_eq!(out["changed"], serde_json::json!(true));
         let row = crate::vault::members::list_members(&path)
@@ -868,46 +921,59 @@ mod tests {
             .unwrap();
         assert_eq!(row.role, MemberRole::Viewer);
         let out = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Editor)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Editor)
             .unwrap();
         assert_eq!(out["changed"], serde_json::json!(true));
         let out = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Editor)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Editor)
             .unwrap();
         assert_eq!(out["changed"], serde_json::json!(false));
 
         // The Owner row is untouchable and Owner is not assignable.
         let owner_id = crate::vault::members::owner_member_id(&path).unwrap();
         let err = handle
-            .spaces_mut().member_set_role(owner_id, MemberRole::Viewer)
+            .spaces_mut()
+            .member_set_role(owner_id, MemberRole::Viewer)
             .unwrap_err();
         assert!(err.to_string().contains("ownership moves via transfer"));
         let err = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Owner)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Owner)
             .unwrap_err();
         assert!(err.to_string().contains("ownership cannot be assigned"));
 
         // Admin rank needs a verified contact (the flipped-vault dial);
         // an unverified member is refused.
         let err = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Admin)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Admin)
             .unwrap_err();
         assert!(err.to_string().contains("verified contact"));
 
         // A minor cannot hold admin rank either (clearly flagged row).
-        handle.spaces_mut().member_set_minor(member_id, true).unwrap();
+        handle
+            .spaces_mut()
+            .member_set_minor(member_id, true)
+            .unwrap();
         let err = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Admin)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Admin)
             .unwrap_err();
         assert!(err.to_string().contains("a minor cannot hold admin rank"));
-        handle.spaces_mut().member_set_minor(member_id, false).unwrap();
+        handle
+            .spaces_mut()
+            .member_set_minor(member_id, false)
+            .unwrap();
 
         // Tombstoned rows refuse.
         let mut gone = mk_row(MemberRole::Viewer);
         gone.removed = Some(crate::vault::templates::now_secs());
         crate::vault::members::write_member(&path, &gone).unwrap();
         let err = handle
-            .spaces_mut().member_set_role(member_id, MemberRole::Editor)
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Editor)
             .unwrap_err();
         assert!(err.to_string().contains("that member row is gone"));
 
@@ -935,7 +1001,8 @@ mod tests {
         )
         .unwrap();
         handle
-            .spaces_mut().member_set_role(admin_id, MemberRole::Viewer)
+            .spaces_mut()
+            .member_set_role(admin_id, MemberRole::Viewer)
             .unwrap();
         assert!(
             !path
@@ -1018,7 +1085,8 @@ mod tests {
             ci
         };
         let cipher_id = handle
-            .ciphers_mut().add_cipher_in_collection(&input, Some(roles.id))
+            .ciphers_mut()
+            .add_cipher_in_collection(&input, Some(roles.id))
             .unwrap();
 
         let (before, _) =
@@ -1026,7 +1094,8 @@ mod tests {
         let old_ck = crate::vault::collections::unwrap_ck(&before, &sgk).unwrap();
 
         handle
-            .spaces_mut().collection_revoke(
+            .spaces_mut()
+            .collection_revoke(
                 roles.id,
                 crate::vault::collections::GrantTarget::Member { id: member_id },
             )
@@ -1080,7 +1149,8 @@ mod tests {
         // Revoking someone who holds no grant stays a loud error.
         let stranger = uuid::Uuid::new_v4();
         let err = handle
-            .spaces_mut().collection_revoke(
+            .spaces_mut()
+            .collection_revoke(
                 roles.id,
                 crate::vault::collections::GrantTarget::Member { id: stranger },
             )
@@ -1099,7 +1169,12 @@ mod tests {
         assert!(handle.spaces_mut().collection_create("roles").is_err());
         assert!(handle.spaces_mut().collection_create("  Roles  ").is_err());
         // A distinct name still creates.
-        assert!(handle.spaces_mut().collection_create("Roles Junior").is_ok());
+        assert!(
+            handle
+                .spaces_mut()
+                .collection_create("Roles Junior")
+                .is_ok()
+        );
     }
 
     fn test_member_row(id: uuid::Uuid, name: &str) -> crate::vault::members::MemberFile {

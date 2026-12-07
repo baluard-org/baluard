@@ -2,9 +2,7 @@
 
 use zeroize::Zeroize;
 
-use crate::state::{
-    VaultState, mask_conflict, registry_device_id, schema_blocks_typed_merge,
-};
+use crate::state::{VaultState, mask_conflict, registry_device_id, schema_blocks_typed_merge};
 use baluard_core::error::BaluardError;
 
 #[derive(Clone, Copy)]
@@ -49,9 +47,12 @@ impl<'a> SyncHandle<'a> {
         // Wire the line-ack context so the sync cycle itself re-classifies
         // the attachments line: a compaction landing mid-session is then
         // caught at the next cycle, not only at the next attach_status poll.
-        self.0.autosync
+        self.0
+            .autosync
             .set_line_ack_context(
-                Some(crate::domains::devices::DevicesHandle::line_ack_path(vault_id)),
+                Some(crate::domains::devices::DevicesHandle::line_ack_path(
+                    vault_id,
+                )),
                 crate::domains::devices::DevicesHandle::read_line_ack(vault_id),
             )
             .await;
@@ -64,12 +65,12 @@ impl<'a> SyncHandle<'a> {
         .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
         .unwrap_or(false);
         if has_remote && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0") {
-            self.0.autosync
+            self.0
+                .autosync
                 .activate(device_id, devkey_seal, enroll_vk)
                 .await;
         }
     }
-
 
     /// Stop the auto-sync loop without locking the vault. Host-level
     /// close/insert-replace uses this so a closed vault's background
@@ -83,13 +84,13 @@ impl<'a> SyncHandle<'a> {
     /// earlier entitled unlock started, so a lapse mid-session takes effect
     /// without waiting for the next event.
     pub async fn set_autosync_allowed(&self, allowed: bool) {
-        self.0.autosync_allowed
+        self.0
+            .autosync_allowed
             .store(allowed, std::sync::atomic::Ordering::SeqCst);
         if !allowed {
             self.0.autosync.deactivate().await;
         }
     }
-
 
     /// Phase 2b-2: decrypt the head pending conflict's base/local/remote
     /// versions, run `merge_ciphers`, and either auto-resolve (Merged) or
@@ -112,7 +113,8 @@ impl<'a> SyncHandle<'a> {
         // git reads + finalize, mirroring fire_sync / pull_only.
         let _cycle_guard = self.0.autosync.cycle_lock_guard().await;
 
-        let pending = self.0
+        let pending = self
+            .0
             .autosync
             .peek_pending_conflict()
             .await
@@ -220,7 +222,9 @@ impl<'a> SyncHandle<'a> {
             ("local", &local_bytes),
             ("remote", &remote_bytes),
         ] {
-            if schema_blocks_typed_merge(&handle.ciphers().stored_item_schema_bytes(cipher_id, bytes)) {
+            if schema_blocks_typed_merge(
+                &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
+            ) {
                 drop(guard);
                 return Ok(serde_json::json!({
                     "pending": true,
@@ -232,21 +236,30 @@ impl<'a> SyncHandle<'a> {
             }
         }
 
-        let base_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &base_bytes) {
+        let base_cipher = match handle
+            .ciphers()
+            .decrypt_cipher_bytes(cipher_id, &base_bytes)
+        {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
                 return Ok(cross_epoch_ret("base", format!("{e}"), count));
             }
         };
-        let local_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &local_bytes) {
+        let local_cipher = match handle
+            .ciphers()
+            .decrypt_cipher_bytes(cipher_id, &local_bytes)
+        {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
                 return Ok(cross_epoch_ret("local", format!("{e}"), count));
             }
         };
-        let remote_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes) {
+        let remote_cipher = match handle
+            .ciphers()
+            .decrypt_cipher_bytes(cipher_id, &remote_bytes)
+        {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
@@ -359,7 +372,8 @@ impl<'a> SyncHandle<'a> {
         // conflict_decrypt_and_merge).
         let _cycle_guard = self.0.autosync.cycle_lock_guard().await;
 
-        let pending = self.0
+        let pending = self
+            .0
             .autosync
             .peek_pending_conflict()
             .await
@@ -432,14 +446,19 @@ impl<'a> SyncHandle<'a> {
         // Only the raw-blob verdicts apply (same restriction as the merge
         // gate's newer_schema response).
         for bytes in [&local_bytes, &remote_bytes] {
-            if schema_blocks_typed_merge(&handle.ciphers().stored_item_schema_bytes(cipher_id, bytes)) {
+            if schema_blocks_typed_merge(
+                &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
+            ) {
                 return Err(
                     "keep_both is unavailable for entries written by a newer app version; use keep local or keep remote"
                         .to_string(),
                 );
             }
         }
-        let remote_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes) {
+        let remote_cipher = match handle
+            .ciphers()
+            .decrypt_cipher_bytes(cipher_id, &remote_bytes)
+        {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
@@ -542,7 +561,8 @@ impl<'a> SyncHandle<'a> {
         // race finalize_conflicts' HEAD-tip guard (2b review fix #2).
         let _cycle_guard = self.0.autosync.cycle_lock_guard().await;
 
-        let pending = self.0
+        let pending = self
+            .0
             .autosync
             .peek_pending_conflict()
             .await
@@ -709,18 +729,20 @@ impl<'a> SyncHandle<'a> {
             + 'static,
         T: Send + 'static,
     {
-        let (_, auth) = self.snapshot_sync_auth().await;
         let vault_path = self.0.vault_path.clone();
-        // Move cycle_lock into spawn_blocking so a timeout never releases the
-        // lock while git2 is still mutating the repo on the blocking thread.
-        let cycle_guard = self.0.autosync.cycle_lock_owned().await;
-        let joined = tokio::time::timeout(
-            crate::autosync::SYNC_OP_TIMEOUT,
+        let joined = tokio::time::timeout(crate::autosync::SYNC_OP_TIMEOUT, async {
+            // Acquire cycle_lock before snapshotting sync auth so a waiting
+            // operation never signs with a seal invalidated by an earlier cycle.
+            let cycle_guard = self.0.autosync.cycle_lock_owned().await;
+            let (_, auth) = self.snapshot_sync_auth().await;
+            // Move cycle_lock into spawn_blocking so a timeout never releases the
+            // lock while git2 is still mutating the repo on the blocking thread.
             tokio::task::spawn_blocking(move || {
                 let _cycle_guard = cycle_guard;
                 op(vault_path, auth)
-            }),
-        )
+            })
+            .await
+        })
         .await;
         match joined {
             Ok(Ok(res)) => res,
@@ -750,30 +772,6 @@ impl<'a> SyncHandle<'a> {
             .await
     }
 
-    pub async fn sync_folder_remote(
-        &self,
-        folder_path: &std::path::Path,
-        slug: Option<&str>,
-    ) -> Result<crate::sync::RemoteOutcome, BaluardError> {
-        let fp = folder_path.to_path_buf();
-        let slug_owned = slug.map(str::to_string);
-        self.run_blocking_sync(move |vp, _| {
-            crate::sync::set_folder_remote(&vp, &fp, slug_owned.as_deref())
-        })
-        .await
-    }
-
-    pub async fn sync_remove_remote(&self) -> Result<String, BaluardError> {
-        self.run_blocking_sync(|vp, _| crate::sync::remove_remote(&vp))
-            .await
-    }
-
-    pub async fn sync_repoint(&self, url: &str) -> Result<(), BaluardError> {
-        let url_owned = url.to_string();
-        self.run_blocking_sync(move |vp, _| crate::sync::repoint(&vp, &url_owned))
-            .await
-    }
-
     pub async fn sync_has_remote(&self) -> Result<bool, BaluardError> {
         let vp = self.0.vault_path.clone();
         tokio::task::spawn_blocking(move || crate::sync::has_remote(&vp))
@@ -783,14 +781,6 @@ impl<'a> SyncHandle<'a> {
                     "Task join: {e}"
                 )))
             })?
-    }
-
-    pub async fn sync_commit(&self) -> Result<crate::sync::CommitOutcome, BaluardError> {
-        if self.0.autosync.is_paused().await {
-            return Err(BaluardError::Sync(baluard_core::error::SyncError::Paused));
-        }
-        self.run_blocking_sync(|vp, auth| crate::sync::commit(&vp, &auth))
-            .await
     }
 
     pub async fn sync_push(&self) -> Result<crate::sync::PushOutcome, BaluardError> {
@@ -826,9 +816,6 @@ impl<'a> SyncHandle<'a> {
         commit: &str,
         reason: &str,
     ) -> Result<crate::sync::RevokeOutcome, BaluardError> {
-        if self.0.autosync.is_paused().await {
-            return Err(BaluardError::Sync(baluard_core::error::SyncError::Paused));
-        }
         let commit_owned = commit.to_string();
         let reason_owned = reason.to_string();
         self.run_blocking_sync(move |vp, auth| {
@@ -941,7 +928,8 @@ impl<'a> SyncHandle<'a> {
             }
             let seed = crate::sync::device_signing_seed(&self.0.vault_path, &auth)?;
             let pubkeys = crate::sync::active_roster_pubkeys(&self.0.vault_path);
-            self.0.p2p
+            self.0
+                .p2p
                 .start(&seed, self.0.vault_path.clone(), &pubkeys)
                 .await
                 .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))?;
@@ -988,7 +976,8 @@ impl<'a> SyncHandle<'a> {
                 .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
             let pubkeys = crate::sync::active_roster_pubkeys(&self.0.vault_path);
             self.0.p2p.update_roster_pubkeys(&pubkeys).await;
-            let outcome = self.0
+            let outcome = self
+                .0
                 .p2p
                 .sync_peer(
                     peer,
@@ -1011,5 +1000,36 @@ impl<'a> SyncHandle<'a> {
                 "P2P sync is not enabled in this build".into(),
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::state::VaultState;
+
+    #[cfg(feature = "git-sync")]
+    #[tokio::test]
+    async fn sync_revoke_is_not_blocked_when_autosync_is_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        state
+            .create_vault(r#"{"password":"TestPass123!","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+
+        // Even if autosync is paused (NeedsDecision), sync_revoke must not
+        // return SyncError::Paused because device revocation is a security action.
+        let err = state
+            .sync()
+            .sync_revoke("deadbeef", "compromised")
+            .await
+            .unwrap_err();
+        assert!(
+            !matches!(
+                err,
+                baluard_core::error::BaluardError::Sync(baluard_core::error::SyncError::Paused)
+            ),
+            "sync_revoke must not be blocked by Paused: {err:?}"
+        );
     }
 }

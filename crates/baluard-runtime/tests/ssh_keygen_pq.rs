@@ -2,7 +2,6 @@
 //! users get when they don't choose, with the classical types still
 //! reachable and unknown types refused loudly.
 
-
 fn gen_payload(payload: &str) -> Result<serde_json::Value, String> {
     let v: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| format!("Invalid JSON: {e}"))?;
@@ -131,6 +130,7 @@ fn ssh_keygen_refuses_a_missing_type_instead_of_picking_one() {
     // silently-chosen algorithm.
     let err = baluard_runtime::domains::DevicesHandle::ssh_keygen_material("", "").unwrap_err();
     assert!(err.contains("Missing SSH key type"), "got: {err}");
-    let err = baluard_runtime::domains::DevicesHandle::ssh_keygen_material("ed448", "").unwrap_err();
+    let err =
+        baluard_runtime::domains::DevicesHandle::ssh_keygen_material("ed448", "").unwrap_err();
     assert!(err.contains("Unknown SSH key type"), "got: {err}");
 }

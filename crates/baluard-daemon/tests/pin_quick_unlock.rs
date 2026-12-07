@@ -34,12 +34,21 @@ mod real_vault {
         (dir, state)
     }
 
-    async fn enable_pin_json(state: &VaultState, payload: &str) -> Result<String, baluard_runtime::error::RuntimeError> {
+    async fn enable_pin_json(
+        state: &VaultState,
+        payload: &str,
+    ) -> Result<String, baluard_runtime::error::RuntimeError> {
         let v: serde_json::Value = serde_json::from_str(payload).unwrap();
-        state.auth().pin_enable(v["password"].as_str().unwrap(), v["pin"].as_str().unwrap()).await
+        state
+            .auth()
+            .pin_enable(v["password"].as_str().unwrap(), v["pin"].as_str().unwrap())
+            .await
     }
 
-    async fn unlock_pin_json(state: &VaultState, payload: &str) -> Result<String, baluard_runtime::error::RuntimeError> {
+    async fn unlock_pin_json(
+        state: &VaultState,
+        payload: &str,
+    ) -> Result<String, baluard_runtime::error::RuntimeError> {
         let v: serde_json::Value = serde_json::from_str(payload).unwrap();
         state.auth().pin_unlock(v["pin"].as_str().unwrap()).await
     }
@@ -48,7 +57,8 @@ mod real_vault {
     async fn pin_status_disabled_by_default() {
         let (_dir, state) = open_locked("status-default").await;
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], false, "PIN not enabled before enable()");
     }
 
@@ -66,7 +76,8 @@ mod real_vault {
             true
         );
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], true);
     }
 
@@ -83,7 +94,8 @@ mod real_vault {
         );
         // Escrow must NOT be created on a failed enable.
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], false);
     }
 
@@ -110,7 +122,9 @@ mod real_vault {
         state.lock().await.unwrap();
         assert!(!state.is_unlocked().await);
         let pin_payload = serde_json::json!({ "pin": "111222" }).to_string();
-        unlock_pin_json(&state, &pin_payload).await.expect("PIN unlock");
+        unlock_pin_json(&state, &pin_payload)
+            .await
+            .expect("PIN unlock");
         assert!(state.is_unlocked().await, "vault unlocked via PIN");
     }
 
@@ -131,8 +145,10 @@ mod real_vault {
                 "attempt {i}: expected Incorrect PIN, got: {err}"
             );
             // Escrow must still be present (under the cap).
-            let s = serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
-                .unwrap();
+            let s = serde_json::from_str::<serde_json::Value>(
+                &state.auth().pin_status().await.unwrap(),
+            )
+            .unwrap();
             assert_eq!(s["enabled"], true, "escrow alive before cap (attempt {i})");
         }
 
@@ -144,7 +160,8 @@ mod real_vault {
         );
         // Escrow is now gone.
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], false, "escrow nuked at cap");
 
         // A correct PIN now ALSO fails — the escrow is gone.
@@ -179,7 +196,8 @@ mod real_vault {
         state.lock().await.unwrap();
         assert!(unlock_pin_json(&state, &wrong).await.is_err());
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(
             s["enabled"], true,
             "escrow survives single failure after reset"
@@ -205,7 +223,8 @@ mod real_vault {
         enable_pin_json(&state, &payload).await.unwrap();
         state.auth().pin_disable().await.unwrap();
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], false);
         // And a PIN unlock now fails.
         let pin = serde_json::json!({ "pin": "314159" }).to_string();
@@ -227,7 +246,8 @@ mod real_vault {
 
         // PIN still reported enabled after a soft-lock.
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], true, "PIN escrow survives soft-lock");
 
         // And it still unlocks.
@@ -284,7 +304,8 @@ mod real_vault {
         );
 
         let s =
-            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(s["enabled"], false, "escrow nuked after concurrent burst");
     }
 }

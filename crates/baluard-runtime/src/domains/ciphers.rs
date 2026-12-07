@@ -6,7 +6,7 @@ use baluard_core::wire::cipher_to_json;
 use base64::Engine;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::state::{app_match_context, VaultState};
+use crate::state::{VaultState, app_match_context};
 
 type MetaLists = (
     Vec<baluard_core::vault::manifest::Folder>,
@@ -24,7 +24,10 @@ impl<'a> CiphersHandle<'a> {
     pub async fn list_cipher_ids(&self) -> Result<Vec<String>, String> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
-        let ids = handle.ciphers().list_cipher_ids().map_err(|e| format!("{e}"))?;
+        let ids = handle
+            .ciphers()
+            .list_cipher_ids()
+            .map_err(|e| format!("{e}"))?;
         Ok(ids.iter().map(|id| id.to_string()).collect())
     }
 
@@ -32,7 +35,10 @@ impl<'a> CiphersHandle<'a> {
     pub async fn list_cipher_meta(&self) -> Result<Vec<baluard_core::types::CipherMeta>, String> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
-        handle.ciphers().list_cipher_meta().map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| format!("{e}"))
     }
 
     /// Batch-fetch all decrypted ciphers, folders, trash, and archived items.
@@ -57,7 +63,8 @@ impl<'a> CiphersHandle<'a> {
         }
 
         let (mut metas, unreadable) = handle
-            .ciphers().list_cipher_meta_full_with_skipped()
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
             .map_err(|e| format!("{e}"))?;
         metas.sort_unstable_by_key(|m| m.id);
         let ids: Vec<String> = metas.iter().map(|m| m.id.to_string()).collect();
@@ -95,7 +102,8 @@ impl<'a> CiphersHandle<'a> {
         }
 
         let (metas, _) = handle
-            .ciphers().list_cipher_meta_full_with_skipped()
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
             .map_err(|e| format!("{e}"))?;
         let by_id: std::collections::HashMap<_, _> = metas.iter().map(|m| (m.id, m)).collect();
 
@@ -144,7 +152,8 @@ impl<'a> CiphersHandle<'a> {
         // damage) so the UI can tell the user to update instead of
         // silently hiding them.
         let (metas, unreadable) = handle
-            .ciphers().list_cipher_meta_full_with_skipped()
+            .ciphers()
+            .list_cipher_meta_full_with_skipped()
             .map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::with_capacity(metas.len());
         for meta in &metas {
@@ -180,11 +189,17 @@ impl<'a> CiphersHandle<'a> {
     /// Folder/tag/trash/archive display lists shared by `full_envelope` and
     /// `list_ids_envelope`.
     fn meta_lists(handle: &VaultHandle) -> Result<MetaLists, String> {
-        let folders = handle.ciphers().list_folders().map_err(|e| format!("{e}"))?;
+        let folders = handle
+            .ciphers()
+            .list_folders()
+            .map_err(|e| format!("{e}"))?;
 
         let mut trash = Vec::new();
         let mut archived = Vec::new();
-        let trash_entries = handle.ciphers().list_trash_entries().map_err(|e| format!("{e}"))?;
+        let trash_entries = handle
+            .ciphers()
+            .list_trash_entries()
+            .map_err(|e| format!("{e}"))?;
         trash.reserve(trash_entries.len());
         for (id, collection_id) in &trash_entries {
             match handle.ciphers().get_cipher(*id) {
@@ -208,7 +223,10 @@ impl<'a> CiphersHandle<'a> {
             }
         }
 
-        let archived_metas = handle.ciphers().list_archived_meta().map_err(|e| format!("{e}"))?;
+        let archived_metas = handle
+            .ciphers()
+            .list_archived_meta()
+            .map_err(|e| format!("{e}"))?;
         archived.reserve(archived_metas.len());
         for meta in &archived_metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -264,7 +282,10 @@ impl<'a> CiphersHandle<'a> {
             .unwrap_or_default();
         let app_ctx = app_match_context(settings.as_ref(), target);
 
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| format!("{e}"))?;
         let mut matched: Vec<serde_json::Value> = Vec::new();
         // (entry json, web registrable domains) for suggestion assembly.
         let mut web_entries: Vec<(serde_json::Value, Vec<String>)> = Vec::new();
@@ -362,7 +383,10 @@ impl<'a> CiphersHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let cid = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        let cipher = handle.ciphers().get_cipher(cid).map_err(|e| format!("{e}"))?;
+        let cipher = handle
+            .ciphers()
+            .get_cipher(cid)
+            .map_err(|e| format!("{e}"))?;
         let c = match cipher {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
             baluard_core::vault::handle::CipherRead::Locked(_) => {
@@ -461,7 +485,10 @@ impl<'a> CiphersHandle<'a> {
 
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
 
-        let result = handle.ciphers().get_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+        let result = handle
+            .ciphers()
+            .get_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))?;
 
         match result {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => {
@@ -483,7 +510,6 @@ impl<'a> CiphersHandle<'a> {
             }
         }
     }
-
 
     /// Add a generated password/passphrase to history.
     /// Payload: `{ "value": "...", "kind": "password", "params": { "length": 16, ... } }`
@@ -531,7 +557,8 @@ impl<'a> CiphersHandle<'a> {
         };
 
         let display = handle
-            .ciphers().add_generator_history_entry(entry)
+            .ciphers()
+            .add_generator_history_entry(entry)
             .map_err(|e| format!("{e}"))?;
 
         serde_json::to_string(&display).map_err(|e| format!("JSON serialization: {e}"))
@@ -542,7 +569,8 @@ impl<'a> CiphersHandle<'a> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened")?;
         let display = handle
-            .ciphers().list_generator_history_display()
+            .ciphers()
+            .list_generator_history_display()
             .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&display).map_err(|e| format!("JSON serialization: {e}"))
     }
@@ -552,7 +580,10 @@ impl<'a> CiphersHandle<'a> {
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault not opened")?;
         VaultState::ensure_managing_device(self.0.vault_path.as_path(), handle.device_id).await?;
-        handle.ciphers().clear_generator_history().map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .clear_generator_history()
+            .map_err(|e| format!("{e}"))
     }
 
     // ── Passkey ceremony (Phase 1) ──
@@ -571,7 +602,10 @@ impl<'a> CiphersHandle<'a> {
 
         // TODO(Phase 2): Replace N+1 pattern with batch get method.
         // Performance matters for browser extension autofill trigger.
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
         let mut passkeys = Vec::new();
         for meta in &metas {
             if meta.cipher_type != baluard_core::types::CipherType::Login {
@@ -637,7 +671,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked".into());
         }
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             if let Ok(CipherRead::Decrypted(ref c)) = handle.ciphers().get_cipher(meta.id) {
@@ -677,7 +714,8 @@ impl<'a> CiphersHandle<'a> {
             obj.remove("prf_key");
         }
 
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .insert(
                 ceremony_id.clone(),
                 CeremonyState::Registration {
@@ -718,7 +756,8 @@ impl<'a> CiphersHandle<'a> {
 
         // Validate before consuming: a locked vault must not destroy the
         // pending ceremony (the RP has already registered the credential).
-        let state = self.0
+        let state = self
+            .0
             .ceremony_cache
             .get(ceremony_id)
             .await
@@ -740,7 +779,8 @@ impl<'a> CiphersHandle<'a> {
             return Err("credential_id does not match this ceremony".into());
         }
 
-        let _state = self.0
+        let _state = self
+            .0
             .ceremony_cache
             .remove(ceremony_id)
             .await
@@ -748,7 +788,10 @@ impl<'a> CiphersHandle<'a> {
 
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault is locked")?;
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
 
         // Find existing Login cipher for this RP, or create one
         let mut found_id = None;
@@ -799,7 +842,8 @@ impl<'a> CiphersHandle<'a> {
                     archived: cipher.archived,
                 };
                 handle
-                    .ciphers_mut().update_cipher(id, &input)
+                    .ciphers_mut()
+                    .update_cipher(id, &input)
                     .map_err(|e| e.to_string())?;
                 return Ok(serde_json::json!({
                     "id": id.to_string(),
@@ -835,7 +879,10 @@ impl<'a> CiphersHandle<'a> {
                 attachments: Vec::new(),
                 archived: false,
             };
-            let cipher_id = handle.ciphers_mut().add_cipher(&input).map_err(|e| e.to_string())?;
+            let cipher_id = handle
+                .ciphers_mut()
+                .add_cipher(&input)
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "id": cipher_id.to_string(),
                 "credential_id": pk_data.credential_id,
@@ -863,7 +910,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked".into());
         }
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             if let Ok(CipherRead::Decrypted(ref c)) = handle.ciphers().get_cipher(meta.id) {
@@ -884,7 +934,8 @@ impl<'a> CiphersHandle<'a> {
 
         let ceremony_id = hex::encode(rand::random::<[u8; 32]>());
 
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .insert(
                 ceremony_id.clone(),
                 CeremonyState::Assertion {
@@ -923,7 +974,8 @@ impl<'a> CiphersHandle<'a> {
 
         // Validate before consuming: a locked vault or malformed payload
         // must not destroy the pending ceremony.
-        let state = self.0
+        let state = self
+            .0
             .ceremony_cache
             .get(ceremony_id)
             .await
@@ -949,14 +1001,18 @@ impl<'a> CiphersHandle<'a> {
             }
         }
 
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .remove(ceremony_id)
             .await
             .ok_or("Ceremony expired during validation")?;
 
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault is locked")?;
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
 
         for meta in &metas {
             if meta.cipher_type != baluard_core::types::CipherType::Login {
@@ -990,7 +1046,8 @@ impl<'a> CiphersHandle<'a> {
                             archived: c.archived,
                         };
                         handle
-                            .ciphers_mut().update_cipher(meta.id, &input)
+                            .ciphers_mut()
+                            .update_cipher(meta.id, &input)
                             .map_err(|e| e.to_string())?;
                         return Ok(serde_json::json!({
                             "credential_id": credential_id_b64,
@@ -1044,7 +1101,10 @@ impl<'a> CiphersHandle<'a> {
                     && data.totp_uri.is_none()
                 {
                     drop(cipher);
-                    return handle.ciphers().delete_cipher(id).map_err(|e| e.to_string());
+                    return handle
+                        .ciphers()
+                        .delete_cipher(id)
+                        .map_err(|e| e.to_string());
                 }
                 // An empty list must stay an explicit Some: the core
                 // merge treats None as "keep existing credentials", so
@@ -1069,7 +1129,10 @@ impl<'a> CiphersHandle<'a> {
                     archived: cipher.archived,
                 };
                 drop(cipher);
-                handle.ciphers_mut().update_cipher(id, &input).map_err(|e| e.to_string())
+                handle
+                    .ciphers_mut()
+                    .update_cipher(id, &input)
+                    .map_err(|e| e.to_string())
             }
             _ => Err("Not a Login cipher".into()),
         }
@@ -1131,7 +1194,10 @@ impl<'a> CiphersHandle<'a> {
                     archived: cipher.archived,
                 };
                 drop(cipher);
-                handle.ciphers_mut().update_cipher(id, &input).map_err(|e| e.to_string())
+                handle
+                    .ciphers_mut()
+                    .update_cipher(id, &input)
+                    .map_err(|e| e.to_string())
             }
             _ => Err("Not a Login cipher".into()),
         }
@@ -1153,7 +1219,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| e.to_string())?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| e.to_string())?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             if let Ok(CipherRead::Decrypted(ref c)) = handle.ciphers().get_cipher(meta.id) {
@@ -1215,7 +1284,8 @@ impl<'a> CiphersHandle<'a> {
         .await?;
 
         let ceremony_id = hex::encode(rand::random::<[u8; 32]>());
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .insert(
                 ceremony_id.clone(),
                 CeremonyState::ProviderRegistration {
@@ -1281,7 +1351,8 @@ impl<'a> CiphersHandle<'a> {
         .await?;
 
         let ceremony_id = hex::encode(rand::random::<[u8; 32]>());
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .insert(
                 ceremony_id.clone(),
                 CeremonyState::ProviderAssertion {
@@ -1318,7 +1389,8 @@ impl<'a> CiphersHandle<'a> {
         // Peek-validate-then-remove: a locked vault or malformed input must
         // not consume the pending ceremony (the fresh passkey exists only in
         // this cache; losing it here would lock the user out of the RP).
-        let state = self.0
+        let state = self
+            .0
             .ceremony_cache
             .get(ceremony_id)
             .await
@@ -1355,7 +1427,8 @@ impl<'a> CiphersHandle<'a> {
 
         // Consume the ceremony; values from the peeked clone stay valid (a
         // concurrent consumer would have made remove() return None here).
-        self.0.ceremony_cache
+        self.0
+            .ceremony_cache
             .remove(ceremony_id)
             .await
             .ok_or("Ceremony expired during validation")?;
@@ -1393,7 +1466,8 @@ impl<'a> CiphersHandle<'a> {
                     };
                     drop(cipher);
                     handle
-                        .ciphers_mut().update_cipher(id, &input)
+                        .ciphers_mut()
+                        .update_cipher(id, &input)
                         .map_err(|e| e.to_string())?;
                     return Ok(serde_json::json!({
                         "cipher_id": id.to_string(),
@@ -1453,7 +1527,8 @@ impl<'a> CiphersHandle<'a> {
     /// so this is normally a no-op; a nonzero counter is written back to the
     /// credential (max of stored and observed).
     pub async fn passkey_consume_assertion(&self, ceremony_id: &str) -> Result<String, String> {
-        let state = self.0
+        let state = self
+            .0
             .ceremony_cache
             .remove(ceremony_id)
             .await
@@ -1508,7 +1583,8 @@ impl<'a> CiphersHandle<'a> {
                 };
                 drop(cipher);
                 handle
-                    .ciphers_mut().update_cipher(cipher_id, &input)
+                    .ciphers_mut()
+                    .update_cipher(cipher_id, &input)
                     .map_err(|e| e.to_string())?;
                 Ok(serde_json::json!({ "recorded": recorded }).to_string())
             }
@@ -1976,7 +2052,6 @@ impl<'a> CiphersHandle<'a> {
     // in TOKEN_EXEMPT_ACTIONS); mutating ones are listed in
     // COVER_MUTATION_ACTIONS so autosync ships the artifacts.
 
-
     /// Add a new cipher. Requires vault to be unlocked.
     pub async fn add_cipher(&self, payload: &str) -> Result<String, String> {
         self.0.autosync.ensure_line_synced().await?;
@@ -2039,7 +2114,10 @@ impl<'a> CiphersHandle<'a> {
                     let Some(member_id) = member_id else {
                         return Err("Join the vault before adding entries.".to_string());
                     };
-                    let writable = crate::domains::spaces::SpacesHandle::family_writable_collections(handle, member_id)?;
+                    let writable =
+                        crate::domains::spaces::SpacesHandle::family_writable_collections(
+                            handle, member_id,
+                        )?;
                     match writable.as_slice() {
                         [only] => Some(*only),
                         [] => {
@@ -2070,13 +2148,13 @@ impl<'a> CiphersHandle<'a> {
             other => other,
         };
         let cipher_id = handle
-            .ciphers_mut().add_cipher_in_collection(&input, collection_id)
+            .ciphers_mut()
+            .add_cipher_in_collection(&input, collection_id)
             .map_err(|e| format!("{e}"))?;
         let _ = handle.ciphers().rebuild_tag_index();
 
         Ok(cipher_id.to_string())
     }
-
 
     /// Update an existing cipher.
     pub async fn update_cipher(&self, payload: &str) -> Result<(), String> {
@@ -2098,7 +2176,10 @@ impl<'a> CiphersHandle<'a> {
             .map_err(|e| format!("Invalid UUID: {e}"))?;
 
         // Get existing cipher to merge updates
-        let existing = handle.ciphers().get_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+        let existing = handle
+            .ciphers()
+            .get_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))?;
         let existing_cipher = match existing {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
             _ => return Err("Cipher not found or vault locked".to_string()),
@@ -2193,7 +2274,8 @@ impl<'a> CiphersHandle<'a> {
         };
 
         handle
-            .ciphers_mut().update_cipher(cipher_id, &input)
+            .ciphers_mut()
+            .update_cipher(cipher_id, &input)
             .map_err(|e| format!("{e}"))?;
         let _ = handle.ciphers().rebuild_tag_index();
         Ok(())
@@ -2222,7 +2304,10 @@ impl<'a> CiphersHandle<'a> {
             }
             let cipher_id =
                 uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-            let existing = handle.ciphers().get_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+            let existing = handle
+                .ciphers()
+                .get_cipher(cipher_id)
+                .map_err(|e| format!("{e}"))?;
             let c = match existing {
                 baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
                 _ => return Err("Cipher not found or vault locked".to_string()),
@@ -2263,7 +2348,10 @@ impl<'a> CiphersHandle<'a> {
         }
 
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        let new_id = handle.ciphers_mut().clone_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+        let new_id = handle
+            .ciphers_mut()
+            .clone_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))?;
         Ok(new_id.to_string())
     }
 
@@ -2278,7 +2366,10 @@ impl<'a> CiphersHandle<'a> {
         }
 
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        let cipher = handle.ciphers().get_cipher(cipher_id).map_err(|e| format!("{e}"))?;
+        let cipher = handle
+            .ciphers()
+            .get_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))?;
 
         let cipher_ref = match cipher {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
@@ -2315,7 +2406,10 @@ impl<'a> CiphersHandle<'a> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
 
-        let folders = handle.ciphers().list_folders().map_err(|e| format!("{e}"))?;
+        let folders = handle
+            .ciphers()
+            .list_folders()
+            .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&folders).map_err(|e| format!("{e}"))
     }
 
@@ -2341,7 +2435,8 @@ impl<'a> CiphersHandle<'a> {
         };
 
         let id = handle
-            .ciphers_mut().create_folder_with_parent(&name, parent_id)
+            .ciphers_mut()
+            .create_folder_with_parent(&name, parent_id)
             .map_err(|e| format!("{e}"))?;
         Ok(id.to_string())
     }
@@ -2363,7 +2458,8 @@ impl<'a> CiphersHandle<'a> {
         let folder_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
 
         handle
-            .ciphers_mut().rename_folder(folder_id, name)
+            .ciphers_mut()
+            .rename_folder(folder_id, name)
             .map_err(|e| format!("{e}"))
     }
 
@@ -2438,7 +2534,8 @@ impl<'a> CiphersHandle<'a> {
                     })
                     .or_else(|| {
                         handle
-                            .ciphers_mut().create_folder_with_parent(&f.name, parent)
+                            .ciphers_mut()
+                            .create_folder_with_parent(&f.name, parent)
                             .map_err(|e| format!("folder '{}': {e}", f.name))
                             .ok()
                     });
@@ -2515,7 +2612,8 @@ impl<'a> CiphersHandle<'a> {
         {
             return Ok(());
         }
-        let members_dir = self.0
+        let members_dir = self
+            .0
             .vault_path
             .join(baluard_core::vault::members::MEMBERS_DIR);
         if !members_dir.exists() {
@@ -2542,7 +2640,10 @@ impl<'a> CiphersHandle<'a> {
         }
         self.assert_export_allowed(handle)?;
 
-        let metas = handle.ciphers().list_cipher_meta_full().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta_full()
+            .map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -2553,7 +2654,10 @@ impl<'a> CiphersHandle<'a> {
         }
 
         // Get folders
-        let folders = handle.ciphers().list_folders().map_err(|e| format!("{e}"))?;
+        let folders = handle
+            .ciphers()
+            .list_folders()
+            .map_err(|e| format!("{e}"))?;
         let folder_pairs: Vec<(uuid::Uuid, String)> =
             folders.into_iter().map(|f| (f.id, f.name)).collect();
 
@@ -2570,7 +2674,10 @@ impl<'a> CiphersHandle<'a> {
         }
         self.assert_export_allowed(handle)?;
 
-        let metas = handle.ciphers().list_cipher_meta_full().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta_full()
+            .map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -2596,7 +2703,10 @@ impl<'a> CiphersHandle<'a> {
         }
         self.assert_export_allowed(handle)?;
 
-        let metas = handle.ciphers().list_cipher_meta_full().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta_full()
+            .map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -2606,7 +2716,10 @@ impl<'a> CiphersHandle<'a> {
             }
         }
 
-        let folders = handle.ciphers().list_folders().map_err(|e| format!("{e}"))?;
+        let folders = handle
+            .ciphers()
+            .list_folders()
+            .map_err(|e| format!("{e}"))?;
         let folder_tuples: Vec<(uuid::Uuid, String, Option<uuid::Uuid>, Option<String>)> = folders
             .into_iter()
             .map(|f| (f.id, f.name, f.parent_id, f.icon))
@@ -2700,7 +2813,10 @@ impl<'a> CiphersHandle<'a> {
         }
 
         let folder_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        handle.ciphers_mut().delete_folder(folder_id).map_err(|e| format!("{e}"))
+        handle
+            .ciphers_mut()
+            .delete_folder(folder_id)
+            .map_err(|e| format!("{e}"))
     }
 
     // ── Tag operations ──
@@ -2721,7 +2837,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        handle.ciphers_mut().create_tag(name).map_err(|e| format!("{e}"))?;
+        handle
+            .ciphers_mut()
+            .create_tag(name)
+            .map_err(|e| format!("{e}"))?;
         Ok(name.to_string())
     }
 
@@ -2735,7 +2854,10 @@ impl<'a> CiphersHandle<'a> {
             serde_json::from_str(payload).map_err(|e| format!("Invalid JSON: {e}"))?;
         let old = data["old"].as_str().ok_or("Missing 'old' field")?;
         let new = data["new"].as_str().ok_or("Missing 'new' field")?;
-        handle.ciphers_mut().rename_tag(old, new).map_err(|e| format!("{e}"))?;
+        handle
+            .ciphers_mut()
+            .rename_tag(old, new)
+            .map_err(|e| format!("{e}"))?;
         Ok(())
     }
 
@@ -2745,7 +2867,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let count = handle.ciphers_mut().delete_tag(name).map_err(|e| format!("{e}"))?;
+        let count = handle
+            .ciphers_mut()
+            .delete_tag(name)
+            .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&serde_json::json!({"updated": count})).map_err(|e| format!("{e}"))
     }
 
@@ -2755,7 +2880,10 @@ impl<'a> CiphersHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        handle.ciphers().rebuild_tag_index().map_err(|e| format!("{e}"))?;
+        handle
+            .ciphers()
+            .rebuild_tag_index()
+            .map_err(|e| format!("{e}"))?;
         let tags = handle.ciphers().list_tags().map_err(|e| format!("{e}"))?;
         serde_json::to_string(&serde_json::json!({"tags": tags.len()})).map_err(|e| format!("{e}"))
     }
@@ -2768,14 +2896,20 @@ impl<'a> CiphersHandle<'a> {
 
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
 
-        handle.ciphers().delete_cipher(cipher_id).map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .delete_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))
     }
 
     /// List all trash cipher IDs.
     pub async fn list_trash_ids(&self) -> Result<Vec<String>, String> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
-        let ids = handle.ciphers().list_trash_ids().map_err(|e| format!("{e}"))?;
+        let ids = handle
+            .ciphers()
+            .list_trash_ids()
+            .map_err(|e| format!("{e}"))?;
         Ok(ids.iter().map(|id| id.to_string()).collect())
     }
 
@@ -2784,7 +2918,10 @@ impl<'a> CiphersHandle<'a> {
     pub async fn list_totp_meta(&self) -> Result<Vec<baluard_core::types::CipherMeta>, String> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
-        let metas = handle.ciphers().list_cipher_meta().map_err(|e| format!("{e}"))?;
+        let metas = handle
+            .ciphers()
+            .list_cipher_meta()
+            .map_err(|e| format!("{e}"))?;
         let mut out = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
@@ -2807,7 +2944,10 @@ impl<'a> CiphersHandle<'a> {
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
         // §4.8-5: trash rows carry their origin collection so the
         // trash view can badge entries correctly.
-        let entries = handle.ciphers().list_trash_entries().map_err(|e| format!("{e}"))?;
+        let entries = handle
+            .ciphers()
+            .list_trash_entries()
+            .map_err(|e| format!("{e}"))?;
         let mut metas = Vec::with_capacity(entries.len());
         for (id, collection_id) in &entries {
             match handle.ciphers().get_cipher(*id) {
@@ -2850,14 +2990,20 @@ impl<'a> CiphersHandle<'a> {
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        handle.ciphers().restore_cipher(cipher_id).map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .restore_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))
     }
 
     /// Purge trash older than configurable days.
     pub async fn purge_old_trash(&self, days: u32) -> Result<usize, String> {
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
-        handle.ciphers().purge_old_trash(days).map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .purge_old_trash(days)
+            .map_err(|e| format!("{e}"))
     }
 
     /// vault.empty: recovery-phrase-gated fresh start. Removes every entry
@@ -2918,7 +3064,10 @@ impl<'a> CiphersHandle<'a> {
         let report = {
             let mut guard = self.0.inner.write().await;
             let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
-            handle.ciphers().empty_entries().map_err(|e| e.to_string())?
+            handle
+                .ciphers()
+                .empty_entries()
+                .map_err(|e| e.to_string())?
         };
 
         let device_id = {
@@ -3058,7 +3207,10 @@ impl<'a> CiphersHandle<'a> {
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
-        handle.ciphers_mut().archive_cipher(cipher_id).map_err(|e| format!("{e}"))
+        handle
+            .ciphers_mut()
+            .archive_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))
     }
 
     /// Unarchive a cipher (restore to main list).
@@ -3067,7 +3219,8 @@ impl<'a> CiphersHandle<'a> {
         let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
         let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
         handle
-            .ciphers_mut().unarchive_cipher(cipher_id)
+            .ciphers_mut()
+            .unarchive_cipher(cipher_id)
             .map_err(|e| format!("{e}"))
     }
 
@@ -3075,9 +3228,11 @@ impl<'a> CiphersHandle<'a> {
     pub async fn list_archived_meta(&self) -> Result<Vec<baluard_core::types::CipherMeta>, String> {
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
-        handle.ciphers().list_archived_meta().map_err(|e| format!("{e}"))
+        handle
+            .ciphers()
+            .list_archived_meta()
+            .map_err(|e| format!("{e}"))
     }
-
 
     /// Phase 2b: rebuild `meta/index.enc` after a conflict resolution wrote
     /// cipher files directly via SyncEngine (bypassing VaultHandle's
@@ -3094,7 +3249,6 @@ impl<'a> CiphersHandle<'a> {
             log::warn!("[conflict] index rebuild failed (will self-heal): {e}");
         }
     }
-
 
     /// Upload attachment to a cipher.
     /// Payload: { cipher_id, filename, data_base64 }
@@ -3143,7 +3297,8 @@ impl<'a> CiphersHandle<'a> {
         // Domain-aware: a collection-resident entry keys from the
         // collection key; derive_item_key would panic without an SGK.
         let item_key = handle
-            .ciphers().resolve_cipher_item_key(cipher_id, cipher.key_epoch)
+            .ciphers()
+            .resolve_cipher_item_key(cipher_id, cipher.key_epoch)
             .map_err(|e| e.to_string())?;
 
         // Generate attachment ID
@@ -3218,11 +3373,14 @@ impl<'a> CiphersHandle<'a> {
             archived: cipher.archived,
             tags: cipher.tags.clone(),
         };
-        handle.ciphers_mut().update_cipher(cipher_id, &input).map_err(|e| {
-            // Clean up orphaned encrypted file on update failure
-            let _ = std::fs::remove_file(&attach_path);
-            format!("{e}")
-        })?;
+        handle
+            .ciphers_mut()
+            .update_cipher(cipher_id, &input)
+            .map_err(|e| {
+                // Clean up orphaned encrypted file on update failure
+                let _ = std::fs::remove_file(&attach_path);
+                format!("{e}")
+            })?;
 
         Ok(serde_json::json!({"id": attach_id, "filename": filename}).to_string())
     }
@@ -3267,7 +3425,8 @@ impl<'a> CiphersHandle<'a> {
         // Domain-aware: a collection-resident entry keys from the
         // collection key; derive_item_key would panic without an SGK.
         let item_key = handle
-            .ciphers().resolve_cipher_item_key(cipher_id, cipher.key_epoch)
+            .ciphers()
+            .resolve_cipher_item_key(cipher_id, cipher.key_epoch)
             .map_err(|e| e.to_string())?;
 
         let attach_path = handle
@@ -3429,7 +3588,8 @@ impl<'a> CiphersHandle<'a> {
             tags: cipher.tags.clone(),
         };
         handle
-            .ciphers_mut().update_cipher(cipher_id, &input)
+            .ciphers_mut()
+            .update_cipher(cipher_id, &input)
             .map_err(|e| format!("{e}"))?;
 
         if attach_path.exists() {
@@ -3443,8 +3603,6 @@ impl<'a> CiphersHandle<'a> {
 
         Ok(serde_json::json!({"deleted": true}).to_string())
     }
-
-
 }
 
 #[cfg(test)]
@@ -3499,7 +3657,10 @@ mod tests {
         ];
         for s in blocked {
             let ip: std::net::IpAddr = s.parse().expect("test ip parses");
-            assert!(CiphersHandle::ip_is_blocklisted(ip), "{s} must be blocklisted");
+            assert!(
+                CiphersHandle::ip_is_blocklisted(ip),
+                "{s} must be blocklisted"
+            );
         }
         let public = ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700::1111"];
         for s in public {
@@ -3651,7 +3812,8 @@ mod totp_meta_tests {
 
         // add_cipher returns the new cipher's bare UUID string.
         let id = state
-            .ciphers().add_cipher(
+            .ciphers()
+            .add_cipher(
                 r#"{"name":"Bank","kind":{"type":"login","data":{
                      "username":"u","totp_uri":"otpauth://totp/bank?secret=ABC"}}}"#,
             )

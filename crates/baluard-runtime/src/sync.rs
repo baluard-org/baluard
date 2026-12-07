@@ -227,14 +227,18 @@ mod imp {
 
     fn scrub_err(e: BaluardError) -> BaluardError {
         match e {
-            BaluardError::Sync(SyncError::Git(msg)) => {
-                BaluardError::Sync(SyncError::Git(format_sync_error(&SyncError::Git(msg).into())))
-            }
+            BaluardError::Sync(SyncError::Git(msg)) => BaluardError::Sync(SyncError::Git(
+                format_sync_error(&SyncError::Git(msg).into()),
+            )),
             other => other,
         }
     }
 
-    fn map_pull_result(vault_path: &Path, engine: &SyncEngine, res: PullResult) -> Result<PullOutcome, BaluardError> {
+    fn map_pull_result(
+        vault_path: &Path,
+        engine: &SyncEngine,
+        res: PullResult,
+    ) -> Result<PullOutcome, BaluardError> {
         let kind = match res {
             PullResult::AlreadyUpToDate => PullKind::AlreadyUpToDate,
             PullResult::FastForward => {
@@ -282,14 +286,20 @@ mod imp {
                 })?)
             }
         };
-        let host = extract_host(url)
-            .filter(|h| !h.is_empty())
-            .ok_or_else(|| {
-                BaluardError::Sync(SyncError::Git("cannot derive the host from the URL".into()))
-            })?;
+        let host = extract_host(url).filter(|h| !h.is_empty()).ok_or_else(|| {
+            BaluardError::Sync(SyncError::Git("cannot derive the host from the URL".into()))
+        })?;
         let cfg = CredentialConfig::in_memory(
-            creds.token.as_deref().filter(|s| !s.is_empty()).map(str::to_string),
-            creds.username.as_deref().filter(|s| !s.is_empty()).map(str::to_string),
+            creds
+                .token
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            creds
+                .username
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             ssh_key_pem,
             creds
                 .ssh_passphrase
@@ -475,7 +485,7 @@ mod imp {
         Ok(SyncAutoOutcome { committed, pull })
     }
 
-    fn infer_provider_from_url(url: &str) -> Option<String> {
+    pub fn infer_provider_from_url(url: &str) -> Option<String> {
         if url.contains("github.com") {
             return Some("github".to_string());
         }
@@ -848,7 +858,10 @@ mod imp {
     pub fn pull(_vault_path: &Path, _auth: &SyncAuth) -> Result<PullOutcome, BaluardError> {
         disabled()
     }
-    pub fn sync_auto(_vault_path: &Path, _auth: &SyncAuth) -> Result<SyncAutoOutcome, BaluardError> {
+    pub fn sync_auto(
+        _vault_path: &Path,
+        _auth: &SyncAuth,
+    ) -> Result<SyncAutoOutcome, BaluardError> {
         disabled()
     }
     pub fn status(_vault_path: &Path) -> Result<SyncStatus, BaluardError> {

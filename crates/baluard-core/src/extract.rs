@@ -200,7 +200,8 @@ fn extract_from_folder_with_root(
         }
     }
     let folder_pairs: Vec<(Uuid, String)> = handle
-        .ciphers().list_folders()?
+        .ciphers()
+        .list_folders()?
         .into_iter()
         .map(|f| (f.id, f.name))
         .collect();
@@ -215,7 +216,9 @@ fn extract_from_folder_with_root(
                 skipped_attachments += 1;
                 continue;
             };
-            let data = handle.ciphers().read_attachment_plaintext(cipher.id, attachment_id)?;
+            let data = handle
+                .ciphers()
+                .read_attachment_plaintext(cipher.id, attachment_id)?;
             attachments.push(ExtractedAttachment {
                 cipher_id: cipher.id,
                 attachment_id,

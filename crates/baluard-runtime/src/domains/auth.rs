@@ -115,17 +115,16 @@ impl<'a> AuthHandle<'a> {
         if handle.path != vault_path || handle.device_id != device_id {
             return Err(RuntimeError::VaultSwitched);
         }
-        handle.keys_mut().apply_master_password_change(new_session_key, new_devkey_seal);
+        handle
+            .keys_mut()
+            .apply_master_password_change(new_session_key, new_devkey_seal);
         Ok(())
     }
 
     /// Replace the vault's recovery phrase (master-password gated in core).
     /// Holds the autosync cycle lock so a background cycle cannot commit
     /// the escrow mid-swap.
-    pub async fn rotate_recovery_phrase(
-        &self,
-        old_password: &str,
-    ) -> Result<String, RuntimeError> {
+    pub async fn rotate_recovery_phrase(&self, old_password: &str) -> Result<String, RuntimeError> {
         let _cycle = self.0.autosync.cycle_lock_guard().await;
         let mut guard = self.0.inner.write().await;
         let handle = guard.as_mut().ok_or(RuntimeError::NotOpened)?;
@@ -150,17 +149,18 @@ impl<'a> AuthHandle<'a> {
         }
         let vault_path = self.0.vault_path.clone();
         let kek = *kek;
-        let new_handle = tokio::task::spawn_blocking(move || -> Result<VaultHandle, BaluardError> {
-            let mut h = VaultHandle::open(&vault_path)?;
-            h.unlock_with_kek(&kek)?;
-            Ok(h)
-        })
-        .await
-        .map_err(|e| {
-            RuntimeError::Core(BaluardError::from(VaultError::Metadata(format!(
-                "unlock task: {e}"
-            ))))
-        })??;
+        let new_handle =
+            tokio::task::spawn_blocking(move || -> Result<VaultHandle, BaluardError> {
+                let mut h = VaultHandle::open(&vault_path)?;
+                h.unlock_with_kek(&kek)?;
+                Ok(h)
+            })
+            .await
+            .map_err(|e| {
+                RuntimeError::Core(BaluardError::from(VaultError::Metadata(format!(
+                    "unlock task: {e}"
+                ))))
+            })??;
 
         if lean {
             self.0.finish_unlock_session(new_handle).await?;
@@ -248,17 +248,20 @@ impl<'a> AuthHandle<'a> {
     }
 
     pub async fn biometric_unlock(&self) -> Result<String, RuntimeError> {
-        let vault_id = self.0.vault_id_str().await.map_err(|detail| {
+        let vault_id = self
+            .0
+            .vault_id_str()
+            .await
+            .map_err(|detail| RuntimeError::QuickUnlock {
+                kind: QuickUnlockFailure::Guess,
+                detail,
+            })?;
+        let master_password = baluard_core::biometric::unlock(&vault_id).map_err(|detail| {
             RuntimeError::QuickUnlock {
                 kind: QuickUnlockFailure::Guess,
                 detail,
             }
         })?;
-        let master_password =
-            baluard_core::biometric::unlock(&vault_id).map_err(|detail| RuntimeError::QuickUnlock {
-                kind: QuickUnlockFailure::Guess,
-                detail,
-            })?;
         self.0.unlock(&master_password).await.map_err(|e| {
             let kind = if baluard_core::error::is_password_failure(&e) {
                 QuickUnlockFailure::Guess
@@ -446,12 +449,12 @@ impl<'a> AuthHandle<'a> {
         .map_err(|e| RuntimeError::Internal(format!("hardware seal task: {e}")))?
         .map_err(|e| match &e {
             BaluardError::Vault(VaultError::HardwareUnavailable) => match backend_id.as_str() {
-                "fido2" => RuntimeError::FeatureDisabled(
-                    "Connect a compatible security key.".into(),
-                ),
-                _ => RuntimeError::FeatureDisabled(
-                    "This device has no usable security chip.".into(),
-                ),
+                "fido2" => {
+                    RuntimeError::FeatureDisabled("Connect a compatible security key.".into())
+                }
+                _ => {
+                    RuntimeError::FeatureDisabled("This device has no usable security chip.".into())
+                }
             },
             _ => RuntimeError::Internal(format!("{e}")),
         })?;

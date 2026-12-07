@@ -3,11 +3,11 @@
 //! Holds an unlocked VaultHandle in memory behind a shared lock.
 //! The daemon routes gateway actions through this state.
 
+use crate::domains::devices::PendingRemoteEnrollState;
+use crate::domains::spaces::vault_transport_coords_by_id;
 use baluard_core::vault::handle::VaultHandle;
 use base64::Engine;
 use std::path::PathBuf;
-use crate::domains::devices::PendingRemoteEnrollState;
-use crate::domains::spaces::vault_transport_coords_by_id;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -72,7 +72,6 @@ pub(crate) fn mask_conflict(
         fields,
     }
 }
-
 
 /// Window in which a daemon-observed master-password proof legitimizes a
 /// bridge `user_verified: true` claim. A ceremony window, not a session.
@@ -643,9 +642,7 @@ impl VaultState {
 
     /// Full unlock landing for an already-open vault whose token was
     /// lost (4h idle expiry): mint and run the sync tail.
-    async fn finish_unlock_already_open(
-        &self,
-    ) -> Result<(), baluard_core::error::BaluardError> {
+    async fn finish_unlock_already_open(&self) -> Result<(), baluard_core::error::BaluardError> {
         self.mint_session_token().await;
         self.run_unlock_sync_tail().await;
         Ok(())
@@ -829,15 +826,10 @@ impl VaultState {
             }
         }
     }
-
-
 }
 
 #[cfg(feature = "git-sync")]
-async fn fire_cover_commit_on(
-    inner: &RwLock<Option<VaultHandle>>,
-    vault_path: &std::path::Path,
-) {
+async fn fire_cover_commit_on(inner: &RwLock<Option<VaultHandle>>, vault_path: &std::path::Path) {
     let (device_id, devkey_seal) = {
         let guard = inner.read().await;
         let Some(handle) = guard.as_ref() else {
@@ -851,11 +843,8 @@ async fn fire_cover_commit_on(
     if device_id.is_empty() {
         return;
     }
-    let engine = baluard_core::sync::engine::SyncEngine::new(
-        vault_path,
-        &device_id,
-        devkey_seal.as_deref(),
-    );
+    let engine =
+        baluard_core::sync::engine::SyncEngine::new(vault_path, &device_id, devkey_seal.as_deref());
     if let Ok(repo) = engine.open_repo() {
         let _ = engine.cover_commit(&repo);
     }
@@ -1112,7 +1101,10 @@ impl VaultState {
     /// manages); team vaults require Owner/Admin. A member writing
     /// tracked meta would commit fine locally and be refused at every
     /// peer pull, wedging the whole space — refuse here instead.
-    pub(crate) async fn is_managing_device(vault_path: &std::path::Path, device_id: uuid::Uuid) -> bool {
+    pub(crate) async fn is_managing_device(
+        vault_path: &std::path::Path,
+        device_id: uuid::Uuid,
+    ) -> bool {
         let members_dir = vault_path.join(baluard_core::vault::members::MEMBERS_DIR);
         if !members_dir.exists() {
             return true; // legacy personal vault: the founder manages
@@ -1327,7 +1319,7 @@ impl VaultState {
         type AvatarRead = (String, Option<(Vec<u8>, String)>);
         let (encoded, migration) =
             tokio::task::spawn_blocking(move || -> Result<AvatarRead, String> {
-                                match job {
+                match job {
                     Job::Encrypted {
                         path,
                         key,
@@ -1448,7 +1440,7 @@ impl VaultState {
             return Err("Avatar too large (max 256KB)".into());
         }
 
-                let bytes = base64::engine::general_purpose::STANDARD
+        let bytes = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| format!("base64 decode: {e}"))?;
 
@@ -1503,7 +1495,11 @@ impl VaultState {
         let guard = self.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
 
-        let cipher_count = handle.ciphers().list_cipher_ids().map(|ids| ids.len()).unwrap_or(0);
+        let cipher_count = handle
+            .ciphers()
+            .list_cipher_ids()
+            .map(|ids| ids.len())
+            .unwrap_or(0);
 
         let json = serde_json::json!({
             "vault_id": handle.vault_id.to_string(),
@@ -1848,8 +1844,15 @@ mod uv_verification_tests {
     async fn uv_claim_refused_without_a_stamp() {
         let (_dir, state) = new_state();
         assert!(!state.auth().uv_verification_fresh());
-        let err = state.auth().uv_bridge_claim_allowed(true).await.unwrap_err();
-        assert!(err.to_string().contains("passkey:uv-required"), "got: {err}");
+        let err = state
+            .auth()
+            .uv_bridge_claim_allowed(true)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("passkey:uv-required"),
+            "got: {err}"
+        );
         assert!(state.auth().uv_bridge_claim_allowed(false).await.is_ok());
     }
 
@@ -2238,7 +2241,8 @@ mod activate_autosync_tests {
 
         // Writes refuse with the typed message.
         let err = state
-            .ciphers().add_cipher(r#"{"name":"Bank","kind":{"type":"login","data":{"username":"u"}}}"#)
+            .ciphers()
+            .add_cipher(r#"{"name":"Bank","kind":{"type":"login","data":{"username":"u"}}}"#)
             .await
             .unwrap_err();
         assert!(
@@ -2252,7 +2256,8 @@ mod activate_autosync_tests {
 
         // Writes work again, and the status is clean.
         state
-            .ciphers().add_cipher(r#"{"name":"Bank","kind":{"type":"login","data":{"username":"u"}}}"#)
+            .ciphers()
+            .add_cipher(r#"{"name":"Bank","kind":{"type":"login","data":{"username":"u"}}}"#)
             .await
             .unwrap();
         let status = state.devices().attach_status("{}").await.unwrap();
@@ -2463,7 +2468,8 @@ mod enroll_phrase_seal_tests {
         let (state, phrase) = vault_with_phrase(&dir).await;
 
         state
-            .devices().enroll_with_recovery_phrase(&phrase, PASSWORD)
+            .devices()
+            .enroll_with_recovery_phrase(&phrase, PASSWORD)
             .await
             .unwrap();
 
@@ -2493,7 +2499,8 @@ mod enroll_phrase_seal_tests {
             std::fs::read_to_string(dir.path().join("meta/device-privkey.json")).unwrap();
 
         let err = state
-            .devices().enroll_with_recovery_phrase(&phrase, "not the password")
+            .devices()
+            .enroll_with_recovery_phrase(&phrase, "not the password")
             .await
             .unwrap_err();
         assert!(err.contains("master password incorrect"), "err: {err}");
@@ -2936,11 +2943,7 @@ mod pin_hw_escrow_tests {
             .await
             .unwrap();
         state.unlock(MASTER).await.unwrap();
-        state
-            .auth()
-            .pin_enable(MASTER, PIN)
-            .await
-            .unwrap();
+        state.auth().pin_enable(MASTER, PIN).await.unwrap();
         let (seal_key, vault_id, device_id, path) = {
             let guard = state.inner.read().await;
             let handle = guard.as_ref().expect("unlocked");
@@ -2985,11 +2988,7 @@ mod pin_hw_escrow_tests {
 
         // Chip gone: the unlock fails with the typed chip-unavailable
         // error (the PIN itself verified).
-        let err = state
-            .auth()
-            .pin_unlock(PIN)
-            .await
-            .unwrap_err();
+        let err = state.auth().pin_unlock(PIN).await.unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("chip is unavailable"),
@@ -2997,10 +2996,9 @@ mod pin_hw_escrow_tests {
         );
 
         // The escrow must survive: PIN is still enabled.
-        let s = serde_json::from_str::<serde_json::Value>(
-            &state.auth().pin_status().await.unwrap(),
-        )
-        .unwrap();
+        let s =
+            serde_json::from_str::<serde_json::Value>(&state.auth().pin_status().await.unwrap())
+                .unwrap();
         assert_eq!(
             s["enabled"], true,
             "hardware error destroyed the PIN escrow"
@@ -3066,15 +3064,16 @@ mod pin_hw_escrow_tests {
         assert!(
             baluard_core::vault::handle::cached_device_signing_key(dir.path(), device_id).is_some()
         );
-        state.auth().reprompt_verify("definitely-wrong").await.unwrap_err();
+        state
+            .auth()
+            .reprompt_verify("definitely-wrong")
+            .await
+            .unwrap_err();
         assert!(
             baluard_core::vault::handle::cached_device_signing_key(dir.path(), device_id).is_some()
         );
 
-        let _ = state
-            .auth()
-            .biometric_enable(MASTER)
-            .await;
+        let _ = state.auth().biometric_enable(MASTER).await;
         assert!(
             baluard_core::vault::handle::cached_device_signing_key(dir.path(), device_id).is_some(),
             "biometric password verification evicted the live signing key"
@@ -3389,13 +3388,15 @@ mod autofill_add_uri_tests {
         let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
         assert!(
             state
-                .ciphers().autofill_add_uri(&id, "androidapp://com.site.app")
+                .ciphers()
+                .autofill_add_uri(&id, "androidapp://com.site.app")
                 .await
                 .unwrap()
         );
-        let c =
-            serde_json::from_str::<serde_json::Value>(&state.ciphers().get_cipher(&id, true).await.unwrap())
-                .unwrap();
+        let c = serde_json::from_str::<serde_json::Value>(
+            &state.ciphers().get_cipher(&id, true).await.unwrap(),
+        )
+        .unwrap();
         let uris = c["kind"]["data"]["uris"].as_array().unwrap();
         assert_eq!(uris.len(), 2);
         assert_eq!(uris[1]["uri"], "androidapp://com.site.app");
@@ -3414,19 +3415,22 @@ mod autofill_add_uri_tests {
         let id = login_id(&state, r#"{"uri":"https://site.example"}"#).await;
         assert!(
             state
-                .ciphers().autofill_add_uri(&id, "androidapp://com.site.app")
+                .ciphers()
+                .autofill_add_uri(&id, "androidapp://com.site.app")
                 .await
                 .unwrap()
         );
         assert!(
             !state
-                .ciphers().autofill_add_uri(&id, "androidapp://com.site.app")
+                .ciphers()
+                .autofill_add_uri(&id, "androidapp://com.site.app")
                 .await
                 .unwrap()
         );
-        let c =
-            serde_json::from_str::<serde_json::Value>(&state.ciphers().get_cipher(&id, true).await.unwrap())
-                .unwrap();
+        let c = serde_json::from_str::<serde_json::Value>(
+            &state.ciphers().get_cipher(&id, true).await.unwrap(),
+        )
+        .unwrap();
         assert_eq!(c["kind"]["data"]["uris"].as_array().unwrap().len(), 2);
     }
 
@@ -3444,7 +3448,8 @@ mod autofill_add_uri_tests {
         let id = state.ciphers().add_cipher(raw).await.unwrap();
         assert!(
             state
-                .ciphers().autofill_add_uri(&id, "androidapp://com.bank.app")
+                .ciphers()
+                .autofill_add_uri(&id, "androidapp://com.bank.app")
                 .await
                 .is_err()
         );
@@ -3464,7 +3469,8 @@ mod autofill_add_uri_tests {
         let id = state.ciphers().add_cipher(raw).await.unwrap();
         assert!(
             state
-                .ciphers().autofill_add_uri(&id, "androidapp://com.note.app")
+                .ciphers()
+                .autofill_add_uri(&id, "androidapp://com.note.app")
                 .await
                 .is_err()
         );
@@ -3499,7 +3505,8 @@ mod ssh_serve_sticky_tests {
         let state = unlocked_state(&dir).await;
 
         let id = state
-            .ciphers().add_cipher(
+            .ciphers()
+            .add_cipher(
                 r#"{"name":"git","kind":{"type":"sshKey","data":{
                     "public_key":"ssh-ed25519 AAAA",
                     "serve_via_agent":true
@@ -3510,7 +3517,8 @@ mod ssh_serve_sticky_tests {
 
         // Mobile-style edit: kind.data carries no serve_via_agent key.
         state
-            .ciphers().update_cipher(&format!(
+            .ciphers()
+            .update_cipher(&format!(
                 r#"{{"id":"{id}","name":"git renamed","kind":{{"type":"sshKey","data":{{
                     "public_key":"ssh-ed25519 AAAA",
                     "key_fingerprint":"SHA256:abc"
@@ -3529,7 +3537,8 @@ mod ssh_serve_sticky_tests {
 
         // An explicit false turns it off.
         state
-            .ciphers().update_cipher(&format!(
+            .ciphers()
+            .update_cipher(&format!(
                 r#"{{"id":"{id}","kind":{{"type":"sshKey","data":{{
                     "public_key":"ssh-ed25519 AAAA",
                     "serve_via_agent":false
@@ -3578,7 +3587,8 @@ mod list_snapshot_tests {
             return;
         }
         let (_dir, state, added) = state_with_ciphers(5).await;
-        let env: Value = serde_json::from_str(&state.ciphers().list_ids_envelope().await.unwrap()).unwrap();
+        let env: Value =
+            serde_json::from_str(&state.ciphers().list_ids_envelope().await.unwrap()).unwrap();
         let ids = env["ids"].as_array().unwrap();
         assert_eq!(ids.len(), added.len());
         assert_eq!(env["total"].as_u64().unwrap(), added.len() as u64);
@@ -3600,7 +3610,8 @@ mod list_snapshot_tests {
         let (_dir, state, added) = state_with_ciphers(4).await;
         let payload = serde_json::json!({ "ids": [added[0], added[2]] }).to_string();
         let env: Value =
-            serde_json::from_str(&state.ciphers().list_full_batch(&payload).await.unwrap()).unwrap();
+            serde_json::from_str(&state.ciphers().list_full_batch(&payload).await.unwrap())
+                .unwrap();
         let ciphers = env["ciphers"].as_array().unwrap();
         assert_eq!(ciphers.len(), 2);
         let mut got: Vec<&str> = ciphers
@@ -3622,7 +3633,8 @@ mod list_snapshot_tests {
             serde_json::json!({ "ids": [added[0], added[1], uuid::Uuid::new_v4().to_string()] })
                 .to_string();
         let env: Value =
-            serde_json::from_str(&state.ciphers().list_full_batch(&with_bogus).await.unwrap()).unwrap();
+            serde_json::from_str(&state.ciphers().list_full_batch(&with_bogus).await.unwrap())
+                .unwrap();
         assert_eq!(env["ciphers"].as_array().unwrap().len(), 2);
         assert_eq!(env["missing"], 1);
     }
@@ -3633,7 +3645,8 @@ mod list_snapshot_tests {
             return;
         }
         let (_dir, state, _added) = state_with_ciphers(2).await;
-        let snap: Value = serde_json::from_str(&state.ciphers().list_ids_envelope().await.unwrap()).unwrap();
+        let snap: Value =
+            serde_json::from_str(&state.ciphers().list_ids_envelope().await.unwrap()).unwrap();
         let snap_ids: Vec<String> = snap["ids"]
             .as_array()
             .unwrap()
@@ -3643,12 +3656,14 @@ mod list_snapshot_tests {
         // A sync pull landing between the id snapshot and the envelope
         // batches must not enter the walk: the id set is client-owned.
         state
-            .ciphers().add_cipher(r#"{"name":"Late","kind":{"type":"login","data":{"username":"late"}}}"#)
+            .ciphers()
+            .add_cipher(r#"{"name":"Late","kind":{"type":"login","data":{"username":"late"}}}"#)
             .await
             .unwrap();
         let payload = serde_json::json!({ "ids": snap_ids }).to_string();
         let env: Value =
-            serde_json::from_str(&state.ciphers().list_full_batch(&payload).await.unwrap()).unwrap();
+            serde_json::from_str(&state.ciphers().list_full_batch(&payload).await.unwrap())
+                .unwrap();
         assert_eq!(env["ciphers"].as_array().unwrap().len(), snap_ids.len());
     }
 
@@ -3689,7 +3704,8 @@ mod list_snapshot_tests {
 
         let begin_res: Value = serde_json::from_str(
             &state_b
-                .devices().begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .devices()
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
                 .await
                 .unwrap(),
         )
@@ -3709,14 +3725,21 @@ mod list_snapshot_tests {
             "password": "Master-Pass-99",
         })
         .to_string();
-        let approve_res: Value =
-            serde_json::from_str(&state_a.devices().approve_enroll(&approve_payload).await.unwrap()).unwrap();
+        let approve_res: Value = serde_json::from_str(
+            &state_a
+                .devices()
+                .approve_enroll(&approve_payload)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(approve_res["approved"], true);
         let b_device_id = approve_res["device_id"].as_str().unwrap().to_string();
 
         // Device B polls, verifies KEK-MAC + rk-canary, seals privkey, and unlocks!
         let poll_res: Value =
-            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap()).unwrap();
+            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_res["status"], "approved");
         assert_eq!(poll_res["unlocked"], true);
         assert_eq!(poll_res["device_id"], b_device_id);
@@ -3725,7 +3748,8 @@ mod list_snapshot_tests {
 
         // Already-enrolled device refuses begin_remote_enroll.
         let re_err = state_b
-            .devices().begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+            .devices()
+            .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
             .await
             .unwrap_err();
         assert!(re_err.contains("already enrolled"), "got {re_err}");
@@ -3766,7 +3790,8 @@ mod list_snapshot_tests {
         let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
         let begin_res: Value = serde_json::from_str(
             &state_b
-                .devices().begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .devices()
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
                 .await
                 .unwrap(),
         )
@@ -3780,7 +3805,8 @@ mod list_snapshot_tests {
 
         // Wrong code must fail.
         let wrong = state_a
-            .devices().approve_enroll(
+            .devices()
+            .approve_enroll(
                 &serde_json::json!({ "code": "00000000", "password": "Master-Pass-99" })
                     .to_string(),
             )
@@ -3790,7 +3816,8 @@ mod list_snapshot_tests {
 
         // Deny clears the request and Device B sees status: denied.
         state_a
-            .devices().deny_enroll(&serde_json::json!({ "req_id": req_id, "epoch": epoch }).to_string())
+            .devices()
+            .deny_enroll(&serde_json::json!({ "req_id": req_id, "epoch": epoch }).to_string())
             .await
             .unwrap();
         let list_after: Value =
@@ -3799,7 +3826,8 @@ mod list_snapshot_tests {
 
         // Replaying the denied request's code must fail.
         let replay_err = state_a
-            .devices().approve_enroll(
+            .devices()
+            .approve_enroll(
                 &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
             )
             .await
@@ -3807,7 +3835,8 @@ mod list_snapshot_tests {
         assert!(replay_err.contains("No pending enrollment request matched"));
 
         let poll_denied: Value =
-            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap()).unwrap();
+            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_denied["status"], "denied");
     }
 
@@ -3847,7 +3876,8 @@ mod list_snapshot_tests {
         let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
         let begin_res: Value = serde_json::from_str(
             &state_b
-                .devices().begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
+                .devices()
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Mobile B"}"#)
                 .await
                 .unwrap(),
         )
@@ -3856,7 +3886,8 @@ mod list_snapshot_tests {
 
         let approve_res: Value = serde_json::from_str(
             &state_a
-                .devices().approve_enroll(
+                .devices()
+                .approve_enroll(
                     &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
                 )
                 .await
@@ -3879,7 +3910,8 @@ mod list_snapshot_tests {
 
         // Tampered keywrap must be ignored (never written/unlocked), keeping pending status (anti-DoS).
         let poll_res: Value =
-            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap()).unwrap();
+            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_res["status"], "pending");
         assert!(!dir_b.path().join("meta/device-privkey.json").exists());
         assert!(state_b.inner.read().await.is_none());
@@ -3976,7 +4008,8 @@ mod list_snapshot_tests {
         let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
         let begin_res: Value = serde_json::from_str(
             &state_b
-                .devices().begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Real B"}"#)
+                .devices()
+                .begin_remote_enroll(r#"{"password":"Master-Pass-99","device_name":"Real B"}"#)
                 .await
                 .unwrap(),
         )
@@ -3990,7 +4023,8 @@ mod list_snapshot_tests {
                 .remote_set_url("origin", "/nonexistent/bare.git")
                 .unwrap();
             let transient: Value =
-                serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap()).unwrap();
+                serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                    .unwrap();
             assert_eq!(transient["status"], "pending");
             repo_b.remote_set_url("origin", &bare_url).unwrap();
         }
@@ -4004,7 +4038,8 @@ mod list_snapshot_tests {
                 .remote_set_url("origin", "/nonexistent/bare.git")
                 .unwrap();
             let push_err = state_a
-                .devices().approve_enroll(
+                .devices()
+                .approve_enroll(
                     &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
                 )
                 .await
@@ -4029,7 +4064,8 @@ mod list_snapshot_tests {
         // Approve succeeds even behind 8 junk requests.
         let approve_res: Value = serde_json::from_str(
             &state_a
-                .devices().approve_enroll(
+                .devices()
+                .approve_enroll(
                     &serde_json::json!({ "code": code, "password": "Master-Pass-99" }).to_string(),
                 )
                 .await
@@ -4040,7 +4076,8 @@ mod list_snapshot_tests {
 
         // Device B recovers from transient poll error and completes enrollment + unlock.
         let poll_res: Value =
-            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap()).unwrap();
+            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_res["status"], "approved");
         assert_eq!(poll_res["unlocked"], true);
 
@@ -4083,7 +4120,8 @@ mod list_snapshot_tests {
                 .unwrap();
         }
         let dup_err = state_a
-            .devices().approve_enroll(
+            .devices()
+            .approve_enroll(
                 &serde_json::json!({ "code": "VWXY-6789", "password": "Master-Pass-99" })
                     .to_string(),
             )
@@ -4100,19 +4138,25 @@ mod list_snapshot_tests {
             serde_json::from_str(&state_a.devices().enroll_requests("{}").await.unwrap()).unwrap();
         assert_eq!(list_team["can_approve"], false);
         let app_team = state_a
-            .devices().approve_enroll(
+            .devices()
+            .approve_enroll(
                 &serde_json::json!({ "code": "VWXY-6789", "password": "Master-Pass-99" })
                     .to_string(),
             )
             .await
             .unwrap_err();
         assert!(app_team.contains("team vaults"), "got {app_team}");
-        let deny_team = state_a.devices().deny_enroll(r#"{"req_id":"x"}"#).await.unwrap_err();
+        let deny_team = state_a
+            .devices()
+            .deny_enroll(r#"{"req_id":"x"}"#)
+            .await
+            .unwrap_err();
         assert!(deny_team.contains("team vaults"), "got {deny_team}");
 
         // Standalone access must also fail closed on team vaults (M1).
         let sa_list_team: Value =
-            serde_json::from_str(&state_a.devices().standalone_requests("{}").await.unwrap()).unwrap();
+            serde_json::from_str(&state_a.devices().standalone_requests("{}").await.unwrap())
+                .unwrap();
         assert_eq!(sa_list_team["can_approve"], false);
         let sa_app_team = state_a
             .devices().approve_standalone(
@@ -4123,13 +4167,15 @@ mod list_snapshot_tests {
             .unwrap_err();
         assert!(sa_app_team.contains("team vaults"), "got {sa_app_team}");
         let sa_deny_team = state_a
-            .devices().deny_standalone(&serde_json::json!({ "req_id": "x", "epoch": epoch }).to_string())
+            .devices()
+            .deny_standalone(&serde_json::json!({ "req_id": "x", "epoch": epoch }).to_string())
             .await
             .unwrap_err();
         assert!(sa_deny_team.contains("team vaults"), "got {sa_deny_team}");
 
         // Cap helper preserves both oldest and newest entries under flood (M2).
-        let capped = crate::domains::devices::DevicesHandle::cap_oldest_and_newest((0..20).collect(), 8);
+        let capped =
+            crate::domains::devices::DevicesHandle::cap_oldest_and_newest((0..20).collect(), 8);
         assert_eq!(capped, vec![0, 1, 2, 3, 16, 17, 18, 19]);
         let _ = (a_dev, a_seal);
     }

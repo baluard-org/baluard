@@ -494,17 +494,34 @@ pub async fn snapshot(state: &VaultState) -> Result<DiagnosticsSnapshot, String>
     }
 
     // Counts: each degrades independently.
-    s.entries = state.ciphers().list_cipher_meta().await.ok().map(|m| m.len());
-    s.archived = state.ciphers().list_archived_meta().await.ok().map(|m| m.len());
+    s.entries = state
+        .ciphers()
+        .list_cipher_meta()
+        .await
+        .ok()
+        .map(|m| m.len());
+    s.archived = state
+        .ciphers()
+        .list_archived_meta()
+        .await
+        .ok()
+        .map(|m| m.len());
     s.totp = state.ciphers().list_totp_meta().await.ok().map(|m| m.len());
     s.trashed = state.ciphers().list_trash_ids().await.ok().map(|m| m.len());
     s.folders = state
-        .ciphers().list_folders()
+        .ciphers()
+        .list_folders()
         .await
         .ok()
         .as_deref()
         .and_then(json_len);
-    s.tags = state.ciphers().list_tags().await.ok().as_deref().and_then(json_len);
+    s.tags = state
+        .ciphers()
+        .list_tags()
+        .await
+        .ok()
+        .as_deref()
+        .and_then(json_len);
 
     // A conflict awaiting the user's verdict is its own verdict: the repo is
     // mid-merge and both devices can legitimately differ until it resolves.
@@ -903,7 +920,8 @@ mod tests {
         state.unlock(&password).await.unwrap();
 
         state
-            .ciphers().add_cipher(r#"{"name":"Site","type":1}"#)
+            .ciphers()
+            .add_cipher(r#"{"name":"Site","type":1}"#)
             .await
             .unwrap();
 
@@ -949,7 +967,8 @@ mod tests {
         let state = std::sync::Arc::new(crate::VaultState::new(handle.path.clone()));
         state.unlock(&password).await.unwrap();
         state
-            .ciphers().add_cipher(r#"{"name":"Site","type":1}"#)
+            .ciphers()
+            .add_cipher(r#"{"name":"Site","type":1}"#)
             .await
             .unwrap();
         // Commit the cipher via the engine's local commit path so HEAD's

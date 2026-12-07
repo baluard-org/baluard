@@ -83,7 +83,9 @@ fn build_targets<'a>(
         let domain = uris
             .iter()
             .map(|u| crate::domains::ciphers::CiphersHandle::extract_domain(u.trim()))
-            .find(|d| !d.is_empty() && crate::domains::ciphers::CiphersHandle::host_fetchable_str(d));
+            .find(|d| {
+                !d.is_empty() && crate::domains::ciphers::CiphersHandle::host_fetchable_str(d)
+            });
         let Some(domain) = domain else { continue };
         if let Some(&i) = index.get(&domain) {
             targets[i].cipher_ids.push(*id);
@@ -153,7 +155,8 @@ pub async fn start(state: &SharedVaultState) -> Result<String, String> {
             state.icon_backfill.claim.store(false, Ordering::SeqCst);
             format!("{e}")
         })? {
-            if let Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) = handle.ciphers().get_cipher(id)
+            if let Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) =
+                handle.ciphers().get_cipher(id)
             {
                 // Only login URIs and favicon presence survive the
                 // snapshot: cloning the whole kind would carry password
@@ -303,7 +306,9 @@ async fn run(state: SharedVaultState, targets: Vec<BackfillTarget>, vault_id: Uu
 async fn fetch_domain(client: &reqwest::Client, domain: &str) -> Result<Option<String>, String> {
     // Same guards as the one-shot route, re-run per entry: the snapshot
     // happened earlier and the world may have changed.
-    if !crate::domains::ciphers::CiphersHandle::host_fetchable_str(domain) || !crate::domains::ciphers::CiphersHandle::host_resolves_public(domain).await {
+    if !crate::domains::ciphers::CiphersHandle::host_fetchable_str(domain)
+        || !crate::domains::ciphers::CiphersHandle::host_resolves_public(domain).await
+    {
         return Ok(None);
     }
     Ok(crate::domains::ciphers::CiphersHandle::crawl_site_icon(client, domain).await)
@@ -358,7 +363,8 @@ async fn apply_icon(
             tags: cipher.tags.clone(),
         };
         handle
-            .ciphers_mut().update_cipher(*id, &input)
+            .ciphers_mut()
+            .update_cipher(*id, &input)
             .map_err(|e| format!("{e}"))?;
         count += 1;
     }
@@ -537,7 +543,11 @@ mod tests {
         async fn fav_of(state: &SharedVaultState, id: &str) -> Option<String> {
             let guard = state.inner.read().await;
             let handle = guard.as_ref().unwrap();
-            match handle.ciphers().get_cipher(Uuid::parse_str(id).unwrap()).unwrap() {
+            match handle
+                .ciphers()
+                .get_cipher(Uuid::parse_str(id).unwrap())
+                .unwrap()
+            {
                 baluard_core::vault::handle::CipherRead::Decrypted(c) => match &c.kind {
                     CipherKind::Login(l) => l.favicon.as_ref().map(|f| f.data.clone()),
                     _ => None,

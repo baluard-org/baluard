@@ -30,7 +30,8 @@ pub async fn copy_items_between_states(
     let mut skipped_attachments = 0usize;
     for id in &cipher_ids {
         let cipher = source
-            .spaces().read_decrypted_for_copy(*id)
+            .spaces()
+            .read_decrypted_for_copy(*id)
             .await?
             .ok_or_else(|| format!("cannot read {id}: not found or locked"))?;
         skipped_attachments += cipher.attachments.len();

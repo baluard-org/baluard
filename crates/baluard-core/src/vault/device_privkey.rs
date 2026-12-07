@@ -2574,7 +2574,10 @@ mod tests {
 
         let tier = crate::types::Tier::fit(json.len()).unwrap();
         let padded = crate::vault::padding::pad(&json, tier).unwrap();
-        let item_key = h.ciphers().resolve_cipher_item_key(id, epoch_before).unwrap();
+        let item_key = h
+            .ciphers()
+            .resolve_cipher_item_key(id, epoch_before)
+            .unwrap();
         let aad = crate::crypto::aead::build_aad(
             h.vault_id,
             crate::types::ObjectType::Cipher,
@@ -2603,7 +2606,8 @@ mod tests {
 
         // The setup must read as unparseable to this build.
         assert!(
-            h.ciphers().decrypt_cipher_bytes(id, &std::fs::read(&path).unwrap())
+            h.ciphers()
+                .decrypt_cipher_bytes(id, &std::fs::read(&path).unwrap())
                 .is_err(),
             "setup failed: the future-kind entry still parses"
         );
@@ -2645,7 +2649,10 @@ mod tests {
         let json = serde_json::to_vec(&value).unwrap();
         let tier = crate::types::Tier::fit(json.len()).unwrap();
         let padded = crate::vault::padding::pad(&json, tier).unwrap();
-        let item_key = h.ciphers().resolve_cipher_item_key(id, epoch_before).unwrap();
+        let item_key = h
+            .ciphers()
+            .resolve_cipher_item_key(id, epoch_before)
+            .unwrap();
         let aad = crate::crypto::aead::build_aad(
             h.vault_id,
             crate::types::ObjectType::Cipher,
@@ -3758,7 +3765,8 @@ mod tests {
         let mut h = VaultHandle::open(dir.path()).unwrap();
         h.unlock(&password).unwrap();
         let before = counter.load(Ordering::SeqCst);
-        h.keys_mut().change_master_password(&password, "new passphrase entirely")
+        h.keys_mut()
+            .change_master_password(&password, "new passphrase entirely")
             .unwrap();
         let taps = counter.load(Ordering::SeqCst) - before;
         assert_eq!(taps, 2, "the change re-opened the sealed file (3 taps)");
@@ -4001,7 +4009,8 @@ mod tests {
         );
 
         // Password change with the chip present re-keys the seal.
-        h2.keys_mut().change_master_password(&password, "new password 456")
+        h2.keys_mut()
+            .change_master_password(&password, "new password 456")
             .unwrap();
         h2.lock();
         let mut h3 = VaultHandle::open(dir.path()).unwrap();
@@ -4011,7 +4020,8 @@ mod tests {
         // so the old password still opens the vault afterwards.
         crate::hwkey::uninstall();
         assert!(
-            h3.keys_mut().change_master_password("new password 456", "another pass 789")
+            h3.keys_mut()
+                .change_master_password("new password 456", "another pass 789")
                 .is_err()
         );
         crate::hwkey::install(std::sync::Arc::new(TapMock));
@@ -4083,7 +4093,8 @@ mod tests {
         // Password change re-keys the seed to the new content key.
         let mut h = VaultHandle::open(&vault_path).unwrap();
         h.unlock(&password).unwrap();
-        h.keys_mut().change_master_password(&password, "rotated pass 456")
+        h.keys_mut()
+            .change_master_password(&password, "rotated pass 456")
             .unwrap();
         h.lock();
         let new_seal = {

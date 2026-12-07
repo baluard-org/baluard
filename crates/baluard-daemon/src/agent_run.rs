@@ -393,7 +393,8 @@ async fn resolve_item_field(
     field: &str,
 ) -> Result<Zeroizing<String>, String> {
     let json = state
-        .ciphers().get_cipher(item_id, true)
+        .ciphers()
+        .get_cipher(item_id, true)
         .await
         .map_err(|e| format!("agent item could not be read: {e}"))?;
     let cipher: serde_json::Value =
@@ -423,7 +424,8 @@ async fn resolve_item_field(
     let value = match field {
         "totp" => {
             let code = state
-                .ciphers().totp_code(item_id)
+                .ciphers()
+                .totp_code(item_id)
                 .await
                 .map_err(|e| format!("agent TOTP could not be derived: {e}"))?;
             Some(Zeroizing::new(code))

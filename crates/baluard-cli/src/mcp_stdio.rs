@@ -129,7 +129,8 @@ impl ServerHandler for StdioMcpServer {
         let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         let mut implementation = Implementation::new("baluard", env!("CARGO_PKG_VERSION"));
         implementation.title = Some("Baluard".to_string());
-        implementation.description = Some("Baluard password manager MCP endpoint (stdio)".to_string());
+        implementation.description =
+            Some("Baluard password manager MCP endpoint (stdio)".to_string());
         config.server_info = implementation;
         config.instructions = Some(
             "Read-only access to one vault. search_items returns metadata only; \
@@ -175,10 +176,12 @@ impl ServerHandler for StdioMcpServer {
         // cancellation is bounded by the daemon's 30-second approval
         // window; a vanished client just leaves the outcome unread.
         let this = self.clone();
-        Ok(tokio::task::spawn_blocking(move || this.forward(&name, &args))
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            .map_err(|e| McpError::internal_error(e, None))?
-            .into())
+        Ok(
+            tokio::task::spawn_blocking(move || this.forward(&name, &args))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .map_err(|e| McpError::internal_error(e, None))?
+                .into(),
+        )
     }
 }

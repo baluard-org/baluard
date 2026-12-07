@@ -5,7 +5,7 @@
 //! `baluard-cli` share one implementation of registry invariants, rate-limit
 //! accounting, and marker checks.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use zeroize::Zeroize;
@@ -83,13 +83,21 @@ enum MarkerCheck {
 }
 
 /// Purge the Quick Unlock keychain entry when no remaining registry entry
-/// references `vault_id`.
-pub fn purge_quick_unlock(reg: &baluard_core::vault::registry::VaultRegistry, vault_id: &uuid::Uuid) {
+/// references `vault_id`. Returns any warning messages for callers without a
+/// logger (such as the CLI) to surface directly.
+pub fn purge_quick_unlock(
+    reg: &baluard_core::vault::registry::VaultRegistry,
+    vault_id: &uuid::Uuid,
+) -> Vec<String> {
     if baluard_core::keyring_disabled() || reg.vaults.values().any(|e| &e.vault_id == vault_id) {
-        return;
+        return Vec::new();
     }
     if let Err(e) = baluard_core::biometric::disable(&vault_id.to_string()) {
-        log::warn!("quick-unlock entry for {vault_id} left in the keychain: {e}");
+        vec![format!(
+            "quick-unlock entry for {vault_id} left in the keychain: {e}"
+        )]
+    } else {
+        Vec::new()
     }
 }
 
@@ -183,61 +191,69 @@ pub fn verify_destroy_confirm(
         .as_str()
         .filter(|v| !v.is_empty())
         .ok_or("confirm.value must be the master password or the 24-word recovery phrase")?;
-    let limiter = crate::rate_limit::global();
     let key = format!(
         "destroy-confirm:{}",
         vault_id
             .map(|id| id.to_string())
             .unwrap_or_else(|| vault_path.display().to_string())
     );
-    let permit = match limiter.claim_attempt(&key) {
-        crate::rate_limit::ClaimResult::Allowed(p) => p,
-        crate::rate_limit::ClaimResult::Backoff(d) => {
-            return Err(format!(
-                "Too many failed attempts. Wait {}s before retrying.",
-                d.as_secs_f64().ceil() as u64
-            ));
-        }
-        crate::rate_limit::ClaimResult::LockedOut(d) => {
-            return Err(format!(
-                "Too many failed attempts. Locked for {}s.",
-                d.as_secs_f64().ceil() as u64
-            ));
-        }
-    };
+    let permit = crate::rate_limit::claim_vault_attempt(&key)?;
+    enum ConfirmVerdict {
+        Ok,
+        Neutral(String),
+        Failure(String),
+    }
     let verdict = match kind {
-        "password" => baluard_core::vault::canary::verify_master_password_at(vault_path, value)
-            .map_err(|e| e.to_string()),
+        "password" => {
+            match baluard_core::vault::canary::verify_master_password_at(vault_path, value) {
+                Ok(()) => ConfirmVerdict::Ok,
+                Err(baluard_core::error::BaluardError::Vault(
+                    baluard_core::error::VaultError::Metadata(_)
+                    | baluard_core::error::VaultError::NotFound(_),
+                ))
+                | Err(baluard_core::error::BaluardError::Io(_)) => {
+                    // Unreadable/missing kdf-params or kek-canary is not a password guess.
+                    ConfirmVerdict::Neutral("verification failed".to_string())
+                }
+                Err(e) => ConfirmVerdict::Failure(e.to_string()),
+            }
+        }
         "phrase" => match vault_id {
             Some(id) => {
-                baluard_core::vault::recovery_kit::recover_root_from_kit(vault_path, id, value)
-                    .map(|_root| ())
-                    .map_err(|e| e.to_string())
+                if !baluard_core::vault::recovery_kit::kit_exists(vault_path).unwrap_or(false) {
+                    ConfirmVerdict::Neutral("No recovery kit is set up for this space.".to_string())
+                } else {
+                    match baluard_core::vault::recovery_kit::recover_root_from_kit(
+                        vault_path, id, value,
+                    ) {
+                        Ok(_root) => ConfirmVerdict::Ok,
+                        Err(baluard_core::error::BaluardError::Io(_)) => {
+                            ConfirmVerdict::Neutral("recovery kit unreadable".to_string())
+                        }
+                        Err(e) => ConfirmVerdict::Failure(e.to_string()),
+                    }
+                }
             }
-            None => Err(
+            None => ConfirmVerdict::Failure(
                 "recovery-phrase verification needs the vault id; verify with the master password"
                     .to_string(),
             ),
         },
-        other => Err(format!(
+        other => ConfirmVerdict::Failure(format!(
             "confirm.kind must be \"password\" or \"phrase\" (got \"{other}\")"
         )),
     };
     match verdict {
-        Ok(()) => {
+        ConfirmVerdict::Ok => {
             permit.commit_success();
             Ok(())
         }
-        Err(e) => {
-            let msg = e.to_string();
-            let neutral = msg.contains("reading kdf params")
-                || msg.contains("reading kek canary")
-                || msg.contains("No recovery kit is set up");
-            if neutral {
-                permit.commit_neutral();
-            } else {
-                permit.commit_failure();
-            }
+        ConfirmVerdict::Neutral(msg) => {
+            permit.commit_neutral();
+            Err(format!("verification failed: {msg}"))
+        }
+        ConfirmVerdict::Failure(msg) => {
+            permit.commit_failure();
             Err(format!("verification failed: {msg}"))
         }
     }
@@ -289,8 +305,9 @@ impl VaultHost {
             None => match self.active_slug().await {
                 Some(s) => s,
                 None => {
-                    let reg = baluard_core::vault::registry::VaultRegistry::load_locked()
-                        .map_err(|_| "vault.open needs a 'slug' or an active vault to open.".to_string())?;
+                    let reg = baluard_core::vault::registry::VaultRegistry::load_locked().map_err(
+                        |_| "vault.open needs a 'slug' or an active vault to open.".to_string(),
+                    )?;
                     let mut candidates = Vec::new();
                     if let Some(active) = reg.active()
                         && active.path.exists()
@@ -306,10 +323,9 @@ impl VaultHost {
                     }
                     others.sort();
                     candidates.extend(others);
-                    candidates
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| "vault.open needs a 'slug' or an active vault to open.".to_string())?
+                    candidates.into_iter().next().ok_or_else(|| {
+                        "vault.open needs a 'slug' or an active vault to open.".to_string()
+                    })?
                 }
             },
         };
@@ -387,21 +403,7 @@ impl VaultHost {
             .await;
 
         let vault_key = state.vault_path.to_string_lossy().into_owned();
-        let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-            crate::rate_limit::ClaimResult::Allowed(p) => p,
-            crate::rate_limit::ClaimResult::Backoff(d) => {
-                return Err(format!(
-                    "Too many failed attempts. Wait {}s before retrying.",
-                    d.as_secs()
-                ));
-            }
-            crate::rate_limit::ClaimResult::LockedOut(d) => {
-                return Err(format!(
-                    "Vault locked due to too many failed attempts. Wait {}s.",
-                    d.as_secs()
-                ));
-            }
-        };
+        let permit = crate::rate_limit::claim_vault_attempt(&vault_key)?;
 
         match state.unlock(password).await {
             Ok(()) => {
@@ -456,21 +458,7 @@ impl VaultHost {
     ) -> Result<QuickUnlockOutcome, String> {
         let (slug, state) = self.resolve_open_state_for_quick_unlock(slug).await?;
         let vault_key = state.vault_path.to_string_lossy().into_owned();
-        let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-            crate::rate_limit::ClaimResult::Allowed(p) => p,
-            crate::rate_limit::ClaimResult::Backoff(d) => {
-                return Err(format!(
-                    "Too many failed attempts. Wait {}s before retrying.",
-                    d.as_secs()
-                ));
-            }
-            crate::rate_limit::ClaimResult::LockedOut(d) => {
-                return Err(format!(
-                    "Vault locked due to too many failed attempts. Wait {}s.",
-                    d.as_secs()
-                ));
-            }
-        };
+        let permit = crate::rate_limit::claim_vault_attempt(&vault_key)?;
 
         match state.auth().biometric_unlock().await {
             Ok(body_json) => {
@@ -498,25 +486,11 @@ impl VaultHost {
     pub async fn pin_unlock_vault(
         &self,
         slug: Option<&str>,
-        pin: Result<String, String>,
+        pin: Result<zeroize::Zeroizing<String>, String>,
     ) -> Result<QuickUnlockOutcome, String> {
         let (slug, state) = self.resolve_open_state_for_quick_unlock(slug).await?;
         let vault_key = state.vault_path.to_string_lossy().into_owned();
-        let permit = match crate::rate_limit::global().claim_attempt(&vault_key) {
-            crate::rate_limit::ClaimResult::Allowed(p) => p,
-            crate::rate_limit::ClaimResult::Backoff(d) => {
-                return Err(format!(
-                    "Too many failed attempts. Wait {}s before retrying.",
-                    d.as_secs()
-                ));
-            }
-            crate::rate_limit::ClaimResult::LockedOut(d) => {
-                return Err(format!(
-                    "Vault locked due to too many failed attempts. Wait {}s.",
-                    d.as_secs()
-                ));
-            }
-        };
+        let permit = crate::rate_limit::claim_vault_attempt(&vault_key)?;
 
         let pin = match pin {
             Ok(p) => p,
@@ -556,9 +530,10 @@ impl VaultHost {
             return Err("Missing vault creation JSON in payload".to_string());
         }
         let slug_hint = extract_slug_from_json(payload);
-        let slug = baluard_core::vault::slug::normalize_slug(&slug_hint.unwrap_or_else(|| {
-            format!("vault-{}", &uuid::Uuid::new_v4().to_string()[..8])
-        }));
+        let slug = baluard_core::vault::slug::normalize_slug(
+            &slug_hint
+                .unwrap_or_else(|| format!("vault-{}", &uuid::Uuid::new_v4().to_string()[..8])),
+        );
         if let Err(e) = baluard_core::vault::slug::validate_slug(&slug) {
             return Err(format!("Invalid vault slug '{slug}': {e}"));
         }
@@ -655,38 +630,7 @@ impl VaultHost {
 
     /// Register an existing local vault directory (must carry a `.baluard` marker).
     pub fn register_local(&self, path: &Path) -> Result<RegisterLocalOutcome, String> {
-        let marker = baluard_core::vault::registry::BaluardMarker::read_from_vault(path)
-            .map_err(|e| format!("Failed to read marker: {e}"))?
-            .ok_or_else(|| {
-                "Not a Baluard vault: no .baluard marker found at the selected path".to_string()
-            })?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let entry = baluard_core::vault::registry::VaultEntry {
-            slug: marker.slug.clone(),
-            display_name: marker.slug.clone(),
-            path: PathBuf::from(path),
-            provider: None,
-            remote_url: None,
-            last_synced: None,
-            last_opened: Some(now),
-            vault_id: marker.vault_id,
-            merge_opt_in: None,
-            merge_ceiling_seen: false,
-        };
-        let mut reg = baluard_core::vault::registry::VaultRegistry::load_locked()
-            .map_err(|e| format!("Registry load failed: {e}"))?;
-        reg.add(entry.clone())
-            .map_err(|e| format!("Registry add failed: {e}"))?;
-        let _ = reg.set_active(&entry.slug);
-        reg.save_locked()
-            .map_err(|e| format!("Registry save failed: {e}"))?;
-        Ok(RegisterLocalOutcome {
-            slug: entry.slug,
-            vault_id: entry.vault_id,
-        })
+        register_local_vault(path, None, true)
     }
 
     /// Detach a vault from the registry, close its host entry, and optionally
@@ -700,7 +644,8 @@ impl VaultHost {
             .cloned()
             .ok_or_else(|| format!("Vault '{slug}' is not registered in Baluard"))?;
 
-        let needs_gate = opts.delete_remote || (opts.delete_from_disk && peeked_entry.path.exists());
+        let needs_gate =
+            opts.delete_remote || (opts.delete_from_disk && peeked_entry.path.exists());
         if needs_gate {
             let confirm = opts.confirm.clone();
             let gate_path = peeked_entry.path.clone();
@@ -761,6 +706,14 @@ impl VaultHost {
 
         let entry_path = entry.path.clone();
         let entry_vault_id = entry.vault_id;
+        // Lock the live state before removing the host entry: background tasks
+        // such as the cover-commit timer hold an `Arc<VaultState>` clone, so
+        // locking ensures key material is zeroized even if an Arc outlives the map.
+        if let Some(state) = self.get(slug).await
+            && let Err(e) = state.lock().await
+        {
+            log::warn!("[host] vaults.detach: could not lock {slug} before close: {e}");
+        }
         let _ = self.close(slug).await;
 
         let mut deleted_from_disk = false;
@@ -833,7 +786,9 @@ impl VaultHost {
                         );
                     }
                 }
-                purge_quick_unlock(&reg, &entry_vault_id);
+                for w in purge_quick_unlock(&reg, &entry_vault_id) {
+                    log::warn!("{w}");
+                }
                 if let Err(e) = std::fs::remove_dir_all(path) {
                     return Err(format!(
                         "Detached '{slug}' from Baluard, but disk delete failed: {e}{remote_note}"
@@ -845,7 +800,9 @@ impl VaultHost {
                     path.display()
                 );
             } else {
-                purge_quick_unlock(&reg, &entry_vault_id);
+                for w in purge_quick_unlock(&reg, &entry_vault_id) {
+                    log::warn!("{w}");
+                }
                 deleted_from_disk = true;
                 log::info!(
                     "[host] vaults.detach: directory {} already absent (slug={slug})",
@@ -882,6 +839,9 @@ impl VaultHost {
         };
         if !target.exists() {
             if let Some(entry) = &peeked {
+                // Lock the live state before removing the host entry: background
+                // tasks such as the cover-commit timer hold an `Arc<VaultState>`
+                // clone, so locking ensures key material is zeroized.
                 if let Some(state) = self.get(slug).await
                     && let Err(e) = state.lock().await
                 {
@@ -893,7 +853,9 @@ impl VaultHost {
                 if reg.remove(slug).is_some() {
                     reg.save_locked()
                         .map_err(|e| format!("Registry save failed: {e}. Nothing was changed."))?;
-                    purge_quick_unlock(&reg, &entry.vault_id);
+                    for w in purge_quick_unlock(&reg, &entry.vault_id) {
+                        log::warn!("{w}");
+                    }
                 }
                 return Ok(true);
             }
@@ -922,7 +884,8 @@ impl VaultHost {
             .get(slug)
             .cloned();
         match (&peeked, &repeeked) {
-            (Some(entry), Some(now)) if now.vault_id == entry.vault_id && now.path == entry.path => {}
+            (Some(entry), Some(now))
+                if now.vault_id == entry.vault_id && now.path == entry.path => {}
             (None, None) => {}
             (Some(_), _) => {
                 return Err(
@@ -943,7 +906,9 @@ impl VaultHost {
             if reg.remove(slug).is_some() {
                 reg.save_locked()
                     .map_err(|e| format!("Registry save failed: {e}. Nothing was changed."))?;
-                purge_quick_unlock(&reg, &entry.vault_id);
+                for w in purge_quick_unlock(&reg, &entry.vault_id) {
+                    log::warn!("{w}");
+                }
             }
             if let Some(state) = self.get(slug).await
                 && let Err(e) = state.lock().await
@@ -977,5 +942,156 @@ impl VaultHost {
         }
         log::info!("[host] discard_orphan: removed {}", doomed.display());
         Ok(true)
+    }
+}
+
+/// Register an existing vault directory in the registry (shared by daemon and CLI).
+pub fn register_local_vault(
+    raw_path: &Path,
+    slug_override: Option<&str>,
+    set_active: bool,
+) -> Result<RegisterLocalOutcome, String> {
+    if !raw_path.is_dir() {
+        return Err(format!("Not a directory: {}", raw_path.display()));
+    }
+    let path = std::fs::canonicalize(raw_path)
+        .map_err(|e| format!("Cannot resolve {}: {e}", raw_path.display()))?;
+
+    let marker = baluard_core::vault::registry::BaluardMarker::read_from_vault(&path)
+        .map_err(|e| format!("Failed to read .baluard marker: {e}"))?
+        .ok_or_else(|| {
+            format!(
+                "Not a Baluard vault: {} has no .baluard marker.",
+                path.display()
+            )
+        })?;
+
+    let slug = slug_override
+        .map(str::to_string)
+        .or_else(|| {
+            if marker.slug.is_empty() {
+                None
+            } else {
+                Some(marker.slug.clone())
+            }
+        })
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "vault".to_string())
+        });
+    baluard_core::vault::slug::validate_slug(&slug)
+        .map_err(|e| format!("Invalid vault slug '{slug}': {e}"))?;
+
+    let mut reg = baluard_core::vault::registry::VaultRegistry::load_locked()
+        .map_err(|e| format!("Registry load failed: {e}"))?;
+    if reg.exists(&slug) {
+        return Err(format!(
+            "A vault '{slug}' is already registered. Pick a different --slug or remove the existing entry first."
+        ));
+    }
+    if reg
+        .vaults
+        .values()
+        .any(|v| std::fs::canonicalize(&v.path).map_or_else(|_| v.path == path, |cp| cp == path))
+    {
+        return Err(
+            "This directory is already registered under a different slug. Detach it first: baluard vaults detach <slug>"
+                .to_string(),
+        );
+    }
+
+    let remote_url = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["config", "--get", "remote.origin.url"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|u| !u.is_empty());
+    #[cfg(feature = "git-sync")]
+    let provider = remote_url
+        .as_deref()
+        .and_then(crate::sync::infer_provider_from_url);
+    #[cfg(not(feature = "git-sync"))]
+    let provider = None;
+
+    let now = if set_active {
+        Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        )
+    } else {
+        None
+    };
+
+    let entry = baluard_core::vault::registry::VaultEntry {
+        slug: slug.clone(),
+        display_name: slug.clone(),
+        path,
+        provider,
+        remote_url,
+        last_synced: None,
+        last_opened: now,
+        vault_id: marker.vault_id,
+        merge_opt_in: None,
+        merge_ceiling_seen: false,
+    };
+    reg.add(entry)
+        .map_err(|e| format!("Registry add failed: {e}"))?;
+    if set_active {
+        let _ = reg.set_active(&slug);
+    }
+    reg.save_locked()
+        .map_err(|e| format!("Registry save failed: {e}"))?;
+    Ok(RegisterLocalOutcome {
+        slug,
+        vault_id: marker.vault_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_repo_owner_name;
+
+    #[test]
+    fn parse_repo_owner_name_handles_ssh_and_https() {
+        assert_eq!(
+            parse_repo_owner_name("git@github.com:alice/vault.git"),
+            Some(("alice".into(), "vault".into()))
+        );
+        assert_eq!(
+            parse_repo_owner_name("ssh://git@github.com/alice/vault.git"),
+            Some(("alice".into(), "vault".into()))
+        );
+        assert_eq!(
+            parse_repo_owner_name("https://gitlab.com/bob/secrets"),
+            Some(("bob".into(), "secrets".into()))
+        );
+        assert_eq!(
+            parse_repo_owner_name("https://codeberg.org/carol/data.git"),
+            Some(("carol".into(), "data".into()))
+        );
+        assert_eq!(
+            parse_repo_owner_name("https://git.example.com:8443/dan/proj.git"),
+            Some(("dan".into(), "proj".into()))
+        );
+    }
+
+    #[test]
+    fn parse_repo_owner_name_rejects_garbage() {
+        assert_eq!(
+            parse_repo_owner_name("https://gitlab.com/group/sub/repo.git"),
+            None
+        );
+        assert_eq!(
+            parse_repo_owner_name("git@gitlab.com:group/sub/repo.git"),
+            None
+        );
+        assert_eq!(parse_repo_owner_name("not-a-url"), None);
+        assert_eq!(parse_repo_owner_name(""), None);
     }
 }
