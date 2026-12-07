@@ -18,7 +18,7 @@ pub(crate) fn set_owner_only(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn set_owner_only(_path: &Path) -> std::io::Result<()> {
+pub(crate) fn set_owner_only(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
