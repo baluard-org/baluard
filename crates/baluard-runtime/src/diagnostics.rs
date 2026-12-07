@@ -819,11 +819,15 @@ mod tests {
         assert_eq!(error_class("merge conflict in index.enc"), "merge");
         assert_eq!(error_class("vault is locked"), "vault locked");
         assert_eq!(
-            error_class("crypto error: post-quantum recipient key was stripped or downgraded; refusing classical wrap"),
+            error_class(
+                "crypto error: post-quantum recipient key was stripped or downgraded; refusing classical wrap"
+            ),
             "post-quantum downgrade"
         );
         assert_eq!(
-            error_class("vault carries a post-quantum key wrap this app version cannot open; update Baluard"),
+            error_class(
+                "vault carries a post-quantum key wrap this app version cannot open; update Baluard"
+            ),
             "update required"
         );
         assert_eq!(error_class("something odd"), "other");

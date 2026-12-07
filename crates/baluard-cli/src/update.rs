@@ -1142,7 +1142,9 @@ mod tests {
 
     #[test]
     fn daemon_restart_hint_includes_os_command() {
-        assert!(daemon_restart_hint_for("linux").contains("systemctl --user restart baluard-daemon"));
+        assert!(
+            daemon_restart_hint_for("linux").contains("systemctl --user restart baluard-daemon")
+        );
         assert!(daemon_restart_hint_for("macos").contains("pkill -x baluard-daemon"));
         assert!(daemon_restart_hint_for("windows").contains("taskkill /IM baluard-daemon.exe /F"));
     }
