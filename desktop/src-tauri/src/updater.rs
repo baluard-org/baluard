@@ -109,7 +109,7 @@ fn app_version(app: &AppHandle) -> String {
 }
 
 fn builder(app: &AppHandle) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
-    let channel = channel_for_version(&app_version(&app));
+    let channel = channel_for_version(&app_version(app));
     let endpoint = channel_endpoint(channel)?;
     app.updater_builder()
         .endpoints(vec![endpoint])

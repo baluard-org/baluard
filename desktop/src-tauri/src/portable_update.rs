@@ -253,10 +253,10 @@ pub async fn stage_update(app: &AppHandle, current_version: &str) -> Result<Path
     match stage_update_inner(app, current_version).await {
         Ok(staging) => Ok(staging),
         Err(e) => {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    let _ = std::fs::remove_dir_all(dir.join(STAGING_DIR));
-                }
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                let _ = std::fs::remove_dir_all(dir.join(STAGING_DIR));
             }
             Err(e)
         }

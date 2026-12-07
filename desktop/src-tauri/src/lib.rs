@@ -21,6 +21,9 @@ use zeroize::Zeroize;
 
 mod daemon_ctl;
 mod deep_link;
+// Windows-only consumers (portable_install): on other platforms the
+// module still compiles for its tests, with the stage_update chain unreachable.
+#[cfg_attr(not(windows), allow(dead_code))]
 mod portable_update;
 #[cfg(target_os = "linux")]
 mod tray_linux;
