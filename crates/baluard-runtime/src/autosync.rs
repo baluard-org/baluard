@@ -209,7 +209,14 @@ fn apply_pull_outcome(g: &mut Inner, r: PullReport, facts: PullFacts) -> (bool, 
             log::debug!("[autosync] pull skipped: dirty worktree; scheduling sync cycle");
             (false, Some(SKIPPED_DETAIL.to_string()))
         }
-        // Busy / Idle / Error / Paused: no transition — a cycle is in
+        PullReport::Paused => {
+            if !facts.pending_conflicts.is_empty() {
+                g.pending_conflicts = facts.pending_conflicts;
+                g.state = AutoSyncState::NeedsDecision;
+            }
+            (false, None)
+        }
+        // Busy / Idle / Error: no transition — a cycle is in
         // flight, the guard fired, or the failure was recorded upstream.
         _ => (false, None),
     }
@@ -484,13 +491,17 @@ impl AutoSyncHandle {
     /// stay in `NeedsDecision` for the next one.
     pub async fn note_resolved(&self) {
         let mut g = self.inner.lock().await;
-        if !g.active || g.pending_conflicts.is_empty() {
+        if g.pending_conflicts.is_empty() {
             // Lock-all during conflict resolution drained the queue (or
             // closed the vault): nothing to pop.
             return;
         }
         g.pending_conflicts.remove(0);
         if g.pending_conflicts.is_empty() {
+            if !g.active {
+                g.state = AutoSyncState::Idle;
+                return;
+            }
             // Re-sync: the merge commit + any queued mutations. Going to Dirty
             // arms the debounce; pending (if any nudges landed) is preserved.
             g.state = AutoSyncState::Dirty;
@@ -676,7 +687,7 @@ impl AutoSyncHandle {
     /// `on_background` (lifecycle hooks fire without device context). It is
     /// fixed for the coordinator's lifetime; a host that renames its device
     /// must `deactivate`/`activate` to update it (peer review 2026-07-23).
-    pub async fn activate(
+    pub(crate) async fn activate(
         &self,
         device_id: String,
         devkey_seal: Option<zeroize::Zeroizing<[u8; 32]>>,
@@ -690,7 +701,11 @@ impl AutoSyncHandle {
         g.device_id = device_id.clone();
         g.devkey_seal = devkey_seal;
         g.enroll_vk = enroll_vk;
-        g.state = AutoSyncState::Idle;
+        g.state = if g.pending_conflicts.is_empty() {
+            AutoSyncState::Idle
+        } else {
+            AutoSyncState::NeedsDecision
+        };
         let me = self.clone();
         let gen_id = g.generation;
         g.loop_handle = Some(tokio::spawn(async move {
@@ -727,6 +742,19 @@ impl AutoSyncHandle {
         if g.active {
             g.enroll_vk = enroll_vk;
         }
+    }
+
+    /// Pause autosync with pending conflicts from an out-of-band sync cycle.
+    pub(crate) async fn pause_for_conflicts(
+        &self,
+        pending: Vec<baluard_core::sync::engine::PendingConflictState>,
+    ) {
+        let mut g = self.inner.lock().await;
+        if pending.is_empty() {
+            return;
+        }
+        g.pending_conflicts = pending;
+        g.state = AutoSyncState::NeedsDecision;
     }
 
     pub async fn deactivate(&self) {
@@ -1082,8 +1110,22 @@ impl AutoSyncHandle {
                         // Pull without pushing (stale blob copies would
                         // republish); the tail keeps the queue and never
                         // reports synced.
-                        run_pull_only(&vault_path, &device_id, devkey_seal.as_deref(), enroll_vk)
-                            .map(|_| SyncOutcome::Synced { conflicts: 0 })
+                        match run_pull_only_with_pending(
+                            &vault_path,
+                            &device_id,
+                            devkey_seal.as_deref(),
+                            enroll_vk,
+                        ) {
+                            Ok((PullReport::Paused, facts)) => Ok(SyncOutcome::NeedsDecision {
+                                pending: facts.pending_conflicts,
+                            }),
+                            Ok((PullReport::Offline, _)) => Ok(SyncOutcome::Offline),
+                            Ok((PullReport::AccessDenied, _)) => {
+                                Err("remote refused access".to_string())
+                            }
+                            Ok(_) => Ok(SyncOutcome::Synced { conflicts: 0 }),
+                            Err(e) => Err(e),
+                        }
                     } else {
                         run_sync_cycle(&vault_path, &device_id, devkey_seal.as_deref(), enroll_vk)
                     };
@@ -1484,19 +1526,10 @@ pub(crate) fn classify_line_rewrite(
     Ok((pending, adopt))
 }
 
-pub(crate) fn run_pull_only(
-    vault_path: &Path,
-    device_id: &str,
-    devkey_seal: Option<&[u8; 32]>,
-    enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
-) -> Result<PullReport, String> {
-    run_pull_only_with_pending(vault_path, device_id, devkey_seal, enroll_vk).map(|(r, _)| r)
-}
-
 /// Facts a pull computes about the repo beyond the report tag, so the
 /// coordinator's post-pull transition sees the full picture.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
-struct PullFacts {
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PullFacts {
     /// Unpushed local commits (ahead of origin).
     needs_push: bool,
     /// Sweepable dirty paths exist: tracked meta/content files modified
@@ -1504,6 +1537,8 @@ struct PullFacts {
     /// device-name sync). Excludes device-local secret files, conflicted
     /// mid-merge entries, and bookkeeping.
     dirty: bool,
+    /// Conflicts encountered during pull, held for user decision.
+    pub(crate) pending_conflicts: Vec<baluard_core::sync::engine::PendingConflictState>,
 }
 
 #[cfg(feature = "git-sync")]
@@ -1533,7 +1568,7 @@ fn repo_needs_push(vault_path: &Path, _device_id: &str) -> bool {
 }
 
 #[cfg(feature = "git-sync")]
-fn run_pull_only_with_pending(
+pub(crate) fn run_pull_only_with_pending(
     vault_path: &Path,
     device_id: &str,
     devkey_seal: Option<&[u8; 32]>,
@@ -1568,24 +1603,17 @@ fn run_pull_only_with_pending(
             files,
             local_oid,
             remote_oid,
-        }) => {
-            // B3 fix: a failed conflict resolution leaves the repo in a
-            // half-merged state (HEAD advanced, no resolution commit). Map to
-            // Err so the caller does NOT advance last_sync / mark Idle, and the
-            // next cycle retries instead of pushing a corrupt tree.
-            engine
-                .resolve_conflict_keep_local(&repo, local_oid, remote_oid, &files)
-                .map(|_| {
-                    (
-                        PullReport::KeptLocal,
-                        PullFacts {
-                            needs_push: true,
-                            dirty: false,
-                        },
-                    )
-                })
-                .map_err(|e| format!("conflict resolution failed: {e}"))
-        }
+        }) => Ok((
+            PullReport::Paused,
+            PullFacts {
+                pending_conflicts: vec![baluard_core::sync::engine::PendingConflictState {
+                    files,
+                    local_oid,
+                    remote_oid,
+                }],
+                ..Default::default()
+            },
+        )),
         // P5b: the pull wrote cipher files through the engine, bypassing
         // VaultHandle's index-rebuild hooks. Invalidate the local-only index
         // (keyless) so the next list rebuilds from disk — but ONLY when
@@ -1595,12 +1623,26 @@ fn run_pull_only_with_pending(
             SyncEngine::invalidate_local_index(vault_path);
             let needs_push = repo_needs_push(vault_path, device_id);
             let dirty = sweepable_dirty(&engine, &repo);
-            Ok((PullReport::Pulled, PullFacts { needs_push, dirty }))
+            Ok((
+                PullReport::Pulled,
+                PullFacts {
+                    needs_push,
+                    dirty,
+                    ..Default::default()
+                },
+            ))
         }
         Ok(PullResult::AlreadyUpToDate) => {
             let needs_push = repo_needs_push(vault_path, device_id);
             let dirty = sweepable_dirty(&engine, &repo);
-            Ok((PullReport::UpToDate, PullFacts { needs_push, dirty }))
+            Ok((
+                PullReport::UpToDate,
+                PullFacts {
+                    needs_push,
+                    dirty,
+                    ..Default::default()
+                },
+            ))
         }
         // Access-denied before network: same shadowing rule as above.
         Err(ref e) if is_access_denied_error(e) => {
@@ -1622,6 +1664,7 @@ fn run_pull_only_with_pending(
                 PullFacts {
                     needs_push: true,
                     dirty: true,
+                    ..Default::default()
                 },
             ))
         }
@@ -1640,17 +1683,7 @@ fn run_pull_only_with_pending(
 }
 
 #[cfg(not(feature = "git-sync"))]
-fn run_pull_only(
-    _vault_path: &Path,
-    _device_name: &str,
-    _devkey_seal: Option<&[u8; 32]>,
-    _enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
-) -> Result<PullReport, String> {
-    Ok(PullReport::Pulled)
-}
-
-#[cfg(not(feature = "git-sync"))]
-fn run_pull_only_with_pending(
+pub(crate) fn run_pull_only_with_pending(
     _vault_path: &Path,
     _device_name: &str,
     _devkey_seal: Option<&[u8; 32]>,
@@ -2165,5 +2198,43 @@ mod tests {
         );
 
         h.deactivate().await;
+    }
+
+    #[cfg(feature = "git-sync")]
+    #[test]
+    fn background_pull_pauses_on_conflict_instead_of_keeping_local() {
+        let (_remote_dir, origin_dir, _clone_dir, id_b, engine_a, repo_a, engine_b, cloned) =
+            make_sync_pair();
+        let origin_path = origin_dir.path().to_path_buf();
+        let clone_path = cloned.workdir().unwrap().to_path_buf();
+
+        // Both devices edit the same cipher file with divergent contents.
+        std::fs::create_dir_all(origin_path.join("ciphers")).unwrap();
+        std::fs::write(origin_path.join("ciphers/shared.enc"), b"remote-v1").unwrap();
+        engine_a.commit_all(&repo_a, "remote edit").unwrap();
+        engine_a.push(&repo_a, "origin").unwrap();
+
+        std::fs::create_dir_all(clone_path.join("ciphers")).unwrap();
+        std::fs::write(clone_path.join("ciphers/shared.enc"), b"local-v1").unwrap();
+        engine_b.commit_all(&cloned, "local edit").unwrap();
+
+        let (report, facts) =
+            run_pull_only_with_pending(&clone_path, &id_b, None, None).expect("pull result");
+        assert_eq!(
+            report,
+            PullReport::Paused,
+            "background pull must pause on conflict instead of silently keeping local"
+        );
+        assert!(
+            !facts.pending_conflicts.is_empty(),
+            "paused pull must carry PendingConflictState for the UI"
+        );
+
+        let handle = AutoSyncHandle::new(&clone_path);
+        let mut inner = handle.inner.blocking_lock();
+        let (fresh, _) = apply_pull_outcome(&mut inner, report, facts);
+        assert!(!fresh, "paused pull must not advance last_sync");
+        assert_eq!(inner.state, AutoSyncState::NeedsDecision);
+        assert_eq!(inner.pending_conflicts.len(), 1);
     }
 }

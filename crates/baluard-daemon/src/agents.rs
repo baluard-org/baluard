@@ -53,6 +53,8 @@ struct RequestIdPayload {
     /// 0 (or absent) means just this read, which records no grant.
     #[serde(default)]
     duration_secs: Option<u64>,
+    #[serde(default)]
+    master_password: Option<zeroize::Zeroizing<String>>,
 }
 
 async fn target_state(
@@ -391,6 +393,12 @@ pub async fn handle_agent_route(
             }
             if !state.is_unlocked().await {
                 return err_response(format!("Vault '{slug}' is locked"));
+            }
+            let Some(password) = payload.master_password.as_deref() else {
+                return err_response("Master password required to approve agent requests");
+            };
+            if let Err(e) = crate::handler::verify_seal_change_password(&state, password).await {
+                return err_response(e);
             }
             let Some(pending) = host.pending_requests().get(&payload.request_id) else {
                 return err_response("agent request is no longer pending");

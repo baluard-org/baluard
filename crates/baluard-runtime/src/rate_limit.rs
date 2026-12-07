@@ -47,6 +47,8 @@ struct VaultRateLimit {
     last_attempt: Instant,
     /// When lockout expires, if currently locked.
     locked_until: Option<Instant>,
+    /// True while an AttemptPermit is outstanding for this vault.
+    in_flight: bool,
 }
 
 impl Default for VaultRateLimit {
@@ -55,6 +57,7 @@ impl Default for VaultRateLimit {
             failed_attempts: 0,
             last_attempt: Instant::now(),
             locked_until: None,
+            in_flight: false,
         }
     }
 }
@@ -97,6 +100,7 @@ impl<'a> AttemptPermit<'a> {
     /// canary proved the password before the chip failed), but the slot
     /// was consumed so neither failure nor success recording applies.
     pub fn commit_neutral(mut self) {
+        self.limiter.release_in_flight(&self.vault_key);
         self.committed = true;
     }
 }
@@ -156,11 +160,26 @@ impl RateLimiter {
             }
         }
 
+        if entry.in_flight {
+            return ClaimResult::Backoff(Duration::from_secs(1));
+        }
+        entry.in_flight = true;
+
         ClaimResult::Allowed(AttemptPermit {
             limiter: self,
             vault_key: vault_key.to_string(),
             committed: false,
         })
+    }
+
+    fn release_in_flight(&self, vault_key: &str) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = state.get_mut(vault_key) {
+            entry.in_flight = false;
+        }
     }
 
     /// Record a failed attempt (called by AttemptPermit::commit_failure).
@@ -170,6 +189,7 @@ impl RateLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = state.entry(vault_key.to_string()).or_default();
+        entry.in_flight = false;
         entry.failed_attempts = entry.failed_attempts.saturating_add(1);
         entry.last_attempt = Instant::now();
         if entry.failed_attempts >= MAX_ATTEMPTS_BEFORE_LOCKOUT {
@@ -184,6 +204,7 @@ impl RateLimiter {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = state.get_mut(vault_key) {
+            entry.in_flight = false;
             entry.failed_attempts = 0;
             entry.locked_until = None;
         }
@@ -353,6 +374,31 @@ mod tests {
         match global().claim_attempt(key) {
             ClaimResult::LockedOut(_) => {}
             other => panic!("expected lockout on global limiter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concurrent_claim_allows_only_one_in_flight_per_vault() {
+        let rl = RateLimiter::new();
+        let p1 = match rl.claim_attempt("vault1") {
+            ClaimResult::Allowed(p) => p,
+            other => panic!("expected first claim allowed, got {other:?}"),
+        };
+        match rl.claim_attempt("vault1") {
+            ClaimResult::Backoff(_) => {}
+            other => panic!("expected concurrent claim on same vault blocked, got {other:?}"),
+        }
+        let p2 = match rl.claim_attempt("vault2") {
+            ClaimResult::Allowed(p) => p,
+            other => panic!("expected claim on different vault allowed, got {other:?}"),
+        };
+        p2.commit_neutral();
+        p1.commit_neutral();
+        match rl.claim_attempt("vault1") {
+            ClaimResult::Allowed(p) => p.commit_success(),
+            other => {
+                panic!("expected claim allowed after in-flight permit released, got {other:?}")
+            }
         }
     }
 }

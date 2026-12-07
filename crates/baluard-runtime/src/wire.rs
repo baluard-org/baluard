@@ -1525,9 +1525,7 @@ impl<'a> WireAdapter<'a> {
                     let has_remote = self.0.sync().sync_has_remote().await.unwrap_or(false);
                     if has_remote {
                         let dn = first_device_id(&self.0.vault_path);
-                        let seal = self.0.devkey_seal().await;
-                        let enroll_vk = self.0.enroll_verify_key().await;
-                        self.0.autosync.activate(dn, seal, enroll_vk).await;
+                        self.0.ensure_autosync_active(dn).await;
                     }
                 }
                 let status = self.0.sync().sync_autosync_status().await;

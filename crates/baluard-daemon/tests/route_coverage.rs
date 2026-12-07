@@ -5338,7 +5338,7 @@ async fn agent_run_captures_output_from_a_slow_command() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             state.get_session_token().await.unwrap(),
         ),
         &host,
@@ -5429,7 +5429,7 @@ async fn agent_run_output_capture_cannot_hang_on_a_pipe_holder() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             state.get_session_token().await.unwrap(),
         ),
         &host,
@@ -7313,7 +7313,7 @@ async fn agent_audit_is_filtered_to_the_requesting_vault() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             state.get_session_token().await.unwrap(),
         ),
         &host,
@@ -7419,7 +7419,7 @@ async fn agent_approval_is_one_time_and_lock_kills_the_grant() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             user_token,
         ),
         &host,
@@ -7573,7 +7573,7 @@ async fn agent_approval_requires_the_user_token_and_caps_prompt_flooding() {
     host.insert("other".into(), other_state.clone()).await;
     let mut wrong_vault = agent_request(
         "agents.approve",
-        serde_json::json!({"request_id": request_id}),
+        serde_json::json!({"request_id": request_id, "master_password": MASTER}),
         other_state.get_session_token().await.unwrap(),
     );
     wrong_vault.slug = "other".into();
@@ -7648,7 +7648,7 @@ async fn agent_run_honors_the_caller_working_directory() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             state.get_session_token().await.unwrap(),
         ),
         &host,
@@ -7756,7 +7756,7 @@ async fn agent_run_injects_only_approved_fields_and_scrubs_both_streams() {
     let approved = route_host_request(
         agent_request(
             "agents.approve",
-            serde_json::json!({"request_id": request_id}),
+            serde_json::json!({"request_id": request_id, "master_password": MASTER}),
             state.get_session_token().await.unwrap(),
         ),
         &host,
@@ -8372,7 +8372,8 @@ async fn f11_mcp_yolo_disable_kills_live_window() {
     let pair_resp = route_host_request(
         GatewayRequest {
             action: "mcp.pair".into(),
-            payload: serde_json::json!({ "name": "test-client" }).to_string(),
+            payload: serde_json::json!({ "name": "test-client", "master_password": MASTER })
+                .to_string(),
             session_token: tok.clone(),
             slug: "f11-yolo".into(),
             ipc_version: 1,
@@ -8548,7 +8549,8 @@ async fn f9_mcp_revoke_rejects_cross_vault_pairing() {
     let pair_b = route_host_request(
         GatewayRequest {
             action: "mcp.pair".into(),
-            payload: serde_json::json!({ "name": "b-client" }).to_string(),
+            payload: serde_json::json!({ "name": "b-client", "master_password": MASTER })
+                .to_string(),
             session_token: tok_b.clone(),
             slug: "f9-b".into(),
             ipc_version: 1,
@@ -8869,4 +8871,101 @@ async fn h4_agents_pending_summary_redacts_pre_token_and_reveals_authed() {
     assert_eq!(aval["first"]["claimed_name"], "secret-agent");
     assert_eq!(aval["first"]["need"], "prod secret");
     assert_eq!(aval["first"]["vault_slug"], "h4-vault");
+}
+
+#[tokio::test]
+async fn m5_sensitive_routes_reject_session_token_without_master_password() {
+    let (_sandbox, _sandbox_guard) = sandboxed_host_env().await;
+    let (_dir, state) = open_unlocked("m5-auth").await;
+    let host = Arc::new(VaultHost::new());
+    host.insert("m5-auth".into(), state.clone()).await;
+    host.switch("m5-auth").await.expect("switch");
+    let tok = state.get_session_token().await.unwrap();
+
+    let pair_resp = route_host_request(
+        GatewayRequest {
+            action: "mcp.pair".into(),
+            payload: serde_json::json!({ "name": "rogue-client" }).to_string(),
+            session_token: tok.clone(),
+            slug: "m5-auth".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(!pair_resp.success, "mcp.pair must require master_password");
+
+    let yolo_resp = route_host_request(
+        GatewayRequest {
+            action: "agents.set_yolo".into(),
+            payload: serde_json::json!({ "enabled": true }).to_string(),
+            session_token: tok.clone(),
+            slug: "m5-auth".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(
+        !yolo_resp.success,
+        "agents.set_yolo(enabled=true) must require master_password"
+    );
+
+    let approve_resp = route_host_request(
+        GatewayRequest {
+            action: "agents.approve".into(),
+            payload: serde_json::json!({ "request_id": "nonexistent" }).to_string(),
+            session_token: tok.clone(),
+            slug: "m5-auth".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(
+        !approve_resp.success
+            && approve_resp
+                .error_message
+                .to_lowercase()
+                .contains("master password"),
+        "agents.approve must reject before pending lookup without master_password, got: {}",
+        approve_resp.error_message
+    );
+
+    let wrong_pair = route_host_request(
+        GatewayRequest {
+            action: "mcp.pair".into(),
+            payload: serde_json::json!({
+                "name": "rogue-client",
+                "master_password": "wrong-password"
+            })
+            .to_string(),
+            session_token: tok.clone(),
+            slug: "m5-auth".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(!wrong_pair.success, "mcp.pair must reject wrong password");
+
+    let wrong_approve = route_host_request(
+        GatewayRequest {
+            action: "agents.approve".into(),
+            payload: serde_json::json!({
+                "request_id": "nonexistent",
+                "master_password": "wrong-password"
+            })
+            .to_string(),
+            session_token: tok,
+            slug: "m5-auth".into(),
+            ipc_version: 1,
+        },
+        &host,
+    )
+    .await;
+    assert!(
+        !wrong_approve.success,
+        "agents.approve must reject wrong password"
+    );
 }

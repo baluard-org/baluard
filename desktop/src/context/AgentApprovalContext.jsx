@@ -84,8 +84,14 @@ export function AgentApprovalProvider(props) {
     },
   );
 
-  async function decide(action, requestId, durationSecs = undefined) {
+  async function decide(action, requestId, durationSecs = undefined, masterPassword = null) {
     if (busy()) return;
+    if (action === "agents.approve" && !masterPassword) {
+      window.__baluardReprompt?.show((password) => {
+        decide(action, requestId, durationSecs, password).catch(() => {});
+      });
+      return;
+    }
     setBusy(true);
     try {
       await daemon(action, {
@@ -93,6 +99,7 @@ export function AgentApprovalProvider(props) {
         // MCP reads (ADR 0116) carry the chosen ladder duration; the
         // credential purpose ignores the extra key.
         ...(durationSecs !== undefined ? { duration_secs: durationSecs } : {}),
+        ...(action === "agents.approve" ? { master_password: masterPassword } : {}),
       });
       setPending((rows) => rows.filter((row) => row.request_id !== requestId));
       refreshAudit();
@@ -104,12 +111,21 @@ export function AgentApprovalProvider(props) {
     }
   }
 
-  async function approveAll() {
+  async function approveAll(masterPassword = null) {
     if (busy()) return;
+    if (!masterPassword) {
+      window.__baluardReprompt?.show((password) => {
+        approveAll(password).catch(() => {});
+      });
+      return;
+    }
     setBusy(true);
     try {
       for (const row of pending()) {
-        await daemon("agents.approve", { request_id: row.request_id });
+        await daemon("agents.approve", {
+          request_id: row.request_id,
+          master_password: masterPassword,
+        });
       }
       setPending([]);
       refreshAudit();
@@ -159,7 +175,8 @@ export function AgentApprovalProvider(props) {
     events,
     yolo,
     busy,
-    approve: (id, durationSecs) => decide("agents.approve", id, durationSecs),
+    approve: (id, durationSecs, masterPassword) =>
+      decide("agents.approve", id, durationSecs, masterPassword),
     deny: (id) => decide("agents.deny", id),
     approveAll,
     revoke,

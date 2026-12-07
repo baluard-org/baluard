@@ -512,10 +512,23 @@ pub fn handle_agent_action(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (route, payload) = match action {
         crate::AgentAction::Pending => ("agents.pending", serde_json::json!({})),
-        crate::AgentAction::Approve { request_id } => (
-            "agents.approve",
-            serde_json::json!({"request_id": request_id}),
-        ),
+        crate::AgentAction::Approve { request_id } => {
+            if !std::io::stdin().is_terminal() {
+                return Err(
+                    "interactive prompt requires a terminal to supply master password".into(),
+                );
+            }
+            let password = zeroize::Zeroizing::new(rpassword::prompt_password(
+                "Master password (to approve agent request): ",
+            )?);
+            (
+                "agents.approve",
+                serde_json::json!({
+                    "request_id": request_id,
+                    "master_password": password.as_str(),
+                }),
+            )
+        }
         crate::AgentAction::Deny { request_id } => {
             ("agents.deny", serde_json::json!({"request_id": request_id}))
         }

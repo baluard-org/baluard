@@ -44,9 +44,18 @@ export default function McpPairingsSection() {
   async function pair() {
     const name = pairName().trim();
     if (!name || busy()) return;
+    window.__baluardReprompt?.show((password) => {
+      submitPair(name, password).catch(() => {});
+    });
+  }
+
+  async function submitPair(name, masterPassword) {
     setBusy(true);
     try {
-      const data = await daemon("mcp.pair", { name }).then(JSON.parse);
+      const data = await daemon("mcp.pair", {
+        name,
+        master_password: masterPassword,
+      }).then(JSON.parse);
       const port = status()?.server?.port;
       setNewPairing({
         ...data,

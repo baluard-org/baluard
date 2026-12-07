@@ -35,12 +35,20 @@ fn event_hash(event: &AuditEvent) -> Result<String, String> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+#[cfg(test)]
 pub(crate) fn verify(events: &[AuditEvent]) -> Result<(), String> {
+    verify_chain(events, false)
+}
+
+fn verify_chain(events: &[AuditEvent], require_genesis: bool) -> Result<(), String> {
     let Some(first) = events.first() else {
         return Ok(());
     };
-    // Retention deliberately drops earlier generations. The first retained
-    // record is the anchor; its own hash still authenticates that anchor.
+    if require_genesis && first.prev_hash != GENESIS_HASH {
+        return Err("agent audit chain verification failed: missing genesis anchor".into());
+    }
+    // When a rotated generation exists, earlier records were pruned and the
+    // first retained record's own hash still authenticates that anchor.
     let mut previous = first.prev_hash.clone();
     for event in events {
         if event.prev_hash != previous || event.hash != event_hash(event)? {
@@ -67,9 +75,11 @@ pub(crate) fn read_events(data_dir: &Path) -> Result<Vec<AuditEvent>, String> {
     let _guard = AUDIT_APPEND_LOCK
         .lock()
         .map_err(|_| "agent audit lock is poisoned".to_string())?;
-    let mut events = read_file(&data_dir.join(ROTATED_FILE_NAME))?;
+    let rotated_path = data_dir.join(ROTATED_FILE_NAME);
+    let has_rotated = rotated_path.exists();
+    let mut events = read_file(&rotated_path)?;
     events.extend(read_file(&data_dir.join(FILE_NAME))?);
-    verify(&events)?;
+    verify_chain(&events, !has_rotated)?;
     Ok(events)
 }
 
@@ -264,5 +274,36 @@ mod tests {
         let events = read_events(dir.path()).unwrap();
         assert_eq!(events.len(), 8);
         verify(&events).unwrap();
+    }
+
+    #[test]
+    fn read_events_rejects_prefix_truncation_before_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = baluard_runtime::agents::PeerBinding {
+            pid: 42,
+            exe_path: "/usr/bin/local-agent".into(),
+            start_ticks: 0,
+        };
+        for index in 0..3 {
+            append(
+                dir.path(),
+                "run_finished",
+                "personal",
+                &peer,
+                None,
+                None,
+                &[],
+                &format!("exit:{index}"),
+            )
+            .unwrap();
+        }
+        let path = dir.path().join(FILE_NAME);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let truncated: String = raw.lines().skip(1).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, truncated).unwrap();
+        assert!(
+            read_events(dir.path()).is_err(),
+            "unrotated audit log must reject prefix truncation"
+        );
     }
 }

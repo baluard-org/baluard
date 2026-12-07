@@ -134,6 +134,26 @@ pub fn verify_master_password_at(
     vault_path: &std::path::Path,
     master_password: &str,
 ) -> Result<(), BaluardError> {
+    let member_unlock_path = vault_path.join("meta/member-unlock.json");
+    if member_unlock_path.exists() {
+        let device_id = crate::vault::handle::VaultHandle::find_device_id(vault_path)?;
+        let member =
+            crate::vault::members::load_member_unlock(vault_path, device_id)?.ok_or_else(|| {
+                BaluardError::Vault(crate::error::VaultError::Corrupt(
+                    "member unlock device mismatch".into(),
+                ))
+            })?;
+        let canary = hex::decode(&member.kek_canary).map_err(|_| {
+            BaluardError::Vault(crate::error::VaultError::Corrupt("member canary".into()))
+        })?;
+        let kek = crate::crypto::kdf::derive_kek(master_password, &member.kdf_params)?;
+        let session_key = crate::crypto::hkdf_derive::derive_session_key(&kek)?;
+        return verify_kek_canary(&session_key, &canary).map_err(|_| {
+            BaluardError::Crypto(crate::error::CryptoError::DecryptFailed(
+                "master password incorrect".into(),
+            ))
+        });
+    }
     derive_verified_kek_at(vault_path, master_password).map(|_| ())
 }
 
@@ -225,6 +245,52 @@ mod tests {
         assert!(verify_master_password_at(dir.path(), "correct horse").is_ok());
         let err = verify_master_password_at(dir.path(), "wrong password").unwrap_err();
         assert!(err.to_string().contains("master password incorrect"));
+    }
+
+    #[test]
+    fn member_device_verify_uses_member_canary_not_founder_canary() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().join("meta");
+        std::fs::create_dir(&meta).unwrap();
+        let device_id = Uuid::new_v4();
+        let keywrap_dir = meta.join("keywrap");
+        std::fs::create_dir(&keywrap_dir).unwrap();
+        std::fs::write(keywrap_dir.join(format!("{device_id}.json")), b"{}").unwrap();
+
+        let vault_id = Uuid::new_v4();
+        let kdf_params = crate::crypto::kdf::create_params(crate::types::KdfProfile::DesktopStd);
+        std::fs::write(
+            meta.join("kdf-params.json"),
+            serde_json::to_string(&kdf_params).unwrap(),
+        )
+        .unwrap();
+        let founder_kek = crate::crypto::kdf::derive_kek("founder-pass", &kdf_params).unwrap();
+        let founder_sk = crate::crypto::hkdf_derive::derive_session_key(&founder_kek).unwrap();
+        let founder_canary = create_kek_canary(&founder_sk, vault_id).unwrap();
+        std::fs::write(meta.join("kek-canary.enc"), founder_canary).unwrap();
+
+        let member_kek = crate::crypto::kdf::derive_kek("member-pass", &kdf_params).unwrap();
+        let member_sk = crate::crypto::hkdf_derive::derive_session_key(&member_kek).unwrap();
+        let member_canary = create_kek_canary(&member_sk, vault_id).unwrap();
+        let member_unlock = serde_json::json!({
+            "device_id": device_id,
+            "kdf_params": kdf_params,
+            "kek_canary": hex::encode(member_canary),
+        });
+        std::fs::write(
+            meta.join("member-unlock.json"),
+            serde_json::to_string(&member_unlock).unwrap(),
+        )
+        .unwrap();
+
+        assert!(
+            verify_master_password_at(dir.path(), "member-pass").is_ok(),
+            "member password must succeed on member device"
+        );
+        assert!(
+            verify_master_password_at(dir.path(), "founder-pass").is_err(),
+            "founder password must be rejected on member device"
+        );
     }
 
     #[test]

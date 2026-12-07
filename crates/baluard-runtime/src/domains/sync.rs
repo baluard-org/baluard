@@ -29,7 +29,7 @@ impl<'a> SyncHandle<'a> {
         // locked vault would start a seal-less coordinator that the
         // is_active early-return then keeps forever (an auto-lock racing
         // the post-unlock arm is the live window).
-        let (device_id, devkey_seal, enroll_vk, vault_id) = {
+        let (lock_gen, device_id, devkey_seal, enroll_vk, vault_id) = {
             let guard = self.0.inner.read().await;
             let Some(handle) = guard.as_ref() else {
                 return;
@@ -37,7 +37,12 @@ impl<'a> SyncHandle<'a> {
             if !handle.is_unlocked() {
                 return;
             }
+            let lock_gen = self
+                .0
+                .autosync_lock_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
             (
+                lock_gen,
                 handle.device_id.to_string(),
                 handle.devkey_seal(),
                 handle.enroll_verify_key(),
@@ -64,10 +69,15 @@ impl<'a> SyncHandle<'a> {
         .open_repo()
         .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
         .unwrap_or(false);
-        if has_remote && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0") {
+        if has_remote
+            && self
+                .0
+                .autosync_allowed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0")
+        {
             self.0
-                .autosync
-                .activate(device_id, devkey_seal, enroll_vk)
+                .activate_autosync_if_generation(lock_gen, device_id, devkey_seal, enroll_vk)
                 .await;
         }
     }

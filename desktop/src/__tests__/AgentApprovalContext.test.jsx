@@ -90,8 +90,11 @@ describe("AgentApprovalProvider", () => {
   it("approves, denies, and revokes through the expected routes", async () => {
     render(() => <AgentApprovalProvider><Capture /></AgentApprovalProvider>);
     await waitFor(() => expect(api.pending()).toHaveLength(1));
-    await api.approve("req-1");
-    expect(mocks.daemon).toHaveBeenCalledWith("agents.approve", { request_id: "req-1" });
+    await api.approve("req-1", undefined, "verified-password");
+    expect(mocks.daemon).toHaveBeenCalledWith("agents.approve", {
+      request_id: "req-1",
+      master_password: "verified-password",
+    });
     expect(api.pending()).toHaveLength(0);
     await api.deny("req-2");
     expect(mocks.daemon).toHaveBeenCalledWith("agents.deny", { request_id: "req-2" });

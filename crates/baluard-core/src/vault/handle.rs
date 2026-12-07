@@ -2387,7 +2387,7 @@ impl VaultHandle {
         Ok(true)
     }
 
-    fn find_device_id(path: &Path) -> Result<Uuid, BaluardError> {
+    pub(crate) fn find_device_id(path: &Path) -> Result<Uuid, BaluardError> {
         let keywrap_dir = path.join("meta/keywrap");
         if !keywrap_dir.exists() {
             return Err(VaultError::NotInitialized.into());

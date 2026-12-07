@@ -1709,66 +1709,80 @@ impl<'a> DevicesHandle<'a> {
         let enroll_vk = self.0.autosync.enroll_verify_key_snapshot().await;
         let op = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
-            tokio::task::spawn_blocking(move || -> Result<(u32, String), String> {
-                let _cycle = lock;
-                // Mature pull path: keep-local on conflict, index
-                // invalidation, enrollment-proof admission.
-                let report = crate::autosync::run_pull_only(
-                    &vault_path,
-                    &device_id_for_task,
-                    devkey_seal.as_deref(),
-                    enroll_vk,
-                )
-                .map_err(|e| e.to_string())?;
-                if report == crate::autosync::PullReport::AccessDenied {
-                    return Err(
-                        "The remote refused this device's credentials; check the account and try again."
-                            .to_string(),
+            tokio::task::spawn_blocking(
+                move || -> Result<
+                    (u32, String),
+                    (String, Vec<baluard_core::sync::engine::PendingConflictState>),
+                > {
+                    let _cycle = lock;
+                    // Mature pull path: pause on conflict, index invalidation,
+                    // enrollment-proof admission.
+                    let (report, facts) = crate::autosync::run_pull_only_with_pending(
+                        &vault_path,
+                        &device_id_for_task,
+                        devkey_seal.as_deref(),
+                        enroll_vk,
+                    )
+                    .map_err(|e| (e.to_string(), Vec::new()))?;
+                    if report == crate::autosync::PullReport::Paused {
+                        return Err((
+                            "Sync paused: resolve the conflict first.".to_string(),
+                            facts.pending_conflicts,
+                        ));
+                    }
+                    if report == crate::autosync::PullReport::AccessDenied {
+                        return Err((
+                            "The remote refused this device's credentials; check the account and try again."
+                                .to_string(),
+                            Vec::new(),
+                        ));
+                    }
+                    if report == crate::autosync::PullReport::Offline {
+                        return Err((
+                            "Baluard could not reach the server. Check the connection and try again."
+                                .to_string(),
+                            Vec::new(),
+                        ));
+                    }
+                    let engine = baluard_core::sync::engine::SyncEngine::new(
+                        &vault_path,
+                        &device_id_for_task,
+                        devkey_seal.as_deref(),
                     );
-                }
-                if report == crate::autosync::PullReport::Offline {
-                    return Err(
-                        "Baluard could not reach the server. Check the connection and try again."
-                            .to_string(),
-                    );
-                }
-                let engine = baluard_core::sync::engine::SyncEngine::new(
-                    &vault_path,
-                    &device_id_for_task,
-                    devkey_seal.as_deref(),
-                );
-                let repo = engine.open_repo().map_err(|e| e.to_string())?;
-                let status = engine
-                    .attachment_line_status(&repo, "origin", None)
-                    .map_err(|e| e.to_string())?;
-                if status.foreign {
-                    return Err(
-                        "The shared storage belongs to a different vault; sync once and try again."
-                            .to_string(),
-                    );
-                }
-                // Tip validated BEFORE any deletion (the discard also
-                // refuses a vanished line, but this reads cleaner in the
-                // user-facing errors).
-                let tip = status
-                    .tip
-                    .clone()
-                    .ok_or("The shared storage line vanished; sync and try again.")?;
-                let removed = engine
-                    .discard_stale_line_blobs(&repo, "origin", &keep_pins, &protected_ids)
-                    .map_err(|e| e.to_string())?;
-                Ok((removed, tip))
-            }),
+                    let repo = engine.open_repo().map_err(|e| (e.to_string(), Vec::new()))?;
+                    let status = engine
+                        .attachment_line_status(&repo, "origin", None)
+                        .map_err(|e| (e.to_string(), Vec::new()))?;
+                    if status.foreign {
+                        return Err((
+                            "The shared storage belongs to a different vault; sync once and try again."
+                                .to_string(),
+                            Vec::new(),
+                        ));
+                    }
+                    let tip = status.tip.clone().ok_or_else(|| {
+                        (
+                            "The shared storage line vanished; sync and try again.".to_string(),
+                            Vec::new(),
+                        )
+                    })?;
+                    let removed = engine
+                        .discard_stale_line_blobs(&repo, "origin", &keep_pins, &protected_ids)
+                        .map_err(|e| (e.to_string(), Vec::new()))?;
+                    Ok((removed, tip))
+                },
+            ),
         )
         .await
         .map_err(|_| "Getting the updates timed out; try again.".to_string())?
         .map_err(|e| format!("attachment resolve task: {e}"))?;
-        // Elapsed (the outer arm) is the only timeout case; every inner
-        // Err carries its own typed reason and must surface verbatim.
         let (removed, tip) = match op {
             Ok(v) => v,
-            Err(_) => {
-                return Err("Getting the updates timed out; try again.".to_string());
+            Err((msg, pending)) => {
+                if !pending.is_empty() {
+                    self.0.autosync.pause_for_conflicts(pending).await;
+                }
+                return Err(msg);
             }
         };
 

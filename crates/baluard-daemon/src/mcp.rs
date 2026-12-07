@@ -116,6 +116,8 @@ pub(crate) fn exe_path_for_pid(pid: u32) -> Option<String> {
 #[derive(serde::Deserialize)]
 struct PairPayload {
     name: String,
+    #[serde(default)]
+    master_password: Option<zeroize::Zeroizing<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -186,6 +188,12 @@ pub async fn handle_mcp_route(
             }
             if state.is_contact_view() {
                 return err_response("read-only legacy contact view cannot manage MCP pairings");
+            }
+            let Some(password) = payload.master_password.as_deref() else {
+                return err_response("Master password required to pair an MCP agent");
+            };
+            if let Err(e) = crate::handler::verify_seal_change_password(&state, password).await {
+                return err_response(e);
             }
             MCP_REGISTRY.bind_vault(&slug, &state.vault_path);
             let actor = session_actor(peer);

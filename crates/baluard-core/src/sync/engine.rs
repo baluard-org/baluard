@@ -150,6 +150,13 @@ pub enum ProofMode {
     RootAllowHistorical,
 }
 
+#[derive(Clone, Copy)]
+enum RosterPolicy {
+    AllowGenesis,
+    RequireParentRoster,
+    RequireParentOrAncientSecondParent,
+}
+
 /// Fetch progress for a clone operation, surfaced from git2's
 /// `transfer_progress` callback. Cloned (cheap) into the daemon's job state
 /// so the desktop can render a live progress bar.
@@ -8062,6 +8069,46 @@ impl SyncEngine {
         // commits after them see the new registry.
         let mut roster_cache: std::collections::HashMap<git2::Oid, Option<DeviceRoster>> =
             std::collections::HashMap::new();
+        let local_has_roster = match repo.head().and_then(|h| h.peel_to_commit()) {
+            Ok(head_commit) => {
+                Self::roster_tree_lookup(repo, &head_commit, &mut roster_cache)?.is_some()
+            }
+            Err(_) => false,
+        };
+        let first_parent_chain: std::collections::HashSet<git2::Oid> = if local_has_roster {
+            let new_set: std::collections::HashSet<git2::Oid> = ordered.iter().copied().collect();
+            let mut has_child = std::collections::HashSet::new();
+            for &oid in &ordered {
+                if let Ok(c) = repo.find_commit(oid) {
+                    for i in 0..c.parent_count() {
+                        if let Ok(pid) = c.parent_id(i)
+                            && new_set.contains(&pid)
+                        {
+                            has_child.insert(pid);
+                        }
+                    }
+                }
+            }
+            let mut chain = std::collections::HashSet::new();
+            for &tip in &ordered {
+                if has_child.contains(&tip) {
+                    continue;
+                }
+                let mut cur = tip;
+                while new_set.contains(&cur) && chain.insert(cur) {
+                    let Ok(c) = repo.find_commit(cur) else {
+                        break;
+                    };
+                    match c.parent_id(0) {
+                        Ok(pid) => cur = pid,
+                        Err(_) => break,
+                    }
+                }
+            }
+            chain
+        } else {
+            std::collections::HashSet::new()
+        };
         let mut tree_cache: std::collections::HashMap<git2::Oid, Option<MemberSnapshot>> =
             std::collections::HashMap::new();
         // S1a-5: seed the sticky tombstone set from local head ancestry —
@@ -8159,7 +8206,26 @@ impl SyncEngine {
                 .tree()
                 .map_err(|e| SyncError::Git(format!("commit tree: {e}")))?;
             Self::reject_unsafe_tree_modes(&commit_tree)?;
-            if let Some(roster) = Self::roster_for_commit(repo, &commit, &mut roster_cache)? {
+            let commit_policy = if !local_has_roster {
+                RosterPolicy::AllowGenesis
+            } else if first_parent_chain.contains(oid) {
+                RosterPolicy::RequireParentRoster
+            } else {
+                RosterPolicy::RequireParentOrAncientSecondParent
+            };
+            let roster_opt = match Self::roster_for_commit_with_policy(
+                repo,
+                &commit,
+                &mut roster_cache,
+                commit_policy,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    Self::record_refusal(&self.vault_path, &oid.to_string()[..12], &e.to_string());
+                    return Err(e);
+                }
+            };
+            if let Some(roster) = roster_opt {
                 let outcome = self
                     .verify_commit_against_roster(repo, *oid, &roster)
                     .and_then(|signer| {
@@ -8797,20 +8863,40 @@ impl SyncEngine {
         commit: &git2::Commit<'_>,
         cache: &mut std::collections::HashMap<git2::Oid, Option<DeviceRoster>>,
     ) -> Result<Option<DeviceRoster>, BaluardError> {
+        Self::roster_for_commit_with_policy(repo, commit, cache, RosterPolicy::AllowGenesis)
+    }
+
+    fn roster_for_commit_with_policy(
+        repo: &Repository,
+        commit: &git2::Commit<'_>,
+        cache: &mut std::collections::HashMap<git2::Oid, Option<DeviceRoster>>,
+        policy: RosterPolicy,
+    ) -> Result<Option<DeviceRoster>, BaluardError> {
         let own = Self::roster_tree_lookup(repo, commit, cache)?;
         if commit.parent_count() == 0 {
-            return Ok(own);
+            return match policy {
+                RosterPolicy::AllowGenesis => Ok(own),
+                RosterPolicy::RequireParentRoster
+                | RosterPolicy::RequireParentOrAncientSecondParent => {
+                    Err(BaluardError::Sync(SyncError::InvalidCommitSignature))
+                }
+            };
         }
         let parent = commit
             .parent(0)
             .map_err(|e| SyncError::Git(format!("walk parent: {e}")))?;
         let parent_roster = Self::roster_tree_lookup(repo, &parent, cache)?;
-        match (parent_roster, own) {
-            (Some(r), _) => Ok(Some(r)),
+        match (parent_roster, own, policy) {
+            (Some(r), _, _) => Ok(Some(r)),
             // Genesis enrollment transition: parent line predates the
             // registry, this commit introduces it.
-            (None, Some(r)) => Ok(Some(r)),
-            (None, None) => Ok(None),
+            (None, Some(r), RosterPolicy::AllowGenesis) => Ok(Some(r)),
+            (None, None, RosterPolicy::AllowGenesis)
+            | (None, None, RosterPolicy::RequireParentOrAncientSecondParent) => Ok(None),
+            (None, _, RosterPolicy::RequireParentRoster)
+            | (None, Some(_), RosterPolicy::RequireParentOrAncientSecondParent) => {
+                Err(BaluardError::Sync(SyncError::InvalidCommitSignature))
+            }
         }
     }
 
@@ -20261,5 +20347,119 @@ mod tests {
             Some(&serde_json::json!(hex::encode([0x77u8; 64])))
         );
         assert_eq!(merged.devices[&id_b].last_seen_epoch, 3);
+    }
+
+    #[test]
+    fn pull_refuses_forged_genesis_branch_when_local_has_roster() {
+        let key_a = crate::crypto::signature::generate_ed25519_keypair().0;
+        let key_attacker = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_a = uuid::Uuid::new_v4();
+        let id_attacker = uuid::Uuid::new_v4();
+
+        // Pre-enrollment commit c0 (no meta/devices.json).
+        let (dir, engine_unsigned) = make_test_repo();
+        let repo = engine_unsigned.init_repo().unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let init_head = repo.head().unwrap().peel_to_commit().unwrap();
+        let c0_tree = tree_with(&repo, None, &[("pre.enc", b"\x01")]).unwrap();
+        let c0 = repo
+            .commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                "pre-enroll",
+                &c0_tree,
+                &[&init_head],
+            )
+            .unwrap();
+        let c0_commit = repo.find_commit(c0).unwrap();
+
+        // Legitimate genesis enrollment c1 on HEAD.
+        enroll_device(dir.path(), &id_a, &key_a);
+        let engine_a = SyncEngine::new(dir.path(), &id_a.to_string(), None);
+        let c1 = engine_a.commit_all(&repo, "enroll A").unwrap();
+        let c1_commit = repo.find_commit(c1).unwrap();
+
+        // Clone path must still accept c0 -> c1.
+        assert!(
+            SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None).is_ok(),
+            "clone path must keep genesis allowance"
+        );
+
+        // Attacker branches off pre-enrollment c0, introduces a forged roster
+        // signed by attacker, and merges c1 as second parent.
+        let attacker_dir = tempfile::tempdir().unwrap();
+        enroll_device(attacker_dir.path(), &id_attacker, &key_attacker);
+        let forged_roster_bytes =
+            std::fs::read(attacker_dir.path().join("meta/devices.json")).unwrap();
+        let meta_tree = tree_with(&repo, None, &[("devices.json", &forged_roster_bytes)]).unwrap();
+        let mut forged_tb = repo.treebuilder(Some(&c0_tree)).unwrap();
+        forged_tb
+            .insert("meta", meta_tree.id(), git2::FileMode::Tree.into())
+            .unwrap();
+        let forged_tree = repo.find_tree(forged_tb.write().unwrap()).unwrap();
+        let engine_attacker = SyncEngine::new(attacker_dir.path(), &id_attacker.to_string(), None);
+        let forged = engine_attacker
+            .create_signed_commit(
+                &repo,
+                &sig,
+                "forged genesis",
+                &forged_tree,
+                &[&c0_commit, &c1_commit],
+            )
+            .unwrap();
+
+        let res = engine_a.verify_commit_signatures(&repo, &[forged]);
+        assert!(
+            matches!(
+                res,
+                Err(BaluardError::Sync(SyncError::InvalidCommitSignature))
+            ),
+            "pull must refuse forged genesis-branch roster when local HEAD has a roster, got {res:?}"
+        );
+
+        // Also refuse a rosterless (None, None) commit arriving on pull.
+        let unsigned_tree = tree_with(&repo, Some(&c0_tree), &[("evil.enc", b"\xff")]).unwrap();
+        let forged_none = repo
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "unsigned branch",
+                &unsigned_tree,
+                &[&c0_commit],
+            )
+            .unwrap();
+        let res_none = engine_a.verify_commit_signatures(&repo, &[forged_none]);
+        assert!(
+            matches!(
+                res_none,
+                Err(BaluardError::Sync(SyncError::InvalidCommitSignature))
+            ),
+            "pull must refuse rosterless commit when local HEAD has a roster, got {res_none:?}"
+        );
+
+        // Legitimate signed merge bringing in an ancient pre-enrollment
+        // second-parent commit must still verify.
+        let merge_tree = tree_with(
+            &repo,
+            Some(&c1_commit.tree().unwrap()),
+            &[("evil.enc", b"\xff")],
+        )
+        .unwrap();
+        let valid_merge = engine_a
+            .create_signed_commit(
+                &repo,
+                &sig,
+                "merge ancient branch",
+                &merge_tree,
+                &[&c1_commit, &repo.find_commit(forged_none).unwrap()],
+            )
+            .unwrap();
+        let res_merge = engine_a.verify_commit_signatures(&repo, &[forged_none, valid_merge]);
+        assert!(
+            res_merge.is_ok(),
+            "signed merge with ancient pre-enrollment second-parent must verify, got {res_merge:?}"
+        );
     }
 }

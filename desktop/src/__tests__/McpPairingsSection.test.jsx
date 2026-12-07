@@ -68,6 +68,9 @@ describe("McpPairingsSection", () => {
         });
       throw new Error("unexpected " + action);
     });
+    window.__baluardReprompt = {
+      show: (cb) => cb("verified-password"),
+    };
     const screen = render(() => <McpPairingsSection />);
     await waitFor(() => screen.getByTestId("mcp-pair-name"));
     fireEvent.input(screen.getByTestId("mcp-pair-name"), {
@@ -80,7 +83,11 @@ describe("McpPairingsSection", () => {
     const snippet = screen.getByTestId("mcp-snippet").textContent;
     expect(snippet).toContain("blrd_mcp_abc123");
     expect(snippet).toContain("http://127.0.0.1:17990/mcp");
-    expect(daemonMock).toHaveBeenCalledWith("mcp.pair", { name: "Cursor" });
+    expect(daemonMock).toHaveBeenCalledWith("mcp.pair", {
+      name: "Cursor",
+      master_password: "verified-password",
+    });
+    delete window.__baluardReprompt;
   });
 
   it("does not call pair with a blank name", async () => {

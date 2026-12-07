@@ -2432,7 +2432,7 @@ impl<'a> SpacesHandle<'a> {
                 _ => return,
             }
         };
-        let _ = tokio::time::timeout(
+        let outcome = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
             tokio::task::spawn_blocking(move || {
                 let mut engine = baluard_core::sync::engine::SyncEngine::new(
@@ -2443,12 +2443,22 @@ impl<'a> SpacesHandle<'a> {
                 if let Some(vk) = enroll_vk {
                     engine = engine.with_enroll_verify_key(vk);
                 }
-                if let Ok(repo) = engine.open_repo() {
-                    let _ = engine.run_sync_cycle(&repo);
+                if let Ok(repo) = engine.open_repo()
+                    && let Ok(baluard_core::sync::engine::SyncCycleOutcome::NeedsDecision {
+                        pending,
+                    }) = engine.run_sync_cycle_with_resolver(&repo, &mut |_| {
+                        baluard_core::sync::engine::ConflictResolution::Pause
+                    })
+                {
+                    return Some(pending);
                 }
+                None
             }),
         )
         .await;
+        if let Ok(Ok(Some(pending))) = outcome {
+            self.0.autosync.pause_for_conflicts(pending).await;
+        }
     }
 
     /// Member side: submit a JIT ask for collection access.

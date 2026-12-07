@@ -105,6 +105,7 @@ pub struct VaultState {
     /// a future lock path forgets to clear the token, a stale token dies
     /// here (defense in depth for the lock chokepoint cascade).
     pub(crate) session_generation: AtomicU64,
+    pub(crate) autosync_lock_generation: AtomicU64,
     /// D80: peer-bound agent grants; invalidated through the same lock
     /// generation so explicit/auto lock needs no extra grant scan.
     pub(crate) agent_grants: crate::agents::AgentGrants,
@@ -263,6 +264,7 @@ impl VaultState {
             session_token_created: AtomicU64::new(0),
             session_token_ttl_exempt: AtomicBool::new(false),
             session_generation: AtomicU64::new(0),
+            autosync_lock_generation: AtomicU64::new(0),
             uv_verified_at: AtomicU64::new(0),
             session_token_generation: AtomicU64::new(0),
             last_activity: AtomicU64::new(0),
@@ -657,6 +659,10 @@ impl VaultState {
         // only protects the owner once it reaches the remote).
         let mut heartbeat_wrote = false;
         let guard = self.inner.read().await;
+        let unlock_generation = self.autosync_lock_generation.load(Ordering::SeqCst);
+        if !guard.as_ref().is_some_and(|h| h.is_unlocked()) {
+            return;
+        }
         // C5: fold plaintext device names into settings.enc + strip them from
         // the git-tracked devices.json. Runs on every unlock (idempotent;
         // re-folds names reintroduced by a legacy remote's registry). Runs
@@ -728,10 +734,15 @@ impl VaultState {
                 if has_remote
                     && self.autosync_allowed.load(Ordering::SeqCst)
                     && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0")
+                    && self
+                        .activate_autosync_if_generation(
+                            unlock_generation,
+                            device_id.clone(),
+                            devkey_seal,
+                            enroll_vk,
+                        )
+                        .await
                 {
-                    self.autosync
-                        .activate(device_id.clone(), devkey_seal, enroll_vk)
-                        .await;
                     // Pull remote changes the moment the vault opens so the UI
                     // reflects other-device edits immediately (event-driven,
                     // not waiting on the 30-min idle cadence). Spawned off the
@@ -962,13 +973,59 @@ impl VaultState {
     #[allow(dead_code)]
     async fn unused_sweep_placeholder(&self) {}
 
+    /// Activate autosync only if `autosync_lock_generation` still matches
+    /// `unlock_generation`. Re-checks after activation so a concurrent
+    /// `lock()` cannot leave autosync holding a stale seal.
+    #[cfg(feature = "git-sync")]
+    pub(crate) async fn activate_autosync_if_generation(
+        &self,
+        unlock_generation: u64,
+        device_id: String,
+        devkey_seal: Option<zeroize::Zeroizing<[u8; 32]>>,
+        enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
+    ) -> bool {
+        if self.autosync_lock_generation.load(Ordering::SeqCst) != unlock_generation {
+            return false;
+        }
+        self.autosync
+            .activate(device_id, devkey_seal, enroll_vk)
+            .await;
+        if self.autosync_lock_generation.load(Ordering::SeqCst) != unlock_generation {
+            self.autosync.deactivate().await;
+            return false;
+        }
+        true
+    }
+
+    /// Activate autosync from `sync.autosync_status` only if the vault is
+    /// still unlocked, autosync is allowed, and `autosync_lock_generation`
+    /// does not advance across the seal copy.
+    #[cfg(feature = "git-sync")]
+    pub(crate) async fn ensure_autosync_active(&self, device_id: String) {
+        if !self.autosync_allowed.load(Ordering::SeqCst)
+            || std::env::var("BALUARD_AUTOSYNC").ok().as_deref() == Some("0")
+        {
+            return;
+        }
+        let (lock_gen, devkey_seal, enroll_vk) = {
+            let guard = self.inner.read().await;
+            let Some(handle) = guard.as_ref().filter(|h| h.is_unlocked()) else {
+                return;
+            };
+            let lock_gen = self.autosync_lock_generation.load(Ordering::SeqCst);
+            (lock_gen, handle.devkey_seal(), handle.enroll_verify_key())
+        };
+        self.activate_autosync_if_generation(lock_gen, device_id, devkey_seal, enroll_vk)
+            .await;
+    }
+
     /// Lock the vault, zeroizing keys in memory. Clears the session token.
     pub async fn lock(&self) -> Result<(), String> {
         // P1c: bump the lock generation FIRST — any in-flight or forgotten
         // token minted at the previous generation dies here even if a
         // future code path forgets the explicit clear below (defense in
         // depth for the lock chokepoint cascade).
-        self.session_generation.fetch_add(1, Ordering::Relaxed);
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.uv_verified_at.store(0, Ordering::Relaxed);
         // Stop cover timer + auto-sync first
         self.stop_cover_timer().await;
@@ -982,6 +1039,11 @@ impl VaultState {
         if let Some(ref mut handle) = *guard {
             handle.lock();
         }
+        // Bump under the write lock so an unlock tail that read the
+        // pre-lock handle cannot activate autosync after handle.lock().
+        self.autosync_lock_generation.fetch_add(1, Ordering::SeqCst);
+        drop(guard);
+        self.autosync.deactivate().await;
         // ADR 0116: MCP yolo windows, read grants, and stdio sessions die
         // on lock with everything else. Fires even when the vault was
         // never opened (the volatile state cannot exist, so it is a no-op).
@@ -4178,5 +4240,53 @@ mod list_snapshot_tests {
             crate::domains::devices::DevicesHandle::cap_oldest_and_newest((0..20).collect(), 8);
         assert_eq!(capped, vec![0, 1, 2, 3, 16, 17, 18, 19]);
         let _ = (a_dev, a_seal);
+    }
+
+    #[cfg(feature = "git-sync")]
+    #[tokio::test]
+    async fn unlock_tail_does_not_activate_autosync_after_lock_bumps_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        let unlock_gen = state
+            .autosync_lock_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        state.lock().await.unwrap();
+        let activated = state
+            .activate_autosync_if_generation(
+                unlock_gen,
+                "test-device".to_string(),
+                Some(zeroize::Zeroizing::new([0x42u8; 32])),
+                None,
+            )
+            .await;
+        assert!(!activated, "stale generation must not activate autosync");
+        assert!(
+            !state.autosync.is_active().await,
+            "autosync must remain inactive after lock"
+        );
+
+        // Also cover the mid-lock interleaving: generation read after lock()'s
+        // first bump, then lock() completes (write-lock bump + final deactivate).
+        let state2 = VaultState::new(dir.path().to_path_buf());
+        let pre_write_lock_gen = state2
+            .autosync_lock_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
+        state2
+            .session_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        state2.lock().await.unwrap();
+        let activated2 = state2
+            .activate_autosync_if_generation(
+                pre_write_lock_gen,
+                "test-device".to_string(),
+                Some(zeroize::Zeroizing::new([0x42u8; 32])),
+                None,
+            )
+            .await;
+        assert!(
+            !activated2,
+            "write-lock generation bump must prevent post-lock activation"
+        );
+        assert!(!state2.autosync.is_active().await);
     }
 }
