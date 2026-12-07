@@ -19,6 +19,9 @@ use tokio::sync::RwLock;
 
 use crate::state::VaultState;
 
+mod ceremonies;
+pub use ceremonies::*;
+
 /// Per-vault visibility for `vaults.list` / vault switcher UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultPresence {
