@@ -570,6 +570,7 @@
     "advancedPat": "Token de acceso personal (omitir OAuth)",
     "advancedPatPlaceholder": "Pega un PAT para omitir el flujo automático",
     "advancedPatHint": "Más seguro en Codeberg: usa el scope write:repository.",
+    "advancedPatBitbucketHint": "En Bitbucket Cloud, escribe tu token API como email:token.",
     "codebergFullAccessWarning": "Codeberg OAuth2 no soporta scopes. Autorizar a Baluard le da acceso completo a tu cuenta de Codeberg. Para acceso más restringido, crea un Token de Acceso Personal con el scope write:repository en Opciones avanzadas.",
     "webOAuthTitle": "Autenticar con {provider}",
     "webOAuthInstructions": "Se abrirá tu navegador. Autoriza a Baluard y vuelve aquí.",

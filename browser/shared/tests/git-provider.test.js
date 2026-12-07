@@ -449,4 +449,27 @@ describe("git-provider", () => {
       },
     ]);
   });
+
+  it("uses Bearer for Bitbucket OAuth and rejects bare Bitbucket PATs without email:token", async () => {
+    const oauthFetch = vi.fn(async (_url, init) => {
+      expect(init.headers.Authorization).toBe("Bearer bb_oauth_tok");
+      return jsonResp({ values: [] });
+    });
+    const empty = await listVaultRepos({
+      provider: "bitbucket",
+      token: "bb_oauth_tok",
+      authType: "oauth",
+      fetchFn: oauthFetch,
+    });
+    expect(empty).toEqual([]);
+
+    await expect(
+      listVaultRepos({
+        provider: "bitbucket",
+        token: "bare_token_no_colon",
+        authType: "pat",
+        fetchFn: vi.fn(),
+      })
+    ).rejects.toMatchObject({ code: "auth" });
+  });
 });

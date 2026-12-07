@@ -84,4 +84,31 @@ describe("createProviderConnect", () => {
     expect(result).toEqual({ username: "alice" });
     conn.dispose();
   });
+
+  test("surfaces error status when bitbucket web-oauth fails and respects provider.list auth_method", async () => {
+    mockDaemon.mockImplementation(async (action) => {
+      if (action === "provider.status") throw new Error("not connected");
+      if (action === "provider.list") {
+        return JSON.stringify([
+          { id: "bitbucket", label: "Bitbucket", auth_method: "web-oauth" },
+        ]);
+      }
+      if (action === "provider.oauth_start_web") {
+        return JSON.stringify({ auth_url: "https://bitbucket.org/site/oauth2/authorize?x=2" });
+      }
+      if (action === "provider.oauth_status_web") {
+        return JSON.stringify({ status: "error", message: "access_denied" });
+      }
+      throw new Error(`unexpected action: ${action}`);
+    });
+
+    const conn = createProviderConnect({ t });
+    vi.useFakeTimers();
+    const pending = conn.connect("bitbucket");
+    const assertion = expect(pending).rejects.toThrow("sync.webOAuthError");
+    await vi.advanceTimersByTimeAsync(2000);
+    await assertion;
+    vi.useRealTimers();
+    conn.dispose();
+  });
 });

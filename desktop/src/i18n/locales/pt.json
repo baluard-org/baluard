@@ -618,6 +618,7 @@
     "advancedPat": "Token de Acesso Pessoal (ignora OAuth)",
     "advancedPatPlaceholder": "Cole um PAT para ignorar o fluxo automático",
     "advancedPatHint": "Mais seguro no Codeberg: use o escopo write:repository.",
+    "advancedPatBitbucketHint": "No Bitbucket Cloud, informe o token de API como email:token.",
     "codebergFullAccessWarning": "O OAuth2 do Codeberg não tem suporte a escopos. Autorizar o Baluard concede acesso total à sua conta do Codeberg. Para acesso restrito, crie um Token de Acesso Pessoal com o escopo write:repository em Opções avançadas.",
     "webOAuthTitle": "Autenticar com {provider}",
     "webOAuthInstructions": "Seu navegador será aberto. Autorize o Baluard e volte aqui.",

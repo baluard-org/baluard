@@ -121,6 +121,9 @@ describe("popup welcome paths and settings structure", () => {
     const providers = [...document.querySelectorAll(".sa-provider-option")];
     expect(providers.length).toBe(4);
     expect(providers[0].textContent).toContain("Recommended");
+    const bitbucketOption = providers.find((el) => el.textContent.includes("Bitbucket"));
+    expect(bitbucketOption).toBeTruthy();
+    expect(bitbucketOption.textContent).toContain("email:token");
     const advDetails = document.querySelector(".sa-advanced-details");
     expect(advDetails).toBeTruthy();
     expect(advDetails.open).toBe(false);

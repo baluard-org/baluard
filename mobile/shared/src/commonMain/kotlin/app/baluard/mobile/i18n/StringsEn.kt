@@ -144,7 +144,7 @@ internal val EN: Map<String, String> = mapOf(
     "provider.usePatInstead" to "Use an access token instead",
     "provider.continuePat" to "Continue with access token",
     "provider.patLabel" to "Access token",
-    "provider.patPlaceholder" to "ghp_... / glpat-... / token",
+    "provider.patPlaceholder" to "ghp_... / glpat-... / email:token",
     "provider.patConnect" to "Connect",
     "provider.errorConnection" to "Connection failed",
     "provider.errorAuth" to "Authorization failed",

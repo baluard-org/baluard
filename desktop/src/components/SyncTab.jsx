@@ -1095,10 +1095,12 @@ const [customError, setCustomError] = createSignal(null);
                         type="password"
                         value={advPat()}
                         onInput={(e) => setAdvPat(e.target.value)}
-                        placeholder={t("sync.advancedPatPlaceholder")}
+                        placeholder={selectedProvider() === "bitbucket" ? "email:token" : t("sync.advancedPatPlaceholder")}
                         class="w-full mt-1 px-3 py-2 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] text-xs text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
                       />
-                      <p class="text-[9px] text-[var(--color-muted)] mt-1">{t("sync.advancedPatHint")}</p>
+                      <p class="text-[9px] text-[var(--color-muted)] mt-1">
+                        {selectedProvider() === "bitbucket" ? t("sync.advancedPatBitbucketHint") : t("sync.advancedPatHint")}
+                      </p>
                     </div>
                   </Show>
                 </div>

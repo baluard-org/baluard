@@ -64,6 +64,11 @@ cp "target/$TARGET/release/baluard-daemon.exe" "$BIN_DIR/baluard-daemon-$TRIPLE.
 cp "target/$TARGET/release/baluard.exe" "$BIN_DIR/baluard-$TRIPLE.exe"
 cp "target/$TARGET/release/baluard-nmh.exe" "$BIN_DIR/baluard-nmh-$TRIPLE.exe"
 
+for var_val in "$BALUARD_GITLAB_CLIENT_ID" "$BALUARD_CODEBERG_CLIENT_ID" "$BALUARD_BITBUCKET_CLIENT_ID" "$BALUARD_BITBUCKET_CLIENT_SECRET"; do
+  grep -aq "$var_val" "$BIN_DIR/baluard-daemon-$TRIPLE.exe" \
+    || { echo "provider credentials missing from $BIN_DIR/baluard-daemon-$TRIPLE.exe" >&2; exit 1; }
+done
+
 echo "Building desktop app (no bundle)..."
 (cd desktop && npm run tauri build -- --no-bundle --runner cargo-xwin --target "$TARGET")
 

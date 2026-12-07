@@ -138,7 +138,7 @@ internal val FR: Map<String, String> = mapOf(
     "provider.usePatInstead" to "Utiliser un jeton d'accès",
     "provider.continuePat" to "Continuer avec le jeton d'accès",
     "provider.patLabel" to "Jeton d'accès",
-    "provider.patPlaceholder" to "ghp_... / glpat-... / jeton",
+    "provider.patPlaceholder" to "ghp_... / glpat-... / email:token",
     "provider.patConnect" to "Connecter",
     "provider.errorConnection" to "Échec de connexion",
     "provider.errorAuth" to "Échec d'authentification",

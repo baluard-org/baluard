@@ -1885,7 +1885,7 @@ function App() {
                 <input
                   class="search-input"
                   type="password"
-                  placeholder={t("saTokenPlaceholder")}
+                  placeholder={saProvider() === "bitbucket" ? "email:token" : t("saTokenPlaceholder")}
                   value={saToken()}
                   onInput={(e) => setSaToken(e.currentTarget.value)}
                 />

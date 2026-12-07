@@ -65,7 +65,7 @@ private func toCoreProvider(_ p: BaluardShared.MobileProvider) -> MobileProvider
     case .gitLab: return .gitLab
     case .bitbucket: return .bitbucket
     case .codeberg: return .codeberg
-    default: return .gitHub
+    default: fatalError("Unsupported MobileProvider: \(p)")
     }
 }
 

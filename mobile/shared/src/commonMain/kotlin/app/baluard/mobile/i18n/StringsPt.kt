@@ -127,7 +127,7 @@ internal val PT: Map<String, String> = mapOf(
     "provider.usePatInstead" to "Usar Token de Acesso Pessoal (PAT)",
     "provider.continuePat" to "Conectar com Token",
     "provider.patLabel" to "Token de Acesso Pessoal",
-    "provider.patPlaceholder" to "ghp_… ou glpat-…",
+    "provider.patPlaceholder" to "ghp_… / glpat-… / email:token",
     "provider.patConnect" to "Conectar",
     "provider.errorConnection" to "Não foi possível conectar ao provedor. Verifique sua conexão.",
     "provider.errorAuth" to "Falha na autenticação. Verifique seu token ou autorização.",

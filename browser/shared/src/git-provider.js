@@ -95,8 +95,12 @@ function authHeaders(provider, token, extra = {}, authType = "") {
         headers.Authorization = `Bearer ${token}`;
       }
     } else if (provider === "bitbucket") {
-      if (authType !== "oauth" && token.includes(":")) {
+      if (authType === "oauth") {
+        headers.Authorization = `Bearer ${token}`;
+      } else if (token.includes(":")) {
         headers.Authorization = `Basic ${btoa(token)}`;
+      } else if (authType === "pat") {
+        throw providerError("Bitbucket API tokens must be formatted as email:token.", "auth");
       } else {
         headers.Authorization = `Bearer ${token}`;
       }

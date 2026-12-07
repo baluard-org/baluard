@@ -485,6 +485,7 @@
     "advancedPat": "Jeton d'accès personnel (ignorer OAuth)",
     "advancedPatPlaceholder": "Collez un PAT pour contourner le flux automatique",
     "advancedPatHint": "Plus sécurisé sur Codeberg : utilisez la portée write:repository.",
+    "advancedPatBitbucketHint": "Sur Bitbucket Cloud, saisissez votre jeton API au format email:token.",
     "codebergFullAccessWarning": "L'OAuth2 de Codeberg ne gère pas les portées. Autoriser Baluard lui donne un accès complet à votre compte Codeberg. Pour un accès plus restreint, créez plutôt un jeton d'accès personnel avec la portée write:repository sous les Options avancées.",
     "webOAuthTitle": "S'authentifier auprès de {provider}",
     "webOAuthInstructions": "Votre navigateur va s'ouvrir. Autorisez Baluard et revenez ici.",
