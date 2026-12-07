@@ -188,8 +188,8 @@ fn extract_from_folder_with_root(
     };
 
     let mut ciphers = Vec::new();
-    for id in handle.list_cipher_ids()? {
-        match handle.get_cipher(id)? {
+    for id in handle.ciphers().list_cipher_ids()? {
+        match handle.ciphers().get_cipher(id)? {
             CipherRead::Decrypted(cipher) => ciphers.push(*cipher),
             CipherRead::Locked(_) => {
                 return Err(VaultError::Corrupt(format!(
@@ -200,7 +200,7 @@ fn extract_from_folder_with_root(
         }
     }
     let folder_pairs: Vec<(Uuid, String)> = handle
-        .list_folders()?
+        .ciphers().list_folders()?
         .into_iter()
         .map(|f| (f.id, f.name))
         .collect();
@@ -215,7 +215,7 @@ fn extract_from_folder_with_root(
                 skipped_attachments += 1;
                 continue;
             };
-            let data = handle.read_attachment_plaintext(cipher.id, attachment_id)?;
+            let data = handle.ciphers().read_attachment_plaintext(cipher.id, attachment_id)?;
             attachments.push(ExtractedAttachment {
                 cipher_id: cipher.id,
                 attachment_id,
@@ -572,7 +572,7 @@ mod tests {
             created_at: 0,
             blob_sha256: String::new(),
         }];
-        let cipher_id = handle.add_cipher(&input).unwrap();
+        let cipher_id = handle.ciphers_mut().add_cipher(&input).unwrap();
         // Mirror the flat-cipher resolution: SGK from the root key at the
         // vault's current epoch.
         let sgk = crate::keys::hierarchy::SpaceGroupKey::derive_from_root_key(&root, current_epoch);

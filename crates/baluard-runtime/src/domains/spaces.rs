@@ -63,7 +63,7 @@ impl<'a> SpacesHandle<'a> {
         };
         let email = v["email"].as_str();
         handle
-            .members_set_email(member_id, email)
+            .spaces_mut().members_set_email(member_id, email)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -124,11 +124,11 @@ impl<'a> SpacesHandle<'a> {
         };
         let code = match template_id {
             Some(template_id) => handle
-                .invite_create_with_template(role, transport_username.clone(), template_id)
+                .peers_mut().invite_create_with_template(role, transport_username.clone(), template_id)
                 .map_err(|e| e.to_string())?,
             None => match family_shared {
                 Some(shared_id) => handle
-                    .invite_create_with_embedded_grants(
+                    .peers_mut().invite_create_with_embedded_grants(
                         role,
                         transport_username.clone(),
                         baluard_core::vault::templates::EmbeddedTemplate {
@@ -146,7 +146,7 @@ impl<'a> SpacesHandle<'a> {
                     )
                     .map_err(|e| e.to_string())?,
                 None => handle
-                    .invite_create(role, transport_username.clone())
+                    .spaces_mut().invite_create(role, transport_username.clone())
                     .map_err(|e| e.to_string())?,
             },
         };
@@ -203,7 +203,7 @@ impl<'a> SpacesHandle<'a> {
         let member_id = uuid::Uuid::parse_str(v["member_id"].as_str().ok_or("missing member_id")?)
             .map_err(|e| e.to_string())?;
         let outcome = handle
-            .member_reset(member_id, None)
+            .spaces_mut().member_reset(member_id, None)
             .map_err(|e| e.to_string());
         drop(guard);
         if let Err(e) = &outcome {
@@ -230,7 +230,7 @@ impl<'a> SpacesHandle<'a> {
         let member_id = uuid::Uuid::parse_str(v["member_id"].as_str().ok_or("missing member_id")?)
             .map_err(|e| e.to_string())?;
         let outcome = handle
-            .transfer_ownership(member_id)
+            .spaces_mut().transfer_ownership(member_id)
             .map_err(|e| e.to_string());
         drop(guard);
         if let Err(e) = &outcome {
@@ -258,9 +258,9 @@ impl<'a> SpacesHandle<'a> {
         // refusal after the call. The arming must surface as success,
         // or the daemon skips the cover commit and the record - the
         // owner's only notice - never syncs.
-        let before = handle.ownership_contest_status().ok().flatten();
-        let outcome = handle.ownership_claim(member_id).map_err(|e| e.to_string());
-        let after = handle.ownership_contest_status().ok().flatten();
+        let before = handle.spaces().ownership_contest_status().ok().flatten();
+        let outcome = handle.spaces_mut().ownership_claim(member_id).map_err(|e| e.to_string());
+        let after = handle.spaces().ownership_contest_status().ok().flatten();
         drop(guard);
         match outcome {
             Ok(()) => Ok(serde_json::json!({ "executed": true }).to_string()),
@@ -315,14 +315,14 @@ impl<'a> SpacesHandle<'a> {
                 .map_err(|e| e.to_string())?;
             let invites = baluard_core::vault::members::list_pending_invites(&handle.path)
                 .map_err(|e| e.to_string())?;
-            let (requests, malformed) = handle.join_queue_list().map_err(|e| e.to_string())?;
+            let (requests, malformed) = handle.spaces().join_queue_list().map_err(|e| e.to_string())?;
             let pending_requests = requests.len();
             // S3-3 surfacing: pending grant expirations are member-visible
             // (plan line 153) so holidays do not extend contractor access.
             // Read-only here — the rotation itself runs in the admin's
             // unlock sweep; expired-but-unenforced grants are surfaced as
             // their own notice until it lands.
-            let collections = handle.collections_list().unwrap_or_default();
+            let collections = handle.spaces().collections_list().unwrap_or_default();
             (
                 members,
                 invites,
@@ -526,7 +526,7 @@ impl<'a> SpacesHandle<'a> {
         // already-staged reply returns its existing request id.
         let intro = baluard_core::vault::members::Introduction::decode(&intro_code)
             .map_err(|e| e.to_string())?;
-        let (existing, _) = handle.join_queue_list().map_err(|e| e.to_string())?;
+        let (existing, _) = handle.spaces().join_queue_list().map_err(|e| e.to_string())?;
         if let Some(row) = existing
             .iter()
             .find(|r| r.invite_id == intro.invite_id && r.device_id == intro.device_id)
@@ -541,7 +541,7 @@ impl<'a> SpacesHandle<'a> {
         // stages fine.
         Self::seed_contact_card(handle, &intro_code)?;
         let req_id = handle
-            .join_queue_submit(&intro_code)
+            .spaces_mut().join_queue_submit(&intro_code)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "req_id": req_id.to_string() }).to_string())
     }
@@ -553,7 +553,7 @@ impl<'a> SpacesHandle<'a> {
         handle: &mut baluard_core::vault::VaultHandle,
         intro_code: &str,
     ) -> Result<(), String> {
-        match handle.contacts_import_intro(intro_code) {
+        match handle.peers_mut().contacts_import_intro(intro_code) {
             Ok(_) => Ok(()),
             Err(e) => {
                 let msg = e.to_string();
@@ -573,7 +573,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let (requests, malformed) = handle.join_queue_list().map_err(|e| e.to_string())?;
+        let (requests, malformed) = handle.spaces().join_queue_list().map_err(|e| e.to_string())?;
         let rows: Vec<serde_json::Value> = requests
             .iter()
             .map(|r| {
@@ -613,7 +613,7 @@ impl<'a> SpacesHandle<'a> {
             }
         };
         let member_id = handle
-            .approve_queued_join(req_id)
+            .spaces_mut().approve_queued_join(req_id)
             .map_err(|e| e.to_string())?;
         let vault_id = handle.vault_id;
         // P8c: the seat permission follows the APPROVED role (the staging
@@ -656,7 +656,7 @@ impl<'a> SpacesHandle<'a> {
         let v: serde_json::Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
         let req_id = uuid::Uuid::parse_str(v["req_id"].as_str().ok_or("missing req_id")?)
             .map_err(|e| e.to_string())?;
-        handle.deny_queued_join(req_id).map_err(|e| e.to_string())?;
+        handle.spaces_mut().deny_queued_join(req_id).map_err(|e| e.to_string())?;
         Ok("{}".into())
     }
 
@@ -703,7 +703,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         handle
-            .ownership_contest_cancel()
+            .spaces_mut().ownership_contest_cancel()
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "cancelled": true }).to_string())
     }
@@ -716,10 +716,10 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         handle
-            .assert_can_manage_members()
+            .spaces().assert_can_manage_members()
             .map_err(|e| e.to_string())?;
         let pending = handle
-            .ownership_contest_status()
+            .spaces().ownership_contest_status()
             .map_err(|e| e.to_string())?;
         Ok(match pending {
             Some((old, new, until)) => serde_json::json!({
@@ -740,7 +740,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         handle
-            .assert_can_manage_members()
+            .spaces().assert_can_manage_members()
             .map_err(|e| e.to_string())?;
         let pending = baluard_core::vault::members::list_leave_records(&handle.path)
             .map_err(|e| e.to_string())?;
@@ -769,7 +769,7 @@ impl<'a> SpacesHandle<'a> {
                 return Err("Vault is locked. Unlock first.".into());
             }
             handle
-                .assert_can_manage_members()
+                .spaces().assert_can_manage_members()
                 .map_err(|e| e.to_string())?;
             if !baluard_core::vault::members::leave_record_exists(&handle.path, member_id) {
                 return Err("No pending departure for that member.".into());
@@ -836,12 +836,12 @@ impl<'a> SpacesHandle<'a> {
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             if handle.is_unlocked() {
                 for cid in &drop_ids {
-                    if let Err(e) = handle.collection_rotate_key(*cid, Some(member_id)) {
+                    if let Err(e) = handle.spaces_mut().collection_rotate_key(*cid, Some(member_id)) {
                         rotation_failed.push(format!("{cid}: {e}"));
                     }
                 }
                 if had_kit {
-                    match handle.space_recovery_kit_enable() {
+                    match handle.spaces().space_recovery_kit_enable() {
                         Ok(phrase) => kit_phrase = Some(phrase),
                         Err(e) => kit_reissue_failed = Some(e.to_string()),
                     }
@@ -894,21 +894,21 @@ impl<'a> SpacesHandle<'a> {
         );
         if is_admin {
             return Ok(handle
-                .collections_list()
+                .spaces().collections_list()
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|(id, _, _)| id)
                 .collect());
         }
         let groups: std::collections::HashSet<uuid::Uuid> = handle
-            .groups_list()
+            .spaces().groups_list()
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|(_, _, members)| members.contains(&member_id))
             .map(|(id, _, _)| id)
             .collect();
         let mut out = Vec::new();
-        for (cid, _, grants) in handle.collections_list().map_err(|e| e.to_string())? {
+        for (cid, _, grants) in handle.spaces().collections_list().map_err(|e| e.to_string())? {
             let openable = grants.iter().any(|g| match &g.target {
                 baluard_core::vault::collections::GrantTarget::Member { id } => *id == member_id,
                 baluard_core::vault::collections::GrantTarget::Group { id } => groups.contains(id),
@@ -942,14 +942,14 @@ impl<'a> SpacesHandle<'a> {
             .map(|row| row.role);
         if matches!(role, Some(MemberRole::Owner) | Some(MemberRole::Admin)) {
             return Ok(handle
-                .collections_list()
+                .spaces().collections_list()
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .map(|(id, _, _)| (id, CollectionAccess::Read))
                 .collect());
         }
         let groups: std::collections::HashSet<uuid::Uuid> = handle
-            .groups_list()
+            .spaces().groups_list()
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|(_, _, members)| members.contains(&member_id))
@@ -962,7 +962,7 @@ impl<'a> SpacesHandle<'a> {
         };
         let mut best: std::collections::HashMap<uuid::Uuid, CollectionAccess> =
             std::collections::HashMap::new();
-        for (cid, _, grants) in handle.collections_list().map_err(|e| e.to_string())? {
+        for (cid, _, grants) in handle.spaces().collections_list().map_err(|e| e.to_string())? {
             for g in &grants {
                 let hit = match &g.target {
                     GrantTarget::Member { id } => *id == member_id,
@@ -1002,7 +1002,7 @@ impl<'a> SpacesHandle<'a> {
                 return Err("Vault is locked. Unlock first.".into());
             }
             let outcome = handle
-                .member_remove_precheck(&ids)
+                .spaces().member_remove_precheck(&ids)
                 .map_err(|e| e.to_string());
             let vault_id = handle.vault_id;
             drop(guard);
@@ -1053,7 +1053,7 @@ impl<'a> SpacesHandle<'a> {
                 return Err("Vault is locked. Unlock first.".into());
             }
             handle
-                .member_remove_with_reason(&ids, reason)
+                .spaces_mut().member_remove_with_reason(&ids, reason)
                 .map_err(|e| e.to_string())?
         };
         // P8c-2 review: a member added between the pre-flight and the
@@ -1090,7 +1090,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
         let limit = v["limit"].as_u64().unwrap_or(100).min(500) as usize;
-        let events = handle.share_events(limit).map_err(|e| e.to_string())?;
+        let events = handle.spaces().share_events(limit).map_err(|e| e.to_string())?;
         let rows: Vec<serde_json::Value> = events
             .iter()
             .map(|e| {
@@ -1114,7 +1114,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let v: serde_json::Value = serde_json::from_str(payload).unwrap_or_default();
         let limit = v["limit"].as_u64().unwrap_or(50).min(200) as usize;
-        let lines = handle.refusal_log(limit);
+        let lines = handle.spaces().refusal_log(limit);
         serde_json::to_string(&lines).map_err(|e| e.to_string())
     }
 
@@ -1146,7 +1146,7 @@ impl<'a> SpacesHandle<'a> {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let mut out = std::collections::BTreeSet::new();
-        for row in handle.my_collections_list().map_err(|e| e.to_string())? {
+        for row in handle.spaces().my_collections_list().map_err(|e| e.to_string())? {
             let unexpired = row.expires_at.map(|e| e > now).unwrap_or(true);
             if unexpired
                 && matches!(
@@ -1176,7 +1176,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Source vault is locked. Unlock it first.".into());
         }
-        Ok(match handle.get_cipher(id) {
+        Ok(match handle.ciphers().get_cipher(id) {
             Ok(CipherRead::Decrypted(c)) => Some(*c),
             Ok(CipherRead::Locked(_)) => {
                 return Err("Source vault is locked. Unlock it first.".into());
@@ -1204,13 +1204,13 @@ impl<'a> SpacesHandle<'a> {
         }
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
         let contact = handle
-            .contacts_list()
+            .peers().contacts_list()
             .map_err(|e| format!("{e}"))?
             .into_iter()
             .find(|entry| entry.card.identity_signing_pubkey == contact_pubkey)
             .ok_or_else(|| "That person is not in your contacts.".to_string())?;
         let bytes = handle
-            .export_item_package(cid, &contact.card)
+            .peers().export_item_package(cid, &contact.card)
             .map_err(|e| format!("{e}"))?;
         use base64::Engine as _;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -1233,9 +1233,9 @@ impl<'a> SpacesHandle<'a> {
             .decode(trimmed)
             .map_err(|_| "Not a valid shared file.".to_string())?;
         let (cipher_id, sender) = handle
-            .import_item_package(&bytes)
+            .peers_mut().import_item_package(&bytes)
             .map_err(|e| format!("{e}"))?;
-        let _ = handle.rebuild_tag_index();
+        let _ = handle.ciphers().rebuild_tag_index();
 
         Ok(serde_json::json!({
             "id": cipher_id.to_string(),
@@ -1260,13 +1260,13 @@ impl<'a> SpacesHandle<'a> {
         }
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
         let contact = handle
-            .contacts_list()
+            .peers().contacts_list()
             .map_err(|e| format!("{e}"))?
             .into_iter()
             .find(|entry| entry.card.identity_signing_pubkey == contact_pubkey)
             .ok_or_else(|| "That person is not in your contacts.".to_string())?;
         let bytes = handle
-            .export_contact_reveal(cid, &contact.card, expires_at, include_totp)
+            .peers().export_contact_reveal(cid, &contact.card, expires_at, include_totp)
             .map_err(|e| format!("{e}"))?;
         use base64::Engine as _;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -1288,7 +1288,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
         let (bytes, passphrase) = handle
-            .export_guest_reveal(cid, expires_at, include_totp)
+            .peers().export_guest_reveal(cid, expires_at, include_totp)
             .map_err(|e| format!("{e}"))?;
         use base64::Engine as _;
         Ok(serde_json::json!({
@@ -1317,7 +1317,7 @@ impl<'a> SpacesHandle<'a> {
             .decode(trimmed)
             .map_err(|_| "Not a valid shared file.".to_string())?;
         let opened = handle
-            .open_contact_reveal(&bytes)
+            .peers().open_contact_reveal(&bytes)
             .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&opened).map_err(|e| format!("{e}"))
     }
@@ -1335,7 +1335,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let rows: Vec<serde_json::Value> = handle
-            .contacts_list()
+            .peers().contacts_list()
             .map_err(|e| format!("{e}"))?
             .into_iter()
             .map(|entry| {
@@ -1362,7 +1362,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let card = handle.contact_card_signed().map_err(|e| format!("{e}"))?;
+        let card = handle.peers().contact_card_signed().map_err(|e| format!("{e}"))?;
         let code = base64::engine::general_purpose::URL_SAFE
             .encode(serde_json::to_vec(&card).map_err(|e| format!("{e}"))?);
         Ok(serde_json::json!({
@@ -1390,7 +1390,7 @@ impl<'a> SpacesHandle<'a> {
         }
         VaultState::ensure_managing_device(self.0.vault_path.as_path(), handle.device_id).await?;
         let trust = handle
-            .contacts_import_card(card)
+            .peers_mut().contacts_import_card(card)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "trust": trust }).to_string())
     }
@@ -1412,7 +1412,7 @@ impl<'a> SpacesHandle<'a> {
         }
         VaultState::ensure_managing_device(self.0.vault_path.as_path(), handle.device_id).await?;
         handle
-            .contacts_mark_verified(pubkey)
+            .peers_mut().contacts_mark_verified(pubkey)
             .map_err(|e| format!("{e}"))?;
         Ok("{}".to_string())
     }
@@ -1434,7 +1434,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         VaultState::ensure_managing_device(self.0.vault_path.as_path(), handle.device_id).await?;
-        handle.contacts_remove(pubkey).map_err(|e| format!("{e}"))?;
+        handle.peers_mut().contacts_remove(pubkey).map_err(|e| format!("{e}"))?;
         Ok("{}".to_string())
     }
 
@@ -1456,13 +1456,13 @@ impl<'a> SpacesHandle<'a> {
         }
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
         let contact = handle
-            .contacts_list()
+            .peers().contacts_list()
             .map_err(|e| format!("{e}"))?
             .into_iter()
             .find(|entry| entry.card.identity_signing_pubkey == contact_pubkey)
             .ok_or_else(|| "That person is not in your contacts.".to_string())?;
         let report = handle
-            .outbox_publish(std::path::Path::new(outbox_path), cid, &contact.card)
+            .peers_mut().outbox_publish(std::path::Path::new(outbox_path), cid, &contact.card)
             .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&report).map_err(|e| format!("{e}"))
     }
@@ -1479,7 +1479,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
         let report = handle
-            .outbox_unpublish(std::path::Path::new(outbox_path), cid)
+            .peers_mut().outbox_unpublish(std::path::Path::new(outbox_path), cid)
             .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&report).map_err(|e| format!("{e}"))
     }
@@ -1491,7 +1491,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
         handle
-            .outbox_revoke(std::path::Path::new(outbox_path))
+            .peers_mut().outbox_revoke(std::path::Path::new(outbox_path))
             .map_err(|e| format!("{e}"))
     }
 
@@ -1501,7 +1501,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".to_string());
         }
-        let rows = handle.outbox_list().map_err(|e| format!("{e}"))?;
+        let rows = handle.peers().outbox_list().map_err(|e| format!("{e}"))?;
         // Content keys stay in the sealed registry; never over IPC.
         let mut json = serde_json::to_value(&rows).map_err(|e| format!("{e}"))?;
         if let Some(arr) = json.as_array_mut() {
@@ -1521,7 +1521,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
         let link = handle
-            .outbox_link(std::path::Path::new(outbox_path))
+            .peers_mut().outbox_link(std::path::Path::new(outbox_path))
             .map_err(|e| format!("{e}"))?;
         // The content key stays in the sealed links file; it never
         // crosses IPC.
@@ -1538,7 +1538,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".to_string());
         }
-        let links = handle.outbox_links().map_err(|e| format!("{e}"))?;
+        let links = handle.peers().outbox_links().map_err(|e| format!("{e}"))?;
         // Strip content keys from the IPC surface (F6: raw symmetric
         // keys must not cross the socket).
         let mut json = serde_json::to_value(&links).map_err(|e| format!("{e}"))?;
@@ -1559,7 +1559,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
         let id = uuid::Uuid::parse_str(outbox_id).map_err(|_| "Invalid outbox ID.".to_string())?;
-        handle.outbox_forget(id).map_err(|e| format!("{e}"))
+        handle.peers_mut().outbox_forget(id).map_err(|e| format!("{e}"))
     }
 
     pub async fn outbox_read(&self, outbox_id: &str, cipher_id: &str) -> Result<String, String> {
@@ -1570,7 +1570,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let oid = uuid::Uuid::parse_str(outbox_id).map_err(|_| "Invalid outbox ID.".to_string())?;
         let cid = uuid::Uuid::parse_str(cipher_id).map_err(|_| "Invalid item ID.".to_string())?;
-        let opened = handle.outbox_read(oid, cid).map_err(|e| format!("{e}"))?;
+        let opened = handle.peers().outbox_read(oid, cid).map_err(|e| format!("{e}"))?;
         serde_json::to_string(&opened).map_err(|e| format!("{e}"))
     }
 
@@ -1582,7 +1582,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let oid = uuid::Uuid::parse_str(outbox_id).map_err(|_| "Invalid outbox ID.".to_string())?;
         let rows = handle
-            .outbox_list_entries(oid)
+            .peers().outbox_list_entries(oid)
             .map_err(|e| format!("{e}"))?;
         serde_json::to_string(&rows).map_err(|e| format!("{e}"))
     }
@@ -1615,7 +1615,7 @@ impl<'a> SpacesHandle<'a> {
             .parse::<uuid::Uuid>()
             .map_err(|_| "That entry id is not valid.".to_string())?;
         handle
-            .assign_cipher_to_collection(cipher_id, cid)
+            .ciphers_mut().assign_cipher_to_collection(cipher_id, cid)
             .map_err(|e| format!("{e}"))?;
         Ok("{}".to_string())
     }
@@ -1629,7 +1629,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let removed = handle.collections_sweep().map_err(|e| e.to_string())?;
+        let removed = handle.spaces_mut().collections_sweep().map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "removed": removed.len() }).to_string())
     }
 
@@ -1646,7 +1646,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let report = handle.space_prepare().map_err(|e| e.to_string())?;
+        let report = handle.spaces_mut().space_prepare().map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "smk_fresh": report.smk_fresh,
             "wrapped": report.wrapped,
@@ -1667,7 +1667,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let st = handle.space_status().map_err(|e| e.to_string())?;
+        let st = handle.spaces().space_status().map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "prepared": st.prepared,
             "wrapped": st.wrapped,
@@ -1686,7 +1686,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let r = handle.space_flip().map_err(|e| e.to_string())?;
+        let r = handle.spaces_mut().space_flip().map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "already_flipped": r.already_flipped,
             "files_reencrypted": r.files_reencrypted,
@@ -1720,7 +1720,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         handle
-            .member_set_minor(uuid, minor)
+            .spaces_mut().member_set_minor(uuid, minor)
             .map_err(|e| e.to_string())
     }
 
@@ -1748,7 +1748,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        if let Err(e) = handle.assert_op_quorum(
+        if let Err(e) = handle.spaces().assert_op_quorum(
             "member_role",
             &serde_json::json!({ "member_id": member_id, "to": role }),
         ) {
@@ -1757,7 +1757,7 @@ impl<'a> SpacesHandle<'a> {
             return Err(e.to_string());
         }
         handle
-            .member_set_role(uuid, parsed)
+            .spaces_mut().member_set_role(uuid, parsed)
             .map(|v| v.to_string())
             .map_err(|e| e.to_string())
     }
@@ -1775,7 +1775,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        handle.space_set_purpose(purpose).map_err(|e| e.to_string())
+        handle.spaces_mut().space_set_purpose(purpose).map_err(|e| e.to_string())
     }
 
     pub async fn space_rotate_root(&self) -> Result<String, String> {
@@ -1784,7 +1784,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        handle.rotate_root_key().map_err(|e| e.to_string())?;
+        handle.keys_mut().rotate_root_key().map_err(|e| e.to_string())?;
         // D78: the autosync coordinator caches the enrollment-proof
         // verifier at activation; rotation invalidates it. Refresh so
         // background pulls accept new-epoch proofs without a relock.
@@ -1805,7 +1805,7 @@ impl<'a> SpacesHandle<'a> {
         }
         // The fixed kit threshold may arm an ask; ship it promptly so the
         // co-admin sees it on the next pull (space_migrate precedent).
-        match handle.space_recovery_kit_enable() {
+        match handle.spaces().space_recovery_kit_enable() {
             Ok(phrase) => Ok(serde_json::json!({ "phrase": phrase }).to_string()),
             Err(e) => {
                 drop(guard);
@@ -1821,7 +1821,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        match handle.space_recovery_kit_disable() {
+        match handle.spaces().space_recovery_kit_disable() {
             Ok(removed) => Ok(serde_json::json!({ "removed": removed }).to_string()),
             Err(e) => {
                 drop(guard);
@@ -1873,7 +1873,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let enabled = handle
-            .space_recovery_kit_status()
+            .spaces().space_recovery_kit_status()
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "enabled": enabled }).to_string())
     }
@@ -1925,7 +1925,7 @@ impl<'a> SpacesHandle<'a> {
             // the sync address needs a second admin's confirmation. The
             // digest binds the TRIMMED url only, so two admins spelling
             // the same move differently still approve one ask.
-            let gate = handle.assert_op_quorum(
+            let gate = handle.spaces().assert_op_quorum(
                 "space_migrate",
                 &serde_json::json!({ "clone_url": new_url }),
             );
@@ -2168,7 +2168,7 @@ impl<'a> SpacesHandle<'a> {
             let current = settings.quorum_admin_ops.unwrap_or(1).max(1);
             if (n as u8) < current
                 && let Err(e) =
-                    handle.assert_op_quorum("quorum_lower", &serde_json::json!({ "to": n }))
+                    handle.spaces().assert_op_quorum("quorum_lower", &serde_json::json!({ "to": n }))
             {
                 drop(guard);
                 self.ship_pending_approval().await;
@@ -2186,7 +2186,7 @@ impl<'a> SpacesHandle<'a> {
             let id = uuid::Uuid::parse_str(s)
                 .map_err(|_| "default_add_collection must be a UUID string".to_string())?;
             if !handle
-                .collections_list()
+                .spaces().collections_list()
                 .map_err(|e| e.to_string())?
                 .iter()
                 .any(|(cid, _, _)| *cid == id)
@@ -2237,7 +2237,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let rows = handle.pending_op_approvals();
+        let rows = handle.spaces().pending_op_approvals();
         Ok(serde_json::json!({ "pending": rows }).to_string())
     }
 
@@ -2249,7 +2249,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let report = handle.access_review().map_err(|e| e.to_string())?;
+        let report = handle.spaces().access_review().map_err(|e| e.to_string())?;
         Ok(report.to_string())
     }
 
@@ -2262,7 +2262,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let feed = handle
-            .activity_timeline(limit.clamp(1, 500) as usize)
+            .spaces().activity_timeline(limit.clamp(1, 500) as usize)
             .map_err(|e| e.to_string())?;
         Ok(feed.to_string())
     }
@@ -2281,7 +2281,7 @@ impl<'a> SpacesHandle<'a> {
             .as_object()
             .ok_or("The payload must be an object of policy recommendations.")?
             .clone();
-        handle.policies_set(map).map_err(|e| e.to_string())
+        handle.spaces().policies_set(map).map_err(|e| e.to_string())
     }
 
     /// Advisory org policies (S4-6): read what is published. Any
@@ -2293,7 +2293,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let published = handle.policies_list().map_err(|e| e.to_string())?;
+        let published = handle.spaces().policies_list().map_err(|e| e.to_string())?;
         let policies = published
             .and_then(|v| v.get("policies").cloned())
             .unwrap_or_else(|| serde_json::json!({}));
@@ -2363,7 +2363,7 @@ impl<'a> SpacesHandle<'a> {
         let access = Self::parse_request_access(&v)?;
         let note = v["note"].as_str().unwrap_or("");
         let request_id = handle
-            .collection_access_request(collection_id, access, note)
+            .spaces_mut().collection_access_request(collection_id, access, note)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "request_id": request_id.to_string() }).to_string())
     }
@@ -2388,7 +2388,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let rows: Vec<serde_json::Value> = handle
-            .my_access_requests()
+            .spaces().my_access_requests()
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|r| {
@@ -2417,7 +2417,7 @@ impl<'a> SpacesHandle<'a> {
         let request_id =
             uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid request_id: {e}"))?;
         handle
-            .withdraw_access_request(request_id)
+            .spaces_mut().withdraw_access_request(request_id)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "withdrawn": true }).to_string())
     }
@@ -2429,7 +2429,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".into());
         }
-        let (rows, malformed) = handle.access_requests_inbox().map_err(|e| e.to_string())?;
+        let (rows, malformed) = handle.spaces().access_requests_inbox().map_err(|e| e.to_string())?;
         let rows: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|r| {
@@ -2483,7 +2483,7 @@ impl<'a> SpacesHandle<'a> {
             Some(_) => return Err("'expires_at' must be a whole number of unix seconds.".into()),
         };
         let row = handle
-            .approve_access_request(requester_member_id, request_id, access, expires_at)
+            .spaces_mut().approve_access_request(requester_member_id, request_id, access, expires_at)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({
             "approved": true,
@@ -2516,7 +2516,7 @@ impl<'a> SpacesHandle<'a> {
         let requester_member_id =
             uuid::Uuid::parse_str(mid).map_err(|e| format!("Invalid requester_member_id: {e}"))?;
         handle
-            .deny_access_request(requester_member_id, request_id)
+            .spaces_mut().deny_access_request(requester_member_id, request_id)
             .map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "denied": true }).to_string())
     }
@@ -2551,7 +2551,7 @@ impl<'a> SpacesHandle<'a> {
             }
             Some(_) => return Err("'entries' must be a list of catalog rows.".into()),
         }
-        handle.catalog_publish(entries).map_err(|e| e.to_string())?;
+        handle.spaces_mut().catalog_publish(entries).map_err(|e| e.to_string())?;
         Ok(serde_json::json!({ "published": true }).to_string())
     }
 
@@ -2564,7 +2564,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let rows: Vec<serde_json::Value> = handle
-            .catalog_entries()
+            .spaces().catalog_entries()
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|e| {
@@ -2695,7 +2695,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".to_string());
         }
-        let id = handle.collection_create(name).map_err(|e| format!("{e}"))?;
+        let id = handle.spaces_mut().collection_create(name).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "id": id.to_string() }).to_string())
     }
 
@@ -2711,7 +2711,7 @@ impl<'a> SpacesHandle<'a> {
         // marks the managing side so the UI can gate controls.
         let mut rows: Vec<serde_json::Value> = Vec::new();
         if handle.holds_root() {
-            for (id, name, grants) in handle.collections_list().map_err(|e| format!("{e}"))? {
+            for (id, name, grants) in handle.spaces().collections_list().map_err(|e| format!("{e}"))? {
                 rows.push(serde_json::json!({
                     "id": id.to_string(),
                     "name": name,
@@ -2732,7 +2732,7 @@ impl<'a> SpacesHandle<'a> {
                 }));
             }
         } else {
-            for r in handle.my_collections_list().map_err(|e| format!("{e}"))? {
+            for r in handle.spaces().my_collections_list().map_err(|e| format!("{e}"))? {
                 rows.push(serde_json::json!({
                     "id": r.collection_id.to_string(),
                     "name": r.name,
@@ -2818,7 +2818,7 @@ impl<'a> SpacesHandle<'a> {
             Some(_) => return Err("'grants' must be a list of collection entries.".into()),
         }
         let t = handle
-            .template_create(name, role, grants)
+            .peers_mut().template_create(name, role, grants)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({
             "id": t.id.to_string(),
@@ -2840,7 +2840,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
         let rows: Vec<serde_json::Value> = handle
-            .templates_list()
+            .peers().templates_list()
             .map_err(|e| format!("{e}"))?
             .into_iter()
             .map(|t| {
@@ -2868,7 +2868,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let id = uuid::Uuid::parse_str(template_id)
             .map_err(|_| "That template id is not valid.".to_string())?;
-        handle.template_delete(id).map_err(|e| format!("{e}"))?;
+        handle.peers_mut().template_delete(id).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "deleted": true }).to_string())
     }
 
@@ -2881,7 +2881,7 @@ impl<'a> SpacesHandle<'a> {
         }
         let uuid = uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid collection id: {e}"))?;
         handle
-            .collection_rename(uuid, name)
+            .spaces_mut().collection_rename(uuid, name)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -2894,7 +2894,7 @@ impl<'a> SpacesHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
         let uuid = uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid collection id: {e}"))?;
-        handle.collection_delete(uuid).map_err(|e| format!("{e}"))?;
+        handle.spaces_mut().collection_delete(uuid).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
 
@@ -2937,7 +2937,7 @@ impl<'a> SpacesHandle<'a> {
                 .map_err(|e| format!("Invalid access: {e}"))?;
         let expires_at = payload["expires_at"].as_u64();
         handle
-            .collection_grant(uuid, target, access, expires_at)
+            .spaces_mut().collection_grant(uuid, target, access, expires_at)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -2974,7 +2974,7 @@ impl<'a> SpacesHandle<'a> {
             baluard_core::vault::collections::GrantTarget::Member { id: member }
         };
         handle
-            .collection_revoke(uuid, target)
+            .spaces_mut().collection_revoke(uuid, target)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -2987,7 +2987,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".to_string());
         }
-        let rows = handle.groups_list().map_err(|e| format!("{e}"))?;
+        let rows = handle.spaces().groups_list().map_err(|e| format!("{e}"))?;
         let groups: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|(id, name, members)| {
@@ -3010,7 +3010,7 @@ impl<'a> SpacesHandle<'a> {
         let parsed: serde_json::Value =
             serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
         let name = parsed["name"].as_str().ok_or("Missing name in payload")?;
-        let id = handle.group_create(name).map_err(|e| format!("{e}"))?;
+        let id = handle.spaces_mut().group_create(name).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "id": id.to_string() }).to_string())
     }
 
@@ -3025,7 +3025,7 @@ impl<'a> SpacesHandle<'a> {
         let id = parsed["id"].as_str().ok_or("Missing id in payload")?;
         let id = uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid id: {e}"))?;
         let name = parsed["name"].as_str().ok_or("Missing name in payload")?;
-        handle.group_rename(id, name).map_err(|e| format!("{e}"))?;
+        handle.spaces_mut().group_rename(id, name).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
 
@@ -3039,7 +3039,7 @@ impl<'a> SpacesHandle<'a> {
             serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
         let id = parsed["id"].as_str().ok_or("Missing id in payload")?;
         let id = uuid::Uuid::parse_str(id).map_err(|e| format!("Invalid id: {e}"))?;
-        handle.group_delete(id).map_err(|e| format!("{e}"))?;
+        handle.spaces_mut().group_delete(id).map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
 
@@ -3059,7 +3059,7 @@ impl<'a> SpacesHandle<'a> {
         let member_id =
             uuid::Uuid::parse_str(member_id).map_err(|e| format!("Invalid member_id: {e}"))?;
         handle
-            .group_member_add(id, member_id)
+            .spaces_mut().group_member_add(id, member_id)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -3080,7 +3080,7 @@ impl<'a> SpacesHandle<'a> {
         let member_id =
             uuid::Uuid::parse_str(member_id).map_err(|e| format!("Invalid member_id: {e}"))?;
         handle
-            .group_member_remove(id, member_id)
+            .spaces_mut().group_member_remove(id, member_id)
             .map_err(|e| format!("{e}"))?;
         Ok(serde_json::json!({ "ok": true }).to_string())
     }
@@ -3094,7 +3094,7 @@ impl<'a> SpacesHandle<'a> {
         if !handle.is_unlocked() {
             return Err("Vault is locked. Unlock first.".to_string());
         }
-        let results = handle.outbox_resync_all().map_err(|e| format!("{e}"))?;
+        let results = handle.peers_mut().outbox_resync_all().map_err(|e| format!("{e}"))?;
         let json: Vec<serde_json::Value> = results
             .into_iter()
             .map(|(id, committed)| {

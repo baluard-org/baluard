@@ -2298,7 +2298,7 @@ async fn join_approval_code_auto_approves_manual_queues() {
         .expect("vault creation");
     handle.unlock(MASTER).unwrap();
     let code = handle
-        .invite_create(baluard_core::vault::members::MemberRole::Editor, None)
+        .spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Editor, None)
         .expect("invite");
     let mut s = handle.get_settings().unwrap();
     s.join_approval = baluard_core::vault::manifest::JoinApproval::Code;
@@ -2329,7 +2329,7 @@ async fn join_approval_code_auto_approves_manual_queues() {
     // join queue.
     let mut admin = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
     admin.unlock(MASTER).unwrap();
-    let req_id = admin.join_queue_submit(&intro_code).expect("stage");
+    let req_id = admin.spaces_mut().join_queue_submit(&intro_code).expect("stage");
     drop(admin);
 
     // The unlock tail runs the inline (no-remote) sweep: the staged ask
@@ -2360,7 +2360,7 @@ async fn join_approval_code_auto_approves_manual_queues() {
     let code2 = {
         let mut h = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
         h.unlock(MASTER).unwrap();
-        h.invite_create(baluard_core::vault::members::MemberRole::Viewer, None)
+        h.spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Viewer, None)
             .expect("invite2")
     };
     let clone_dir2 = tempfile::tempdir().unwrap();
@@ -2371,7 +2371,7 @@ async fn join_approval_code_auto_approves_manual_queues() {
             .expect("introduction2");
     let mut admin2 = baluard_core::vault::handle::VaultHandle::open(&path).expect("reopen");
     admin2.unlock(MASTER).unwrap();
-    let req2 = admin2.join_queue_submit(&intro2).expect("stage2");
+    let req2 = admin2.spaces_mut().join_queue_submit(&intro2).expect("stage2");
     drop(admin2);
     state.lock().await.expect("lock");
     state.unlock(MASTER).await.expect("re-unlock");
@@ -2620,7 +2620,7 @@ async fn recover_kit_route_parses_and_resolves_slug() {
     // device keystore lives in this vault dir), proving the full path.
     let mut handle = baluard_core::vault::handle::VaultHandle::open(&vault_path).unwrap();
     handle.unlock(&password).unwrap();
-    let phrase = handle.space_recovery_kit_enable().unwrap();
+    let phrase = handle.spaces().space_recovery_kit_enable().unwrap();
     drop(handle);
 
     let slug = baluard_core::vault::slug::normalize_slug("kitroute");
@@ -2935,8 +2935,8 @@ async fn family_default_add_collection_sugar() {
 
     // A member (Editor, live) with Write grants on TWO collections:
     // the multi-writable refusal case.
-    let chores = handle.collection_create("Chores").unwrap();
-    let kids = handle.collection_create("Kids").unwrap();
+    let chores = handle.spaces_mut().collection_create("Chores").unwrap();
+    let kids = handle.spaces_mut().collection_create("Kids").unwrap();
     let member_id = uuid::Uuid::new_v4();
     // The member's wrap pubkey must be the REBOUND device identity's
     // public half, or collection_grant mints no wrap and the honest
@@ -2968,7 +2968,7 @@ async fn family_default_add_collection_sugar() {
     baluard_core::vault::members::write_member(&vault_path, &member).unwrap();
     let grant_target = baluard_core::vault::collections::GrantTarget::Member { id: member_id };
     handle
-        .collection_grant(
+        .spaces_mut().collection_grant(
             chores,
             grant_target.clone(),
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -2976,7 +2976,7 @@ async fn family_default_add_collection_sugar() {
         )
         .unwrap();
     handle
-        .collection_grant(
+        .spaces_mut().collection_grant(
             kids,
             grant_target,
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -3070,8 +3070,8 @@ async fn family_default_add_collection_sugar() {
         .unwrap();
     handle_b.unlock(MASTER).unwrap();
     let device_b = handle_b.device_id;
-    let c1 = handle_b.collection_create("One").unwrap();
-    let c2 = handle_b.collection_create("Two").unwrap();
+    let c1 = handle_b.spaces_mut().collection_create("One").unwrap();
+    let c2 = handle_b.spaces_mut().collection_create("Two").unwrap();
     let member_b = uuid::Uuid::new_v4();
     let mut row = member.clone();
     row.id = member_b;
@@ -3085,7 +3085,7 @@ async fn family_default_add_collection_sugar() {
     baluard_core::vault::members::write_member(&path2, &row).unwrap();
     let grant_target_b = baluard_core::vault::collections::GrantTarget::Member { id: member_b };
     handle_b
-        .collection_grant(
+        .spaces_mut().collection_grant(
             c1,
             grant_target_b.clone(),
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -3093,7 +3093,7 @@ async fn family_default_add_collection_sugar() {
         )
         .unwrap();
     handle_b
-        .collection_grant(
+        .spaces_mut().collection_grant(
             c2,
             grant_target_b,
             baluard_core::vault::collections::CollectionAccess::Write,
@@ -3294,7 +3294,7 @@ async fn family_replace_device_resets_rotates_and_carries_minor() {
         },
     )
     .unwrap();
-    handle.member_set_minor(member_id, true).unwrap();
+    handle.spaces_mut().member_set_minor(member_id, true).unwrap();
     drop(handle);
     let state = Arc::new(VaultState::new(vault_path.clone()));
     state.open().await.expect("vault open");
@@ -3382,7 +3382,7 @@ async fn family_leave_journey_files_lists_and_approves() {
         .family_shared_collection
         .unwrap();
     // Enable the kit so the approval must re-issue it.
-    let _old_phrase = handle.space_recovery_kit_enable().unwrap();
+    let _old_phrase = handle.spaces().space_recovery_kit_enable().unwrap();
     // A live ADMIN leaver (guardian) with a device binding and a
     // Shared Read grant: guardian departures force the kit re-issue.
     let leaver_id = uuid::Uuid::new_v4();
@@ -5569,7 +5569,7 @@ async fn join_introduce_validates_consumes_and_polls() {
     handle.unlock(MASTER).unwrap();
     let vault_id = handle.vault_id;
     let code = handle
-        .invite_create(baluard_core::vault::members::MemberRole::Editor, None)
+        .spaces_mut().invite_create(baluard_core::vault::members::MemberRole::Editor, None)
         .expect("invite");
     drop(handle);
 

@@ -446,7 +446,7 @@ fn print_family_wizard(
         let username =
             prompt_password_optional("  Their forge username for repo access (Enter for none): ");
         let username = (!username.is_empty()).then_some(username);
-        match handle.invite_create_with_embedded_grants(
+        match handle.peers_mut().invite_create_with_embedded_grants(
             MemberRole::Admin,
             username,
             shared_grants("Co-guardian (Shared read)"),
@@ -475,14 +475,14 @@ fn print_family_wizard(
         );
         let username = (!username.is_empty()).then_some(username);
         let made = (|| -> Result<String, baluard_core::BaluardError> {
-            let collection = handle.collection_create(&child)?;
+            let collection = handle.spaces_mut().collection_create(&child)?;
             let mut grants = shared_grants(&format!("{child} (Shared read + own collection)"));
             grants.grants.push(TemplateGrant {
                 collection_id: collection,
                 access: CollectionAccess::Write,
                 expires_in_days: None,
             });
-            let code = handle.invite_create_with_embedded_grants(
+            let code = handle.peers_mut().invite_create_with_embedded_grants(
                 MemberRole::Editor,
                 username,
                 grants,
@@ -634,7 +634,7 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
         if has_remote {
             let _ = baluard_runtime::sync::pull(path, &auth);
         }
-        match handle.migrate_vault_to_v4() {
+        match handle.keys().migrate_vault_to_v4() {
             Ok(migrated) if migrated > 0 && has_remote => {
                 if let Err(e) = baluard_runtime::sync::sync_auto(path, &auth) {
                     eprintln!("Warning: post-migration sync deferred: {e}");
@@ -648,7 +648,7 @@ fn unlock_direct(vault_path: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("Vault unlocked (direct).");
     println!("  Vault ID:  {}", handle.vault_id);
     println!("  Device:    {}", handle.device_id);
-    println!("  Ciphers:   {}", handle.list_cipher_ids()?.len());
+    println!("  Ciphers:   {}", handle.ciphers().list_cipher_ids()?.len());
     println!();
     println!("(Direct mode: vault locks on process exit. Use daemon mode for persistence.)");
     Ok(())
@@ -697,7 +697,7 @@ pub fn handle_add(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            let cipher_id = handle.add_cipher(&input)?;
+            let cipher_id = handle.ciphers_mut().add_cipher(&input)?;
             println!("Entry added: {cipher_id}");
             Ok(())
         }
@@ -819,7 +819,7 @@ pub fn handle_get(
         ConnectMode::Direct => {
             let handle = unlock_vault_direct(vault_path)?;
 
-            match handle.get_cipher(cipher_id)? {
+            match handle.ciphers().get_cipher(cipher_id)? {
                 CipherRead::Decrypted(c) => match output {
                     // Shared serializer: identical JSON to the daemon's
                     // vault.get (flat top-level fields AND the nested kind).
@@ -1095,9 +1095,9 @@ fn list_direct(
     // Try CipherMeta listing (requires unlock)
     if handle.is_unlocked() {
         let metas = if archived {
-            handle.list_archived_meta()?
+            handle.ciphers().list_archived_meta()?
         } else {
-            handle.list_cipher_meta()?
+            handle.ciphers().list_cipher_meta()?
         };
         if json {
             let rows: Vec<serde_json::Value> = metas
@@ -1129,7 +1129,7 @@ fn list_direct(
         println!("{} cipher(s)", metas.len());
     } else {
         // Locked: fall back to IDs only
-        let ids = handle.list_cipher_ids()?;
+        let ids = handle.ciphers().list_cipher_ids()?;
         if ids.is_empty() {
             println!("No entries found.");
             return Ok(());
@@ -2925,21 +2925,21 @@ pub fn handle_trash_list(
                 VaultHandle::open(path)?
             };
             if !handle.is_unlocked() {
-                let ids = handle.list_trash_ids()?;
+                let ids = handle.ciphers().list_trash_ids()?;
                 for id in &ids {
                     println!("{id}");
                 }
                 println!("{} entr(y|ies) (locked, unlock for details)", ids.len());
                 return Ok(());
             }
-            let entries = handle.list_trash_entries()?;
+            let entries = handle.ciphers().list_trash_entries()?;
             if entries.is_empty() {
                 println!("Trash is empty.");
                 return Ok(());
             }
             for (id, _) in &entries {
                 if let Ok(baluard_core::vault::handle::CipherRead::Decrypted(ref c)) =
-                    handle.get_cipher(*id)
+                    handle.ciphers().get_cipher(*id)
                 {
                     let ctype = format!("{:?}", c.kind.cipher_type()).to_lowercase();
                     let username = match &c.kind {
@@ -2976,7 +2976,7 @@ pub fn handle_trash_restore(
             Ok(())
         }
         ConnectMode::Direct => {
-            unlock_vault_direct(vault_path)?.restore_cipher(cipher_id)?;
+            unlock_vault_direct(vault_path)?.ciphers().restore_cipher(cipher_id)?;
             println!("Restored.");
             Ok(())
         }
@@ -3016,7 +3016,7 @@ pub fn handle_trash_purge(
             Ok(())
         }
         ConnectMode::Direct => {
-            let count = unlock_vault_direct(vault_path)?.purge_old_trash(days)?;
+            let count = unlock_vault_direct(vault_path)?.ciphers().purge_old_trash(days)?;
             println!(
                 "{count} entr(y|ies) permanently deleted ({}).",
                 purge_scope(days)
@@ -3095,10 +3095,10 @@ fn vault_empty_direct(
         return Err("vault is locked; unlock first".into());
     }
 
-    let live = handle.list_cipher_ids()?.len();
-    let trash = handle.list_trash_ids()?.len();
-    let folders = handle.list_folders()?.len();
-    let tags = handle.list_tags()?.len();
+    let live = handle.ciphers().list_cipher_ids()?.len();
+    let trash = handle.ciphers().list_trash_ids()?.len();
+    let folders = handle.ciphers().list_folders()?.len();
+    let tags = handle.ciphers().list_tags()?.len();
     if !yes {
         println!("Removes: {live} entries ({trash} in trash), {folders} folders, {tags} tags");
         println!("Keeps: settings, devices, collections, members, sync setup");
@@ -3111,7 +3111,7 @@ fn vault_empty_direct(
     baluard_core::vault::recovery_kit::verify_recovery_phrase(path, &phrase)
         .map_err(|e| format!("{e}"))?;
 
-    let report = handle.empty_entries().map_err(|e| format!("{e}"))?;
+    let report = handle.ciphers().empty_entries().map_err(|e| format!("{e}"))?;
 
     let auth = baluard_runtime::sync::SyncAuth::from_handle(&handle);
     let note = match baluard_runtime::sync::finish_empty(path, &auth, rewrite_history) {
@@ -3272,7 +3272,7 @@ pub fn handle_delete(
             // Auto-unlock when BALUARD_PASSWORD is set so scripting/tests can
             // chain `add` → `delete` without an explicit `unlock` step.
             let handle = unlock_vault_direct(vault_path)?;
-            handle.delete_cipher(cipher_id)?;
+            handle.ciphers().delete_cipher(cipher_id)?;
             println!("Entry deleted.");
             Ok(())
         }
@@ -3302,7 +3302,7 @@ pub fn handle_archive(
             // chain `add` → `archive` without an explicit `unlock` step.
             let mut handle = unlock_vault_direct(vault_path)?;
             let cipher_id = uuid::Uuid::parse_str(id).map_err(|_| "invalid UUID")?;
-            handle.archive_cipher(cipher_id)?;
+            handle.ciphers_mut().archive_cipher(cipher_id)?;
             println!("Cipher archived: {id}");
             Ok(())
         }
@@ -3329,7 +3329,7 @@ pub fn handle_unarchive(
             // Auto-unlock when BALUARD_PASSWORD is set (see handle_archive).
             let mut handle = unlock_vault_direct(vault_path)?;
             let cipher_id = uuid::Uuid::parse_str(id).map_err(|_| "invalid UUID")?;
-            handle.unarchive_cipher(cipher_id)?;
+            handle.ciphers_mut().unarchive_cipher(cipher_id)?;
             println!("Cipher unarchived: {id}");
             Ok(())
         }
@@ -3426,7 +3426,7 @@ pub fn handle_pq_status(
         }
         ConnectMode::Direct => {
             let handle = unlock_vault_direct(vault_path)?;
-            serde_json::to_value(handle.pq_fleet_status()?)?
+            serde_json::to_value(handle.keys().pq_fleet_status()?)?
         }
     };
     let all_updated = data["all_hybrid"].as_bool().unwrap_or(false);
@@ -3481,7 +3481,7 @@ pub fn handle_pq_upgrade(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            let report = handle.rotate_pq_epoch(remove_outdated)?;
+            let report = handle.keys_mut().rotate_pq_epoch(remove_outdated)?;
             serde_json::to_value(report)?
         }
     };
@@ -3684,7 +3684,7 @@ pub fn handle_device_revoke(
             println!("Revoking device: {} ({})", target_name, device_id);
 
             // Revoke + rekey: rotates root key, re-encrypts ciphers, writes keywrap
-            let result = handle.revoke_device_and_rekey(device_id)?;
+            let result = handle.keys_mut().revoke_device_and_rekey(device_id)?;
 
             // Clean activity index
             baluard_core::device_manager::DeviceActivityIndex::remove_device(path, &device_id)?;
@@ -4661,7 +4661,7 @@ pub fn handle_edit(
             let mut handle = unlock_vault_direct(vault_path)?;
 
             let cipher_id = uuid::Uuid::parse_str(id).map_err(|_| "invalid UUID")?;
-            let existing = handle.get_cipher(cipher_id)?;
+            let existing = handle.ciphers().get_cipher(cipher_id)?;
             let existing_cipher = match existing {
                 CipherRead::Decrypted(c) => c,
                 CipherRead::Locked(_) => return Err("Cipher not found or vault locked".into()),
@@ -4692,7 +4692,7 @@ pub fn handle_edit(
                     .unwrap_or_else(|| existing_cipher.tags.clone()),
             };
 
-            handle.update_cipher(cipher_id, &input)?;
+            handle.ciphers_mut().update_cipher(cipher_id, &input)?;
             println!("Entry updated.");
             Ok(())
         }
@@ -4909,7 +4909,7 @@ pub fn handle_folder_create(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            let id = handle.create_folder(name)?;
+            let id = handle.ciphers_mut().create_folder(name)?;
             println!("Folder created: {id}");
             Ok(())
         }
@@ -4942,7 +4942,7 @@ pub fn handle_folder_list(
         }
         ConnectMode::Direct => {
             let handle = unlock_vault_direct(vault_path)?;
-            let folders = handle.list_folders()?;
+            let folders = handle.ciphers().list_folders()?;
             if folders.is_empty() {
                 println!("No folders.");
                 return Ok(());
@@ -4977,7 +4977,7 @@ pub fn handle_folder_rename(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            handle.rename_folder(folder_id, name)?;
+            handle.ciphers_mut().rename_folder(folder_id, name)?;
             println!("Folder renamed.");
             Ok(())
         }
@@ -5003,7 +5003,7 @@ pub fn handle_folder_delete(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            handle.delete_folder(folder_id)?;
+            handle.ciphers_mut().delete_folder(folder_id)?;
             println!("Folder deleted. Entries moved to unassigned.");
             Ok(())
         }
@@ -5527,7 +5527,7 @@ pub fn handle_tag_create(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            handle.create_tag(name)?;
+            handle.ciphers_mut().create_tag(name)?;
             println!("Tag '{}' created.", name);
             Ok(())
         }
@@ -5558,7 +5558,7 @@ pub fn handle_tag_list(
         }
         ConnectMode::Direct => {
             let handle = unlock_vault_direct(vault_path)?;
-            let tags = handle.list_tags()?;
+            let tags = handle.ciphers().list_tags()?;
             if tags.is_empty() {
                 println!("No tags found.");
             } else {
@@ -5591,7 +5591,7 @@ pub fn handle_tag_rename(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            let updated = handle.rename_tag(old, new)?;
+            let updated = handle.ciphers_mut().rename_tag(old, new)?;
             println!(
                 "Tag '{}' renamed to '{}' ({} entries updated).",
                 old, new, updated
@@ -5621,7 +5621,7 @@ pub fn handle_tag_delete(
         }
         ConnectMode::Direct => {
             let mut handle = unlock_vault_direct(vault_path)?;
-            let updated = handle.delete_tag(name)?;
+            let updated = handle.ciphers_mut().delete_tag(name)?;
             println!("Tag '{}' removed from {} entries.", name, updated);
             Ok(())
         }
@@ -5653,14 +5653,14 @@ pub fn handle_passkey_list(
         }
         ConnectMode::Direct => {
             let handle = unlock_vault_direct(vault_path)?;
-            let metas = handle.list_cipher_meta()?;
+            let metas = handle.ciphers().list_cipher_meta()?;
             let mut passkeys = Vec::new();
             use baluard_core::vault::handle::CipherRead;
             for meta in &metas {
                 if meta.cipher_type != baluard_core::types::CipherType::Login {
                     continue;
                 }
-                if let Ok(CipherRead::Decrypted(ref c)) = handle.get_cipher(meta.id)
+                if let Ok(CipherRead::Decrypted(ref c)) = handle.ciphers().get_cipher(meta.id)
                     && let baluard_core::types::CipherKind::Login(data) = &c.kind
                     && let Some(ref fido2_list) = data.fido2_credentials
                 {
@@ -5706,7 +5706,7 @@ pub fn handle_passkey_delete(
             let mut handle = unlock_vault_direct(vault_path)?;
             let uuid = uuid::Uuid::parse_str(id)?;
             use baluard_core::vault::handle::CipherRead;
-            let cipher = match handle.get_cipher(uuid) {
+            let cipher = match handle.ciphers().get_cipher(uuid) {
                 Ok(CipherRead::Decrypted(c)) => c,
                 _ => return Err("Cipher not found".into()),
             };
@@ -5728,7 +5728,7 @@ pub fn handle_passkey_delete(
                         && data.totp_uri.is_none()
                     {
                         drop(cipher);
-                        return handle.delete_cipher(uuid).map_err(|e| e.into());
+                        return handle.ciphers().delete_cipher(uuid).map_err(|e| e.into());
                     }
                     // Field assignment, not struct-update: the tail would
                     // move fields out of a Drop type.
@@ -5753,7 +5753,7 @@ pub fn handle_passkey_delete(
                         archived: cipher.archived,
                     };
                     drop(cipher);
-                    handle.update_cipher(uuid, &input)?;
+                    handle.ciphers_mut().update_cipher(uuid, &input)?;
                 }
                 _ => return Err("Not a Login cipher".into()),
             }
@@ -5784,7 +5784,7 @@ pub fn handle_passkey_rename(
             let mut handle = unlock_vault_direct(vault_path)?;
             let uuid = uuid::Uuid::parse_str(id)?;
             use baluard_core::vault::handle::CipherRead;
-            let cipher = match handle.get_cipher(uuid) {
+            let cipher = match handle.ciphers().get_cipher(uuid) {
                 Ok(CipherRead::Decrypted(c)) => c,
                 _ => return Err("Cipher not found".into()),
             };
@@ -5820,7 +5820,7 @@ pub fn handle_passkey_rename(
                         attachments: cipher.attachments.clone(),
                         archived: cipher.archived,
                     };
-                    handle.update_cipher(uuid, &input)?;
+                    handle.ciphers_mut().update_cipher(uuid, &input)?;
                 }
                 _ => return Err("Not a Login cipher".into()),
             }
@@ -6072,7 +6072,7 @@ fn vaults_recover_kit(
             line.trim().to_string()
         }
     };
-    let device_id = baluard_core::vault::handle::VaultHandle::recover_device_with_kit(
+    let device_id = baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
         &vault_path,
         &phrase,
         &password,

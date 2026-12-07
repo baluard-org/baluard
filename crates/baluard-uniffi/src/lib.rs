@@ -254,7 +254,7 @@ pub async fn recover_kit_for_path(
     }
     let path = std::path::PathBuf::from(vault_path);
     tokio::task::spawn_blocking(move || {
-        baluard_core::vault::handle::VaultHandle::recover_device_with_kit(
+        baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
             &path,
             &phrase,
             &new_password,

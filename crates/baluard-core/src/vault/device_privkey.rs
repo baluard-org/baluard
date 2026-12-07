@@ -2556,16 +2556,16 @@ mod tests {
         let (mut h, _password, _phrase) = audit_vault(dir.path());
         let input: crate::types::CipherInput =
             serde_json::from_value(serde_json::json!({ "name": "future entry" })).unwrap();
-        let id = h.add_cipher(&input).unwrap();
+        let id = h.ciphers_mut().add_cipher(&input).unwrap();
 
-        let path = h.cipher_file_path(id).unwrap();
+        let path = h.ciphers().cipher_file_path(id).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let envelope = crate::vault::envelope::deserialize(&bytes).unwrap();
         let epoch_before = envelope.header.key_epoch;
         let seq_before = envelope.header.update_seq;
 
         // Rebuild the plaintext with a kind tag only a newer client models.
-        let cipher = h.decrypt_cipher_bytes(id, &bytes).unwrap();
+        let cipher = h.ciphers().decrypt_cipher_bytes(id, &bytes).unwrap();
         let mut value = serde_json::to_value(&cipher).unwrap();
         // A kind this build has never heard of. signingKey was the
         // original stand-in and became real, so the fixture invents one.
@@ -2574,7 +2574,7 @@ mod tests {
 
         let tier = crate::types::Tier::fit(json.len()).unwrap();
         let padded = crate::vault::padding::pad(&json, tier).unwrap();
-        let item_key = h.resolve_cipher_item_key(id, epoch_before).unwrap();
+        let item_key = h.ciphers().resolve_cipher_item_key(id, epoch_before).unwrap();
         let aad = crate::crypto::aead::build_aad(
             h.vault_id,
             crate::types::ObjectType::Cipher,
@@ -2603,12 +2603,12 @@ mod tests {
 
         // The setup must read as unparseable to this build.
         assert!(
-            h.decrypt_cipher_bytes(id, &std::fs::read(&path).unwrap())
+            h.ciphers().decrypt_cipher_bytes(id, &std::fs::read(&path).unwrap())
                 .is_err(),
             "setup failed: the future-kind entry still parses"
         );
 
-        h.rotate_root_key().unwrap();
+        h.keys_mut().rotate_root_key().unwrap();
 
         let envelope_after =
             crate::vault::envelope::deserialize(&std::fs::read(&path).unwrap()).unwrap();
@@ -2629,15 +2629,15 @@ mod tests {
         let (mut h, _password, _phrase) = audit_vault(dir.path());
         let input: crate::types::CipherInput =
             serde_json::from_value(serde_json::json!({ "name": "future" })).unwrap();
-        let id = h.add_cipher(&input).unwrap();
+        let id = h.ciphers_mut().add_cipher(&input).unwrap();
 
-        let path = h.cipher_file_path(id).unwrap();
+        let path = h.ciphers().cipher_file_path(id).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         let envelope = crate::vault::envelope::deserialize(&bytes).unwrap();
         let epoch_before = envelope.header.key_epoch;
         let seq_before = envelope.header.update_seq;
 
-        let cipher = h.decrypt_cipher_bytes(id, &bytes).unwrap();
+        let cipher = h.ciphers().decrypt_cipher_bytes(id, &bytes).unwrap();
         let mut value = serde_json::to_value(&cipher).unwrap();
         // A kind this build has never heard of. signingKey was the
         // original stand-in and became real, so the fixture invents one.
@@ -2645,7 +2645,7 @@ mod tests {
         let json = serde_json::to_vec(&value).unwrap();
         let tier = crate::types::Tier::fit(json.len()).unwrap();
         let padded = crate::vault::padding::pad(&json, tier).unwrap();
-        let item_key = h.resolve_cipher_item_key(id, epoch_before).unwrap();
+        let item_key = h.ciphers().resolve_cipher_item_key(id, epoch_before).unwrap();
         let aad = crate::crypto::aead::build_aad(
             h.vault_id,
             crate::types::ObjectType::Cipher,
@@ -2686,7 +2686,7 @@ mod tests {
         )
         .unwrap();
 
-        h.rotate_root_key().unwrap();
+        h.keys_mut().rotate_root_key().unwrap();
 
         let after = crate::vault::envelope::deserialize(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
@@ -3070,7 +3070,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = handle.revoke_device_and_rekey(dev2_id).unwrap();
+        let result = handle.keys_mut().revoke_device_and_rekey(dev2_id).unwrap();
         let txn_path = vault.join(format!("meta/rekey/{}.txn", result.new_epoch));
         let txn_path = if txn_path.exists() {
             txn_path
@@ -3095,7 +3095,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(txn_path).unwrap()).unwrap();
         handle.device_manager.pending_transaction = Some(txn);
 
-        if let Err(e) = handle.finalize_rotation() {
+        if let Err(e) = handle.keys_mut().finalize_rotation() {
             eprintln!("DBG finalize err: {e}");
         }
         assert_eq!(
@@ -3621,10 +3621,10 @@ mod tests {
 
         let input: crate::types::CipherInput =
             serde_json::from_value(serde_json::json!({"name": "tap-per-save"})).unwrap();
-        let id = h.add_cipher(&input).unwrap();
+        let id = h.ciphers_mut().add_cipher(&input).unwrap();
         let update: crate::types::CipherInput =
             serde_json::from_value(serde_json::json!({"name": "tap-per-save-2"})).unwrap();
-        h.update_cipher(id, &update).unwrap();
+        h.ciphers_mut().update_cipher(id, &update).unwrap();
         assert_eq!(
             counter.load(Ordering::SeqCst),
             ops_after_unlock,
@@ -3758,7 +3758,7 @@ mod tests {
         let mut h = VaultHandle::open(dir.path()).unwrap();
         h.unlock(&password).unwrap();
         let before = counter.load(Ordering::SeqCst);
-        h.change_master_password(&password, "new passphrase entirely")
+        h.keys_mut().change_master_password(&password, "new passphrase entirely")
             .unwrap();
         let taps = counter.load(Ordering::SeqCst) - before;
         assert_eq!(taps, 2, "the change re-opened the sealed file (3 taps)");
@@ -3991,7 +3991,7 @@ mod tests {
 
         let mut h = VaultHandle::open(dir.path()).unwrap();
         h.unlock(&password).unwrap();
-        h.rotate_root_key().unwrap();
+        h.keys_mut().rotate_root_key().unwrap();
         h.lock();
         let mut h2 = VaultHandle::open(dir.path()).unwrap();
         h2.unlock(&password).unwrap();
@@ -4001,7 +4001,7 @@ mod tests {
         );
 
         // Password change with the chip present re-keys the seal.
-        h2.change_master_password(&password, "new password 456")
+        h2.keys_mut().change_master_password(&password, "new password 456")
             .unwrap();
         h2.lock();
         let mut h3 = VaultHandle::open(dir.path()).unwrap();
@@ -4011,7 +4011,7 @@ mod tests {
         // so the old password still opens the vault afterwards.
         crate::hwkey::uninstall();
         assert!(
-            h3.change_master_password("new password 456", "another pass 789")
+            h3.keys_mut().change_master_password("new password 456", "another pass 789")
                 .is_err()
         );
         crate::hwkey::install(std::sync::Arc::new(TapMock));
@@ -4083,7 +4083,7 @@ mod tests {
         // Password change re-keys the seed to the new content key.
         let mut h = VaultHandle::open(&vault_path).unwrap();
         h.unlock(&password).unwrap();
-        h.change_master_password(&password, "rotated pass 456")
+        h.keys_mut().change_master_password(&password, "rotated pass 456")
             .unwrap();
         h.lock();
         let new_seal = {

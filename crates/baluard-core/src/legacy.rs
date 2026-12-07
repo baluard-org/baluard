@@ -1383,7 +1383,7 @@ pub async fn close(
     }
 
     if matches!(reason, CloseReason::Denied | CloseReason::Replaced) {
-        handle.rotate_root_key()?;
+        handle.keys_mut().rotate_root_key()?;
     }
     Ok(())
 }
@@ -1901,7 +1901,7 @@ mod tests {
             });
             ci
         };
-        let cipher_id = handle.add_cipher(&input).unwrap();
+        let cipher_id = handle.ciphers_mut().add_cipher(&input).unwrap();
 
         let mock = MockProvider::github();
         let tok = ProviderToken::new("tok", "repo");
@@ -1951,10 +1951,10 @@ mod tests {
         .unwrap();
 
         // Read the item.
-        let meta = view.list_cipher_meta().unwrap();
+        let meta = view.ciphers().list_cipher_meta().unwrap();
         assert_eq!(meta.len(), 1);
         assert_eq!(meta[0].name, "Safe deposit");
-        match view.get_cipher(cipher_id).unwrap() {
+        match view.ciphers().get_cipher(cipher_id).unwrap() {
             crate::vault::handle::CipherRead::Decrypted(c) => {
                 if let crate::types::CipherKind::Login(l) = &c.kind {
                     assert_eq!(l.password.as_deref(), Some("opensesame"));
@@ -2018,7 +2018,7 @@ mod tests {
         let mut view =
             crate::vault::handle::VaultHandle::open_with_root_key(clone.path(), &root_key).unwrap();
         assert!(view.is_unlocked());
-        let list = view.list_cipher_meta().unwrap();
+        let list = view.ciphers().list_cipher_meta().unwrap();
         assert!(list.is_empty());
         let _ = &mut view;
     }

@@ -220,7 +220,7 @@ impl<'a> SyncHandle<'a> {
             ("local", &local_bytes),
             ("remote", &remote_bytes),
         ] {
-            if schema_blocks_typed_merge(&handle.stored_item_schema_bytes(cipher_id, bytes)) {
+            if schema_blocks_typed_merge(&handle.ciphers().stored_item_schema_bytes(cipher_id, bytes)) {
                 drop(guard);
                 return Ok(serde_json::json!({
                     "pending": true,
@@ -232,21 +232,21 @@ impl<'a> SyncHandle<'a> {
             }
         }
 
-        let base_cipher = match handle.decrypt_cipher_bytes(cipher_id, &base_bytes) {
+        let base_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &base_bytes) {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
                 return Ok(cross_epoch_ret("base", format!("{e}"), count));
             }
         };
-        let local_cipher = match handle.decrypt_cipher_bytes(cipher_id, &local_bytes) {
+        let local_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &local_bytes) {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
                 return Ok(cross_epoch_ret("local", format!("{e}"), count));
             }
         };
-        let remote_cipher = match handle.decrypt_cipher_bytes(cipher_id, &remote_bytes) {
+        let remote_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes) {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
@@ -274,7 +274,7 @@ impl<'a> SyncHandle<'a> {
                     handle.vault_id,
                     cipher_id,
                     &merged,
-                    &handle.derive_item_key(cipher_id, epoch),
+                    &handle.ciphers().derive_item_key(cipher_id, epoch),
                     epoch,
                     new_seq,
                 )
@@ -432,14 +432,14 @@ impl<'a> SyncHandle<'a> {
         // Only the raw-blob verdicts apply (same restriction as the merge
         // gate's newer_schema response).
         for bytes in [&local_bytes, &remote_bytes] {
-            if schema_blocks_typed_merge(&handle.stored_item_schema_bytes(cipher_id, bytes)) {
+            if schema_blocks_typed_merge(&handle.ciphers().stored_item_schema_bytes(cipher_id, bytes)) {
                 return Err(
                     "keep_both is unavailable for entries written by a newer app version; use keep local or keep remote"
                         .to_string(),
                 );
             }
         }
-        let remote_cipher = match handle.decrypt_cipher_bytes(cipher_id, &remote_bytes) {
+        let remote_cipher = match handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes) {
             Ok(c) => c,
             Err(e) => {
                 drop(guard);
@@ -473,7 +473,7 @@ impl<'a> SyncHandle<'a> {
             handle.vault_id,
             new_id,
             &remote_input,
-            &handle.derive_item_key(new_id, epoch),
+            &handle.ciphers().derive_item_key(new_id, epoch),
             epoch,
             1, // new cipher: seq starts at 1, mirrors add_cipher
         )

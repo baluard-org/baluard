@@ -869,7 +869,7 @@ async fn migrate_vault_to_v4_on(inner: &RwLock<Option<VaultHandle>>) -> usize {
     if !handle.is_unlocked() {
         return 0;
     }
-    match handle.migrate_vault_to_v4() {
+    match handle.keys().migrate_vault_to_v4() {
         Ok(n) => n,
         Err(e) => {
             log::warn!("[state] v4 vault migration deferred: {e}");
@@ -898,7 +898,7 @@ async fn sweep_grants_if_admin_on(
     if !(is_admin || admin_equivalent) {
         return 0;
     }
-    match handle.collections_sweep() {
+    match handle.spaces_mut().collections_sweep() {
         Ok(rows) => rows.len(),
         Err(e) => {
             log::warn!("[state] grant expiry sweep failed: {e}");
@@ -959,7 +959,7 @@ async fn sweep_join_approvals_if_admin_on(
             username = pending.transport_username;
             role = Some(pending.role);
         }
-        match handle.approve_queued_join(row.req_id) {
+        match handle.spaces_mut().approve_queued_join(row.req_id) {
             Ok(_) => seats.push((username, role)),
             Err(e) => {
                 log::warn!("[state] join auto-approve refused {}: {e}", row.req_id);
@@ -1503,7 +1503,7 @@ impl VaultState {
         let guard = self.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
 
-        let cipher_count = handle.list_cipher_ids().map(|ids| ids.len()).unwrap_or(0);
+        let cipher_count = handle.ciphers().list_cipher_ids().map(|ids| ids.len()).unwrap_or(0);
 
         let json = serde_json::json!({
             "vault_id": handle.vault_id.to_string(),

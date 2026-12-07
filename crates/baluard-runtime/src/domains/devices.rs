@@ -225,7 +225,7 @@ impl<'a> DevicesHandle<'a> {
             return Err("Source vault is locked. Unlock it first.".into());
         }
         Ok(handle
-            .list_cipher_meta()
+            .ciphers().list_cipher_meta()
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|m| m.id)
@@ -1650,12 +1650,12 @@ impl<'a> DevicesHandle<'a> {
         let (keep_pins, protected_ids) = {
             let guard = self.0.inner.read().await;
             let handle = guard.as_ref().ok_or("Vault not opened")?;
-            let mut ids = handle.list_cipher_ids().map_err(|e| e.to_string())?;
-            ids.extend(handle.list_trash_ids().map_err(|e| e.to_string())?);
+            let mut ids = handle.ciphers().list_cipher_ids().map_err(|e| e.to_string())?;
+            ids.extend(handle.ciphers().list_trash_ids().map_err(|e| e.to_string())?);
             let mut keep = std::collections::HashSet::new();
             let mut protected = std::collections::HashSet::new();
             for id in ids {
-                match handle.get_cipher(id) {
+                match handle.ciphers().get_cipher(id) {
                     Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) => {
                         for a in &c.attachments {
                             if !a.blob_sha256.is_empty() {
@@ -1789,8 +1789,8 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
 
-        let mut ids = handle.list_cipher_ids().map_err(|e| e.to_string())?;
-        ids.extend(handle.list_trash_ids().map_err(|e| e.to_string())?);
+        let mut ids = handle.ciphers().list_cipher_ids().map_err(|e| e.to_string())?;
+        ids.extend(handle.ciphers().list_trash_ids().map_err(|e| e.to_string())?);
         let vault_path = handle.path.clone();
         let device_id = handle.device_id.to_string();
         let devkey_seal = handle.devkey_seal();
@@ -1799,7 +1799,7 @@ impl<'a> DevicesHandle<'a> {
             Vec<baluard_core::vault::attachment::AttachmentMeta>,
         )> = Vec::with_capacity(ids.len());
         for id in ids {
-            match handle.get_cipher(id) {
+            match handle.ciphers().get_cipher(id) {
                 Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) => {
                     decrypted.push((c.id, c.attachments.clone()));
                 }
@@ -1849,10 +1849,10 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
 
-        let metas = handle.list_cipher_meta_full().map_err(|e| format!("{e}"))?;
+        let metas = handle.ciphers().list_cipher_meta_full().map_err(|e| format!("{e}"))?;
         let mut ciphers = Vec::new();
         for meta in &metas {
-            match handle.get_cipher(meta.id) {
+            match handle.ciphers().get_cipher(meta.id) {
                 Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) => ciphers.push(*c),
                 _ => continue,
             }
@@ -1878,7 +1878,7 @@ impl<'a> DevicesHandle<'a> {
             let index = handle.load_activity_enc().map_err(|e| format!("{e}"))?;
             let registry = handle.device_manager.registry().clone();
             let names = handle.device_display_names();
-            let pq_fleet = handle.pq_fleet_status().ok();
+            let pq_fleet = handle.keys().pq_fleet_status().ok();
             let can_complete_upgrade = handle.unlocked().holds_root();
             (
                 index,
@@ -2015,7 +2015,7 @@ impl<'a> DevicesHandle<'a> {
             return Err("Vault is locked".into());
         }
         let status = handle
-            .pq_fleet_status()
+            .keys().pq_fleet_status()
             .map_err(|e| format!("security status failed: {e}"))?;
         let mut val = serde_json::to_value(&status).map_err(|e| format!("{e}"))?;
         if let Some(obj) = val.as_object_mut() {
@@ -2038,7 +2038,7 @@ impl<'a> DevicesHandle<'a> {
         }
         let self_device_id = handle.device_id.to_string();
         let report = handle
-            .rotate_pq_epoch(exclude_classic_devices)
+            .keys_mut().rotate_pq_epoch(exclude_classic_devices)
             .map_err(|e| format!("{e}"))?;
         for excluded_id in &report.excluded_device_ids {
             if let Err(e) = baluard_core::device_manager::DeviceActivityIndex::remove_device(
@@ -2129,7 +2129,7 @@ impl<'a> DevicesHandle<'a> {
             let mut guard = self.0.inner.write().await;
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             handle
-                .member_reset(member_id, Some(replacement))
+                .spaces_mut().member_reset(member_id, Some(replacement))
                 .map_err(|e| e.to_string())?
         };
 
@@ -2167,7 +2167,7 @@ impl<'a> DevicesHandle<'a> {
                 if device_id == handle.device_id {
                     continue;
                 }
-                if let Err(e) = handle.revoke_device_and_rekey(device_id) {
+                if let Err(e) = handle.keys_mut().revoke_device_and_rekey(device_id) {
                     // Keep revoking the rest: stopping at the first
                     // failure would leave later stolen devices live.
                     revoke_error = Some(match revoke_error.take() {
@@ -2188,7 +2188,7 @@ impl<'a> DevicesHandle<'a> {
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             if handle.is_unlocked() {
                 for (cid, _access) in &grants_to_restore {
-                    if let Err(e) = handle.collection_rotate_key(*cid, Some(member_id)) {
+                    if let Err(e) = handle.spaces_mut().collection_rotate_key(*cid, Some(member_id)) {
                         rotation_failed.push(format!("{cid}: {e}"));
                     }
                 }
@@ -2237,7 +2237,7 @@ impl<'a> DevicesHandle<'a> {
 
         // Revoke + rekey: rotates root key, re-encrypts ciphers, writes keywrap
         let result = handle
-            .revoke_device_and_rekey(device_id)
+            .keys_mut().revoke_device_and_rekey(device_id)
             .map_err(|e| format!("Revocation failed: {e}"))?;
 
         // Clean activity index
@@ -2279,7 +2279,7 @@ impl<'a> DevicesHandle<'a> {
         // migration on unlock); the registry file is the pre-migration
         // fallback for entries not yet folded.
         let names = handle.device_display_names();
-        let pq_fleet = handle.pq_fleet_status().ok();
+        let pq_fleet = handle.keys().pq_fleet_status().ok();
         let devices: Vec<serde_json::Value> = handle.registry.devices.values().map(|entry| {
             let name = names
                 .get(&entry.device_id.to_string())

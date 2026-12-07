@@ -3627,7 +3627,7 @@ async fn handle_recover_kit(mut req: GatewayRequest, host: &SharedVaultHost) -> 
     // stale device keys in memory. The next unlock reloads from disk.
     host.close(&slug).await;
     let result = match password {
-        Some(password) => baluard_core::vault::handle::VaultHandle::recover_device_with_kit(
+        Some(password) => baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
             &path,
             &phrase,
             &password,

@@ -97,7 +97,7 @@ impl<'a> AuthHandle<'a> {
         let new = new_password.to_string();
         let files_path = vault_path.clone();
         let (new_session_key, new_devkey_seal) = tokio::task::spawn_blocking(move || {
-            VaultHandle::change_master_password_files(
+            baluard_core::vault::key_lifecycle::KeyLifecycleView::change_master_password_files(
                 &files_path,
                 vault_id,
                 device_id,
@@ -115,7 +115,7 @@ impl<'a> AuthHandle<'a> {
         if handle.path != vault_path || handle.device_id != device_id {
             return Err(RuntimeError::VaultSwitched);
         }
-        handle.apply_master_password_change(new_session_key, new_devkey_seal);
+        handle.keys_mut().apply_master_password_change(new_session_key, new_devkey_seal);
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl<'a> AuthHandle<'a> {
         if !handle.is_unlocked() {
             return Err(RuntimeError::Locked);
         }
-        let phrase = handle.rotate_recovery_phrase(old_password)?;
+        let phrase = handle.keys_mut().rotate_recovery_phrase(old_password)?;
         Ok(serde_json::json!({ "phrase": phrase }).to_string())
     }
 

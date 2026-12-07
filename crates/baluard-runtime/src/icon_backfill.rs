@@ -149,11 +149,11 @@ pub async fn start(state: &SharedVaultState) -> Result<String, String> {
             return Err("Vault is locked. Unlock first.".into());
         }
         let mut items = Vec::new();
-        for id in handle.list_cipher_ids().map_err(|e| {
+        for id in handle.ciphers().list_cipher_ids().map_err(|e| {
             state.icon_backfill.claim.store(false, Ordering::SeqCst);
             format!("{e}")
         })? {
-            if let Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) = handle.get_cipher(id)
+            if let Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) = handle.ciphers().get_cipher(id)
             {
                 // Only login URIs and favicon presence survive the
                 // snapshot: cloning the whole kind would carry password
@@ -293,7 +293,7 @@ async fn run(state: SharedVaultState, targets: Vec<BackfillTarget>, vault_id: Uu
             // Same convention as the single-update path; only rebuild
             // when the vault we fetched for is still the unlocked one.
             if handle.is_unlocked() && handle.vault_id == vault_id {
-                let _ = handle.rebuild_tag_index();
+                let _ = handle.ciphers().rebuild_tag_index();
             }
         }
     }
@@ -331,7 +331,7 @@ async fn apply_icon(
     let mut count = 0;
     for id in cipher_ids {
         let Ok(baluard_core::vault::handle::CipherRead::Decrypted(mut cipher)) =
-            handle.get_cipher(*id)
+            handle.ciphers().get_cipher(*id)
         else {
             continue;
         };
@@ -358,7 +358,7 @@ async fn apply_icon(
             tags: cipher.tags.clone(),
         };
         handle
-            .update_cipher(*id, &input)
+            .ciphers_mut().update_cipher(*id, &input)
             .map_err(|e| format!("{e}"))?;
         count += 1;
     }
@@ -537,7 +537,7 @@ mod tests {
         async fn fav_of(state: &SharedVaultState, id: &str) -> Option<String> {
             let guard = state.inner.read().await;
             let handle = guard.as_ref().unwrap();
-            match handle.get_cipher(Uuid::parse_str(id).unwrap()).unwrap() {
+            match handle.ciphers().get_cipher(Uuid::parse_str(id).unwrap()).unwrap() {
                 baluard_core::vault::handle::CipherRead::Decrypted(c) => match &c.kind {
                     CipherKind::Login(l) => l.favicon.as_ref().map(|f| f.data.clone()),
                     _ => None,
