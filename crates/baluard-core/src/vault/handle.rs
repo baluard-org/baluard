@@ -2366,22 +2366,21 @@ impl VaultHandle {
     }
 
     pub fn verify_master_password(&self, master_password: &str) -> Result<bool, BaluardError> {
-        let member = crate::vault::members::load_member_unlock(&self.path, self.device_id)?;
-        let (kek, canary) = if let Some(m) = member {
-            let canary = hex::decode(&m.kek_canary)
-                .map_err(|_| VaultError::Corrupt("member canary".into()))?;
-            let kek = Zeroizing::new(kdf::derive_kek(master_password, &m.kdf_params)?);
-            (kek, canary)
-        } else {
-            let canary_path = self.path.join("meta/kek-canary.enc");
-            if !canary_path.exists() {
-                return Ok(false);
-            }
-            let canary = std::fs::read(&canary_path)
-                .map_err(|e| VaultError::Metadata(format!("reading kek canary: {e}")))?;
-            let kek = Zeroizing::new(kdf::derive_kek(master_password, &self.kdf_params)?);
-            (kek, canary)
-        };
+        if self.path.join("meta/member-unlock.json").exists() {
+            crate::vault::canary::verify_member_unlock_canary(
+                &self.path,
+                self.device_id,
+                master_password,
+            )?;
+            return Ok(true);
+        }
+        let canary_path = self.path.join("meta/kek-canary.enc");
+        if !canary_path.exists() {
+            return Ok(false);
+        }
+        let canary = std::fs::read(&canary_path)
+            .map_err(|e| VaultError::Metadata(format!("reading kek canary: {e}")))?;
+        let kek = Zeroizing::new(kdf::derive_kek(master_password, &self.kdf_params)?);
         let session_key = hkdf_derive::derive_session_key(&kek)?;
         crate::vault::canary::verify_kek_canary(&session_key, &canary)?;
         Ok(true)

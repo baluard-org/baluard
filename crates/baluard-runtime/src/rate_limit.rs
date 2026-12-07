@@ -19,13 +19,11 @@
 //!
 //! Permit API: `claim_attempt` checks backoff/lockout and returns an
 //! `AttemptPermit` whose `commit_success`/`commit_failure` record the
-//! outcome (and `Drop` without commit records nothing). This gives handlers
-//! a structured way to record outcomes; it is NOT a concurrency gate —
-//! concurrent attempts are each allowed and serialized by the caller (e.g.
-//! the PIN escrow mutex holds verify+record as one critical section).
-//! The authoritative brute-force counters are: Argon2id (cost), the on-disk
-//! attempt file for master-password unlock, and the PIN escrow's own
-//! 5-strike counter for PIN unlock.
+//! outcome (and `Drop` without commit records a failure). Only one
+//! in-flight attempt is allowed per vault at a time; concurrent claims
+//! return `ClaimResult::InFlight`. The authoritative brute-force counters
+//! are: Argon2id (cost), the on-disk attempt file for master-password
+//! unlock, and the PIN escrow's own 5-strike counter for PIN unlock.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -67,6 +65,8 @@ impl Default for VaultRateLimit {
 pub enum ClaimResult<'a> {
     /// Slot reserved; caller must commit success/failure or drop the permit.
     Allowed(AttemptPermit<'a>),
+    /// Another verification attempt is already in flight for this vault.
+    InFlight,
     /// In backoff; caller should wait this long before retrying.
     Backoff(Duration),
     /// Locked out; caller must wait until this duration elapses.
@@ -131,12 +131,9 @@ impl RateLimiter {
         }
     }
 
-    /// Check backoff/lockout and return a permit the caller commits with
-    /// `commit_success` / `commit_failure`. This is NOT a concurrency gate:
-    /// concurrent attempts are each allowed (the authoritative brute-force
-    /// defense is Argon2id + the per-path counters, not mutual exclusion
-    /// here). Handlers that need strict serialization (e.g. PIN verify+
-    /// record) hold their own mutex across the critical section.
+    /// Check backoff/lockout/in-flight state and return a permit the caller
+    /// commits with `commit_success` / `commit_failure`. Only one attempt may
+    /// be in flight per vault at a time.
     pub fn claim_attempt(&self, vault_key: &str) -> ClaimResult<'_> {
         let mut state = self
             .state
@@ -161,7 +158,7 @@ impl RateLimiter {
         }
 
         if entry.in_flight {
-            return ClaimResult::Backoff(Duration::from_secs(1));
+            return ClaimResult::InFlight;
         }
         entry.in_flight = true;
 
@@ -234,6 +231,9 @@ pub fn global() -> &'static RateLimiter {
 pub fn claim_vault_attempt(vault_key: &str) -> Result<AttemptPermit<'static>, String> {
     match global().claim_attempt(vault_key) {
         ClaimResult::Allowed(p) => Ok(p),
+        ClaimResult::InFlight => {
+            Err("Another verification attempt is already in progress. Please wait.".into())
+        }
         ClaimResult::Backoff(d) => Err(format!(
             "Too many failed attempts. Wait {}s before retrying.",
             d.as_secs()
@@ -385,7 +385,7 @@ mod tests {
             other => panic!("expected first claim allowed, got {other:?}"),
         };
         match rl.claim_attempt("vault1") {
-            ClaimResult::Backoff(_) => {}
+            ClaimResult::InFlight => {}
             other => panic!("expected concurrent claim on same vault blocked, got {other:?}"),
         }
         let p2 = match rl.claim_attempt("vault2") {
@@ -400,5 +400,21 @@ mod tests {
                 panic!("expected claim allowed after in-flight permit released, got {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn in_flight_claim_does_not_report_failed_attempts() {
+        let key = "/tmp/baluard-in-flight-msg-test";
+        let permit = claim_vault_attempt(key).unwrap();
+        let err = claim_vault_attempt(key).unwrap_err();
+        assert!(
+            err.contains("already in progress"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !err.contains("Too many failed attempts"),
+            "misleading error: {err}"
+        );
+        permit.commit_neutral();
     }
 }

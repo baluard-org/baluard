@@ -1661,6 +1661,12 @@ impl MobileVault {
         let vault_key = self.state.vault_path.to_string_lossy().into_owned();
         let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
             baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::InFlight => {
+                return Err(BaluardError::Vault {
+                    detail: "Another verification attempt is already in progress. Please wait."
+                        .into(),
+                });
+            }
             baluard_runtime::rate_limit::ClaimResult::Backoff(d)
             | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
                 return Err(BaluardError::Vault {
@@ -1735,6 +1741,12 @@ impl MobileVault {
         let vault_key = self.state.vault_path.to_string_lossy().into_owned();
         let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
             baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::InFlight => {
+                return Err(BaluardError::Vault {
+                    detail: "Another verification attempt is already in progress. Please wait."
+                        .into(),
+                });
+            }
             baluard_runtime::rate_limit::ClaimResult::Backoff(d)
             | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
                 return Err(BaluardError::Vault {
@@ -1794,6 +1806,12 @@ impl MobileVault {
         let vault_key = self.state.vault_path.to_string_lossy().into_owned();
         let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
             baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::InFlight => {
+                return Err(BaluardError::Vault {
+                    detail: "Another verification attempt is already in progress. Please wait."
+                        .into(),
+                });
+            }
             baluard_runtime::rate_limit::ClaimResult::Backoff(d)
             | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
                 return Err(BaluardError::Vault {

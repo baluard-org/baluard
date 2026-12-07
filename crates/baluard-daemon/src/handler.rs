@@ -680,7 +680,7 @@ pub(crate) async fn verify_seal_change_password(
     master_password: &str,
 ) -> Result<(), String> {
     if master_password.is_empty() {
-        return Err("Master password required to change the hardware seal".into());
+        return Err("Master password is required".into());
     }
     let vault_key = state.vault_path.to_string_lossy().into_owned();
     let permit = baluard_runtime::rate_limit::claim_vault_attempt(&vault_key)?;

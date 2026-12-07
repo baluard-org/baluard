@@ -148,10 +148,6 @@ pub(crate) fn append(
     let rotated = data_dir.join(ROTATED_FILE_NAME);
     let current_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let over_limit = current_len + line.len() as u64 > MAX_AUDIT_BYTES;
-    #[cfg(windows)]
-    if over_limit && rotated.exists() {
-        std::fs::remove_file(&rotated).map_err(|e| format!("rotate agent audit: {e}"))?;
-    }
     if over_limit && path.exists() {
         std::fs::rename(&path, &rotated).map_err(|e| format!("rotate agent audit: {e}"))?;
     }

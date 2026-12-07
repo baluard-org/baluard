@@ -2420,6 +2420,10 @@ impl<'a> SpacesHandle<'a> {
         if self.0.autosync.ensure_line_synced().await.is_err() {
             return;
         }
+        let cycle_guard = self.0.autosync.cycle_lock_owned().await;
+        if self.0.autosync.is_paused().await {
+            return;
+        }
         let vault_path = self.0.vault_path.clone();
         let (device_id, seal, enroll_vk) = {
             let g = self.0.inner.read().await;
@@ -2435,6 +2439,7 @@ impl<'a> SpacesHandle<'a> {
         let outcome = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
             tokio::task::spawn_blocking(move || {
+                let _cycle = cycle_guard;
                 let mut engine = baluard_core::sync::engine::SyncEngine::new(
                     &vault_path,
                     &device_id,

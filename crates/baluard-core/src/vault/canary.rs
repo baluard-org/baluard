@@ -124,6 +124,25 @@ pub fn verify_kek_canary(session_key: &[u8; 32], canary_bytes: &[u8]) -> Result<
     Ok(())
 }
 
+pub(crate) fn verify_member_unlock_canary(
+    vault_path: &std::path::Path,
+    device_id: Uuid,
+    master_password: &str,
+) -> Result<(), BaluardError> {
+    let member =
+        crate::vault::members::load_member_unlock(vault_path, device_id)?.ok_or_else(|| {
+            BaluardError::Vault(crate::error::VaultError::Corrupt(
+                "member unlock device mismatch".into(),
+            ))
+        })?;
+    let canary = hex::decode(&member.kek_canary).map_err(|_| {
+        BaluardError::Vault(crate::error::VaultError::Corrupt("member canary".into()))
+    })?;
+    let kek = crate::crypto::kdf::derive_kek(master_password, &member.kdf_params)?;
+    let session_key = crate::crypto::hkdf_derive::derive_session_key(&kek)?;
+    verify_kek_canary(&session_key, &canary)
+}
+
 /// Canary-only master-password proof against a vault directory. Works on
 /// LOCKED vaults: it needs only `meta/kdf-params.json` and
 /// `meta/kek-canary.enc` on disk, never an open session. This is the
@@ -137,21 +156,15 @@ pub fn verify_master_password_at(
     let member_unlock_path = vault_path.join("meta/member-unlock.json");
     if member_unlock_path.exists() {
         let device_id = crate::vault::handle::VaultHandle::find_device_id(vault_path)?;
-        let member =
-            crate::vault::members::load_member_unlock(vault_path, device_id)?.ok_or_else(|| {
-                BaluardError::Vault(crate::error::VaultError::Corrupt(
-                    "member unlock device mismatch".into(),
-                ))
-            })?;
-        let canary = hex::decode(&member.kek_canary).map_err(|_| {
-            BaluardError::Vault(crate::error::VaultError::Corrupt("member canary".into()))
-        })?;
-        let kek = crate::crypto::kdf::derive_kek(master_password, &member.kdf_params)?;
-        let session_key = crate::crypto::hkdf_derive::derive_session_key(&kek)?;
-        return verify_kek_canary(&session_key, &canary).map_err(|_| {
-            BaluardError::Crypto(crate::error::CryptoError::DecryptFailed(
-                "master password incorrect".into(),
-            ))
+        return verify_member_unlock_canary(vault_path, device_id, master_password).map_err(|e| {
+            match e {
+                BaluardError::Vault(crate::error::VaultError::PasswordMismatch) => {
+                    BaluardError::Crypto(crate::error::CryptoError::DecryptFailed(
+                        "master password incorrect".into(),
+                    ))
+                }
+                other => other,
+            }
         });
     }
     derive_verified_kek_at(vault_path, master_password).map(|_| ())

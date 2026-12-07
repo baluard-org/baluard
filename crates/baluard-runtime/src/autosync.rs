@@ -945,7 +945,7 @@ impl AutoSyncHandle {
     /// are mid-merge and a pull or push now would race the resolution.
     pub async fn is_paused(&self) -> bool {
         let g = self.inner.lock().await;
-        g.active && g.state == AutoSyncState::NeedsDecision
+        g.state == AutoSyncState::NeedsDecision
     }
 
     /// Focus-triggered pull. Silently skips if the last sync was within
