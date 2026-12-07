@@ -5,6 +5,7 @@
 const DEFAULT_BASES = {
   github: "https://api.github.com",
   gitlab: "https://gitlab.com/api/v4",
+  bitbucket: "https://api.bitbucket.org/2.0",
   codeberg: "https://codeberg.org/api/v1",
 };
 
@@ -90,6 +91,12 @@ function authHeaders(provider, token, extra = {}, authType = "") {
         headers.Authorization = `Bearer ${token}`;
       } else if (authType === "pat" || token.startsWith("glpat-") || token.length <= 32) {
         headers["PRIVATE-TOKEN"] = token;
+      } else {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } else if (provider === "bitbucket") {
+      if (authType !== "oauth" && token.includes(":")) {
+        headers.Authorization = `Basic ${btoa(token)}`;
       } else {
         headers.Authorization = `Bearer ${token}`;
       }
@@ -183,6 +190,28 @@ export async function fetchVaultTree({
     return { files, branch, truncated: false };
   }
 
+  if (provider === "bitbucket") {
+    const encodedRepo = encodeRepoPath(cleanRepo);
+    let nextUrl = `${base}/repositories/${encodedRepo}/src/${encodeURIComponent(
+      branch
+    )}/?max_depth=10&pagelen=100`;
+    let pages = 0;
+    while (nextUrl && pages < 20) {
+      pages += 1;
+      const resp = await checkResponse(
+        await fetchFn(nextUrl, { headers: authHeaders(provider, token) })
+      );
+      const data = await resp.json();
+      for (const item of data.values || []) {
+        if (item.type === "commit_file" && item.path) {
+          files.set(item.path, { path: item.path, sha: item.commit?.hash || "" });
+        }
+      }
+      nextUrl = data.next || "";
+    }
+    return { files, branch, truncated: false };
+  }
+
   throw providerError(`Unsupported provider: ${provider}`, "invalid-config");
 }
 
@@ -229,6 +258,16 @@ export async function fetchBlobBytes({
     const url = `${base}/projects/${project}/repository/files/${file}/raw?ref=${encodeURIComponent(
       branch
     )}`;
+    const resp = await checkResponse(
+      await fetchFn(url, { headers: authHeaders(provider, token) })
+    );
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
+  if (provider === "bitbucket") {
+    const encodedRepo = encodeRepoPath(cleanRepo);
+    const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+    const url = `${base}/repositories/${encodedRepo}/src/${encodeURIComponent(branch)}/${encodedPath}`;
     const resp = await checkResponse(
       await fetchFn(url, { headers: authHeaders(provider, token) })
     );
@@ -530,6 +569,8 @@ async function probeBaluardMarker({ provider, base, fullName, defaultBranch, tok
     headers.Accept = "application/vnd.github+json";
   } else if (provider === "gitlab") {
     url = `${base}/projects/${encodeURIComponent(fullName)}/repository/files/.baluard?ref=${encodeURIComponent(defaultBranch)}`;
+  } else if (provider === "bitbucket") {
+    url = `${base}/repositories/${encodedRepo}/src/${encodeURIComponent(defaultBranch)}/.baluard`;
   } else if (provider === "codeberg") {
     url = `${base}/repos/${encodedRepo}/contents/.baluard?ref=${encodeURIComponent(defaultBranch)}`;
   } else {
@@ -593,6 +634,24 @@ export async function listVaultRepos({ provider, token, authType = "", baseUrl =
         });
       }
       if (items.length < 100) break;
+    }
+  } else if (provider === "bitbucket") {
+    let nextUrl = `${base}/repositories?role=member&pagelen=100`;
+    for (let page = 1; page <= maxPages && nextUrl; page++) {
+      const resp = await checkResponse(
+        await fetchFn(nextUrl, {
+          headers: authHeaders("bitbucket", token, {}, authType),
+        })
+      );
+      const data = (await resp.json()) || {};
+      for (const r of data.values || []) {
+        rawRepos.push({
+          fullName: r.full_name,
+          defaultBranch: r.mainbranch?.name || "main",
+          isPrivate: r.is_private !== false,
+        });
+      }
+      nextUrl = data.next || "";
     }
   } else if (provider === "codeberg") {
     for (let page = 1; page <= maxPages; page++) {

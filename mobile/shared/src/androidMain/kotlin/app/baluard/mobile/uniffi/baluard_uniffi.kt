@@ -10998,6 +10998,7 @@ public object FfiConverterTypeMobileDeviceFlowStatus : FfiConverterRustBuffer<Mo
 enum class MobileProvider {
   GIT_HUB,
   GIT_LAB,
+  BITBUCKET,
   CODEBERG,
   ;
 

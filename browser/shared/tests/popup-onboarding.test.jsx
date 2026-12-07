@@ -119,7 +119,7 @@ describe("popup welcome paths and settings structure", () => {
     await flush(50);
 
     const providers = [...document.querySelectorAll(".sa-provider-option")];
-    expect(providers.length).toBe(3);
+    expect(providers.length).toBe(4);
     expect(providers[0].textContent).toContain("Recommended");
     const advDetails = document.querySelector(".sa-advanced-details");
     expect(advDetails).toBeTruthy();

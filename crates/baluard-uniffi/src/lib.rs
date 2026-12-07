@@ -2727,6 +2727,7 @@ pub fn generate_passphrase(config: PassphraseConfig) -> Result<String, BaluardEr
 pub enum MobileProvider {
     GitHub,
     GitLab,
+    Bitbucket,
     Codeberg,
 }
 
@@ -2735,12 +2736,12 @@ impl From<MobileProvider> for baluard_core::providers::Provider {
         match mp {
             MobileProvider::GitHub => Self::GitHub,
             MobileProvider::GitLab => Self::GitLab,
+            MobileProvider::Bitbucket => Self::Bitbucket,
             MobileProvider::Codeberg => Self::Codeberg,
         }
     }
 }
 
-// Phase C will add MobileProvider::Bitbucket and regenerate UniFFI bindings.
 impl TryFrom<baluard_core::providers::Provider> for MobileProvider {
     type Error = BaluardError;
 
@@ -2748,10 +2749,8 @@ impl TryFrom<baluard_core::providers::Provider> for MobileProvider {
         match p {
             baluard_core::providers::Provider::GitHub => Ok(Self::GitHub),
             baluard_core::providers::Provider::GitLab => Ok(Self::GitLab),
+            baluard_core::providers::Provider::Bitbucket => Ok(Self::Bitbucket),
             baluard_core::providers::Provider::Codeberg => Ok(Self::Codeberg),
-            baluard_core::providers::Provider::Bitbucket => Err(BaluardError::Provider {
-                detail: "Bitbucket mobile support is not wired yet".into(),
-            }),
         }
     }
 }

@@ -63,6 +63,7 @@ private func toCoreProvider(_ p: BaluardShared.MobileProvider) -> MobileProvider
     switch p {
     case .gitHub: return .gitHub
     case .gitLab: return .gitLab
+    case .bitbucket: return .bitbucket
     case .codeberg: return .codeberg
     default: return .gitHub
     }

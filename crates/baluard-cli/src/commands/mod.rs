@@ -1401,6 +1401,33 @@ pub fn handle_provider(
                 println!("Connected as {}.", data["username"].as_str().unwrap_or("?"));
                 return Ok(());
             }
+            if matches!(provider.to_ascii_lowercase().as_str(), "bitbucket" | "codeberg") {
+                let start = post(socket, "provider.oauth_start_web", &base)?;
+                println!(
+                    "Open this URL in your browser to authorize:\n    {}",
+                    start["auth_url"].as_str().unwrap_or("")
+                );
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    let data = post(
+                        socket,
+                        "provider.oauth_status_web",
+                        &serde_json::json!({ "provider": provider }),
+                    )?;
+                    match data["status"].as_str().unwrap_or("") {
+                        "pending" => {}
+                        "success" => {
+                            println!("Connected as {}.", data["username"].as_str().unwrap_or("?"));
+                            return Ok(());
+                        }
+                        "error" => {
+                            let err = data["error"].as_str().unwrap_or("unknown error");
+                            return Err(format!("web OAuth failed: {err}").into());
+                        }
+                        other => return Err(format!("unexpected web OAuth status: {other}").into()),
+                    }
+                }
+            }
             let session = post(socket, "provider.connect_start", &base)?;
             println!(
                 "Open {} and enter the code:",
@@ -4216,6 +4243,7 @@ pub fn handle_sync_clone(
     let host = match provider {
         "github" => "github.com",
         "gitlab" => "gitlab.com",
+        "bitbucket" => "bitbucket.org",
         "codeberg" => "codeberg.org",
         other => return Err(format!("Unknown provider: {other}").into()),
     };
@@ -4357,7 +4385,7 @@ pub fn handle_sync_clone_url(
     }
     let url = url.ok_or("Missing clone URL or --folder path")?;
     if let Some(p) = provider_override
-        && !matches!(p, "github" | "gitlab" | "codeberg")
+        && !matches!(p, "github" | "gitlab" | "bitbucket" | "codeberg")
     {
         return Err(format!("Unknown provider: {p}").into());
     }

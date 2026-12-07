@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
@@ -161,6 +162,15 @@ fun ProviderConnectScreen(
                         onSelect = { vm.selectProvider(MobileProvider.GIT_LAB) },
                     )
                     ProviderSelectCard(
+                        title = t("provider.bitbucket"),
+                        subtitle = t("provider.bitbucketDesc"),
+                        provider = MobileProvider.BITBUCKET,
+                        icon = Icons.Default.Cloud,
+                        selected = vm.provider == MobileProvider.BITBUCKET,
+                        enabled = !vm.busy,
+                        onSelect = { vm.selectProvider(MobileProvider.BITBUCKET) },
+                    )
+                    ProviderSelectCard(
                         title = t("provider.codeberg"),
                         subtitle = t("provider.codebergDesc"),
                         provider = MobileProvider.CODEBERG,
@@ -219,9 +229,8 @@ fun ProviderConnectScreen(
                     )
                 } else {
                     when (vm.provider) {
-                        MobileProvider.CODEBERG -> {
-                            // Forgejo has no device flow: web sign-in is the
-                            // one-tap path, PAT is the fallback.
+                        MobileProvider.CODEBERG, MobileProvider.BITBUCKET -> {
+                            // Web sign-in is the one-tap path, PAT/API token is the fallback.
                             BaluardPrimaryButton(
                                 text = t("provider.continueWebSignIn"),
                                 onClick = { scope.launch { vm.startWebOAuth() } },

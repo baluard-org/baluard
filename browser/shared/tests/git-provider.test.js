@@ -376,4 +376,77 @@ describe("git-provider", () => {
       listVaultRepos({ provider: "github", token: "gho_tok", fetchFn: rlFetch })
     ).rejects.toMatchObject({ code: "rate-limited" });
   });
+
+  it("fetches Bitbucket tree, raw file, and lists vault repos with Basic email:token auth", async () => {
+    const expectedBasic = `Basic ${btoa("alice@example.com:bb_api_tok")}`;
+    const fetchMock = vi.fn(async (url, init) => {
+      expect(init.headers.Authorization).toBe(expectedBasic);
+      if (url.includes("/repositories/ws/vault/src/main/?page=2")) {
+        return jsonResp({
+          values: [
+            { type: "commit_file", path: "meta/epoch.json", commit: { hash: "bb-2" } },
+          ],
+        });
+      }
+      if (url.includes("/repositories/ws/vault/src/main/?")) {
+        return jsonResp({
+          values: [
+            { type: "commit_directory", path: "meta" },
+            { type: "commit_file", path: ".baluard", commit: { hash: "bb-1" } },
+          ],
+          next: "https://api.bitbucket.org/2.0/repositories/ws/vault/src/main/?page=2",
+        });
+      }
+      if (url.endsWith("/repositories/ws/vault/src/main/.baluard")) {
+        return bytesResp(new TextEncoder().encode("bb-marker"));
+      }
+      if (url.endsWith("/repositories/ws/other/src/main/.baluard")) {
+        return jsonResp({ error: "not found" }, 404);
+      }
+      if (url.includes("/repositories?role=member")) {
+        return jsonResp({
+          values: [
+            { full_name: "ws/vault", mainbranch: { name: "main" }, is_private: true },
+            { full_name: "ws/other", mainbranch: { name: "main" }, is_private: false },
+          ],
+        });
+      }
+      throw new Error("unexpected url: " + url);
+    });
+
+    const tree = await fetchVaultTree({
+      provider: "bitbucket",
+      repo: "ws/vault",
+      branch: "main",
+      token: "alice@example.com:bb_api_tok",
+      fetchFn: fetchMock,
+    });
+    expect(tree.files.size).toBe(2);
+    expect(tree.files.has(".baluard")).toBe(true);
+    expect(tree.files.has("meta/epoch.json")).toBe(true);
+
+    const raw = await fetchBlobBytes({
+      provider: "bitbucket",
+      repo: "ws/vault",
+      branch: "main",
+      path: ".baluard",
+      token: "alice@example.com:bb_api_tok",
+      fetchFn: fetchMock,
+    });
+    expect(new TextDecoder().decode(raw)).toBe("bb-marker");
+
+    const vaults = await listVaultRepos({
+      provider: "bitbucket",
+      token: "alice@example.com:bb_api_tok",
+      fetchFn: fetchMock,
+    });
+    expect(vaults).toEqual([
+      {
+        fullName: "ws/vault",
+        defaultBranch: "main",
+        isPrivate: true,
+        isVault: true,
+      },
+    ]);
+  });
 });

@@ -819,7 +819,7 @@ enum ProviderAction {
     /// Connect an account. Device flow where the provider supports it,
     /// otherwise connect with a personal access token (--pat).
     Connect {
-        /// github | gitlab | codeberg
+        /// github | gitlab | bitbucket | codeberg
         provider: String,
         /// Connect with a personal access token instead of a flow.
         #[arg(long)]
@@ -1348,7 +1348,7 @@ enum SyncAction {
     },
     /// Clone a remote vault from a provider (daemon only).
     Clone {
-        /// Provider: github, gitlab, or codeberg.
+        /// Provider: github, gitlab, bitbucket, or codeberg.
         provider: String,
         /// Repository full name (e.g. user/vault).
         repo: String,
@@ -1370,7 +1370,7 @@ enum SyncAction {
         #[arg(long)]
         slug: Option<String>,
         /// Hint the provider whose stored token should authenticate an
-        /// https clone (github, gitlab, or codeberg).
+        /// https clone (github, gitlab, bitbucket, or codeberg).
         #[arg(long)]
         provider: Option<String>,
     },

@@ -1639,7 +1639,14 @@ function App() {
         <Show when={saRememberedList().length > 0 && !saAddingNew()}>
           {(() => {
             const current = () => selectedRememberedVault();
-            const hostName = (p) => (p === "github" ? "GitHub" : p === "gitlab" ? "GitLab" : "Codeberg");
+            const hostName = (p) =>
+              p === "github"
+                ? "GitHub"
+                : p === "gitlab"
+                  ? "GitLab"
+                  : p === "bitbucket"
+                    ? "Bitbucket"
+                    : "Codeberg";
             return (
               <form class="state-block" onSubmit={unlockRemembered} style="display:flex;flex-direction:column;gap:8px;">
                 <div class="state-title">{t("saRememberedTitle", { name: current()?.slug || current()?.repo })}</div>
@@ -1727,6 +1734,7 @@ function App() {
                 <For each={[
                   { id: "github", label: "GitHub", hint: () => t("saProviderGithubHint") },
                   { id: "gitlab", label: "GitLab", hint: () => t("saProviderGitlabHint") },
+                  { id: "bitbucket", label: "Bitbucket", hint: () => t("saProviderBitbucketHint") },
                   { id: "codeberg", label: "Codeberg", hint: () => t("saProviderCodebergHint") },
                 ]}>
                   {(host) => {
@@ -1818,7 +1826,14 @@ function App() {
             <Show when={saStep() === 2}>
               <div class="state-desc">
                 {t("saStep2Desc", {
-                  host: saProvider() === "github" ? "GitHub" : saProvider() === "gitlab" ? "GitLab" : "Codeberg",
+                  host:
+                    saProvider() === "github"
+                      ? "GitHub"
+                      : saProvider() === "gitlab"
+                        ? "GitLab"
+                        : saProvider() === "bitbucket"
+                          ? "Bitbucket"
+                          : "Codeberg",
                 })}
               </div>
               <Show when={supportsDeviceFlow(saProvider()) && !saDeviceSession()}>

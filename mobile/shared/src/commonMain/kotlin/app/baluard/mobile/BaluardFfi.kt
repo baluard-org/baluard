@@ -513,6 +513,7 @@ enum class MobileDeviceFlowStatus {
 enum class MobileProvider {
     GIT_HUB,
     GIT_LAB,
+    BITBUCKET,
     CODEBERG,
 }
 

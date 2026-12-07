@@ -346,6 +346,7 @@ fun GitBackupScreen(
                 listOf(
                     MobileProvider.GIT_HUB to "github.com",
                     MobileProvider.GIT_LAB to "gitlab.com",
+                    MobileProvider.BITBUCKET to "bitbucket.org",
                     MobileProvider.CODEBERG to "codeberg.com",
                 ).forEach { (provider, host) ->
                     Row(
@@ -370,6 +371,7 @@ fun GitBackupScreen(
                                 text = when (provider) {
                                     MobileProvider.GIT_HUB -> "GitHub"
                                     MobileProvider.GIT_LAB -> "GitLab"
+                                    MobileProvider.BITBUCKET -> "Bitbucket"
                                     MobileProvider.CODEBERG -> "Codeberg"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
