@@ -19,6 +19,22 @@ PROBE_SLEEP="${BALUARD_MANIFEST_PROBE_SLEEP:-10}"
 fail() { echo "ERROR: $*" >&2; exit 1; }
 note() { echo "$*"; }
 
+# sha256 of a URL's body, retried the way the served-manifest probe is:
+# the CDN may serve a stale body right after upload. Hashes only a
+# successful fetch (a failed curl must not turn into the empty-input hash).
+served_sha() {
+  local url="$1" tries="${BALUARD_MANIFEST_PROBE_TRIES:-18}"
+  local sleep_s="${BALUARD_MANIFEST_PROBE_SLEEP:-10}" i
+  for i in $(seq 1 "$tries"); do
+    if curl -sfL --retry 2 --max-time 600 "$url" -o "$TMP/served-body" 2>/dev/null; then
+      sha256sum "$TMP/served-body" | cut -d' ' -f1
+      return 0
+    fi
+    [[ "$i" -lt "$tries" ]] && sleep "$sleep_s"
+  done
+  return 1
+}
+
 DRY_RUN=false
 FORCE=false
 TAG=""
@@ -77,6 +93,23 @@ node scripts/generate-updates-manifest.mjs --tag "$TAG" \
 [[ -s "$TMP/latest.json" ]] || fail "generator wrote an empty manifest"
 version="$(jq -r .version "$TMP/latest.json")" || fail "cannot parse the generated manifest"
 [[ "$version" == "$TAG" ]] || fail "generated manifest carries version $version, expected $TAG; refusing to publish"
+
+# The generator cryptographically verified the staged artifacts; clients
+# download from the versioned release, not from this directory. Prove the
+# release serves those same bytes before the channel moves: a drifted
+# release would otherwise surface later as fleet-wide client refusals
+# (the 0.1.x MissingSignedVersion incident class).
+base_url="https://github.com/$REPO/releases/download/$TAG"
+for f in Baluard-amd64.AppImage Baluard-amd64.AppImage.sig \
+         Baluard-arm64.app.tar.gz Baluard-arm64.app.tar.gz.sig \
+         Baluard-amd64-setup.exe Baluard-amd64-setup.exe.sig; do
+  served="$(served_sha "$base_url/$f")" \
+    || fail "cannot fetch $base_url/$f; refusing to publish unverified artifacts"
+  staged="$(sha256sum "release-upload/$f" | cut -d' ' -f1)"
+  [[ "$served" == "$staged" ]] \
+    || fail "served $f does not match the staged bytes; refusing to publish"
+done
+note "release artifacts match the staged, signature-checked bytes"
 
 if $DRY_RUN; then
   note "dry-run OK: manifest for $TAG would upload to $CHANNEL ($TMP/latest.json)"

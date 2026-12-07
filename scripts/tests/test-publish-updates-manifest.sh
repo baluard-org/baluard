@@ -97,19 +97,55 @@ case "$cmd" in
 esac
 EOF
   # Fake curl: serves the channel state as the CDN would, with stale-body
-  # knobs for the propagation cases.
+  # knobs for the propagation cases; versioned-release artifact URLs serve
+  # the state/release fixtures the publish gate hash-compares.
   cat > "$dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 STATE="${SUB_STATE:?}"
 echo "curl $*" >> "$STATE/curl.log"
-n=$(cat "$STATE/serve_count" 2>/dev/null || echo 0)
-echo $((n + 1)) > "$STATE/serve_count"
-if [[ -n "${SUB_SERVE_STALE_FOREVER:-}" ]]; then
-  printf '{"version":"OLD"}\n'
-elif [[ -n "${SUB_SERVE_STALE:-}" ]] && [[ "$n" -lt "$SUB_SERVE_STALE" ]]; then
-  printf '{"version":"OLD"}\n'
+url=""
+out=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a";
+  elif [[ "$a" != -* ]]; then url="$a"; fi
+  prev="$a"
+done
+file="${url##*/}"
+emit_literal() {
+  if [[ -n "$out" ]]; then printf '%s' "$1" > "$out"; else printf '%s' "$1"; fi
+}
+emit_file() {
+  if [[ -n "$out" ]]; then cat "$1" > "$out"; else cat "$1"; fi
+}
+if [[ "$file" == "latest.json" ]]; then
+  n=$(cat "$STATE/serve_count" 2>/dev/null || echo 0)
+  echo $((n + 1)) > "$STATE/serve_count"
+  if [[ -n "${SUB_SERVE_STALE_FOREVER:-}" ]]; then
+    emit_literal '{"version":"OLD"}
+'
+  elif [[ -n "${SUB_SERVE_STALE:-}" ]] && [[ "$n" -lt "$SUB_SERVE_STALE" ]]; then
+    emit_literal '{"version":"OLD"}
+'
+  elif [[ -f "$STATE/channel.json" ]]; then
+    emit_file "$STATE/channel.json"
+  else
+    emit_literal '{"version":"OLD"}
+'
+  fi
+  exit 0
+fi
+# Versioned-release artifact: the gate compares these bytes against the
+# staged copies; corrupt/missing knobs model a drifted release.
+if [[ -n "${SUB_RELEASE_MISSING:-}" && "$file" == "$SUB_RELEASE_MISSING" ]]; then
+  exit 22
+fi
+if [[ -n "${SUB_RELEASE_CORRUPT:-}" && "$file" == "$SUB_RELEASE_CORRUPT" ]]; then
+  emit_literal 'served bytes that were never staged'
+elif [[ -f "$STATE/release/$file" ]]; then
+  emit_file "$STATE/release/$file"
 else
-  cat "$STATE/channel.json" 2>/dev/null || printf '{"version":"OLD"}\n'
+  exit 22
 fi
 EOF
   chmod +x "$dir/bin/node" "$dir/bin/gh" "$dir/bin/curl"
@@ -127,7 +163,8 @@ EOF
 # Run with a per-case knob environment; inherited machine knobs are scrubbed.
 UNSET=(SUB_NODE_FAIL SUB_NODE_VERSION SUB_CHANNEL_HAS_BACKUP SUB_UPLOAD_NOOP
   SUB_API_ZERO SUB_API_SIZE_MISMATCH SUB_API_TAG SUB_STRAY SUB_SERVE_STALE
-  SUB_SERVE_STALE_FOREVER SUB_CHANNEL_VERSION SUB_PROBE_TRIES SUB_PROBE_SLEEP)
+  SUB_SERVE_STALE_FOREVER SUB_CHANNEL_VERSION SUB_PROBE_TRIES SUB_PROBE_SLEEP
+  SUB_RELEASE_CORRUPT SUB_RELEASE_MISSING)
 # Ambient machine env must not reach the shims even through knob forwarding.
 for _v in "${UNSET[@]}"; do eval "$_v="; done
 LAST_REPO=""
@@ -138,12 +175,17 @@ run_case() {
   make_repo "$repo"
   mkdir -p "$repo/state" && : > "$repo/state/gh.log" && : > "$repo/state/curl.log"
   printf '{"version":"%s"}\n' "${SUB_CHANNEL_VERSION:-OLD}" > "$repo/state/channel.json"
+  # The versioned release serves what release-upload staged; the gate
+  # fetches these, so the fixtures mirror the staged set.
+  mkdir -p "$repo/state/release"
+  for f in "$repo"/release-upload/*; do cp "$f" "$repo/state/release/"; done
   # Forward any knob the case set as a shell variable; the -u scrub first
   # clears inherited machine env, then declared knobs are re-added explicitly.
   local knob_args=() v
   for v in SUB_NODE_FAIL SUB_NODE_VERSION SUB_CHANNEL_VERSION SUB_UPLOAD_NOOP \
            SUB_API_ZERO SUB_API_SIZE_MISMATCH SUB_API_TAG SUB_STRAY \
-           SUB_SERVE_STALE SUB_SERVE_STALE_FOREVER SUB_PROBE_TRIES SUB_PROBE_SLEEP; do
+           SUB_SERVE_STALE SUB_SERVE_STALE_FOREVER SUB_PROBE_TRIES SUB_PROBE_SLEEP \
+           SUB_RELEASE_CORRUPT SUB_RELEASE_MISSING; do
     [[ -n "${!v:-}" ]] && knob_args+=("$v=${!v}")
   done
   set +e
@@ -188,6 +230,8 @@ grep -q "serves version 0.4.6" "$r/out.log" \
   || { log "FAIL happy: missing success line"; FAILED=$((FAILED+1)); }
 grep -q "delete " "$r/state/gh.log" \
   && { log "FAIL happy: unexpected stray DELETE"; FAILED=$((FAILED+1)); } || true
+grep -q "download/0.4.6/Baluard-amd64-setup.exe" "$r/state/curl.log" \
+  || { log "FAIL happy: release artifacts were not verified"; FAILED=$((FAILED+1)); }
 PASS=$((PASS + 1))
 
 run_case dry-run 0 --dry-run 0.4.6
@@ -302,6 +346,53 @@ r="$LAST_REPO"
 unset SUB_API_TAG
 grep -q "release upload updates-beta" "$r/state/gh.log" \
   || { log "FAIL beta-channel: beta tag did not route to updates-beta"; FAILED=$((FAILED+1)); }
+PASS=$((PASS + 1))
+
+# The gate must refuse a release artifact whose served bytes differ from
+# the staged, signature-checked set, and it must refuse before the channel
+# state is read or touched.
+export SUB_RELEASE_CORRUPT=Baluard-amd64-setup.exe
+run_case artifact-mismatch 1 0.4.6
+r="$LAST_REPO"
+unset SUB_RELEASE_CORRUPT
+grep -q "does not match the staged bytes" "$r/err.log" \
+  || { log "FAIL artifact-mismatch: no diagnosis"; FAILED=$((FAILED+1)); }
+grep -q "release upload" "$r/state/gh.log" \
+  && { log "FAIL artifact-mismatch: upload ran"; FAILED=$((FAILED+1)); } || true
+grep -q "releases/tags/updates-stable" "$r/state/gh.log" \
+  && { log "FAIL artifact-mismatch: channel state was read"; FAILED=$((FAILED+1)); } || true
+PASS=$((PASS + 1))
+
+export SUB_RELEASE_CORRUPT=Baluard-arm64.app.tar.gz.sig
+run_case sig-mismatch 1 0.4.6
+r="$LAST_REPO"
+unset SUB_RELEASE_CORRUPT
+grep -q "does not match the staged bytes" "$r/err.log" \
+  || { log "FAIL sig-mismatch: no diagnosis"; FAILED=$((FAILED+1)); }
+grep -q "release upload" "$r/state/gh.log" \
+  && { log "FAIL sig-mismatch: upload ran"; FAILED=$((FAILED+1)); } || true
+PASS=$((PASS + 1))
+
+export SUB_RELEASE_MISSING=Baluard-amd64.AppImage
+run_case release-artifact-missing 1 0.4.6
+r="$LAST_REPO"
+unset SUB_RELEASE_MISSING
+grep -q "cannot fetch .*Baluard-amd64.AppImage" "$r/err.log" \
+  || { log "FAIL release-artifact-missing: no diagnosis"; FAILED=$((FAILED+1)); }
+grep -q "release upload" "$r/state/gh.log" \
+  && { log "FAIL release-artifact-missing: upload ran"; FAILED=$((FAILED+1)); } || true
+PASS=$((PASS + 1))
+
+# Dry-run exercises the same gate: a release that would fail the byte
+# comparison must fail the preflight too.
+export SUB_RELEASE_CORRUPT=Baluard-amd64-setup.exe
+run_case dry-run-gate 1 --dry-run 0.4.6
+r="$LAST_REPO"
+unset SUB_RELEASE_CORRUPT
+grep -q "does not match the staged bytes" "$r/err.log" \
+  || { log "FAIL dry-run-gate: dry-run skipped the artifact gate"; FAILED=$((FAILED+1)); }
+grep -q "release upload" "$r/state/gh.log" \
+  && { log "FAIL dry-run-gate: upload ran"; FAILED=$((FAILED+1)); } || true
 PASS=$((PASS + 1))
 
 # --------------------------------------------------------------------- result
