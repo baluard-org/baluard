@@ -45,7 +45,7 @@
     "openLocal": "Open an existing local vault",
     "openLocalDesc": "Pick an existing Baluard folder already saved on your drive.",
     "downloadFromProvider": "Open a vault saved online",
-    "downloadFromProviderDesc": "Sign in to GitHub, GitLab, or Codeberg to bring your vault here.",
+    "downloadFromProviderDesc": "Sign in to GitHub, GitLab, Bitbucket, or Codeberg to bring your vault here.",
     "backToLogin": "Back to login",
     "moreOptions": "More options",
     "advanced": "Advanced"
@@ -76,6 +76,7 @@
     "enrollPhraseSummary": "Or use your 24-word recovery phrase",
     "providerGithubHint": "Recommended · Quick sign-in",
     "providerGitlabHint": "Cloud or self-hosted",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Open-source hosting",
     "phrasePlaceholder": "24-word recovery phrase",
     "clashLosesUnsynced": "Local changes that were never synced are lost."
@@ -152,11 +153,12 @@
   "setup": {
     "title": "Sync your vault",
     "subtitle": "Optional: back up your vault and sync across devices",
-    "whatIsSync": "Sync keeps an encrypted copy of your vault in your own GitHub, GitLab, or Codeberg account. Only you can read what is inside.",
+    "whatIsSync": "Sync keeps an encrypted copy of your vault in your own GitHub, GitLab, Bitbucket, or Codeberg account. Only you can read what is inside.",
     "benefits": "Connect an account to back up automatically and sync between your devices. You can always do this later in Settings.",
     "connectProvider": "Choose where to back up",
     "providerGithubHint": "Easiest setup",
     "providerGitlabHint": "Cloud or self-hosted",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Open-source hosting",
     "skip": "Skip for now",
     "skipHint": "You can set up sync anytime in Settings.",
@@ -553,10 +555,11 @@
   },
   "sync": {
     "title": "Vault Sync",
-    "description": "Connect an online account (GitHub, GitLab, or Codeberg) to keep your vault backed up and synced across your devices.",
+    "description": "Connect an online account (GitHub, GitLab, Bitbucket, or Codeberg) to keep your vault backed up and synced across your devices.",
     "statusActive": "Synced",
     "providerGitHub": "GitHub",
     "providerGitLab": "GitLab",
+    "providerBitbucket": "Bitbucket",
     "providerCodeberg": "Codeberg",
     "authMethodDeviceFlow": "Device Flow",
     "authMethodWebOAuth": "Browser Sign-in",

@@ -45,7 +45,7 @@
     "openLocal": "Ouvrir un coffre local existant",
     "openLocalDesc": "Choisissez un dossier Baluard déjà enregistré sur votre disque.",
     "downloadFromProvider": "Ouvrir un coffre enregistré en ligne",
-    "downloadFromProviderDesc": "Connectez-vous à GitHub, GitLab ou Codeberg pour importer votre coffre.",
+    "downloadFromProviderDesc": "Connectez-vous à GitHub, GitLab, Bitbucket ou Codeberg pour importer votre coffre.",
     "backToLogin": "Retour à la connexion",
     "moreOptions": "Plus d'options",
     "advanced": "Avancé"
@@ -76,6 +76,7 @@
     "enrollPhraseSummary": "Ou utilisez votre phrase de récupération de 24 mots",
     "providerGithubHint": "Recommandé · Connexion rapide",
     "providerGitlabHint": "Cloud ou auto-hébergé",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Hébergement open source",
     "phrasePlaceholder": "Phrase de récupération de 24 mots",
     "clashLosesUnsynced": "Les modifications locales jamais synchronisées seront perdues."
@@ -152,11 +153,12 @@
   "setup": {
     "title": "Synchroniser votre coffre",
     "subtitle": "Facultatif : sauvegardez votre coffre et synchronisez-le sur tous vos appareils",
-    "whatIsSync": "La synchronisation enregistre une copie chiffrée de votre coffre sur votre propre compte GitHub, GitLab ou Codeberg. Vous seul pouvez lire ce qu'il contient.",
+    "whatIsSync": "La synchronisation enregistre une copie chiffrée de votre coffre sur votre propre compte GitHub, GitLab, Bitbucket ou Codeberg. Vous seul pouvez lire ce qu'il contient.",
     "benefits": "Connectez un compte pour sauvegarder automatiquement et synchroniser vos appareils. Vous pouvez toujours faire cela plus tard dans les Paramètres.",
     "connectProvider": "Choisir où sauvegarder",
     "providerGithubHint": "Configuration la plus simple",
     "providerGitlabHint": "Cloud ou auto-hébergé",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Hébergement open source",
     "skip": "Ignorer pour l'instant",
     "skipHint": "Vous pouvez configurer la synchronisation à tout moment dans les Paramètres.",
@@ -420,10 +422,11 @@
   },
   "sync": {
     "title": "Synchronisation du coffre",
-    "description": "Connectez un compte en ligne (GitHub, GitLab ou Codeberg) pour sauvegarder et synchroniser votre coffre sur tous vos appareils.",
+    "description": "Connectez un compte en ligne (GitHub, GitLab, Bitbucket ou Codeberg) pour sauvegarder et synchroniser votre coffre sur tous vos appareils.",
     "statusActive": "Synchronisé",
     "providerGitHub": "GitHub",
     "providerGitLab": "GitLab",
+    "providerBitbucket": "Bitbucket",
     "providerCodeberg": "Codeberg",
     "authMethodDeviceFlow": "Code appareil",
     "authMethodWebOAuth": "Connexion via le navigateur",

@@ -4,6 +4,7 @@
 const LABEL_KEYS = {
   github: "providerGitHub",
   gitlab: "providerGitLab",
+  bitbucket: "providerBitbucket",
   codeberg: "providerCodeberg",
 };
 

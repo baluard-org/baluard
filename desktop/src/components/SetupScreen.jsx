@@ -8,7 +8,7 @@ import { providerLabel } from "../lib/providers.js";
 import { createProviderConnect } from "../lib/providerConnect.js";
 import { sanitizeError } from "../lib/utils.js";
 import { startVaultPrefetch } from "../lib/vaultPrefetch.js";
-import { IconRefresh, IconGitHub, IconGitLab, IconCodeberg, IconSpinner, IconCheck } from "./Icon.jsx";
+import { IconRefresh, IconGitHub, IconGitLab, IconBitbucket, IconCodeberg, IconSpinner, IconCheck } from "./Icon.jsx";
 import ThemeToggleFloating from "./ThemeToggleFloating.jsx";
 import FocusTrap from "./FocusTrap.jsx";
 import ExternalLink from "./ExternalLink.jsx";
@@ -17,6 +17,7 @@ import CopyButton from "./CopyButton.jsx";
 const PROVIDERS = [
   { key: "github", label: "providerGitHub", hint: "setup.providerGithubHint", Icon: IconGitHub },
   { key: "gitlab", label: "providerGitLab", hint: "setup.providerGitlabHint", Icon: IconGitLab },
+  { key: "bitbucket", label: "providerBitbucket", hint: "setup.providerBitbucketHint", Icon: IconBitbucket },
   { key: "codeberg", label: "providerCodeberg", hint: "setup.providerCodebergHint", Icon: IconCodeberg },
 ];
 
@@ -173,7 +174,7 @@ export default function SetupScreen() {
               <label class="block text-xs font-semibold text-[var(--color-muted)] uppercase tracking-wider mb-3">
                 {t("setup.connectProvider")}
               </label>
-              <div class="grid grid-cols-3 gap-3">
+              <div class="grid grid-cols-2 gap-3">
                 <For each={PROVIDERS}>
                   {(p) => (
                     <button

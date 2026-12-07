@@ -12,7 +12,7 @@
     "openLocal": "Abrir una bóveda local existente",
     "openLocalDesc": "Elige una carpeta de Baluard que ya tengas guardada en tu disco.",
     "downloadFromProvider": "Abrir una bóveda guardada en línea",
-    "downloadFromProviderDesc": "Inicia sesión en GitHub, GitLab o Codeberg para traer tu bóveda aquí.",
+    "downloadFromProviderDesc": "Inicia sesión en GitHub, GitLab, Bitbucket o Codeberg para traer tu bóveda aquí.",
     "backToLogin": "Volver al inicio de sesión",
     "moreOptions": "Más opciones",
     "advanced": "Avanzado"
@@ -105,11 +105,12 @@
   "setup": {
     "title": "Sincroniza tu bóveda",
     "subtitle": "Opcional: haz copia de seguridad y sincroniza entre dispositivos",
-    "whatIsSync": "La sincronización guarda una copia cifrada de tu bóveda en tu propia cuenta de GitHub, GitLab o Codeberg. Solo tú puedes leer lo que hay dentro.",
+    "whatIsSync": "La sincronización guarda una copia cifrada de tu bóveda en tu propia cuenta de GitHub, GitLab, Bitbucket o Codeberg. Solo tú puedes leer lo que hay dentro.",
     "benefits": "Conecta una cuenta para hacer copia de seguridad automática y sincronizar entre tus dispositivos. Puedes hacerlo más adelante en Ajustes.",
     "connectProvider": "Elige dónde hacer la copia",
     "providerGithubHint": "Configuración más fácil",
     "providerGitlabHint": "En la nube o propio",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Alojamiento abierto",
     "skip": "Omitir por ahora",
     "skipHint": "Puedes configurar la sincronización cuando quieras en Ajustes.",
@@ -506,10 +507,11 @@
   },
   "sync": {
     "title": "Sincronización de bóveda",
-    "description": "Conecta una cuenta en línea (GitHub, GitLab o Codeberg) para respaldar y sincronizar tu bóveda entre tus dispositivos.",
+    "description": "Conecta una cuenta en línea (GitHub, GitLab, Bitbucket o Codeberg) para respaldar y sincronizar tu bóveda entre tus dispositivos.",
     "statusActive": "Sincronizada",
     "providerGitHub": "GitHub",
     "providerGitLab": "GitLab",
+    "providerBitbucket": "Bitbucket",
     "providerCodeberg": "Codeberg",
     "authMethodDeviceFlow": "Flujo de dispositivo",
     "authMethodWebOAuth": "Inicio de sesión en navegador",
@@ -987,6 +989,7 @@
     "enrollPhraseSummary": "O usa tu frase de recuperación de 24 palabras",
     "providerGithubHint": "Recomendado · Inicio rápido",
     "providerGitlabHint": "En la nube o propio",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Alojamiento abierto",
     "phrasePlaceholder": "Frase de recuperación de 24 palabras",
     "clashLosesUnsynced": "Los cambios locales que nunca se sincronizaron se perderán."

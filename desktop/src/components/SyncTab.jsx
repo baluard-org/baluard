@@ -21,10 +21,11 @@ import MsgBoardNotice from "./MsgBoardNotice.jsx";
 const PROVIDER_STYLES = {
   github: { bg: "bg-gray-800", border: "border-gray-600", text: "text-white" },
   gitlab: { bg: "bg-orange-900/30", border: "border-orange-700/50", text: "text-orange-300" },
+  bitbucket: { bg: "bg-blue-900/30", border: "border-blue-700/50", text: "text-blue-300" },
   codeberg: { bg: "bg-teal-900/30", border: "border-teal-700/50", text: "text-teal-300" },
 };
 
-const PROVIDER_KEYS = ["github", "gitlab", "codeberg"];
+const PROVIDER_KEYS = ["github", "gitlab", "bitbucket", "codeberg"];
 
 export default function SyncTab() {
   const { t } = useI18n();

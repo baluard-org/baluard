@@ -45,7 +45,7 @@
     "openLocal": "Abrir um cofre local existente",
     "openLocalDesc": "Escolha uma pasta do Baluard já salva no seu disco.",
     "downloadFromProvider": "Abrir um cofre salvo online",
-    "downloadFromProviderDesc": "Entre no GitHub, GitLab ou Codeberg para trazer seu cofre para cá.",
+    "downloadFromProviderDesc": "Entre no GitHub, GitLab, Bitbucket ou Codeberg para trazer seu cofre para cá.",
     "backToLogin": "Voltar para o login",
     "moreOptions": "Mais opções",
     "advanced": "Avançado"
@@ -76,6 +76,7 @@
     "enrollPhraseSummary": "Ou use sua frase de recuperação de 24 palavras",
     "providerGithubHint": "Recomendado · Login rápido",
     "providerGitlabHint": "Nuvem ou próprio",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Hospedagem aberta",
     "phrasePlaceholder": "Frase de recuperação de 24 palavras",
     "clashLosesUnsynced": "Alterações locais que nunca foram sincronizadas serão perdidas."
@@ -152,11 +153,12 @@
   "setup": {
     "title": "Sincronize seu cofre",
     "subtitle": "Opcional: faça backup do seu cofre e sincronize entre dispositivos",
-    "whatIsSync": "A sincronização mantém uma cópia criptografada do seu cofre na sua própria conta do GitHub, GitLab ou Codeberg. Só você pode ler o que está dentro.",
+    "whatIsSync": "A sincronização mantém uma cópia criptografada do seu cofre na sua própria conta do GitHub, GitLab, Bitbucket ou Codeberg. Só você pode ler o que está dentro.",
     "benefits": "Conecte uma conta para fazer backup automaticamente e sincronizar entre seus dispositivos. Você sempre pode fazer isso mais tarde em Configurações.",
     "connectProvider": "Escolha onde fazer backup",
     "providerGithubHint": "Configuração mais simples",
     "providerGitlabHint": "Nuvem ou próprio",
+    "providerBitbucketHint": "Atlassian Cloud",
     "providerCodebergHint": "Hospedagem aberta",
     "skip": "Pular por enquanto",
     "skipHint": "Você pode configurar a sincronização a qualquer momento em Configurações.",
@@ -553,10 +555,11 @@
   },
   "sync": {
     "title": "Sincronização do Cofre",
-    "description": "Conecte uma conta online (GitHub, GitLab ou Codeberg) para manter seu cofre salvo e sincronizado entre seus dispositivos.",
+    "description": "Conecte uma conta online (GitHub, GitLab, Bitbucket ou Codeberg) para manter seu cofre salvo e sincronizado entre seus dispositivos.",
     "statusActive": "Sincronizado",
     "providerGitHub": "GitHub",
     "providerGitLab": "GitLab",
+    "providerBitbucket": "Bitbucket",
     "providerCodeberg": "Codeberg",
     "authMethodDeviceFlow": "Fluxo do Dispositivo",
     "authMethodWebOAuth": "Login no Navegador",

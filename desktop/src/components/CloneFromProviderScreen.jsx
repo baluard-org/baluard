@@ -24,12 +24,14 @@ import {
   IconLock,
   IconGitHub,
   IconGitLab,
+  IconBitbucket,
   IconCodeberg,
 } from "./Icon.jsx";
 
 const PROVIDERS = [
   { key: "github", hint: "clone.providerGithubHint" },
   { key: "gitlab", hint: "clone.providerGitlabHint" },
+  { key: "bitbucket", hint: "clone.providerBitbucketHint" },
   { key: "codeberg", hint: "clone.providerCodebergHint" },
 ];
 
@@ -451,6 +453,9 @@ export default function CloneFromProviderScreen(props) {
                     </Show>
                     <Show when={p.key === "gitlab"}>
                       <IconGitLab class="w-5 h-5 opacity-90 shrink-0" />
+                    </Show>
+                    <Show when={p.key === "bitbucket"}>
+                      <IconBitbucket class="w-5 h-5 opacity-90 shrink-0" />
                     </Show>
                     <Show when={p.key === "codeberg"}>
                       <IconCodeberg class="w-5 h-5 opacity-90 shrink-0" />

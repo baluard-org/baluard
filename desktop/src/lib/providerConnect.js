@@ -1,7 +1,7 @@
 // Reusable provider connection flow for the desktop.
 //
-// Runs the appropriate auth method for a provider (GitHub/GitLab = device flow,
-// Codeberg = web-OAuth PKCE, any = PAT override) to completion, calling
+// Runs the appropriate auth method for a provider (GitLab = device flow,
+// GitHub/Bitbucket/Codeberg = web-OAuth, any = PAT override) to completion, calling
 // `onUpdate` with human-readable phase changes. Extracted from SyncTab so the
 // Phase 4 "download from provider" flow can reuse the exact same wiring.
 //
@@ -51,7 +51,7 @@ export function createProviderConnect({ t, onUpdate }) {
 		} catch {}
 		// Fallbacks match the daemon's primary auth per provider.
 		if (provider === "gitlab") return "device-flow";
-		if (provider === "codeberg") return "web-oauth";
+		if (provider === "bitbucket" || provider === "codeberg") return "web-oauth";
 		return "pat";
 	}
 
