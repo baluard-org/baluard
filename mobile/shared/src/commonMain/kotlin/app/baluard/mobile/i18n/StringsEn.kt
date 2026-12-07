@@ -764,7 +764,7 @@ internal val EN: Map<String, String> = mapOf(
     "settings.idle" to "Idle",
     "settings.aboutTitle" to "About Baluard",
     "settings.advanced" to "Advanced",
-    "settings.version" to "Baluard Mobile v0.17.0",
+    "settings.version" to "Baluard Mobile v0.17.1",
     "settings.aboutSubtitle" to "Private, encrypted password manager • GPL-3.0-or-later",
     "conflict.title" to "Sync conflict",
     "conflict.body" to "\"{0}\" was changed on two devices. Choose the version to keep.",

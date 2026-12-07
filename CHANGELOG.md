@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.17.1 - 2026-12-07
+
+- CLI (`baluard self-update`): prints the platform-specific daemon restart command when `baluard-daemon` is updated so running daemons do not stay on an older binary.
+- Desktop and sync diagnostics: post-quantum key downgrade and update-required errors now surface clearly in sync diagnostics and desktop error notifications instead of appearing as `other` or an unexpected error.
+
 ## 0.17.0 - 2026-12-07
 
 - Desktop, mobile, CLI, and browser extension (standalone Git mode): Bitbucket Cloud joins GitHub, GitLab, and Codeberg as a supported vault sync provider, using browser OAuth 2.0 on desktop, mobile, and CLI with Atlassian API token (`email:token`) fallback across all surfaces.
