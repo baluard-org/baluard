@@ -713,6 +713,8 @@
     "syncCommit": "La bóveda no pudo registrar sus cambios locales para sincronizar.",
     "syncLocal": "No se pudo preparar el almacenamiento de la bóveda para sincronizar.",
     "syncRegistry": "La bóveda se sincronizó, pero falló al guardar sus ajustes de sincronización. Inténtalo de nuevo.",
+    "pqDowngradeRefused": "Sincronización bloqueada: otro dispositivo quitó una clave de seguridad. Actualiza todos los dispositivos y reconcilia tu bóveda.",
+    "pqUpdateRequired": "Esta bóveda usa un formato de seguridad más reciente. Actualiza Baluard en este dispositivo para abrirla.",
     "unexpected": "Ocurrió un error inesperado",
     "openFailed": "No se pudo abrir el enlace",
     "hwTouchTimeout": "No se detectó el toque en la llave. Inténtalo de nuevo.",

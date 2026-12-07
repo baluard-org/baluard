@@ -586,6 +586,21 @@ fn release_download_base(download_base: &str, tag: &str) -> String {
     )
 }
 
+fn daemon_restart_hint_for(os: &str) -> &'static str {
+    match os {
+        "linux" => {
+            "If baluard-daemon is running, restart it to pick up the new binary:\n  systemctl --user restart baluard-daemon"
+        }
+        "macos" => {
+            "If baluard-daemon is running, restart it to pick up the new binary:\n  pkill -x baluard-daemon"
+        }
+        "windows" => {
+            "If baluard-daemon is running, restart it to pick up the new binary:\n  taskkill /IM baluard-daemon.exe /F"
+        }
+        _ => "If baluard-daemon is running, restart it to pick up the new binary.",
+    }
+}
+
 fn self_update_from(
     client: &reqwest::blocking::Client,
     api_base: &str,
@@ -672,7 +687,7 @@ fn self_update_from(
 
     println!("Updated {} to {latest}.", updated.join(" + "));
     if updated.iter().any(|n| n.contains("baluard-daemon")) {
-        println!("If baluard-daemon is running, restart it to pick up the new binary.");
+        println!("{}", daemon_restart_hint_for(std::env::consts::OS));
     }
     Ok(())
 }
@@ -1123,5 +1138,12 @@ mod tests {
     #[test]
     fn asset_name_matches_host() {
         assert_eq!(cli_asset_name().unwrap(), "Baluard-cli-amd64.tar.gz");
+    }
+
+    #[test]
+    fn daemon_restart_hint_includes_os_command() {
+        assert!(daemon_restart_hint_for("linux").contains("systemctl --user restart baluard-daemon"));
+        assert!(daemon_restart_hint_for("macos").contains("pkill -x baluard-daemon"));
+        assert!(daemon_restart_hint_for("windows").contains("taskkill /IM baluard-daemon.exe /F"));
     }
 }

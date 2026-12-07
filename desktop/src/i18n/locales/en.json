@@ -761,6 +761,8 @@
     "syncCommit": "The vault could not record its local changes for syncing.",
     "syncLocal": "The vault storage could not be prepared for syncing.",
     "syncRegistry": "The vault synced, but saving its sync settings failed. Try again.",
+    "pqDowngradeRefused": "Sync blocked: another device removed a security key. Update all devices and reconcile your vault.",
+    "pqUpdateRequired": "This vault uses a newer security format. Update Baluard on this device to open it.",
     "unexpected": "An unexpected error occurred",
     "openFailed": "Could not open the link",
     "hwTouchTimeout": "No touch was detected on the key. Try again.",

@@ -20,6 +20,8 @@ export const ERROR_PATTERNS = [
   // out of the user-visible copy.
   { pattern: /First push failed|Failed to add remote|Remote 'origin' already set/i, key: "errors.syncPush" },
   { pattern: /Commit failed|UnsignedCommitRefused/i, key: "errors.syncCommit" },
+  { pattern: /post-quantum recipient key was stripped|HybridDowngradeRefused/i, key: "errors.pqDowngradeRefused" },
+  { pattern: /post-quantum key wrap this app version cannot open|HybridWrapRequiresUpdate/i, key: "errors.pqUpdateRequired" },
   { pattern: /Git open failed|Git init failed|Status check failed/i, key: "errors.syncLocal" },
   { pattern: /vault registry could not be (loaded|updated)/i, key: "errors.syncRegistry" },
   // Transport failures carry reqwest's "error sending request" text;

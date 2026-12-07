@@ -393,6 +393,8 @@
     "syncCommit": "Le coffre n'a pas pu enregistrer ses modifications locales pour la synchronisation.",
     "syncLocal": "Le stockage du coffre n'a pas pu être préparé pour la synchronisation.",
     "syncRegistry": "Le coffre s'est synchronisé, mais l'enregistrement des paramètres de synchronisation a échoué. Réessayez.",
+    "pqDowngradeRefused": "Synchronisation bloquée : un autre appareil a retiré une clé de sécurité. Mettez à jour tous vos appareils et réconciliez votre coffre.",
+    "pqUpdateRequired": "Ce coffre utilise un format de sécurité plus récent. Mettez à jour Baluard sur cet appareil pour l'ouvrir.",
     "unexpected": "Une erreur inattendue est survenue",
     "openFailed": "Impossible d'ouvrir le lien",
     "hwTouchTimeout": "Aucun contact n'a été détecté sur la clé. Réessayez.",

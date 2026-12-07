@@ -761,6 +761,8 @@
     "syncCommit": "O cofre não conseguiu registrar as alterações locais para sincronizar.",
     "syncLocal": "Não foi possível preparar o armazenamento do cofre para sincronizar.",
     "syncRegistry": "O cofre sincronizou, mas falhou ao salvar suas configurações de sincronização. Tente novamente.",
+    "pqDowngradeRefused": "Sincronização bloqueada: outro dispositivo removeu uma chave de segurança. Atualize todos os dispositivos e reconcilie seu cofre.",
+    "pqUpdateRequired": "Este cofre usa um formato de segurança mais recente. Atualize o Baluard neste dispositivo para abri-lo.",
     "unexpected": "Ocorreu um erro inesperado",
     "openFailed": "Não foi possível abrir o link",
     "hwTouchTimeout": "Nenhum toque foi detectado na chave. Tente novamente.",

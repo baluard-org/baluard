@@ -151,6 +151,21 @@ describe("sanitizeError", () => {
     expect(sanitizeError(new Error("Cannot connect"), t)).toBe("errors.daemonNotRunning");
   });
 
+  test("maps post-quantum downgrade and update errors", () => {
+    expect(
+      sanitizeError(
+        "crypto error: post-quantum recipient key was stripped or downgraded; refusing classical wrap",
+        t,
+      ),
+    ).toBe("errors.pqDowngradeRefused");
+    expect(
+      sanitizeError(
+        "vault carries a post-quantum key wrap this app version cannot open; update Baluard",
+        t,
+      ),
+    ).toBe("errors.pqUpdateRequired");
+  });
+
   test("returns unexpected for unknown errors in production", () => {
     const orig = import.meta.env.DEV;
     import.meta.env.DEV = false;
