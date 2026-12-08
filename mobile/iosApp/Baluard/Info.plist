@@ -56,6 +56,8 @@
 	<array>
 		<string>app.baluard.mobile.sync.fetch</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>BaluardKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)app.baluard.shared</string>
 	<key>NSFaceIDUsageDescription</key>
