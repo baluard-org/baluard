@@ -4,6 +4,9 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.17.2 - 2026-12-07
+
+- Browser extension: the popup now preserves your search query, expanded entry cards, settings view, and scroll position across close and reopen (such as clicking into a page to paste a copied username), and clears that session state when locked or refreshed.
 - Desktop: the updater now refuses update feeds older than 30 days, so a rolled-back release channel cannot serve an old, signed version as an update.
 
 ## 0.17.1 - 2026-12-07
