@@ -70,6 +70,7 @@ local.properties
 .amo-upload-uuid
 browser/shared/node_modules/
 browser/shared/*.tgz
+/browser/shared/.vitest/
 
 # ── top-level Node ──
 node_modules/

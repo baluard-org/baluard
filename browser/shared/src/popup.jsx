@@ -95,10 +95,53 @@ const [searchResults, setSearchResults] = createSignal(null);
 const searchActive = () => searchQuery().trim().length > 0;
 let searchSeq = 0;
 let searchTimer = null;
+let uiRestored = false;
+let userInteractedDuringBoot = false;
+
+function markUserUiInteraction() {
+  uiRestored = true;
+  userInteractedDuringBoot = true;
+}
+
+function resetSearchAndCards() {
+  clearTimeout(searchTimer);
+  searchSeq++;
+  setSearchQuery("");
+  setSearchResults(null);
+  setExpandedCards({});
+  setRevealedValues({});
+  savePopupUiState({ searchQuery: "", expandedKeys: [], scrollY: 0 });
+}
+
+async function executeSearch(trimmed, seq) {
+  try {
+    const payload = await Promise.race([
+      send("bridge.search", { query: trimmed }),
+      timeout(8000, "timeout"),
+    ]);
+    if (seq !== searchSeq) return [];
+    const data = JSON.parse(payload || "{}");
+    const rows = Array.isArray(data.matches) ? data.matches : [];
+    const mapped = rows.map((m) => ({ ...m, from_search: true }));
+    setSearchResults(mapped);
+    return mapped;
+  } catch (err) {
+    if (seq !== searchSeq) return [];
+    // A lock state change moves the whole popup, like refresh() does.
+    if (err.code === "locked" || err.code === "no-daemon" || err.code === "version-skew") {
+      setStatePersisted(err.code === "locked" ? "locked" : err.code);
+      return [];
+    }
+    setSearchResults([]);
+    return [];
+  }
+}
 
 function onSearchInput(e) {
+  markUserUiInteraction();
   const q = e.target.value;
   setSearchQuery(q);
+  savePopupUiState({ searchQuery: q });
   clearTimeout(searchTimer);
   const seq = ++searchSeq;
   const trimmed = q.trim();
@@ -106,25 +149,8 @@ function onSearchInput(e) {
     setSearchResults(null);
     return;
   }
-  searchTimer = setTimeout(async () => {
-    try {
-      const payload = await Promise.race([
-        send("bridge.search", { query: trimmed }),
-        timeout(8000, "timeout"),
-      ]);
-      if (seq !== searchSeq) return;
-      const data = JSON.parse(payload || "{}");
-      const rows = Array.isArray(data.matches) ? data.matches : [];
-      setSearchResults(rows.map((m) => ({ ...m, from_search: true })));
-    } catch (err) {
-      if (seq !== searchSeq) return;
-      // A lock state change moves the whole popup, like refresh() does.
-      if (err.code === "locked" || err.code === "no-daemon" || err.code === "version-skew") {
-        setStatePersisted(err.code === "locked" ? "locked" : err.code);
-        return;
-      }
-      setSearchResults([]);
-    }
+  searchTimer = setTimeout(() => {
+    void executeSearch(trimmed, seq);
   }, 300);
 }
 
@@ -216,6 +242,67 @@ function saveSaWizardState(wiz) {
   } catch {}
 }
 
+// Session-scoped UI state so closing/reopening the popup (e.g. clicking into
+// a page field to paste a copied username) preserves search, expanded cards,
+// settings view, and scroll position without storing any secrets.
+const POPUP_UI_STATE_KEY = "popupUiState";
+let lastSavedUiState = {
+  searchQuery: "",
+  expandedKeys: [],
+  scrollY: 0,
+  settingsOpen: false,
+};
+
+function getPopupUiState() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome?.storage?.session) return resolve(null);
+      let settled = false;
+      let timerId = null;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timerId);
+        resolve(res?.[POPUP_UI_STATE_KEY] || null);
+      };
+      timerId = setTimeout(() => done(null), 500);
+      const maybePromise = chrome.storage.session.get([POPUP_UI_STATE_KEY], done);
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(done, () => done(null));
+      }
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function savePopupUiState(patch = {}) {
+  try {
+    const next = {
+      ...lastSavedUiState,
+      ...patch,
+    };
+    lastSavedUiState = next;
+    if (!chrome?.storage?.session) return;
+    if (
+      !next.searchQuery.trim() &&
+      next.expandedKeys.length === 0 &&
+      !next.scrollY &&
+      !next.settingsOpen
+    ) {
+      Promise.resolve(chrome.storage.session.remove([POPUP_UI_STATE_KEY])).catch(() => {});
+    } else {
+      Promise.resolve(chrome.storage.session.set({ [POPUP_UI_STATE_KEY]: next })).catch(() => {});
+    }
+  } catch {}
+}
+
+function updateSettingsOpen(open) {
+  markUserUiInteraction();
+  setSettingsOpen(open);
+  savePopupUiState({ settingsOpen: open });
+}
+
 // First-run flag: persisted in chrome.storage.local. Onboarded users skip the
 // welcome screen on subsequent opens.
 const ONBOARDED_KEY = "onboarded";
@@ -300,6 +387,9 @@ function persistState(s) {
 
 // set + persist wrapper.
 function setStatePersisted(s) {
+  if (s !== "ready") {
+    resetSearchAndCards();
+  }
   setState(s);
   persistState(s);
 }
@@ -308,11 +398,11 @@ async function refresh(silent = false) {
   // Only show the loading spinner when we have nothing cached to show. When
   // `silent`, we keep the current (cached) resting state on screen while the
   // re-probe runs, so reopening the popup never flashes "Loading…".
-  clearTimeout(searchTimer);
-  searchSeq++;
-  setSearchQuery("");
-  setSearchResults(null);
-  if (!silent) setState("loading");
+  if (!silent) {
+    markUserUiInteraction();
+    resetSearchAndCards();
+    setState("loading");
+  }
   setError(null);
   try {
     if (backendMode() === "standalone") {
@@ -368,6 +458,7 @@ async function refresh(silent = false) {
     // Onboarded gate: first-time users see the welcome screen first.
     const onboarded = await getOnboarded();
     if (!onboarded) {
+      resetSearchAndCards();
       setState("welcome");
       return;
     }
@@ -401,9 +492,11 @@ async function refresh(silent = false) {
     if (e.code === "not-paired") setStatePersisted("not-paired");
     else if (e.code === "locked") setStatePersisted("locked");
     else if (e.code === "no-daemon") setStatePersisted("no-daemon");
-    else if (e.code === "version-skew") setState("version-skew");
-    else if (e.code === "timeout") setState("error");
-    else setState("error");
+    else {
+      resetSearchAndCards();
+      if (e.code === "version-skew") setState("version-skew");
+      else setState("error");
+    }
   }
 }
 
@@ -659,24 +752,8 @@ function cardKey(entry) {
   return `${entry?.vault_slug || ""}:${entry?.id || ""}`;
 }
 
-async function toggleExpand(entry) {
+async function expandEntry(entry) {
   const key = cardKey(entry);
-  if (expandedCards()[key]) {
-    setExpandedCards((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-    setRevealedValues((prev) => {
-      const prefix = `${key}:`;
-      const next = {};
-      for (const k of Object.keys(prev)) {
-        if (!k.startsWith(prefix)) next[k] = prev[k];
-      }
-      return next;
-    });
-    return;
-  }
   setExpandedCards((prev) => ({ ...prev, [key]: { status: "loading" } }));
   try {
     const payload = await send("vault.get", {
@@ -700,6 +777,37 @@ async function toggleExpand(entry) {
       return { ...prev, [key]: { status: "error" } };
     });
   }
+}
+
+async function restoreExpandedCards(rows, keys) {
+  if (!Array.isArray(keys) || keys.length === 0 || !Array.isArray(rows)) return;
+  const wanted = new Set(keys);
+  const toRestore = rows.filter((m) => wanted.has(cardKey(m)));
+  await Promise.all(toRestore.map((m) => expandEntry(m)));
+}
+
+async function toggleExpand(entry) {
+  markUserUiInteraction();
+  const key = cardKey(entry);
+  const current = expandedCards();
+  if (current[key]) {
+    const next = { ...current };
+    delete next[key];
+    setExpandedCards(next);
+    setRevealedValues((prev) => {
+      const prefix = `${key}:`;
+      const nextRev = {};
+      for (const k of Object.keys(prev)) {
+        if (!k.startsWith(prefix)) nextRev[k] = prev[k];
+      }
+      return nextRev;
+    });
+    savePopupUiState({ expandedKeys: Object.keys(next) });
+    return;
+  }
+  const next = { ...current, [key]: { status: "loading" } };
+  savePopupUiState({ expandedKeys: Object.keys(next) });
+  await expandEntry(entry);
 }
 
 function toggleReveal(entry, fieldKey) {
@@ -794,9 +902,23 @@ async function loadSettings() {
 }
 
 async function boot() {
+  uiRestored = false;
+  userInteractedDuringBoot = false;
   await loadSettings();
-  const cached = await getLastState();
+  const [cached, savedUi] = await Promise.all([getLastState(), getPopupUiState()]);
+  lastSavedUiState = savedUi
+    ? {
+        searchQuery: typeof savedUi.searchQuery === "string" ? savedUi.searchQuery : "",
+        expandedKeys: Array.isArray(savedUi.expandedKeys) ? savedUi.expandedKeys : [],
+        scrollY: typeof savedUi.scrollY === "number" ? savedUi.scrollY : 0,
+        settingsOpen: Boolean(savedUi.settingsOpen),
+      }
+    : { searchQuery: "", expandedKeys: [], scrollY: 0, settingsOpen: false };
   if (cached.state) setState(cached.state);
+  if (savedUi?.settingsOpen) setSettingsOpen(true);
+  const savedQuery = typeof savedUi?.searchQuery === "string" ? savedUi.searchQuery : "";
+  const savedTrimmed = savedQuery.trim();
+  if (savedTrimmed && cached.state === "ready") setSearchQuery(savedQuery);
   // Resume an in-flight pairing ceremony ONLY if still within the daemon's
   // TTL window. If the prior attempt expired (user closed the popup and the
   // desktop never approved), fall through to a fresh probe rather than
@@ -809,6 +931,7 @@ async function boot() {
     // refresh (lands on ready/locked). Only reissue if still not-paired.
     const still = await isStillUnpaired();
     if (still) {
+      uiRestored = true;
       connect();
       return;
     }
@@ -829,11 +952,37 @@ async function boot() {
         setSaAddingNew(true);
         setStatePersisted("standalone-setup");
         startSaAccessUiPoll();
+        uiRestored = true;
         return;
       }
     } catch {}
   }
-  refresh(true);
+  const bootSeq = savedTrimmed ? ++searchSeq : searchSeq;
+  const searchPromise = savedTrimmed ? executeSearch(savedTrimmed, bootSeq) : null;
+  await refresh(true);
+  if (state() === "ready" && !userInteractedDuringBoot && searchSeq === bootSeq) {
+    if (savedTrimmed) setSearchQuery(savedQuery);
+    // Await search before vault.get so the daemon refreshes search_hits for non-active vaults.
+    const activeRows = searchPromise ? await searchPromise : matches();
+    if (
+      state() === "ready" &&
+      !userInteractedDuringBoot &&
+      searchSeq === bootSeq &&
+      Array.isArray(savedUi?.expandedKeys) &&
+      savedUi.expandedKeys.length > 0
+    ) {
+      await restoreExpandedCards(activeRows, savedUi.expandedKeys);
+    }
+    if (
+      state() === "ready" &&
+      !userInteractedDuringBoot &&
+      typeof savedUi?.scrollY === "number" &&
+      savedUi.scrollY > 0
+    ) {
+      requestAnimationFrame(() => window.scrollTo?.(0, savedUi.scrollY));
+    }
+  }
+  uiRestored = true;
 }
 
 /// Quick probe: is there still NO pairing? Returns true if the NMH reports
@@ -1304,6 +1453,31 @@ function App() {
     },
   );
 
+  onSettled(() => {
+    let scrollSaveTimer = null;
+    const saveScroll = () => {
+      if (!uiRestored) return;
+      if (state() === "ready" || settingsOpen()) {
+        savePopupUiState({ scrollY: window.scrollY || 0 });
+      }
+    };
+    const onScroll = () => {
+      clearTimeout(scrollSaveTimer);
+      scrollSaveTimer = setTimeout(saveScroll, 100);
+    };
+    const onPageHide = () => {
+      clearTimeout(scrollSaveTimer);
+      saveScroll();
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      clearTimeout(scrollSaveTimer);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  });
+
   return (
     <div class="baluard-popup">
       {/* Brand styling using modern CSS custom properties and native nesting.
@@ -1346,7 +1520,7 @@ function App() {
             <span class="vault-badge">{t("activeVault")}: {activeVault()}</span>
           </Show>
           <Show when={!settingsOpen()}>
-            <button class="btn-icon" onClick={() => setSettingsOpen(true)} title={t("settings")} aria-label={t("settings")}>
+            <button class="btn-icon" onClick={() => updateSettingsOpen(true)} title={t("settings")} aria-label={t("settings")}>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -1359,7 +1533,7 @@ function App() {
       {/* Settings view (replaces the state views; back link returns home) */}
       <Show when={settingsOpen()}>
         <div class="settings-header">
-          <button type="button" class="back-link" onClick={() => setSettingsOpen(false)}>
+          <button type="button" class="back-link" onClick={() => updateSettingsOpen(false)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="15 18 9 12 15 6" />
             </svg>
@@ -1544,7 +1718,7 @@ function App() {
           </div>
         </details>
 
-        <button class="btn-secondary" onClick={() => setSettingsOpen(false)}>{t("back")}</button>
+        <button class="btn-secondary" onClick={() => updateSettingsOpen(false)}>{t("back")}</button>
       </Show>
 
       <Show when={!settingsOpen()}>
