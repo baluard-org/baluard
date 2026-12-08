@@ -1,6 +1,6 @@
 pkgbase = baluard-bin
 	pkgdesc = Git-native password manager. No accounts, no servers.
-	pkgver = 0.17.1
+	pkgver = 0.17.2
 	pkgrel = 1
 	url = https://baluard.app
 	arch = x86_64
@@ -16,7 +16,7 @@ pkgbase = baluard-bin
 	conflicts = baluard
 	options = !strip
 	options = !debug
-	source = https://github.com/baluard-org/baluard/releases/download/0.17.1/Baluard-amd64.deb
-	sha256sums = a8a38f93862814c8036546f48b3c485f398fe8455b1918184297034c4ab9a873
+	source = https://github.com/baluard-org/baluard/releases/download/0.17.2/Baluard-amd64.deb
+	sha256sums = 1daa47704408877e9d16bef4f9289bc7abed7ebebe5a734047660b5218cc2c04
 
 pkgname = baluard-bin
