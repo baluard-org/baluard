@@ -230,6 +230,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String = mapIosErrors { inner.setupSyncCustom(cloneUrl) }
     actual override suspend fun setupSyncFolder(folderPath: kotlin.String): kotlin.String = mapIosErrors { inner.setupSyncFolder(folderPath) }
     actual override suspend fun shouldAutoLock(): kotlin.Boolean = mapIosErrors { inner.shouldAutoLock() }
+    actual override suspend fun spaceConvertFamily(): kotlin.String = mapIosErrors { inner.spaceConvertFamily() }
     actual override suspend fun spaceFlip(): kotlin.String = mapIosErrors { inner.spaceFlip() }
     actual override suspend fun spaceKitDisable(): kotlin.String = mapIosErrors { inner.spaceKitDisable() }
     actual override suspend fun spaceKitEnable(): kotlin.String = mapIosErrors { inner.spaceKitEnable() }

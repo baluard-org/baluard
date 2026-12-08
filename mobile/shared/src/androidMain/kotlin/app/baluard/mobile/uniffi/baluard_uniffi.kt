@@ -1307,6 +1307,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_convert_family(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_space_kit_disable(): Int
@@ -2053,6 +2055,8 @@ internal object UniffiLib {
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_should_auto_lock(`ptr`: Long): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_convert_family(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_space_flip(`ptr`: Long): Long
 
@@ -3053,6 +3057,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_should_auto_lock() and 0xFFFF) != 11585) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_convert_family() and 0xFFFF) != 49937) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_space_flip() and 0xFFFF) != 33170) {
@@ -5714,6 +5721,11 @@ public interface MobileVaultInterface {
    * true. Foreground-lifecycle driven on mobile (no background walker).
    */
   suspend fun `shouldAutoLock`(): kotlin.Boolean
+
+  /**
+   * Convert a personal vault into a Family Space (admin-gated).
+   */
+  suspend fun `spaceConvertFamily`(): kotlin.String
 
   /**
    * Flip the vault to team shape (S3-7b, one-way). Afterwards
@@ -9404,6 +9416,27 @@ open class MobileVault :
       { FfiConverterBoolean.lift(it) },
       // Error FFI converter
       UniffiNullRustCallStatusErrorHandler,
+    )
+
+  /**
+   * Convert a personal vault into a Family Space (admin-gated).
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `spaceConvertFamily`(): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_space_convert_family(
+          uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
     )
 
   /**

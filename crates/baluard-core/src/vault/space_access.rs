@@ -23,6 +23,17 @@ pub struct SpaceFlipReport {
     pub keywraps_removed: usize,
 }
 
+/// Report from converting a personal vault to a Family Space.
+#[derive(Debug, Clone)]
+pub struct FamilyConvertReport {
+    /// True when the vault was already a flipped Family Space.
+    pub already_family: bool,
+    /// The Shared collection id created or reused for the family.
+    pub shared_collection_id: Uuid,
+    /// Newly generated 24-word Space Recovery Kit phrase, if enabled now.
+    pub kit_phrase: Option<String>,
+}
+
 /// Offboarding report for a batch member removal (S1a-6).
 #[derive(Debug, Clone)]
 pub struct MemberRemovalReport {
@@ -669,6 +680,51 @@ impl<'a> SpaceAccessMut<'a> {
             }
         }
         crate::vault::space::set_purpose(&self.0.path, parsed)
+    }
+
+    /// Convert a personal vault (empty or populated) into a Family Space:
+    /// sets `purpose: "family"`, ensures the `Shared` collection and
+    /// `Guardians` group exist, flips to team shape, and enables the
+    /// Space Recovery Kit if absent.
+    pub fn space_convert_to_family(&mut self) -> Result<FamilyConvertReport, BaluardError> {
+        if !self.0.is_unlocked() {
+            return Err(VaultError::Locked.into());
+        }
+        self.as_view().assert_can_manage_members()?;
+        use crate::vault::space::SpacePurpose;
+        let current = crate::vault::space::read_purpose(&self.0.path);
+        let flipped = crate::vault::space_meta::shape_flipped(&self.0.path);
+        match current {
+            SpacePurpose::Pair => {
+                return Err(VaultError::InvalidOperation(
+                    "pair Space cannot be converted to a family vault".into(),
+                )
+                .into());
+            }
+            SpacePurpose::Org => {
+                return Err(VaultError::InvalidOperation(
+                    "organization vault cannot be converted to a family vault".into(),
+                )
+                .into());
+            }
+            SpacePurpose::Absent
+                if flipped || crate::vault::space::is_space_vault(&self.0.path) =>
+            {
+                return Err(VaultError::InvalidOperation(
+                    "this vault already carries a shape and cannot be converted to a family vault"
+                        .into(),
+                )
+                .into());
+            }
+            SpacePurpose::Family | SpacePurpose::Absent => {}
+        }
+        let already_family = current == SpacePurpose::Family && flipped;
+        let (shared_collection_id, kit_phrase) = crate::vault::family::setup_family_vault(self.0)?;
+        Ok(FamilyConvertReport {
+            already_family,
+            shared_collection_id,
+            kit_phrase,
+        })
     }
 
     pub fn space_flip(&mut self) -> Result<SpaceFlipReport, BaluardError> {

@@ -170,6 +170,7 @@ interface MobileVaultInterface {
     suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String
     suspend fun setupSyncFolder(folderPath: kotlin.String): kotlin.String
     suspend fun shouldAutoLock(): kotlin.Boolean
+    suspend fun spaceConvertFamily(): kotlin.String
     suspend fun spaceFlip(): kotlin.String
     suspend fun spaceKitDisable(): kotlin.String
     suspend fun spaceKitEnable(): kotlin.String
@@ -360,6 +361,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String
     override suspend fun setupSyncFolder(folderPath: kotlin.String): kotlin.String
     override suspend fun shouldAutoLock(): kotlin.Boolean
+    override suspend fun spaceConvertFamily(): kotlin.String
     override suspend fun spaceFlip(): kotlin.String
     override suspend fun spaceKitDisable(): kotlin.String
     override suspend fun spaceKitEnable(): kotlin.String

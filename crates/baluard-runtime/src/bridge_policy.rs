@@ -836,6 +836,7 @@ pub const COVER_MUTATION_ACTIONS: &[&str] = &[
     "legacy.close",
     "locale.save",
     "space.set_purpose",
+    "space.convert_family",
     "space.migrate",
     "vault.add",
     "vault.update",

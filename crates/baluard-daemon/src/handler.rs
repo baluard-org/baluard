@@ -4209,6 +4209,7 @@ mod tests {
             "groups.member_remove",
             "space.prepare",
             "space.flip",
+            "space.convert_family",
             "space.rotate_root",
             "space.kit_enable",
             "space.kit_disable",

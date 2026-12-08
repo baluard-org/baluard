@@ -2030,6 +2030,15 @@ impl MobileVault {
             .map_err(|e| BaluardError::Vault { detail: e })
     }
 
+    /// Convert a personal vault into a Family Space (admin-gated).
+    pub async fn space_convert_family(&self) -> Result<String, BaluardError> {
+        self.state
+            .spaces()
+            .space_convert_family()
+            .await
+            .map_err(|e| BaluardError::Vault { detail: e })
+    }
+
     /// Needs-attention notices (S1b-4). refresh_transport triggers the
     /// optional best-effort forge seat check; the phone passes false.
     pub async fn notices_list(&self, refresh_transport: bool) -> Result<String, BaluardError> {

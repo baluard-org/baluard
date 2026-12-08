@@ -1,12 +1,16 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show, useContext } from "solid-js";
 import { useI18n } from "../i18n/index.jsx";
+import { AuthContext } from "../context/AuthContext.jsx";
 import { daemon } from "../lib/daemon.js";
+import { buildCreatePayload } from "../lib/payload.js";
+import { suggestSlug, validateSlug } from "../lib/slug.js";
 import { sanitizeError } from "../lib/utils.js";
 import { copyToClipboard } from "../lib/clipboard.js";
-import { toastError, toastSuccess } from "../context/toastSignal.js";
+import { toastError, toastSuccess, toastWarning } from "../context/toastSignal.js";
 import { holdPhrase, takeHeldPhrase, clearHeldPhrase } from "../lib/heldPhrase.js";
 import ConfirmModal from "./ConfirmModal.jsx";
 import TypedConfirmModal from "./TypedConfirmModal.jsx";
+import FocusTrap from "./FocusTrap.jsx";
 
 /**
  * S3-9 UI: Space policy. The three §6.5 knobs landed routes-first; this
@@ -16,6 +20,7 @@ import TypedConfirmModal from "./TypedConfirmModal.jsx";
  */
 export default function SpaceTab() {
   const { t } = useI18n();
+  const auth = useContext(AuthContext);
   const [authority, setAuthority] = createSignal("admins");
   const [viewerExport, setViewerExport] = createSignal(false);
   const [guestSharing, setGuestSharing] = createSignal(true);
@@ -28,6 +33,13 @@ export default function SpaceTab() {
   const [spaceTeam, setSpaceTeam] = createSignal(null);
   const [teamBusy, setTeamBusy] = createSignal(false);
   const [showFlipConfirm, setShowFlipConfirm] = createSignal(false);
+  const [showCreateFamily, setShowCreateFamily] = createSignal(false);
+  const [familyName, setFamilyName] = createSignal("Family");
+  const [familyPassword, setFamilyPassword] = createSignal("");
+  const [familyConfirm, setFamilyConfirm] = createSignal("");
+  const [familyBusy, setFamilyBusy] = createSignal(false);
+  const [showConvertFamilyConfirm, setShowConvertFamilyConfirm] = createSignal(false);
+  let createFamilyDialogRef;
   // Session-scoped dismissal of the persistent rotate reminder.
   const [rotateDismissed, setRotateDismissed] = createSignal(false);
   // S4-6: advisory org policies. null = nothing published.
@@ -293,6 +305,65 @@ export default function SpaceTab() {
     }
   }
 
+  async function runCreateFamily(e) {
+    e.preventDefault();
+    if (familyBusy()) return;
+    const name = familyName().trim();
+    const slug = suggestSlug(name);
+    if (!name || validateSlug(slug)) {
+      toastWarning(t("space.familyCreateInvalidName"));
+      return;
+    }
+    if (familyPassword().length < 8) {
+      toastWarning(t("create.errorMinLength"));
+      return;
+    }
+    if (familyPassword() !== familyConfirm()) {
+      toastWarning(t("create.errorMismatch"));
+      return;
+    }
+    setFamilyBusy(true);
+    try {
+      const pw = familyPassword();
+      setFamilyPassword("");
+      setFamilyConfirm("");
+      setShowCreateFamily(false);
+      if (auth) {
+        auth.setCreatePassword(pw);
+        await auth.createVault(t, { slug, name, family: true });
+      } else {
+        const payload = buildCreatePayload(pw, { slug, name, family: true });
+        await daemon("vault.create", JSON.stringify(payload));
+        toastSuccess(t("space.familyCreateDone"));
+      }
+    } catch (err) {
+      toastError(sanitizeError(err, t));
+    } finally {
+      setFamilyBusy(false);
+    }
+  }
+
+  async function runConvertFamily() {
+    if (teamBusy()) return;
+    setTeamBusy(true);
+    try {
+      const r = JSON.parse(await daemon("space.convert_family", {}));
+      setShowConvertFamilyConfirm(false);
+      if (r.kit_phrase) {
+        setKitPhrase(r.kit_phrase);
+        holdPhrase("kit", r.kit_phrase);
+        setKitEnabled(true);
+      }
+      toastSuccess(t("space.familyConvertDone"));
+      await Promise.all([loadTeam(), loadSettings(), loadKit()]);
+    } catch (e) {
+      toastError(sanitizeError(e, t));
+      await loadTeam();
+    } finally {
+      setTeamBusy(false);
+    }
+  }
+
   async function runRotateRoot() {
     if (teamBusy()) return;
     setTeamBusy(true);
@@ -334,6 +405,45 @@ export default function SpaceTab() {
   return (
     <div class="space-y-3">
       <p class="text-xs text-[var(--color-muted)] leading-relaxed pb-1">{t("people.sharingSubtitle")}</p>
+      {/* Family Space: creating a dedicated Family Space is the default;
+          converting an existing personal vault is supported with a warning. */}
+      <div class="flex items-center justify-between pb-3 border-b border-[var(--color-border)]">
+        <div class="flex flex-col flex-1 pr-4">
+          <span class={rowLabel}>{t("space.familyLabel")}</span>
+          <span class={rowDesc}>
+            {spaceTeam()?.purpose === "family" ? t("space.familyOn") : t("space.familyOff")}
+          </span>
+        </div>
+        <div class="flex gap-2">
+          <Show when={spaceTeam()?.purpose === "family"}>
+            <span class="px-4 py-2 rounded-xl border text-xs font-bold btn-active-green">
+              {t("space.familyOnBadge")}
+            </span>
+          </Show>
+          <Show when={spaceTeam() && !spaceTeam().flipped && !spaceTeam().is_pair && (!spaceTeam().purpose || spaceTeam().purpose === "family")}>
+            <button
+              disabled={teamBusy()}
+              class={chip(false)}
+              onClick={() => setShowConvertFamilyConfirm(true)}
+            >
+              {t("space.familyConvertBtn")}
+            </button>
+          </Show>
+          <button
+            disabled={familyBusy()}
+            class={chip(spaceTeam()?.purpose !== "family")}
+            onClick={() => {
+              setFamilyName("Family");
+              setFamilyPassword("");
+              setFamilyConfirm("");
+              setShowCreateFamily(true);
+            }}
+          >
+            {t("space.familyCreateBtn")}
+          </button>
+        </div>
+      </div>
+
       {/* Team mode (S3-7b): the one-way upgrade. Rendered
           unconditionally — the daemon is the validator, and gating the
           state-creating control on its own state deadlocks fresh
@@ -677,6 +787,84 @@ export default function SpaceTab() {
         onConfirm={runFlip}
         onClose={() => setShowFlipConfirm(false)}
       />
+
+      <TypedConfirmModal
+        show={showConvertFamilyConfirm()}
+        idPrefix="space-convert-family"
+        title={t("space.familyConvertConfirmTitle")}
+        body={t("space.familyConvertConfirmBody")}
+        confirmLabel={t("space.familyConvertBtn")}
+        confirmWord="family"
+        onConfirm={runConvertFamily}
+        onClose={() => setShowConvertFamilyConfirm(false)}
+      />
+
+      <Show when={showCreateFamily()}>
+        <div
+          ref={createFamilyDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-family-title"
+          class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+          onClick={() => !familyBusy() && setShowCreateFamily(false)}
+        >
+          <FocusTrap containerRef={createFamilyDialogRef} onEscape={() => !familyBusy() && setShowCreateFamily(false)} />
+          <form
+            onSubmit={runCreateFamily}
+            onClick={(e) => e.stopPropagation()}
+            class="w-full max-w-sm mx-4 p-6 rounded-2xl bg-[var(--color-sidebar)] border border-[var(--color-border)] shadow-2xl space-y-3"
+          >
+            <h3 id="create-family-title" class="text-base font-bold text-[var(--color-text)]">
+              {t("space.familyCreateTitle")}
+            </h3>
+            <p class="text-xs text-[var(--color-muted)]">{t("space.familyCreateDesc")}</p>
+            <input
+              id="space-family-name"
+              type="text"
+              autocomplete="off"
+              value={familyName()}
+              placeholder={t("create.namePlaceholder")}
+              onInput={(e) => setFamilyName(e.target.value)}
+              class="w-full px-3.5 py-2.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+            />
+            <input
+              id="space-family-password"
+              type="password"
+              autocomplete="new-password"
+              value={familyPassword()}
+              placeholder={t("create.passwordPlaceholder")}
+              onInput={(e) => setFamilyPassword(e.target.value)}
+              class="w-full px-3.5 py-2.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+            />
+            <input
+              id="space-family-confirm"
+              type="password"
+              autocomplete="new-password"
+              value={familyConfirm()}
+              placeholder={t("create.confirmPlaceholder")}
+              onInput={(e) => setFamilyConfirm(e.target.value)}
+              class="w-full px-3.5 py-2.5 rounded-xl bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+            />
+            <div class="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={familyBusy()}
+                onClick={() => setShowCreateFamily(false)}
+                class={chip(false)}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={familyBusy()}
+                class={chip(true)}
+              >
+                {familyBusy() ? t("create.creating") : t("space.familyCreateBtn")}
+              </button>
+            </div>
+          </form>
+        </div>
+      </Show>
 
       <ConfirmModal
         show={showKitConfirm()}

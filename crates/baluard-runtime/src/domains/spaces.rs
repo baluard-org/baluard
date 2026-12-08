@@ -1762,6 +1762,27 @@ impl<'a> SpacesHandle<'a> {
             "pending_wrap": st.pending_wrap,
             "flipped": baluard_core::vault::space_meta::shape_flipped(&self.0.vault_path),
             "needs_rotation": st.needs_rotation,
+            "purpose": baluard_core::vault::space::read_purpose(&self.0.vault_path).as_str(),
+            "is_pair": baluard_core::vault::space::is_pair(&self.0.vault_path),
+        })
+        .to_string())
+    }
+
+    /// Convert a personal vault into a Family Space (admin, mutating).
+    pub async fn space_convert_family(&self) -> Result<String, String> {
+        let mut guard = self.0.inner.write().await;
+        let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
+        if !handle.is_unlocked() {
+            return Err("Vault is locked. Unlock first.".into());
+        }
+        let r = handle
+            .spaces_mut()
+            .space_convert_to_family()
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "already_family": r.already_family,
+            "shared_collection_id": r.shared_collection_id.to_string(),
+            "kit_phrase": r.kit_phrase,
         })
         .to_string())
     }

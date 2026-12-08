@@ -19,7 +19,7 @@ const VALID_AUTH_TRANSITIONS = {
   // intermediate — the credential prompt IS the unlocking state).
   locked:    ["unlocking", "unlocked", "init", "welcome", "recover"],
   unlocking: ["unlocked", "locked"],
-  unlocked:  ["locked"],
+  unlocked:  ["locked", "creating"],
   init:      ["creating", "locked"],
   creating:  ["recovery", "init"],
   recovery:  ["setup", "init", "locked"],

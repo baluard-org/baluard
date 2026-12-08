@@ -80,53 +80,15 @@ fun CreateVaultScreen(
     var creating by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var phraseShown by rememberSaveable { mutableStateOf(false) }
-    var kitShown by rememberSaveable { mutableStateOf(false) }
-    var purpose by rememberSaveable { mutableStateOf("personal") }
-
-    if (kitShown) {
-        // Family kit words: the second words-once screen. Back falls
-        // through to App's chain (same words-once rule as the phrase).
-        // Rotation/process death wipes the in-memory words while the
-        // saveable phase flags survive, so an empty kit here means the
-        // words are gone for good: proceed honestly with a warning —
-        // the kit can be replaced from the vault's settings.
-        if (vm.kitWords.isEmpty()) {
-            Toast.error(t("recovery.kitLost"))
-            onCreated()
-            return
-        }
-        RecoveryPhraseScreen(
-            words = vm.kitWords,
-            onAcknowledged = onCreated,
-            title = t("recovery.kitTitle"),
-            subtitle = t("recovery.kitSubtitle"),
-            warning = t("recovery.kitWarning"),
-            fileStem = "baluard-family-kit",
-        )
-        return
-    }
 
     if (phraseShown) {
         RecoveryPhraseScreen(
             words = vm.recoveryWords,
             onAcknowledged = {
-                when {
-                    purpose == "family" && vm.kitWords.isNotEmpty() -> {
-                        phraseShown = false
-                        kitShown = true
-                    }
-                    purpose == "family" -> {
-                        // Words lost to a screen restart: creation itself
-                        // succeeded, so proceed with a loud warning.
-                        Toast.error(t("recovery.kitLost"))
-                        onCreated()
-                    }
-                    vm.recoveryWords.isEmpty() -> {
-                        Toast.error(t("recovery.lostWords"))
-                        onCreated()
-                    }
-                    else -> onCreated()
+                if (vm.recoveryWords.isEmpty()) {
+                    Toast.error(t("recovery.lostWords"))
                 }
+                onCreated()
             },
         )
         return
@@ -225,35 +187,6 @@ fun CreateVaultScreen(
                     enabled = !creating,
                 )
 
-                Spacer(Modifier.height(12.dp))
-
-                Text(
-                    text = t("onboarding.purposeLabel"),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth()) {
-                    PurposeOption(
-                        label = t("onboarding.purposePersonal"),
-                        subtitle = t("onboarding.purposePersonalDesc"),
-                        selected = purpose == "personal",
-                        enabled = !creating,
-                        onClick = { purpose = "personal" },
-                        modifier = Modifier.weight(1f).testTag(E2eTags.CREATE_PURPOSE_PERSONAL),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    PurposeOption(
-                        label = t("onboarding.purposeFamily"),
-                        subtitle = t("onboarding.purposeFamilyDesc"),
-                        selected = purpose == "family",
-                        enabled = !creating,
-                        onClick = { purpose = "family" },
-                        modifier = Modifier.weight(1f).testTag(E2eTags.CREATE_PURPOSE_FAMILY),
-                    )
-                }
-
                 error?.let {
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -280,7 +213,7 @@ fun CreateVaultScreen(
                         creating = true
                         error = null
                         scope.launch {
-                            val ok = vm.create(vaultPath, vaultName, password, deviceName, family = purpose == "family")
+                            val ok = vm.create(vaultPath, vaultName, password, deviceName, family = false)
                             creating = false
                             if (ok) {
                                 phraseShown = true
@@ -307,43 +240,3 @@ fun CreateVaultScreen(
 }
 
 private const val MIN_PASSWORD_LEN = 8
-
-/** One half of the vault-purpose selector (Personal / Family). */
-@Composable
-private fun PurposeOption(
-    label: String,
-    subtitle: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .border(
-                1.dp,
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(10.dp),
-            )
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null, enabled = enabled)
-        Spacer(Modifier.width(4.dp))
-        Column {
-            Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}

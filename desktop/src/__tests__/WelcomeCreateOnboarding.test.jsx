@@ -74,8 +74,11 @@ describe("Desktop onboarding UX", () => {
 		expect(authMock.setStatus).toHaveBeenCalledWith("recover");
 	});
 
-	it("CreateVaultScreen collapses slug editing, shows inline password hints, and returns to welcome when no vault exists", async () => {
-		const { container, getByText } = render(() => <CreateVaultScreen />);
+	it("CreateVaultScreen collapses slug editing, omits the family picker, shows inline password hints, and returns to welcome when no vault exists", async () => {
+		const { container, getByText, queryByText } = render(() => <CreateVaultScreen />);
+
+		expect(queryByText("create.purposeTitle")).toBeNull();
+		expect(queryByText("create.purposeFamily")).toBeNull();
 
 		const adv = container.querySelector("details.create-vault-screen__advanced");
 		expect(adv).not.toBeNull();

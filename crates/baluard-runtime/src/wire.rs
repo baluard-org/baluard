@@ -769,6 +769,10 @@ impl<'a> WireAdapter<'a> {
                 Ok(v) => Ok(WireReply { body: (v) }),
                 Err(e) => Err(RuntimeError::Internal(e)),
             },
+            "space.convert_family" => match self.0.spaces().space_convert_family().await {
+                Ok(v) => Ok(WireReply { body: (v) }),
+                Err(e) => Err(RuntimeError::Internal(e)),
+            },
             // S3-7b completion: the flip surface's rotate-now step. The core
             // op carries the admin + quorum gates.
             "space.rotate_root" => match self.0.spaces().space_rotate_root().await {

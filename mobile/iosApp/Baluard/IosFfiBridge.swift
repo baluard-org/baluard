@@ -618,6 +618,9 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
     func spaceFlip() async throws -> String {
         try await withMappedErrors { try await inner.spaceFlip() }
     }
+    func spaceConvertFamily() async throws -> String {
+        try await withMappedErrors { try await inner.spaceConvertFamily() }
+    }
     func spaceKitDisable() async throws -> String {
         try await withMappedErrors { try await inner.spaceKitDisable() }
     }

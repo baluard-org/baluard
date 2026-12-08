@@ -39,8 +39,11 @@ import app.baluard.mobile.data.MobileSpaceSettings
 import app.baluard.mobile.data.MobileSpaceStatus
 import app.baluard.mobile.data.VaultRepository
 import app.baluard.mobile.i18n.t
+import app.baluard.mobile.platform.AppPaths
 import app.baluard.mobile.platform.copyToClipboard
+import app.baluard.mobile.platform.deviceDisplayName
 import app.baluard.mobile.ui.components.BaluardDivider
+import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.SectionCard
@@ -57,6 +60,7 @@ fun SpaceScreen(
     repo: VaultRepository,
     onBack: () -> Unit = {},
     onSyncNudge: () -> Unit = {},
+    onFamilyCreated: (String, MobileVault) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     var spaceSettings by remember(vault) { mutableStateOf<MobileSpaceSettings?>(null) }
@@ -71,6 +75,15 @@ fun SpaceScreen(
     var kitBusy by remember(vault) { mutableStateOf(false) }
     var kitConfirm by remember(vault) { mutableStateOf<String?>(null) }
     var kitWords by remember(vault) { mutableStateOf<List<String>?>(null) }
+    var pendingKitWords by remember(vault) { mutableStateOf<List<String>?>(null) }
+    var pendingCreatedFamily by remember(vault) { mutableStateOf<Pair<String, MobileVault>?>(null) }
+    var showCreateFamily by remember(vault) { mutableStateOf(false) }
+    var familyName by remember(vault) { mutableStateOf("Family") }
+    var familyPassword by remember(vault) { mutableStateOf("") }
+    var familyConfirm by remember(vault) { mutableStateOf("") }
+    var familyBusy by remember(vault) { mutableStateOf(false) }
+    var showConvertFamilyConfirm by remember(vault) { mutableStateOf(false) }
+    var convertFamilyWord by remember(vault) { mutableStateOf("") }
 
     LaunchedEffect(vault) {
         spaceSettings = repo.spaceSettingsGet(vault)
@@ -115,6 +128,78 @@ fun SpaceScreen(
                 spaceTeam = repo.spaceStatus(vault)
                 Toast.success(t("space.teamDone"))
                 showFlipConfirm = false
+                onSyncNudge()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val raw = e.message ?: ""
+                val detail = if (raw.startsWith("detail=")) raw.removePrefix("detail=") else raw
+                Toast.error(detail.ifBlank { t("error.generic") })
+            } finally {
+                teamBusy = false
+            }
+        }
+    }
+
+    fun runCreateFamily() {
+        if (familyBusy) return
+        val name = familyName.trim()
+        if (name.isEmpty()) {
+            Toast.error(t("space.familyCreateInvalidName"))
+            return
+        }
+        if (familyPassword.length < 8) {
+            Toast.error(t("onboarding.errorMinLength"))
+            return
+        }
+        if (familyPassword != familyConfirm) {
+            Toast.error(t("onboarding.errorMismatch"))
+            return
+        }
+        familyBusy = true
+        val pw = familyPassword
+        scope.launch {
+            try {
+                val newPath = AppPaths.nextCreatedVaultPath()
+                val device = deviceDisplayName().ifBlank { t("onboarding.defaultDeviceName") }
+                val res = repo.createVaultWithRecovery(newPath, name, pw, device, family = true)
+                familyPassword = ""
+                familyConfirm = ""
+                showCreateFamily = false
+                pendingCreatedFamily = newPath to res.vault
+                val recovery = res.recoveryPhrase.phrase.trim().split(Regex("\\s+"))
+                val extraKit = res.kitPhrase
+                    ?.takeIf { it.isNotBlank() && it.trim() != res.recoveryPhrase.phrase.trim() }
+                    ?.trim()?.split(Regex("\\s+"))
+                pendingKitWords = extraKit
+                kitWords = recovery
+                Toast.success(t("space.familyCreateDone"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val raw = e.message ?: ""
+                val detail = if (raw.startsWith("detail=")) raw.removePrefix("detail=") else raw
+                Toast.error(detail.ifBlank { t("error.generic") })
+            } finally {
+                familyBusy = false
+            }
+        }
+    }
+
+    fun runConvertFamily() {
+        if (teamBusy || convertFamilyWord.trim() != "family") return
+        teamBusy = true
+        scope.launch {
+            try {
+                val r = repo.spaceConvertFamily(vault)
+                spaceTeam = repo.spaceStatus(vault)
+                spaceSettings = repo.spaceSettingsGet(vault)
+                showConvertFamilyConfirm = false
+                if (!r.kitPhrase.isNullOrBlank()) {
+                    kitWords = r.kitPhrase.trim().split(Regex("\\s+"))
+                    kitEnabled = true
+                }
+                Toast.success(t("space.familyConvertDone"))
                 onSyncNudge()
             } catch (e: CancellationException) {
                 throw e
@@ -180,6 +265,111 @@ fun SpaceScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SectionCard(title = t("space.title")) {
+                Text(t("space.familyLabel"), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = if (spaceTeam?.purpose == "family") t("space.familyOn") else t("space.familyOff"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BaluardPrimaryButton(
+                        text = t("space.familyCreateBtn"),
+                        enabled = !familyBusy,
+                        onClick = {
+                            familyName = "Family"
+                            familyPassword = ""
+                            familyConfirm = ""
+                            showCreateFamily = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (spaceTeam != null && !spaceTeam!!.flipped && !spaceTeam!!.isPair &&
+                        (spaceTeam!!.purpose.isEmpty() || spaceTeam!!.purpose == "family")
+                    ) {
+                        OutlinedButton(
+                            enabled = !teamBusy,
+                            onClick = {
+                                convertFamilyWord = ""
+                                showConvertFamilyConfirm = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(t("space.familyConvertBtn"))
+                        }
+                    }
+                }
+                if (showCreateFamily) {
+                    AlertDialog(
+                        onDismissRequest = { if (!familyBusy) showCreateFamily = false },
+                        title = { Text(t("space.familyCreateTitle")) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(t("space.familyCreateDesc"))
+                                BaluardTextField(
+                                    value = familyName,
+                                    onValueChange = { familyName = it },
+                                    label = t("onboarding.vaultName"),
+                                    enabled = !familyBusy,
+                                )
+                                BaluardTextField(
+                                    value = familyPassword,
+                                    onValueChange = { familyPassword = it },
+                                    label = t("onboarding.kitPassword"),
+                                    isPassword = true,
+                                    enabled = !familyBusy,
+                                )
+                                BaluardTextField(
+                                    value = familyConfirm,
+                                    onValueChange = { familyConfirm = it },
+                                    label = t("onboarding.confirmPassword"),
+                                    isPassword = true,
+                                    enabled = !familyBusy,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !familyBusy,
+                                onClick = { runCreateFamily() },
+                            ) { Text(t("space.familyCreateBtn")) }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !familyBusy, onClick = { showCreateFamily = false }) {
+                                Text(t("common.cancel"))
+                            }
+                        },
+                    )
+                }
+                if (showConvertFamilyConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { if (!teamBusy) showConvertFamilyConfirm = false },
+                        title = { Text(t("space.familyConvertConfirmTitle")) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(t("space.familyConvertConfirmBody"))
+                                BaluardTextField(
+                                    value = convertFamilyWord,
+                                    onValueChange = { convertFamilyWord = it },
+                                    label = t("space.familyConvertConfirmWord"),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !teamBusy && convertFamilyWord.trim() == "family",
+                                onClick = { runConvertFamily() },
+                            ) { Text(t("space.familyConvertBtn")) }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !teamBusy, onClick = { showConvertFamilyConfirm = false }) {
+                                Text(t("common.cancel"))
+                            }
+                        },
+                    )
+                }
+
+                BaluardDivider(modifier = Modifier.padding(vertical = 12.dp))
                 Text(t("space.teamLabel"), style = MaterialTheme.typography.bodyMedium)
                 if (spaceTeam?.flipped == true) {
                     Text(
@@ -444,7 +634,20 @@ fun SpaceScreen(
                             }) { Text(t("recovery.copyPhrase")) }
                         },
                         dismissButton = {
-                            TextButton(onClick = { kitWords = null }) { Text(t("common.done")) }
+                            TextButton(onClick = {
+                                val nextKit = pendingKitWords
+                                if (nextKit != null) {
+                                    pendingKitWords = null
+                                    kitWords = nextKit
+                                    return@TextButton
+                                }
+                                kitWords = null
+                                val created = pendingCreatedFamily
+                                pendingCreatedFamily = null
+                                if (created != null) {
+                                    onFamilyCreated(created.first, created.second)
+                                }
+                            }) { Text(t("common.done")) }
                         },
                     )
                 }

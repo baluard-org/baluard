@@ -211,6 +211,15 @@ data class MobileSpaceStatus(
     val wrapped: Int,
     val missingWrapPubkey: Int,
     val flipped: Boolean,
+    val purpose: String = "",
+    val isPair: Boolean = false,
+)
+
+/** Family conversion report. */
+data class MobileFamilyConvert(
+    val alreadyFamily: Boolean,
+    val sharedCollectionId: String,
+    val kitPhrase: String?,
 )
 
 /** Prepare report: wraps minted, members still to sign in. */
@@ -896,6 +905,8 @@ class VaultRepository {
                 missingWrapPubkey =
                     ((o["missing_wrap_pubkey"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "0").toIntOrNull() ?: 0,
                 flipped = (o["flipped"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
+                purpose = (o["purpose"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "",
+                isPair = (o["is_pair"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
             )
         }.getOrNull()
 
@@ -921,6 +932,18 @@ class VaultRepository {
                 ((o["files_reencrypted"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "0").toIntOrNull() ?: 0,
             keywrapsRemoved =
                 ((o["keywraps_removed"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "0").toIntOrNull() ?: 0,
+        )
+    }
+
+    /** Convert an existing personal vault into a Family Space. */
+    suspend fun spaceConvertFamily(vault: MobileVault): MobileFamilyConvert {
+        val o = Json.parseToJsonElement(vault.spaceConvertFamily()).jsonObject
+        val kitEl = o["kit_phrase"]
+        val kit = if (kitEl is kotlinx.serialization.json.JsonNull) null else (kitEl as? kotlinx.serialization.json.JsonPrimitive)?.content
+        return MobileFamilyConvert(
+            alreadyFamily = (o["already_family"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
+            sharedCollectionId = o.str("shared_collection_id") ?: "",
+            kitPhrase = kit,
         )
     }
 

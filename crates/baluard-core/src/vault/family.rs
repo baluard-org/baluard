@@ -243,6 +243,66 @@ mod tests {
     }
 
     #[test]
+    fn convert_populated_personal_vault_to_family() {
+        let (_temp, mut handle, password) = family_vault();
+        let input = crate::types::CipherInput {
+            name: "Bank".into(),
+            folder_id: None,
+            collection_id: None,
+            kind: crate::types::CipherKind::SecureNote,
+            favorite: false,
+            notes: None,
+            custom_fields: vec![],
+            created_at: None,
+            password_history: vec![],
+            attachments: vec![],
+            archived: false,
+            tags: vec![],
+            reprompt: false,
+        };
+        let cid = handle.ciphers_mut().add_cipher(&input).unwrap();
+
+        let report = handle.spaces_mut().space_convert_to_family().unwrap();
+        assert!(!report.already_family);
+        assert!(
+            crate::vault::space::read_purpose(&handle.path)
+                == crate::vault::space::SpacePurpose::Family
+        );
+        assert!(crate::vault::space_meta::shape_flipped(&handle.path));
+        assert_eq!(
+            handle.get_settings().unwrap().family_shared_collection,
+            Some(report.shared_collection_id)
+        );
+        let settings = handle.get_settings().unwrap();
+        assert!(crate::vault::space::effective_personal_merge(
+            &settings,
+            &handle.path
+        ));
+        // Existing cipher remains readable after conversion.
+        match handle.ciphers().get_cipher(cid).unwrap() {
+            crate::vault::handle::CipherRead::Decrypted(c) => {
+                assert_eq!(c.name, "Bank");
+            }
+            crate::vault::handle::CipherRead::Locked(_) => {
+                panic!("vault is unlocked; cipher must decrypt")
+            }
+        }
+
+        // Idempotent second call.
+        let again = handle.spaces_mut().space_convert_to_family().unwrap();
+        assert!(again.already_family);
+        assert_eq!(again.shared_collection_id, report.shared_collection_id);
+        let _ = password;
+    }
+
+    #[test]
+    fn convert_rejects_pair_space() {
+        let (_temp, mut handle, _pw) = family_vault();
+        crate::vault::space::set_space_flag(&handle.path, true).unwrap();
+        assert!(handle.spaces_mut().space_convert_to_family().is_err());
+    }
+
+    #[test]
     fn kit_threshold_bounded_by_live_admins() {
         use crate::vault::approvals::{self, ApprovalEntry, EntryVerifier, PendingOp};
         use crate::vault::members::{MemberFile, MemberRole, TrustLevel};

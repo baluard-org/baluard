@@ -1013,6 +1013,18 @@ fun App(
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
                                     onSyncNudge = { notifyMutation() },
+                                    onFamilyCreated = { newPath, newVault ->
+                                        scope.launch {
+                                            path = newPath
+                                            app.baluard.mobile.platform.VaultRegistry.saveActiveVault(newPath)
+                                            hasVault = true
+                                            auth.adopt(newPath, newVault)
+                                            unlocked = true
+                                            nav = Nav.List
+                                            runCatching { sync.onUnlock(newVault) }
+                                            conflictVm.refresh(newVault)
+                                        }
+                                    },
                                 )
                                 Nav.Activity -> ActivityScreen(
                                     vault = vault,

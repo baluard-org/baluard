@@ -241,6 +241,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String = mapUniffiErrors { inner.setupSyncCustom(cloneUrl) }
     actual override suspend fun setupSyncFolder(folderPath: kotlin.String): kotlin.String = mapUniffiErrors { inner.setupSyncFolder(folderPath) }
     actual override suspend fun shouldAutoLock(): kotlin.Boolean = mapUniffiErrors { inner.shouldAutoLock() }
+    actual override suspend fun spaceConvertFamily(): kotlin.String = mapUniffiErrors { inner.spaceConvertFamily() }
     actual override suspend fun spaceFlip(): kotlin.String = mapUniffiErrors { inner.spaceFlip() }
     actual override suspend fun spaceKitDisable(): kotlin.String = mapUniffiErrors { inner.spaceKitDisable() }
     actual override suspend fun spaceKitEnable(): kotlin.String = mapUniffiErrors { inner.spaceKitEnable() }
