@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.17.3 - 2026-12-08
+
+- Desktop and mobile: onboarding now creates a personal vault directly without asking for Personal vs. Family up front.
+- Desktop and mobile (Space settings): create a dedicated Family Space from settings, or convert an existing personal vault into a Family Space with a clear confirmation warning.
+
 ## 0.17.2 - 2026-12-07
 
 - Browser extension: the popup now preserves your search query, expanded entry cards, settings view, and scroll position across close and reopen (such as clicking into a page to paste a copied username), and clears that session state when locked or refreshed.
