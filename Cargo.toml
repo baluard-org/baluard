@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/baluard-core",
+    "crates/baluard-tether",
     "crates/baluard-proto",
     "crates/baluard-runtime",
     "crates/baluard-relay",
@@ -53,6 +54,17 @@ rand_08 = { package = "rand", version = "0.8" }
 
 # BIP-39
 bip39 = "3"
+
+# Noise for the browser tether (ADR 0114): pure-Rust resolver, no ring in
+# the wasm graph (Spike E); the audited 0.10.0 line with the 1Password-funded
+# ToB fixes.
+snow = { version = "0.10", default-features = false, features = [
+    "default-resolver",
+    "use-curve25519",
+    "use-chacha20poly1305",
+    "use-blake2",
+    "use-getrandom",
+] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
