@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import kotlin.coroutines.cancellation.CancellationException
 
+actual val isIosPlatform: Boolean = false
+
 /** Android `actual`: BackHandler over the activity's OnBackPressedDispatcher. */
 @Composable
 actual fun BackPressHandler(enabled: Boolean, onBack: () -> Unit) {
@@ -34,6 +36,7 @@ actual fun PredictiveBackHandler(
             // threshold.
             onBack()
         } catch (_: CancellationException) {
+            // Cancelled gesture or composition exit: clean up without rethrowing.
             onCancelled?.invoke()
         }
     }

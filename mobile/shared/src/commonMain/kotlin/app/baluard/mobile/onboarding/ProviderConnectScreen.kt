@@ -59,7 +59,6 @@ import app.baluard.mobile.monetization.Entitlements
 import app.baluard.mobile.ui.components.UpgradeSheet
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
-import app.baluard.mobile.ui.BackPressHandler
 import app.baluard.mobile.ui.theme.BaluardTheme
 
 /**
@@ -86,7 +85,6 @@ fun ProviderConnectScreen(
     val entitlement by Entitlements.state.collectAsState()
     if (!entitlement.syncUnlocked) {
         var showUpgrade by remember { mutableStateOf(false) }
-        BackPressHandler(onBack = onCancelled)
         BaluardAmbientBackground {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),

@@ -2,6 +2,8 @@ package app.baluard.mobile.ui
 
 import androidx.compose.runtime.Composable
 
+actual val isIosPlatform: Boolean = true
+
 /** iOS `actual`: no system back gesture to intercept. */
 @Composable
 actual fun BackPressHandler(enabled: Boolean, onBack: () -> Unit) {

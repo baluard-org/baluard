@@ -152,7 +152,7 @@ import app.baluard.mobile.ui.components.PresetDropdown
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.components.ToggleRow
 import app.baluard.mobile.ui.components.UpgradeSheet
-import app.baluard.mobile.ui.PredictiveBackHandler
+import app.baluard.mobile.ui.PredictiveNavHost
 import app.baluard.mobile.ui.theme.BaluardTheme
 import app.baluard.mobile.ui.theme.BaluardMono
 
@@ -186,12 +186,10 @@ internal fun healthReasonText(f: MobileHealthFinding): String = when (f.kind) {
 /**
  * Settings screen styled after Baluard design language.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalEncodingApi::class)
-private data class SettingsPredictiveBackState(
-    val from: SettingsCategory,
-    val fromLeftEdge: Boolean,
-    val committed: Boolean = false,
-)
+private sealed interface SettingsPage {
+    data object Index : SettingsPage
+    data class Category(val category: SettingsCategory) : SettingsPage
+}
 
 @Composable
 fun SettingsScreen(
@@ -234,38 +232,6 @@ fun SettingsScreen(
     LaunchedEffect(vault) {
         myRole = repo.myRole(vault)
     }
-    var predictiveBack by remember { mutableStateOf<SettingsPredictiveBackState?>(null) }
-    val predictiveProgress = remember { Animatable(0f) }
-
-    PredictiveBackHandler(
-        enabled = selectedCategory != null,
-        onProgress = { event ->
-            val current = selectedCategory
-            if (current != null) {
-                val pb = predictiveBack
-                if (pb == null || pb.from != current) {
-                    predictiveBack = SettingsPredictiveBackState(current, event.fromLeftEdge)
-                }
-                scope.launch { predictiveProgress.snapTo(event.progress) }
-            }
-        },
-        onCancelled = {
-            scope.launch {
-                predictiveProgress.animateTo(0f, tween(120))
-                predictiveBack = null
-            }
-        },
-        onBack = {
-            onSelectCategory(null)
-            if (predictiveBack != null) {
-                predictiveBack = checkNotNull(predictiveBack).copy(committed = true)
-                scope.launch {
-                    predictiveProgress.animateTo(0f, tween(200))
-                    predictiveBack = null
-                }
-            }
-        },
-    )
 
     @Composable
     fun SettingsScaffold(category: SettingsCategory?) {
@@ -2844,54 +2810,15 @@ fun SettingsScreen(
     }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        predictiveBack?.takeIf { !it.committed }?.let {
-            Box(Modifier.fillMaxSize()) { SettingsScaffold(null) }
-        }
-        AnimatedContent(
-            targetState = selectedCategory,
-            transitionSpec = {
-                val forward = initialState == null && targetState != null
-                if (forward) {
-                    (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
-                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
-                        .togetherWith(
-                            slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
-                                fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
-                        )
-                } else if (predictiveBack != null) {
-                    EnterTransition.None.togetherWith(
-                        fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
-                    )
-                } else {
-                    (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
-                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
-                        .togetherWith(
-                            slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
-                                fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing)),
-                        )
-                }
-            },
-            label = "SettingsCategoryTransition",
-            modifier = Modifier.fillMaxSize(),
-        ) { category ->
-            val pb = predictiveBack
-            val overlay = if (pb != null && category == pb.from) {
-                Modifier.graphicsLayer {
-                    val prog = predictiveProgress.value.coerceIn(0f, 1f)
-                    val dir = if (pb.fromLeftEdge) -1f else 1f
-                    scaleX = 1f - 0.1f * prog
-                    scaleY = 1f - 0.1f * prog
-                    translationX = dir * prog * 24.dp.toPx()
-                    shape = RoundedCornerShape(24.dp * prog)
-                    clip = true
-                    shadowElevation = 12.dp.toPx() * prog
-                }
-            } else {
-                Modifier
-            }
-            Box(Modifier.fillMaxSize().then(overlay)) { SettingsScaffold(category) }
-        }
+    val page: SettingsPage = selectedCategory?.let { SettingsPage.Category(it) } ?: SettingsPage.Index
+    PredictiveNavHost(
+        targetState = page,
+        depth = { if (it is SettingsPage.Index) 0 else 1 },
+        backDestination = { if (it is SettingsPage.Category) SettingsPage.Index else null },
+        onBack = { onSelectCategory(null) },
+        label = "SettingsCategoryTransition",
+    ) { current ->
+        SettingsScaffold((current as? SettingsPage.Category)?.category)
     }
 }
 

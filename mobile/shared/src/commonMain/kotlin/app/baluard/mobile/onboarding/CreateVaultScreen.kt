@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ fun CreateVaultScreen(
     authViewModel: AuthViewModel,
     onCreated: () -> Unit,
     onCancelled: () -> Unit,
+    onCanCancelChange: (Boolean) -> Unit = {},
 ) {
     val repo = remember { VaultRepository() }
     val vm = remember { CreateVaultViewModel(repo, authViewModel) }
@@ -81,7 +83,13 @@ fun CreateVaultScreen(
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var phraseShown by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(creating, phraseShown) {
+        onCanCancelChange(!creating && !phraseShown)
+    }
+
     if (phraseShown) {
+        // The words-once rule keeps the phrase phase non-cancellable.
+        BackPressHandler(enabled = true, onBack = {})
         RecoveryPhraseScreen(
             words = vm.recoveryWords,
             onAcknowledged = {
@@ -93,11 +101,6 @@ fun CreateVaultScreen(
         )
         return
     }
-
-    // Form-phase back cancels; once the phrase is up this composable has
-    // returned, so back falls through to App's (disabled) chain — the
-    // words-once rule keeps the phrase phase non-cancellable.
-    BackPressHandler(enabled = !creating, onBack = onCancelled)
 
     BaluardAmbientBackground {
         Column(

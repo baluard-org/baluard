@@ -111,3 +111,16 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+// Kotlin/Native HostManager enables Apple-target binaries on macOS hosts only,
+// so on Linux the real embedAndSignAppleFrameworkForXcode task never registers
+// and xtool-driven iOS builds die on "task not found". Linux builds consume a
+// prebuilt BaluardShared.framework placed on the Xcode project's
+// FRAMEWORK_SEARCH_PATHS instead; this shim keeps the Xcode script-phase
+// contract alive for everything the host can do (Compose resources into the
+// app bundle). macOS hosts keep the real task, hence the host guard.
+if (System.getProperty("os.name")?.contains("linux", ignoreCase = true) == true) {
+    tasks.register("embedAndSignAppleFrameworkForXcode") {
+        dependsOn("syncComposeResourcesForIos")
+    }
+}

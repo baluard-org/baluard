@@ -19,3 +19,7 @@ iosApp/BaluardCore/Generated/
 
 # UniFFI-generated bindings ARE committed (regenerate only on Rust API change)
 # — do NOT gitignore shared/src/commonMain/kotlin/generated/
+
+# xtool-on-Linux toolchain shims (SweetPad actool/ibtool symlinks, machine-local)
+iosApp/actool
+iosApp/ibtool

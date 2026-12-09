@@ -158,15 +158,37 @@ internal fun predictiveBackDestination(nav: Nav, origin: Nav?): Nav? = when (nav
     else -> Nav.List
 }
 
-/** An in-flight predictive back gesture: leaving [from], landing at [destination]. */
-private data class PredictiveBackState(
-    val from: Nav,
-    val destination: Nav,
-    val fromLeftEdge: Boolean,
-    // Committed gestures keep the front screen's transform through the
-    // AnimatedContent exit fade; only the underlay hides.
-    val committed: Boolean = false,
-)
+internal fun providerStageDepth(stage: ProviderFlowViewModel.Stage): Int = when (stage) {
+    ProviderFlowViewModel.Stage.PickProvider -> 0
+    is ProviderFlowViewModel.Stage.DeviceCode,
+    ProviderFlowViewModel.Stage.WebAuth,
+    is ProviderFlowViewModel.Stage.Repos,
+    -> 1
+    ProviderFlowViewModel.Stage.Cloning -> 2
+    ProviderFlowViewModel.Stage.Enroll -> 3
+}
+
+/**
+ * Where a back gesture inside the open-from-provider flow lands; null at
+ * [ProviderFlowViewModel.Stage.PickProvider] (the outer root host handles
+ * backing out to onboarding/unlock) or while an operation is busy.
+ */
+internal fun providerStageBackDestination(
+    stage: ProviderFlowViewModel.Stage,
+    busy: Boolean,
+    repos: List<app.baluard.mobile.MobileRepo>,
+): ProviderFlowViewModel.Stage? = if (busy) {
+    null
+} else {
+    when (stage) {
+        is ProviderFlowViewModel.Stage.DeviceCode,
+        ProviderFlowViewModel.Stage.WebAuth,
+        is ProviderFlowViewModel.Stage.Repos,
+        -> ProviderFlowViewModel.Stage.PickProvider
+        ProviderFlowViewModel.Stage.Enroll -> ProviderFlowViewModel.Stage.Repos(repos)
+        else -> null
+    }
+}
 
 /** Top-level navigation stages. */
 private sealed interface RootStage {
@@ -412,86 +434,7 @@ fun App(
                 ?: path.substringAfterLast('/')
         }
 
-        // Predictive back gesture state: while the user swipes, [navScreen]
-        // renders the destination under the shrinking front screen.
-        var predictiveBack by remember { mutableStateOf<PredictiveBackState?>(null) }
-        val predictiveProgress = remember { Animatable(0f) }
-        val predictiveBackOverlayModifier: (Nav) -> Modifier = { n ->
-            val pb = predictiveBack
-            if (pb != null && n == pb.from) {
-                Modifier.graphicsLayer {
-                    val prog = predictiveProgress.value.coerceIn(0f, 1f)
-                    val dir = if (pb.fromLeftEdge) -1f else 1f
-                    scaleX = 1f - 0.1f * prog
-                    scaleY = 1f - 0.1f * prog
-                    translationX = dir * prog * 24.dp.toPx()
-                    shape = RoundedCornerShape(24.dp * prog)
-                    clip = true
-                    shadowElevation = 12.dp.toPx() * prog
-                }
-            } else {
-                Modifier
-            }
-        }
-
-
-        // System back: pop in-app navigation when a screen sits above its
-        // parent; at the roots (vault list, unlock, provider picker) let the
-        // system do its default (exit/minimize).
-        PredictiveBackHandler(
-            enabled = (unlocked && nav != Nav.List) || (showOpen && flowVm.canGoBack()),
-            onProgress = { event ->
-                val dest = predictiveBackDestination(nav, detailOrigin)
-                if (dest != null) {
-                    val pb = predictiveBack
-                    if (pb == null || pb.from != nav) {
-                        predictiveBack = PredictiveBackState(nav, dest, event.fromLeftEdge)
-                    }
-                    scope.launch { predictiveProgress.snapTo(event.progress) }
-                }
-            },
-            onCancelled = {
-                scope.launch {
-                    predictiveProgress.animateTo(0f, tween(120))
-                    predictiveBack = null
-                }
-            },
-            onBack = {
-                when {
-                    unlocked && nav is Nav.Notes -> {
-                        // Back from the notes screen lands on its detail,
-                        // which still sits on its own origin below.
-                        nav = Nav.Detail(checkNotNull(nav as? Nav.Notes).cipherId)
-                    }
-                    unlocked && (nav is Nav.Detail || nav is Nav.Edit) -> {
-                        // Back from the detail/edit stack returns to the list
-                        // the entry was opened from (hub when origin is null).
-                        nav = detailOrigin ?: Nav.List
-                        detailOrigin = null
-                    }
-                    // Settings sub-pages sit below Settings, not the list.
-                    unlocked && (
-                        nav is Nav.People || nav is Nav.Collections || nav is Nav.Groups ||
-                        nav is Nav.Space || nav is Nav.Activity || nav is Nav.Contacts ||
-                        nav is Nav.Outboxes || nav is Nav.GitBackup || nav is Nav.Diagnostics
-                    ) -> {
-                        nav = Nav.Settings
-                    }
-                    unlocked && nav != Nav.List -> nav = Nav.List
-                    showOpen -> flowVm.back()
-                }
-                if (predictiveBack != null) {
-                    // Keep the transform on the exiting screen and settle it
-                    // out over the exit fade (200ms) instead of snapping the
-                    // front screen back to full size for a frame.
-                    predictiveBack = checkNotNull(predictiveBack).copy(committed = true)
-                    scope.launch {
-                        predictiveProgress.animateTo(0f, tween(200))
-                        predictiveBack = null
-                    }
-                }
-            },
-        )
+        var createBackAllowed by remember { mutableStateOf(true) }
 
         // Check for a pending line rewrite whenever the vault unlocks:
         // attach_status works on a locked vault, but the gate only
@@ -503,11 +446,6 @@ fun App(
                 pendingCleanup = null
                 cleanupCollapsed = false
                 cleanupVaultId = null
-                // An interrupted gesture (lock, vault switch) never reaches
-                // onBack or onCancelled; drop the preview or it survives
-                // re-unlock.
-                predictiveBack = null
-                predictiveProgress.snapTo(0f)
                 return@LaunchedEffect
             }
             val v = auth.vault() ?: return@LaunchedEffect
@@ -754,27 +692,66 @@ fun App(
             else -> RootStage.Unlock
         }
 
+        val cancelFlowToPreviousRoot: (isCreate: Boolean) -> Unit = { isCreate ->
+            val target = path
+            if (isCreate) createTarget = null
+            scope.launch {
+                if (auth.switchTo(target)) {
+                    unlocked = true
+                } else {
+                    runCatching { auth.lock() }
+                    conflictVm.clear()
+                    hasVault = AppPaths.vaultExists(target)
+                    unlocked = false
+                }
+                if (isCreate) showCreate = false else showOpen = false
+            }
+        }
+
         Box(Modifier.fillMaxSize()) {
-            AnimatedContent(
+            PredictiveNavHost(
                 targetState = currentRoot,
-                transitionSpec = {
+                depth = { stage ->
+                    when (stage) {
+                        RootStage.Onboarding, RootStage.Unlock -> 0
+                        RootStage.CreateVault, RootStage.OpenProvider -> 1
+                        RootStage.Unlocked -> 2
+                    }
+                },
+                backDestination = { stage ->
+                    val fallbackRoot = if (hasVault) RootStage.Unlock else RootStage.Onboarding
+                    when (stage) {
+                        RootStage.CreateVault -> if (createBackAllowed) fallbackRoot else null
+                        RootStage.OpenProvider -> {
+                            if (flowVm.stage is ProviderFlowViewModel.Stage.PickProvider && !flowVm.busy) {
+                                fallbackRoot
+                            } else {
+                                null
+                            }
+                        }
+                        else -> null
+                    }
+                },
+                onBack = {
+                    when (currentRoot) {
+                        RootStage.CreateVault -> if (createBackAllowed) cancelFlowToPreviousRoot(true)
+                        RootStage.OpenProvider -> cancelFlowToPreviousRoot(false)
+                        else -> Unit
+                    }
+                },
+                customTransition = {
                     if (targetState is RootStage.Unlocked) {
                         (fadeIn(animationSpec = tween(280, easing = FastOutSlowInEasing)) +
-                         scaleIn(initialScale = 0.97f, animationSpec = tween(280, easing = FastOutSlowInEasing)))
+                            scaleIn(initialScale = 0.97f, animationSpec = tween(280, easing = FastOutSlowInEasing)))
                             .togetherWith(fadeOut(animationSpec = tween(180, easing = FastOutLinearInEasing)))
                     } else if (initialState is RootStage.Unlocked) {
                         fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing))
                             .togetherWith(
                                 fadeOut(animationSpec = tween(180, easing = FastOutLinearInEasing)) +
-                                scaleOut(targetScale = 0.97f, animationSpec = tween(180, easing = FastOutLinearInEasing))
+                                    scaleOut(targetScale = 0.97f, animationSpec = tween(180, easing = FastOutLinearInEasing)),
                             )
                     } else {
-                        (fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
-                         slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.08f).toInt() })
-                            .togetherWith(
-                                fadeOut(animationSpec = tween(180, easing = FastOutLinearInEasing)) +
-                                slideOutHorizontally(animationSpec = tween(180, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() }
-                            )
+                        null
                     }
                 },
                 label = "RootStageTransition",
@@ -1057,46 +1034,31 @@ fun App(
                                 )
                             }
                         }
-                        Box(Modifier.fillMaxSize()) {
-                            // Destination preview sits under the front screen; both render
-                            // only while a back gesture is in flight (the committed state
-                            // keeps only the front transform, no underlay).
-                            predictiveBack?.takeIf { !it.committed }?.let { pb ->
-                                Box(Modifier.fillMaxSize()) { navScreen(pb.destination) }
-                            }
-                            AnimatedContent(
-                                targetState = nav,
-                                transitionSpec = {
-                                    val forward = navDepth(targetState) >= navDepth(initialState)
-                                    if (forward) {
-                                        (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
-                                         fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
-                                            .togetherWith(
-                                                slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
-                                                fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
-                                            )
-                                    } else if (predictiveBack != null) {
-                                        // Gesture-driven back on predictive-back Androids: the
-                                        // shrink transform already carries the exit, the
-                                        // destination was visible as the preview. Slide-fade
-                                        // would fight it; keep only the settle fade.
-                                        EnterTransition.None.togetherWith(
-                                            fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
-                                        )
-                                    } else {
-                                        (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.12f).toInt() } +
-                                         fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
-                                            .togetherWith(
-                                                slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
-                                                fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
-                                            )
+                        PredictiveNavHost(
+                            targetState = nav,
+                            depth = ::navDepth,
+                            backDestination = { predictiveBackDestination(it, detailOrigin) },
+                            resetKey = unlocked to cleanupVaultId,
+                            onBack = {
+                                when {
+                                    nav is Nav.Notes -> {
+                                        nav = Nav.Detail(checkNotNull(nav as? Nav.Notes).cipherId)
                                     }
-                                },
-                                label = "NavTransition",
-                                modifier = Modifier.fillMaxSize(),
-                            ) { n ->
-                                Box(Modifier.fillMaxSize().then(predictiveBackOverlayModifier(n))) { navScreen(n) }
-                            }
+                                    nav is Nav.Detail || nav is Nav.Edit -> {
+                                        nav = detailOrigin ?: Nav.List
+                                        detailOrigin = null
+                                    }
+                                    nav is Nav.People || nav is Nav.Collections || nav is Nav.Groups ||
+                                        nav is Nav.Space || nav is Nav.Activity || nav is Nav.Contacts ||
+                                        nav is Nav.Outboxes || nav is Nav.GitBackup || nav is Nav.Diagnostics -> {
+                                        nav = Nav.Settings
+                                    }
+                                    nav != Nav.List -> nav = Nav.List
+                                }
+                            },
+                            label = "NavTransition",
+                        ) { n ->
+                            navScreen(n)
                         }
                     }
 
@@ -1122,40 +1084,18 @@ fun App(
                                 }
                             }
                         },
-                        onCancelled = {
-                            val target = path
-                            createTarget = null
-                            scope.launch {
-                                // Fast path: the live session is still
-                                // unlocked, so restore without re-auth. Flip
-                                // the stage flags together AFTER switchTo
-                                // resolves so no unlock screen flashes.
-                                if (auth.switchTo(target)) {
-                                    unlocked = true
-                                } else {
-                                    runCatching { auth.lock() }
-                                    conflictVm.clear()
-                                    hasVault = AppPaths.vaultExists(target)
-                                    unlocked = false
-                                }
-                                showCreate = false
-                            }
-                        },
+                        onCancelled = { cancelFlowToPreviousRoot(true) },
+                        onCanCancelChange = { createBackAllowed = it },
                     )
 
                     RootStage.OpenProvider -> {
-                        AnimatedContent(
+                        PredictiveNavHost(
                             targetState = flowVm.stage,
-                            transitionSpec = {
-                                (slideInHorizontally(animationSpec = tween(240, easing = FastOutSlowInEasing)) { -(it * 0.10f).toInt() } +
-                                 fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)))
-                                    .togetherWith(
-                                        slideOutHorizontally(animationSpec = tween(200, easing = FastOutLinearInEasing)) { (it * 0.08f).toInt() } +
-                                        fadeOut(animationSpec = tween(200, easing = FastOutLinearInEasing))
-                                    )
-                            },
+                            depth = ::providerStageDepth,
+                            backDestination = { providerStageBackDestination(it, flowVm.busy, flowVm.repos) },
+                            enabled = flowVm.canGoBack(),
+                            onBack = { flowVm.back() },
                             label = "ProviderStageTransition",
-                            modifier = Modifier.fillMaxSize(),
                         ) { stage ->
                             val code = stage as? ProviderFlowViewModel.Stage.DeviceCode
                             val repos = stage as? ProviderFlowViewModel.Stage.Repos

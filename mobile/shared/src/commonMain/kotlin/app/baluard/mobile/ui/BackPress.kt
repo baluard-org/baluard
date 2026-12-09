@@ -2,6 +2,9 @@ package app.baluard.mobile.ui
 
 import androidx.compose.runtime.Composable
 
+/** True on iOS, where navigation follows UIKit push/pop and edge-swipe defaults. */
+expect val isIosPlatform: Boolean
+
 /**
  * Intercept the system back gesture/button while [enabled].
  *
