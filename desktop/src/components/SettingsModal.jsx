@@ -244,6 +244,8 @@ export default function SettingsModal() {
   const [launchAtLogin, setLaunchAtLoginSignal] = createSignal(false);
   // Tether relay host: null = off, otherwise the listening address.
   const [relayAddr, setRelayAddr] = createSignal(null);
+  // Honor X-Forwarded-For behind a reverse proxy; takes effect on start.
+  const [relayTrustProxy, setRelayTrustProxy] = createSignal(false);
 
   // Linux compatible rendering (WebKitGTK workaround). Setting cycles
   // automatic → on → off → automatic; `active` mirrors what the backend
@@ -701,7 +703,7 @@ export default function SettingsModal() {
       return;
     }
     try {
-      const addr = await relayHostStart();
+      const addr = await relayHostStart(null, relayTrustProxy());
       setRelayAddr(addr);
       toastSuccess(t("settings.relayHostEnabled", { addr }));
     } catch (e) {
@@ -1428,6 +1430,16 @@ export default function SettingsModal() {
                       <Show when={relayAddr()}>
                         <code class="text-[10px] font-mono text-[var(--color-text)] mt-1 select-all">{relayAddr()}</code>
                       </Show>
+                      <label class="flex items-center gap-1.5 mt-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          class="cursor-pointer"
+                          checked={relayTrustProxy()}
+                          disabled={!!relayAddr()}
+                          onClick={() => setRelayTrustProxy(!relayTrustProxy())}
+                        />
+                        <span class="text-[10px] text-[var(--color-muted)]">{t("settings.relayHostTrustProxy")}</span>
+                      </label>
                     </div>
                     <button
                       data-testid="relay-host-toggle"

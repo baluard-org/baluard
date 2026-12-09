@@ -484,6 +484,7 @@
     "relayHostDesc": "Permite que tu teléfono y navegador se emparejen y sincronicen a través de esta computadora. Relay sin bóveda; no guarda datos.",
     "relayHostEnabled": "Relay escuchando en {addr}.",
     "relayHostDisabled": "Relay detenido.",
+    "relayHostTrustProxy": "Honrar X-Forwarded-For (detrás de un proxy inverso)",
     "startHiddenLabel": "Iniciar oculto en la bandeja",
     "startHiddenDesc": "Abre Baluard sin mostrar la ventana: vive en la bandeja del sistema hasta que hagas clic en su icono. Aplica a cada arranque, incluido el inicio automático.",
     "startHiddenEnabled": "Baluard inicia oculto en la bandeja",

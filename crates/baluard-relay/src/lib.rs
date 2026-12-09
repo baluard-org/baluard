@@ -173,6 +173,9 @@ struct RelayState {
     per_ip: Arc<Mutex<HashMap<IpAddr, usize>>>,
     config: Arc<RelayConfig>,
     stats: Arc<RelayStats>,
+    /// Test-only liveness counter for this state's watchdog tasks.
+    #[cfg(test)]
+    watchdog_live: Arc<AtomicU64>,
     /// Flips once when `serve_on`'s shutdown future resolves. Every party
     /// exits promptly (watchdogs are aborted with their room), so a host
     /// (the desktop toggle) stops live sessions instead of letting
@@ -246,14 +249,10 @@ fn client_ip(headers: &HeaderMap, fallback: IpAddr, trust_proxy: bool) -> IpAddr
     // unparseable last entry falls back to the socket address instead of
     // to a client-controlled one.
     if trust_proxy
-        && let Some(ip) = headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .rev()
-            .filter_map(|v| v.to_str().ok())
-            .next()
-            .and_then(|line| line.rsplit(',').next())
-            .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
+        && let Some(line) = headers.get_all("x-forwarded-for").iter().next_back()
+        && let Ok(text) = line.to_str()
+        && let Some(entry) = text.rsplit(',').next()
+        && let Ok(ip) = entry.trim().parse::<IpAddr>()
     {
         return ip;
     }
@@ -289,6 +288,8 @@ pub async fn serve_on(
         config: Arc::new(config),
         stats: Arc::new(RelayStats::default()),
         shutdown: shutdown_rx,
+        #[cfg(test)]
+        watchdog_live: Arc::new(AtomicU64::new(0)),
     };
     let app = router(state);
     axum::serve(
@@ -402,6 +403,8 @@ async fn register(
     }
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
     let watchdog_state = state.clone();
+    #[cfg(test)]
+    let watchdog_live = state.watchdog_live.clone();
     let watchdog = tokio::spawn(async move {
         // Pairing-window expiry: a creator-only room dies here even if it
         // keeps traffic alive, bounding per-IP room squatting.
@@ -409,6 +412,10 @@ async fn register(
             .config
             .room_ttl
             .min(watchdog_state.config.pairing_window);
+        #[cfg(test)]
+        let _watchdog_live = WatchdogGuard(watchdog_live.clone());
+        #[cfg(test)]
+        watchdog_live.fetch_add(1, Ordering::Relaxed);
         tokio::time::sleep(pairing).await;
         if let Some(room) = watchdog_state
             .remove_room_if_unjoined(&rid, generation)
@@ -419,6 +426,9 @@ async fn register(
                 .closes_idle
                 .fetch_add(1, Ordering::Relaxed);
             let _ = room.creator_out.try_send(close_frame(CLOSE_IDLE));
+            // The room is gone; without this return the task parks on a
+            // 24 h sleeper for nothing.
+            return;
         }
         // Whole-room age bound: whoever is still connected at expiry is
         // closed, and the room is gone for any later connection.
@@ -456,11 +466,11 @@ async fn run_party(state: RelayState, rid: [u8; 16], ip: IpAddr, socket: WebSock
 
     let out_pump = tokio::spawn(async move {
         while let Some(msg) = party_rx.recv().await {
-            if tokio::time::timeout(RELAY_WRITE_TIMEOUT, sink.send(msg))
-                .await
-                .is_err()
-            {
-                break;
+            // A write error or a write timeout both mean the socket is
+            // done; the pump exits and later sends fail fast.
+            match tokio::time::timeout(RELAY_WRITE_TIMEOUT, sink.send(msg)).await {
+                Ok(Ok(())) => {}
+                _ => break,
             }
         }
     });
@@ -674,6 +684,17 @@ async fn relay_frame(
             false
         }
         Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+/// Test-only liveness probe for a state's watchdog tasks: the guard
+/// decrements on ANY exit path, so a parked sleeper is observable.
+#[cfg(test)]
+struct WatchdogGuard(Arc<AtomicU64>);
+#[cfg(test)]
+impl Drop for WatchdogGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -951,6 +972,7 @@ mod tests {
             config: Arc::new(RelayConfig::new("127.0.0.1:0".parse().unwrap())),
             stats: Arc::new(RelayStats::default()),
             shutdown: watch::channel(false).1,
+            watchdog_live: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -1093,6 +1115,32 @@ mod tests {
         let mut joiner = connect(relay.addr, &rid_str(24)).await;
         send(&mut next, b"free").await;
         assert_eq!(recv_binary(&mut joiner).await, b"free");
+    }
+
+    /// The pairing-expiry watchdog must not park on the 24 h TTL
+    /// sleeper after the room is already gone (the liveness guard
+    /// decrements on any exit path).
+    #[tokio::test]
+    async fn unjoined_expiry_terminates_watchdog() {
+        let mut config = RelayConfig::new("127.0.0.1:0".parse().unwrap());
+        config.pairing_window = Duration::from_millis(200);
+        let state = test_state();
+        let state = RelayState {
+            config: Arc::new(config),
+            ..state
+        };
+        let rid = [11u8; 16];
+        let (tx, _rx) = mpsc::channel(8);
+        let _outcome = register(&state, rid, "127.0.0.1".parse().unwrap(), tx).await;
+        // The window expires and the task must end, not sleep 24 h. The
+        // counter is per-state, so parallel tests cannot pollute it.
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if state.watchdog_live.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+        }
+        panic!("watchdog task still parked after pairing expiry");
     }
 
     /// Reviewer coverage gap: the global room cap.

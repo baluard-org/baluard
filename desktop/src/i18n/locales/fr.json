@@ -774,6 +774,7 @@
     "relayHostDesc": "Permet à votre téléphone et navigateur de s'appairer et se synchroniser via cet ordinateur. Relais sans coffre ; aucune donnée stockée.",
     "relayHostEnabled": "Relais à l'écoute sur {addr}.",
     "relayHostDisabled": "Relais arrêté.",
+    "relayHostTrustProxy": "Prendre en compte X-Forwarded-For (derrière un proxy inverse)",
     "startHiddenLabel": "Démarrer caché dans la zone de notification",
     "startHiddenDesc": "Ouvre Baluard sans afficher la fenêtre : il reste dans la zone de notification jusqu'au clic sur son icône. S'applique à chaque lancement, y compris le démarrage automatique.",
     "startHiddenEnabled": "Baluard démarre caché dans la zone de notification",

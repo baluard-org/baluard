@@ -532,6 +532,7 @@
     "relayHostDesc": "Let your phone and browser pair and sync through this computer. Vault-free relay; no data is stored.",
     "relayHostEnabled": "Relay listening on {addr}.",
     "relayHostDisabled": "Relay stopped.",
+    "relayHostTrustProxy": "Honor X-Forwarded-For (behind a reverse proxy)",
     "startHiddenLabel": "Start hidden in the tray",
     "startHiddenDesc": "Open Baluard without showing the window: it lives in the system tray until you click the tray icon. Applies to every launch, including the login autostart.",
     "startHiddenEnabled": "Baluard starts hidden in the tray",
