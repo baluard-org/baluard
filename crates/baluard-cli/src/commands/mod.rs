@@ -15,6 +15,7 @@ use crate::client;
 use std::path::Path;
 
 pub mod agent;
+pub mod relay;
 pub mod ssh;
 
 use baluard_core::types::{CipherInput, KdfProfile};

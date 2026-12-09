@@ -1862,6 +1862,70 @@ async fn set_allow_screenshots(app: AppHandle, enabled: bool) -> Result<(), Stri
 }
 
 /// Read desktop prefs (for the Settings UI to reflect current state).
+/// One hosted tether-relay instance (ADR 0114 decision 6: self-hosting is
+/// the desktop answer to "no CLI"). Dropping the stop sender is not enough
+/// by itself - `serve` ends only when the shutdown future resolves.
+struct HostedRelay {
+    stop: tokio::sync::oneshot::Sender<()>,
+    listen: std::net::SocketAddr,
+}
+
+#[tauri::command]
+async fn relay_host_start(
+    app: tauri::AppHandle,
+    port: Option<u16>,
+) -> Result<String, String> {
+    // Bind before taking the state lock so no std-Mutex guard is held
+    // across an await (the command future must stay Send).
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port.unwrap_or(6010)));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("Cannot bind {addr}: {e}"))?;
+    let bound = listener.local_addr().map_err(|e| e.to_string())?;
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
+    let mut guard = hosted.lock().map_err(|_| "relay state poisoned".to_string())?;
+    if guard.is_some() {
+        return Err("Relay is already running".into());
+    }
+    let config = baluard_relay::RelayConfig::new(bound);
+    tokio::spawn(async move {
+        let _ = baluard_relay::serve_on(
+            listener,
+            config,
+            async {
+                let _ = stop_rx.await;
+            },
+        )
+        .await;
+    });
+    *guard = Some(HostedRelay {
+        stop: stop_tx,
+        listen: bound,
+    });
+    Ok(bound.to_string())
+}
+
+#[tauri::command]
+async fn relay_host_stop(app: tauri::AppHandle) -> Result<(), String> {
+    let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
+    let mut guard = hosted.lock().map_err(|_| "relay state poisoned".to_string())?;
+    match guard.take() {
+        Some(hosted) => {
+            let _ = hosted.stop.send(());
+            Ok(())
+        }
+        None => Err("Relay is not running".into()),
+    }
+}
+
+#[tauri::command]
+async fn relay_host_status(app: tauri::AppHandle) -> Option<String> {
+    let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
+    let guard = hosted.lock().ok()?;
+    guard.as_ref().map(|h| h.listen.to_string())
+}
+
 #[tauri::command]
 async fn get_desktop_prefs() -> DesktopPrefs {
     tauri::async_runtime::spawn_blocking(load_desktop_prefs)
@@ -2146,6 +2210,7 @@ pub fn run() {
             }
         })
         .manage(Mutex::new(None::<Daemon>))
+        .manage(std::sync::Mutex::new(None::<HostedRelay>))
         .manage(Mutex::new(SessionStore {
             tokens: std::collections::HashMap::new(),
             active_slug: None,
@@ -2584,6 +2649,9 @@ pub fn run() {
             clipboard_mark_concealed,
             clipboard_write_concealed,
             get_desktop_prefs,
+            relay_host_start,
+            relay_host_stop,
+            relay_host_status,
             set_run_in_background,
             set_close_to_tray,
             set_start_hidden,

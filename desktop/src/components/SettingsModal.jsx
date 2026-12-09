@@ -4,7 +4,7 @@ import { useVault } from "../context/VaultContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { theme, setTheme } from "../context/themeSignal.js";
 import { useI18n } from "../i18n/index.jsx";
-import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, setAllowScreenshots } from "../lib/daemon.js";
+import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, setAllowScreenshots, relayHostStart, relayHostStop, relayHostStatus } from "../lib/daemon.js";
 import { isEnabled as autostartEnabled, enable as autostartEnable, disable as autostartDisable } from "@tauri-apps/plugin-autostart";
 import ConfirmModal from "./ConfirmModal.jsx";
 import { sanitizeError, generatePassphrase } from "../lib/utils.js";
@@ -242,6 +242,8 @@ export default function SettingsModal() {
   const [startHidden, setStartHiddenSignal] = createSignal(false);
   const [allowScreenshots, setAllowScreenshotsSignal] = createSignal(false);
   const [launchAtLogin, setLaunchAtLoginSignal] = createSignal(false);
+  // Tether relay host: null = off, otherwise the listening address.
+  const [relayAddr, setRelayAddr] = createSignal(null);
 
   // Linux compatible rendering (WebKitGTK workaround). Setting cycles
   // automatic → on → off → automatic; `active` mirrors what the backend
@@ -535,6 +537,12 @@ export default function SettingsModal() {
         setLaunchAtLoginSignal(await autostartEnabled());
       } catch {}
 
+      // Relay host lives in the Tauri layer, so it survives modal reloads.
+      try {
+        const addr = await relayHostStatus();
+        setRelayAddr(addr || null);
+      } catch {}
+
       // Linux compatible rendering state (also Tauri layer). One call fills
       // platform flag, current decision, and the user setting.
       try {
@@ -675,6 +683,28 @@ export default function SettingsModal() {
       toastSuccess(t(next ? "settings.closeToTrayEnabled" : "settings.closeToTrayDisabled"));
     } catch (e) {
       setCloseToTraySignal(!next);
+      toastError(sanitizeError(e, t));
+    }
+  }
+
+  // Tether relay host (ADR 0114): phones and extensions dial this address
+  // for pairing and sessions. The relay is vault-free by design.
+  async function toggleRelayHost() {
+    if (relayAddr()) {
+      try {
+        await relayHostStop();
+        setRelayAddr(null);
+        toastSuccess(t("settings.relayHostDisabled"));
+      } catch (e) {
+        toastError(sanitizeError(e, t));
+      }
+      return;
+    }
+    try {
+      const addr = await relayHostStart();
+      setRelayAddr(addr);
+      toastSuccess(t("settings.relayHostEnabled", { addr }));
+    } catch (e) {
       toastError(sanitizeError(e, t));
     }
   }
@@ -1389,6 +1419,22 @@ export default function SettingsModal() {
                       class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${launchAtLogin() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
                     >
                       {launchAtLogin() ? t("settings.enabled") : t("settings.disabled")}
+                    </button>
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <div class="flex flex-col flex-1 pr-4">
+                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostLabel")}</span>
+                      <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.relayHostDesc")}</span>
+                      <Show when={relayAddr()}>
+                        <code class="text-[10px] font-mono text-[var(--color-text)] mt-1 select-all">{relayAddr()}</code>
+                      </Show>
+                    </div>
+                    <button
+                      data-testid="relay-host-toggle"
+                      onClick={toggleRelayHost}
+                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${relayAddr() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+                    >
+                      {relayAddr() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
                   <div class="flex items-center justify-between">

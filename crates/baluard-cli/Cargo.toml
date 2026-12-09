@@ -14,12 +14,13 @@ name = "baluard"
 path = "src/main.rs"
 
 [dependencies]
+baluard-relay = { path = "../baluard-relay" }
 baluard-core = { path = "../baluard-core", features = ["git-sync"] }
 baluard-runtime = { path = "../baluard-runtime", default-features = false, features = ["git-sync"] }
 baluard-proto = { path = "../baluard-proto" }
 baluard-mcp = { path = "../baluard-mcp" }
 rmcp = { version = "=3.12.1", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1", default-features = false, features = ["rt", "io-std", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "io-std", "time", "signal", "net"] }
 prost = { workspace = true }
 clap.workspace = true
 serde_json.workspace = true

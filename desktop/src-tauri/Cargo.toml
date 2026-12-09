@@ -46,9 +46,10 @@ tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 prost = "0.14"
 libc = "0.2"
 # clipboard auto-clear sleeps on the tauri async runtime (windows + macos arms)
-tokio = { version = "1", default-features = false, features = ["time"] }
+tokio = { version = "1", default-features = false, features = ["time", "rt", "net", "sync", "macros"] }
 zeroize = { version = "1", features = ["derive"] }
 baluard-core = { path = "../../crates/baluard-core" }
+baluard-relay = { path = "../../crates/baluard-relay" }
 # Portable in-app updates (BALUARD_PORTABLE): verify + fetch the release
 # zip and hand the swap to the launcher. Pinned EXACT per the D10 rule:
 # these crates verify and materialize update bytes, so bumps are

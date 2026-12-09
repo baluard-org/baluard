@@ -180,6 +180,20 @@ enum Commands {
         action: McpAction,
     },
 
+    /// Host the tether rendezvous relay for phones and browser extensions
+    /// (ADR 0114). Vault-free; no vault, daemon, or unlock needed.
+    Relay {
+        /// Listen address (plain HTTP; terminate TLS at your reverse proxy).
+        #[arg(long, default_value = "127.0.0.1:6010")]
+        listen: String,
+        /// Maximum concurrent rooms across all peers.
+        #[arg(long, default_value = "256")]
+        max_rooms: usize,
+        /// Honor X-Forwarded-For for per-IP room limits (only behind a proxy).
+        #[arg(long)]
+        trust_proxy: bool,
+    },
+
     /// Set up the OpenSSH agent the daemon serves for this machine.
     Ssh {
         #[command(subcommand)]
@@ -2072,7 +2086,10 @@ fn main() {
     // its own) and run (D80 agents parse output, no noise).
     if !matches!(
         cli.command,
-        Commands::SelfUpdate | Commands::Run { .. } | Commands::Inject { .. }
+        Commands::SelfUpdate
+            | Commands::Run { .. }
+            | Commands::Inject { .. }
+            | Commands::Relay { .. }
     ) {
         update::startup_notice();
     }
@@ -2155,6 +2172,15 @@ fn main() {
             action: McpAction::Serve { vault },
         } => mcp_stdio::run(vault)
             .map_err(|e| -> Box<dyn std::error::Error> { e.to_string().into() }),
+        Commands::Relay {
+            listen,
+            max_rooms,
+            trust_proxy,
+        } => commands::relay::run(commands::relay::RelayArgs {
+            listen,
+            max_rooms,
+            trust_proxy,
+        }),
         Commands::Agent { action } => {
             commands::agent::handle_agent_action(action, cli.socket.as_deref())
         }
