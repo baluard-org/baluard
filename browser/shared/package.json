@@ -1,6 +1,6 @@
 {
   "name": "baluard-extension-shared",
-  "version": "0.17.3",
+  "version": "0.17.4",
   "description": "Baluard browser extension (shared source, chrome + firefox targets)",
   "type": "module",
   "scripts": {

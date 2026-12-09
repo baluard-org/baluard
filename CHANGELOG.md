@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.17.4 - 2026-12-08
+
+- Mobile (Android): system back gestures now preview the destination screen in the Twitter style, with the current screen shrinking, rounding its corners, and sliding away as you swipe. Every screen gets it, including settings sub-pages and the Git provider flow.
+- Mobile (iOS): navigation now follows the platform standard, with left-edge swipe back and UIKit-style push and pop transitions.
+
 ## 0.17.3 - 2026-12-08
 
 - Desktop and mobile: onboarding now creates a personal vault directly without asking for Personal vs. Family up front.
