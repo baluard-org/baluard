@@ -761,15 +761,144 @@ mod tests {
 
     async fn reqwest_stats(addr: SocketAddr) -> StatsJson {
         // A bare TCP GET; no HTTP client dependency wanted in tests.
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
-        sock.write_all(b"GET /stats HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        let mut raw = Vec::new();
-        sock.read_to_end(&mut raw).await.unwrap();
-        let body = String::from_utf8_lossy(&raw);
+        let body = raw_http(
+            addr,
+            "GET /stats HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\r\n",
+        )
+        .await;
         let json = body.split("\r\n\r\n").nth(1).expect("body present");
         serde_json::from_str(json).expect("stats json")
+    }
+
+    async fn raw_http(addr: SocketAddr, request: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        sock.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        sock.read_to_end(&mut raw).await.unwrap();
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    // Hostility matrix from the certified pairing note: the relay must
+    // never interpret, dedupe, reorder, or execute anything, and one
+    // hostile client must not disturb another room.
+
+    #[tokio::test]
+    async fn hostile_looking_payloads_relay_verbatim() {
+        let relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let rid = rid_str(3);
+        let mut creator = connect(relay.addr, &rid).await;
+        let mut joiner = connect(relay.addr, &rid).await;
+
+        // Payloads that look like protocol bytes the relay could be
+        // tempted to parse: an HTTP request, protobuf wire bytes, and
+        // a JSON control command. All are opaque noise here.
+        let hostile: [&[u8]; 3] = [
+            b"GET /vault HTTP/1.1\r\nHost: evil\r\n\r\n",
+            b"\x0a\x04\x01\x02\x12\x03abc\x18\x7f",
+            b"{{cmd:unlock,key:x}}",
+        ];
+        for payload in hostile {
+            send(&mut creator, payload).await;
+            assert_eq!(recv_binary(&mut joiner).await, payload);
+        }
+
+        let stats = reqwest_stats(relay.addr).await;
+        assert_eq!(stats.frames_relayed, 3);
+    }
+
+    #[tokio::test]
+    async fn truncated_client_tears_down_room() {
+        let relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let rid = rid_str(4);
+        let mut creator = connect(relay.addr, &rid).await;
+        let mut joiner = connect(relay.addr, &rid).await;
+
+        send(&mut creator, b"before-drop").await;
+        assert_eq!(recv_binary(&mut joiner).await, b"before-drop");
+
+        // Hard TCP drop mid-session, no close frame: the truncated
+        // client must tear the room down and give the peer a clean
+        // policy close, never a hang.
+        drop(creator);
+        assert_eq!(recv_close(&mut joiner).await, CLOSE_PEER_LEFT);
+
+        // The freed rid can be re-created; nothing zombie remains.
+        let mut fresh = connect(relay.addr, &rid).await;
+        let mut fresh_joiner = connect(relay.addr, &rid).await;
+        send(&mut fresh, b"again").await;
+        assert_eq!(recv_binary(&mut fresh_joiner).await, b"again");
+    }
+
+    #[tokio::test]
+    async fn duplicate_and_swapped_frames_forward_in_arrival_order() {
+        let relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let rid = rid_str(5);
+        let mut creator = connect(relay.addr, &rid).await;
+        let mut joiner = connect(relay.addr, &rid).await;
+
+        // Replay + swap: the relay forwards exactly what arrives, in
+        // arrival order. Dedupe and ordering are client-side duties
+        // (Noise transport counters).
+        send(&mut creator, b"frame-b").await;
+        send(&mut creator, b"frame-a").await;
+        send(&mut creator, b"frame-b").await;
+
+        assert_eq!(recv_binary(&mut joiner).await, b"frame-b");
+        assert_eq!(recv_binary(&mut joiner).await, b"frame-a");
+        assert_eq!(recv_binary(&mut joiner).await, b"frame-b");
+    }
+
+    #[tokio::test]
+    async fn hostile_http_requests_create_no_room() {
+        let relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let rid = rid_str(6);
+
+        // Non-upgrade probes against the room path and the stats path:
+        // axum's method router answers 405 and no room may appear.
+        let post = raw_http(
+            relay.addr,
+            &format!(
+                "POST /p/{rid} HTTP/1.1\r\nHost: relay\r\nConnection: close\r\nContent-Length: 2\r\n\r\nhi"
+            ),
+        )
+        .await;
+        assert!(post.starts_with("HTTP/1.1 405"), "post answered {post}");
+        let post_stats = raw_http(
+            relay.addr,
+            "POST /stats HTTP/1.1\r\nHost: relay\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(
+            post_stats.starts_with("HTTP/1.1 405"),
+            "post stats answered {post_stats}"
+        );
+
+        let stats = reqwest_stats(relay.addr).await;
+        assert_eq!(stats.rooms_created, 0);
+        assert_eq!(stats.rooms_joined, 0);
+    }
+
+    #[tokio::test]
+    async fn hostile_room_does_not_disturb_sibling_room() {
+        let relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let calm_rid = rid_str(7);
+        let hostile_rid = rid_str(8);
+
+        let mut calm_creator = connect(relay.addr, &calm_rid).await;
+        let mut calm_joiner = connect(relay.addr, &calm_rid).await;
+        let mut hostile_creator = connect(relay.addr, &hostile_rid).await;
+        let mut hostile_joiner = connect(relay.addr, &hostile_rid).await;
+
+        // The hostile room violates the frame cap; only it may die.
+        send(&mut hostile_creator, &vec![0u8; FRAME_CAP + 1]).await;
+        assert_eq!(recv_close(&mut hostile_joiner).await, CLOSE_OVERSIZE);
+
+        send(&mut calm_creator, b"still-alive").await;
+        assert_eq!(recv_binary(&mut calm_joiner).await, b"still-alive");
+
+        let stats = reqwest_stats(relay.addr).await;
+        assert_eq!(stats.closes_frame_violation, 1);
+        assert_eq!(stats.frames_relayed, 1);
     }
 }
