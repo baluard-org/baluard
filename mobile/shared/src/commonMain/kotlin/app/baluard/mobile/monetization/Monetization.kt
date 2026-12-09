@@ -186,7 +186,7 @@ class EntitlementGate(private val clock: () -> Long) {
      */
     fun current(): EffectiveEntitlement = effectiveEntitlement(cache.load(), clock())
 
-    fun shouldShowSupporterStatus(entitlement: EffectiveEntitlement): Boolean =
+    fun shouldShowFellowshipStatus(entitlement: EffectiveEntitlement): Boolean =
         entitlement.phase == EntitlementPhase.Fellowship
 
     suspend fun refresh(): EffectiveEntitlement = mutex.withLock {
@@ -243,8 +243,8 @@ object Entitlements {
 
     fun current(): EffectiveEntitlement = gate.current()
 
-    fun shouldShowSupporterStatus(entitlement: EffectiveEntitlement): Boolean =
-        gate.shouldShowSupporterStatus(entitlement)
+    fun shouldShowFellowshipStatus(entitlement: EffectiveEntitlement): Boolean =
+        gate.shouldShowFellowshipStatus(entitlement)
 
     suspend fun refresh(): EffectiveEntitlement = gate.refresh()
 

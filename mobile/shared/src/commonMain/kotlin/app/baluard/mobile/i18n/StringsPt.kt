@@ -18,6 +18,7 @@ internal val PT: Map<String, String> = mapOf(
     "upgrade.unavailable" to "A assinatura não está disponível agora. Verifique sua conexão e tente novamente.",
     "upgrade.failed" to "Algo deu errado com a compra. Tente novamente.",
     "upgrade.trialDaysLeft" to "Restam {0} dias de Baluard Supporter.",
+    "fellowship.settings.title" to "Baluard Fellowship",
     "fellowship.sheet.title" to "Boas-vindas à Fellowship",
     "fellowship.sheet.thanks" to "Obrigado por ajudar a melhorar e testar o Baluard. Com a sua ajuda, o nosso Baluard fica mais forte e mais seguro.",
     "common.confirm" to "Confirmar",

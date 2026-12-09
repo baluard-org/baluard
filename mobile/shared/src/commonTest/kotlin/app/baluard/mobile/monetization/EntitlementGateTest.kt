@@ -46,15 +46,15 @@ class EntitlementGateTest {
             FakeStore(StoreQuery.Purchased(willRenew = true), isPaidStore = true),
             MemoryEntitlementCache(),
         )
-        assertFalse(paidGate.shouldShowSupporterStatus(paidGate.current()))
+        assertFalse(paidGate.shouldShowFellowshipStatus(paidGate.current()))
         paidGate.refresh()
-        assertFalse(paidGate.shouldShowSupporterStatus(paidGate.current()))
+        assertFalse(paidGate.shouldShowFellowshipStatus(paidGate.current()))
 
         val freeGate = EntitlementGate { NOW }
         freeGate.initialize(FakeStore(StoreQuery.Purchased(willRenew = true)), MemoryEntitlementCache())
         freeGate.refresh()
         assertTrue(freeGate.current().syncUnlocked)
-        assertFalse(freeGate.shouldShowSupporterStatus(freeGate.current()))
+        assertFalse(freeGate.shouldShowFellowshipStatus(freeGate.current()))
     }
 
     @Test
@@ -102,14 +102,14 @@ class EntitlementGateTest {
     }
 
     @Test
-    fun fellowship_unlocks_and_shows_supporter_status() = runTest {
+    fun fellowship_unlocks_and_shows_fellowship_status() = runTest {
         val gate = EntitlementGate { NOW }
         gate.initialize(FakeStore(StoreQuery.Fellowship, isPaidStore = true), MemoryEntitlementCache())
         val eff = gate.refresh()
         assertEquals(EntitlementPhase.Fellowship, eff.phase)
         assertTrue(eff.syncUnlocked)
         assertTrue(eff.sharingUnlocked)
-        assertTrue(gate.shouldShowSupporterStatus(eff))
+        assertTrue(gate.shouldShowFellowshipStatus(eff))
     }
 
     @Test

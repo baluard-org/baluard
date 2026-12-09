@@ -289,7 +289,8 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (category == null) {
-                if (Entitlements.shouldShowSupporterStatus(entitlement)) {
+                // Comp'd Fellowship is companion-verified, reachable only on Android; iOS has no comp path yet.
+                if (Entitlements.shouldShowFellowshipStatus(entitlement)) {
                     BaluardCard(animateSize = false) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -302,7 +303,7 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = t("upgrade.title"),
+                                text = t("fellowship.settings.title"),
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
