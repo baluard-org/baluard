@@ -116,7 +116,7 @@ Sync is git-backed, and that choice is a security decision as much as an operati
 
 On enrolled vaults, every commit is signed with the writing device's Ed25519 key and the signature decides admission: creating an unsigned commit is refused locally, clone verifies the entire fetched history before first use, and every pull re-verifies against the device roster recorded in the history itself. Rotation is history-safe by construction: a rotation commit verifies with the signing key the roster knew at the time, and devices joining by recovery phrase or kit carry their own proof tied to the vault's root key.
 
-Local folder sync initializes a bare git repository inside the chosen folder (directly on desktop and CLI, and via Android Storage Access Framework or iOS security-scoped mirrors on mobile), keeping the same signed `commit -> pull -> push` rules with zero provider credentials. Optional P2P sync exchanges git refs and packfiles over `iroh` QUIC streams (falling back to encrypted `iroh` relays when NAT blocks direct connections): peers authenticate against enrolled device Ed25519 keys on both dial and accept, non-enrolled peers are refused, and open streams close as soon as a device revocation arrives.
+Local folder sync initializes a bare git repository inside the chosen folder (directly on desktop and CLI, and via Android Storage Access Framework or iOS security-scoped mirrors on mobile), keeping the same signed `commit -> pull -> push` rules with zero provider credentials. Optional P2P sync exchanges git refs and packfiles over `iroh` QUIC streams (falling back to encrypted `iroh` relays when NAT blocks direct connections): peers authenticate against enrolled device Ed25519 keys on both dial and accept, non-enrolled peers are refused, and open streams close as soon as a device revocation arrives. The default `iroh` relays and the DNS plus pkarr discovery services are operated by n0, the company behind the iroh library; when P2P sync is enabled they see device identifiers, IP addresses, connection timing, and traffic sizes, and the encrypted payload stays unreadable to them.
 
 The boundary is the first clone. Trust on first use means a man-in-the-middle who controls the first clone can serve a forged history stripped of signatures; that limit exists in every git-based trust system and Baluard closes it at pull time and at enrollment, but it should be stated, so it is. After the first clone, the head-anchored verification makes silent history replacement infeasible.
 
@@ -162,7 +162,7 @@ Network egress is short enough to inventory: git sync traffic to your chosen rem
 
 ### In transit
 
-Sync rides HTTPS or SSH with standard host verification, or end-to-end encrypted `iroh` QUIC streams (where relays see encrypted QUIC packets only), and every vault payload is encrypted before the transport sees it. The transport's job is delivery; the signature layer checks integrity independently.
+Sync rides HTTPS or SSH with standard host verification, or end-to-end encrypted `iroh` QUIC streams (where relays see encrypted QUIC packets and connection metadata only, and the default relays are operated by n0), and every vault payload is encrypted before the transport sees it. The transport's job is delivery; the signature layer checks integrity independently.
 
 ### The browser extension
 
@@ -214,6 +214,7 @@ Thanks for reading, and to everyone who reviews it harder than we did.
 
 | Date | Changes |
 |---|---|
+| 2026-12-09 | Disclosed that the default `iroh` relay and discovery services are operated by n0, which sees device identifiers, IP addresses, connection timing, and traffic sizes for optional P2P sync; aligned the privacy policy. |
 | 2026-12-07 | Hardened pre-1.0 core invariants: refused forged genesis-branch and rosterless commits on pull when local HEAD already holds a roster, made standalone password verification member-aware, gated unlock-tail autosync activation on session generation, paused background pull conflicts for user resolution, serialized concurrent rate-limit verification per vault, required the master password for `agents.approve` and `mcp.pair`, and enforced the genesis anchor on unrotated agent audit logs while stating the OS-account boundary. |
 | 2026-12-07 | Closed the desktop updater feed's two deferred gaps: the publish pipeline now verifies the served release artifacts byte-for-byte before the channel manifest moves, and the updater refuses manifests older than 30 days, capping any channel rollback to a month. |
 | 2026-12-06 | Updated for 0.15.1: documented standalone ephemeral access requests ([ADR 0119](https://github.com/baluard-org/baluard/blob/main/docs/adr/0119-standalone-ephemeral-access-requests.md)) and persistent device enrollment over `refs/notes/baluard-msgs` ([ADR 0120](https://github.com/baluard-org/baluard/blob/main/docs/adr/0120-device-enrollment-over-message-bus.md)). |
