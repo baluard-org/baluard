@@ -15,12 +15,14 @@ pub fn sas_digits(handshake_hash: &[u8; 32], suite: u8) -> String {
     sas_digits_with_modulus(handshake_hash, suite, 1_000_000_000_000)
 }
 
-/// `sas_digits` with an explicit modulus. `#[doc(hidden)]` test seam:
-/// the production 10^12 space makes a positive grind match untestable,
-/// and a small-modulus control is how the grind harness proves it
-/// bites.
-#[doc(hidden)]
-pub fn sas_digits_with_modulus(handshake_hash: &[u8; 32], suite: u8, modulus: u64) -> String {
+/// `sas_digits` with an explicit modulus. `pub(crate)` test seam: the
+/// production 10^12 space makes a positive grind match untestable, and
+/// a small-modulus control is how the grind harness proves it bites.
+pub(crate) fn sas_digits_with_modulus(
+    handshake_hash: &[u8; 32],
+    suite: u8,
+    modulus: u64,
+) -> String {
     let hk = Hkdf::<Sha256>::new(Some(PROTOCOL_CONTEXT), handshake_hash);
     let mut info = Vec::with_capacity(SAS_LABEL.len() + 1);
     info.extend_from_slice(SAS_LABEL);

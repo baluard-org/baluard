@@ -536,4 +536,23 @@ mod tests {
         write_bytes(&mut out, &p.ext_key);
         out
     }
+    #[test]
+    fn debug_redacts_the_qr_secret() {
+        let rendered = format!("{:?}", sample());
+        assert!(rendered.contains("[REDACTED]"));
+        let secret_hex: String = [2u8; 16].iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!rendered.contains(&secret_hex));
+        assert!(!rendered.contains("020202"));
+    }
+
+    #[test]
+    fn non_canonical_port_plus_sign_is_rejected() {
+        // Rust's integer parse accepts "+443"; relay URLs carry the
+        // canonical decimal form only.
+        let mut qr = sample();
+        qr.relays = vec!["wss://r.example:+443/t".into()];
+        assert!(qr.validate().is_err());
+        qr.relays = vec!["wss://r.example:8443/t".into()];
+        assert!(qr.validate().is_ok());
+    }
 }

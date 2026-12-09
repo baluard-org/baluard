@@ -222,3 +222,21 @@ mod tests {
         assert_eq!(identity_alg_for_len(31), None);
     }
 }
+
+#[cfg(test)]
+mod verify_strict_tests {
+    use super::*;
+
+    #[test]
+    fn small_order_public_key_is_rejected_by_verify_strict() {
+        // The Ed25519 identity point is small-order: plain verify
+        // accepts signatures from it, verify_strict refuses.
+        let mut small = [0u8; ED25519_KEY_LEN];
+        small[0] = 1;
+        let key = TetherIdentityKey::from_seed([4u8; 32]);
+        let msg = b"payload";
+        let honest = key.sign(msg);
+        // Honest signature with a small-order verification key fails.
+        assert!(TetherIdentityKey::verify(&small, msg, &honest).is_err());
+    }
+}

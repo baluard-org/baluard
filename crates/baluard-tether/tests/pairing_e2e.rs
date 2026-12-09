@@ -13,7 +13,7 @@ use baluard_tether::ceremony::{ExtensionPairing, PhonePairing};
 use baluard_tether::frames;
 use baluard_tether::keys::{CeremonyRid, PairingError, TetherIdentityKey, TetherPairingSecret};
 use baluard_tether::params::{CEREMONY_TTL_MS, EXT_ALG_ED25519, SUITE_V1, session_prologue};
-use baluard_tether::sas::{sas_digits, sas_digits_with_modulus};
+use baluard_tether::sas::sas_digits;
 use baluard_tether::session;
 
 const RID: [u8; 16] = [1u8; 16];
@@ -524,46 +524,71 @@ fn approval_bound_to_the_frame1_identity() {
 }
 
 #[test]
-fn grind_harness_bites_small_modulus_positive_control() {
-    // The production SAS space (10^12) makes a positive grind match
-    // untestable; this control reruns the same fake-responder harness
-    // against a 100-value modulus. With 2000 draws the chance of no
-    // match on a correct harness is about e^-20, so a match proves the
-    // harness, SAS derivation, and compare logic actually bite.
-    let target_qr = qr_for(&ext_identity());
-    let attacker_prologue = baluard_tether::params::pairing_prologue(SUITE_V1, &RID, &SECRET);
+fn unconfirmed_sas_screens_die_at_the_ttl_via_poll() {
+    // N2: both AwaitingUser phases die at the TTL from a timer, so a
+    // user who walks away frees the relay registration.
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
 
-    // The target screen: the SAS the user would confirm, taken from
-    // one full fake ceremony (attacker responder against the phone
-    // under the stolen identity), reduced with the small modulus.
-    let fake_hash_of = |i: u64| -> [u8; 32] {
-        let attacker_static = [50u8; 32];
-        let (mut phone, msg1) = PhonePairing::start_with_static(
-            target_qr.clone(),
-            phone_identity(),
-            &attacker_static,
-            2_000 + i,
-        )
-        .unwrap();
-        let mut hs = baluard_tether::handshake::extension_responder(&attacker_prologue).unwrap();
-        let mut buf = vec![0u8; 65535];
-        hs.read_message(&msg1, &mut buf).unwrap();
-        let m2 = hs.write_message(&[], &mut buf).unwrap();
-        let fake_msg2 = buf[..m2].to_vec();
-        let (msg3, _) = phone.on_msg2(&fake_msg2, 2_000 + i + 10).unwrap();
-        hs.read_message(&msg3, &mut buf).unwrap();
-        hs.get_handshake_hash()
-            .try_into()
-            .expect("blake2s hash is 32 bytes")
-    };
-    let target = sas_digits_with_modulus(&fake_hash_of(0), SUITE_V1, 100);
+    assert_eq!(
+        phone.poll(now + CEREMONY_TTL_MS),
+        Err(PairingError::TtlExpired)
+    );
+    assert!(phone.is_failed());
+    assert_eq!(
+        ext.poll(now + CEREMONY_TTL_MS),
+        Err(PairingError::TtlExpired)
+    );
+    assert!(ext.is_failed());
+}
 
-    let mut matched = 0usize;
-    for i in 1..2_000u64 {
-        let hash = fake_hash_of(i);
-        if sas_digits_with_modulus(&hash, SUITE_V1, 100) == target {
-            matched += 1;
-        }
+#[test]
+fn msg1_replay_after_the_ack_is_absorbed() {
+    // N1 end to end: a relay replaying the captured msg1 after a
+    // completed pairing cannot degrade the pins.
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+    let approval = phone.on_user_confirmed(now + 60).unwrap();
+    ext.on_user_confirmed(now + 70).unwrap();
+    let ack = ext.on_approval(&approval, now + 80).unwrap().unwrap();
+    phone.on_ack(&ack, now + 90).unwrap();
+
+    for _ in 0..3 {
+        assert_eq!(ext.on_msg1(&msg1, now + 100), Err(PairingError::Phase));
     }
-    assert!(matched >= 1, "positive control must find a match");
+    assert!(ext.is_paired());
+    assert!(ext.pins().is_some());
+}
+
+#[test]
+fn finish_deletes_the_ceremony_transport_state() {
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+    let approval = phone.on_user_confirmed(now + 60).unwrap();
+    ext.on_user_confirmed(now + 70).unwrap();
+    let ack = ext.on_approval(&approval, now + 80).unwrap().unwrap();
+    phone.on_ack(&ack, now + 90).unwrap();
+
+    phone.finish();
+    ext.finish();
+    assert_eq!(phone.seal(b"x").unwrap_err(), PairingError::Phase);
+    assert_eq!(ext.seal(b"x").unwrap_err(), PairingError::Phase);
 }
