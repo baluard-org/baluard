@@ -86,8 +86,12 @@ while IFS= read -r f; do
     "Baluard_${VER}_amd64.AppImage.sig")      target="Baluard-amd64.AppImage.sig" ;;
     "Baluard_${VER}_amd64.deb")               target="Baluard-amd64.deb" ;;
     "Baluard-${VER}"-*.x86_64.rpm)            target="Baluard-amd64.rpm" ;;
-    "baluard-${VER}-linux-amd64.tar.gz")      target="Baluard-cli-amd64.tar.gz" ;;
-    "baluard-${VER}-macos-aarch64.tar.gz")    target="Baluard-cli-darwin-arm64.tar.gz" ;;
+    "baluard-${VER}-linux-amd64.zip")         target="Baluard-cli-amd64.zip" ;;
+    # CLI archives for darwin/windows when a leg builds them (self-update
+    # targets these stable names); cli- prefixed so they cannot collide
+    # with the macOS app zip
+    "baluard-cli-${VER}-macos-aarch64.zip")   target="Baluard-cli-darwin-arm64.zip" ;;
+    "baluard-cli-${VER}-windows-x86_64.zip")  target="Baluard-cli-windows-x86_64.zip" ;;
     *"${VER}"*aarch64.app.tar.gz.sig)         target="Baluard-arm64.app.tar.gz.sig" ;;
     *"${VER}"*aarch64.app.tar.gz)             target="Baluard-arm64.app.tar.gz" ;;
     "Baluard_${VER}_x64-setup.exe")           target="Baluard-amd64-setup.exe" ;;
@@ -96,17 +100,13 @@ while IFS= read -r f; do
     "Baluard_${VER}_x64-portable.zip.sig")    target="Baluard-amd64-portable.zip.sig" ;;
     "baluard-extension-${VER}-chrome.zip")    target="Baluard-extension-chrome.zip" ;;
     "baluard-extension-${VER}-firefox.zip")   target="Baluard-extension-firefox.zip" ;;
-    # dev-smoke macOS build: ad-hoc signed, never notarized; published so
-    # Mac users have something installable while release-grade signing
-    # stays a known gap
-    "baluard-${VER}-macos-aarch64-non-notarized.zip")
-                                              target="Baluard-macos-aarch64-non-notarized.zip" ;;
+    # release-grade Developer ID signing and notarization (scripts/
+    # build-macos-aarch64-deliverable.sh)
+    "baluard-${VER}-macos-aarch64.zip")
+                                              target="Baluard-macos-aarch64.zip" ;;
     *"${VER}"*aarch64.dmg)                    target="Baluard-arm64.dmg" ;;
     # produced and consumed inside the repo trees; never uploaded
     *.deb.sig | *.rpm.sig | *.tar.gz.sig | *.zip.sig) ;;
-    # CLI/daemon archive consumed by `baluard self-update` and the mise
-    # github backend; named with os+arch tokens so both matchers resolve it
-    "baluard-${VER}-windows-x86_64.tar.gz")       target="Baluard-cli-windows-x86_64.tar.gz" ;;
     SHA256SUMS | SHA256SUMS.sig | checksums.txt) ;;
     *) unmapped+=("$b") ;;
   esac
@@ -137,9 +137,16 @@ fi
 # shipped a stale 0.7.5 binary because nothing checked (found by the
 # first real self-update; fixed during the 0.14.0 repair).
 shopt -s nullglob
-for archive in "$OUT_ABS"/Baluard-cli-*.tar.gz; do
+for archive in "$OUT_ABS"/Baluard-cli-*.zip; do
   work="$(mktemp -d)"
-  tar -xzf "$archive" -C "$work" baluard
+  python3 - "$archive" "$work" <<'PYEOF'
+import os, sys, zipfile
+archive, work = sys.argv[1:3]
+with zipfile.ZipFile(archive) as z:
+    with z.open("baluard") as src, open(f"{work}/baluard", "wb") as dst:
+        dst.write(src.read())
+    os.chmod(f"{work}/baluard", 0o755)
+PYEOF
   got="$("$work/baluard" --version 2>/dev/null || true)"
   rm -rf "$work"
   [[ "$got" == "baluard $VER" ]] ||

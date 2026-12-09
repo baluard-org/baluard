@@ -43,13 +43,13 @@ mise upgrade github:baluard-org/baluard   # update
 mise uninstall github:baluard-org/baluard
 ```
 
-mise resolves the `Baluard-cli-<os>-<arch>.tar.gz` release asset and installs both `baluard` and `baluard-daemon`. Pinning an explicit version with `@x.y.z` does not resolve: mise prepends `v` to tags and Baluard release tags carry no prefix. Use `mise upgrade` to move between releases. Newly published releases stay hidden behind mise's supply-chain freshness window for a while before `mise upgrade` offers them.
+mise resolves the `Baluard-cli-<os>-<arch>.zip` release asset and installs both `baluard` and `baluard-daemon`. Pinning an explicit version with `@x.y.z` does not resolve: mise prepends `v` to tags and Baluard release tags carry no prefix. Use `mise upgrade` to move between releases. Newly published releases stay hidden behind mise's supply-chain freshness window for a while before `mise upgrade` offers them.
 
-### Manual tarball
+### Manual zip archive
 
 ```bash
-# Linux; darwin arm64 and windows x86_64 archives carry the same layout
-curl -LO https://github.com/baluard-org/baluard/releases/latest/download/Baluard-cli-amd64.tar.gz
+# Linux x86_64 (the only CLI archive Baluard publishes)
+curl -LO https://github.com/baluard-org/baluard/releases/latest/download/Baluard-cli-amd64.zip
 # Verify the signed checksums (updater.pub is on the same release page)
 curl -LO https://github.com/baluard-org/baluard/releases/latest/download/updater.pub
 curl -LO https://github.com/baluard-org/baluard/releases/latest/download/SHA256SUMS
@@ -58,7 +58,7 @@ base64 -d SHA256SUMS.sig > SHA256SUMS.minisig
 minisign -V -p updater.pub -x SHA256SUMS.minisig -m SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 # Extract; both binaries go next to each other
-tar xzf Baluard-cli-amd64.tar.gz
+unzip Baluard-cli-amd64.zip
 sudo mv baluard baluard-daemon /usr/local/bin/
 ```
 

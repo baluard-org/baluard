@@ -1,7 +1,7 @@
 //! Update check + self-update for the baluard CLI.
 //!
 //! Release artifacts live on GitHub Releases under stable names
-//! (`Baluard-cli-<platform>.tar.gz`); integrity is anchored by the signed
+//! (`Baluard-cli-<platform>.zip`); integrity is anchored by the signed
 //! `SHA256SUMS` (minisign, key in `updater.pub` at the workspace root).
 //! The background check runs at most once per 24h per machine; the notice
 //! prints to stderr until the installed version catches up.
@@ -91,9 +91,9 @@ fn mise_managed(exe: &Path) -> bool {
 /// Release asset carrying the CLI + daemon binaries for this build target.
 fn cli_asset_name() -> Result<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Ok("Baluard-cli-amd64.tar.gz"),
-        ("macos", "aarch64") => Ok("Baluard-cli-darwin-arm64.tar.gz"),
-        ("windows", "x86_64") => Ok("Baluard-cli-windows-x86_64.tar.gz"),
+        ("linux", "x86_64") => Ok("Baluard-cli-amd64.zip"),
+        ("macos", "aarch64") => Ok("Baluard-cli-darwin-arm64.zip"),
+        ("windows", "x86_64") => Ok("Baluard-cli-windows-x86_64.zip"),
         ("macos", "x86_64") => Err(anyhow!(
             "no macOS Intel CLI build is published; baluard self-update is unavailable on this platform"
         )),
@@ -322,25 +322,25 @@ fn enforce_pq_sidecar(
     }
 }
 
-fn extract_archive(tgz: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
-    let gz = flate2::read::GzDecoder::new(tgz);
-    let mut archive = tar::Archive::new(gz);
+fn extract_archive(buf: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(buf))
+        .context("failed to read release archive")?;
     let wanted = [exe_name("baluard"), exe_name("baluard-daemon")];
     let mut found: Vec<String> = Vec::with_capacity(2);
     let mut unpacked: Vec<PathBuf> = Vec::with_capacity(2);
-    let entries = archive
-        .entries()
-        .context("failed to read archive entries")?;
-    for entry in entries {
-        let mut entry = entry?;
-        if entry.header().entry_type() != tar::EntryType::Regular {
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .context("failed to read archive entries")?;
+        if entry.is_dir() {
             continue;
         }
-        // Join by file_name only: tar entries cannot escape dest
+        // Join by file_name only: zip entries cannot escape dest
         let name = entry
-            .path()?
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
+            .name()?
+            .rsplit('/')
+            .next()
+            .map(<str>::to_owned)
             .unwrap_or_default();
         if !wanted.contains(&name) {
             continue;
@@ -349,9 +349,18 @@ fn extract_archive(tgz: &[u8], dest: &Path) -> Result<Vec<PathBuf>> {
             bail!("release archive contains duplicate entries for {name}");
         }
         let out = dest.join(&name);
-        entry
-            .unpack(&out)
+        let mut out_file =
+            fs::File::create(&out).with_context(|| format!("failed to unpack {name}"))?;
+        std::io::copy(&mut entry, &mut out_file)
             .with_context(|| format!("failed to unpack {name}"))?;
+        // tar's unpack kept the archive mode; the staged binary must stay
+        // executable for the version probe that runs before replace_binary.
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&out, fs::Permissions::from_mode(mode))
+                .with_context(|| format!("failed to set mode on {name}"))?;
+        }
         found.push(name);
         unpacked.push(out);
     }
@@ -702,7 +711,7 @@ mod tests {
     #[test]
     fn pq_sidecar_verifies_and_refuses_tampering() {
         let (seed, vk) = pq_sig::generate_mldsa87_keypair().unwrap();
-        let sums = "abc123  Baluard-cli-amd64.tar.gz\n";
+        let sums = "abc123  Baluard-cli-amd64.zip\n";
         let msg = pq_sig::updater_anchor_message("0.14.0", sums.as_bytes());
         let sig = pq_sig::mldsa87_sign(&seed, &msg).unwrap();
         let sidecar = pq_sig::encode_sidecar(&sig);
@@ -782,13 +791,13 @@ mod tests {
 
     #[test]
     fn sums_lookup_is_exact_by_asset_name() {
-        let sums = "abc123  Baluard-cli-amd64.tar.gz\ndef456  Baluard-amd64.deb\n";
+        let sums = "abc123  Baluard-cli-amd64.zip\ndef456  Baluard-amd64.deb\n";
         assert_eq!(
-            expected_digest(sums, "Baluard-cli-amd64.tar.gz").unwrap(),
+            expected_digest(sums, "Baluard-cli-amd64.zip").unwrap(),
             "abc123"
         );
-        assert!(expected_digest(sums, "Baluard-cli-amd64.tar.gz.sig").is_err());
-        assert!(expected_digest(sums, "missing.tar.gz").is_err());
+        assert!(expected_digest(sums, "Baluard-cli-amd64.zip.sig").is_err());
+        assert!(expected_digest(sums, "missing.zip").is_err());
     }
 
     #[test]
@@ -869,7 +878,7 @@ mod tests {
     fn f8_verify_sums_requires_exact_version_in_trusted_comment() {
         let signer = TestSigner::new();
         let pk = PublicKey::decode(&signer.public_key_text()).unwrap();
-        let sums = "cafe  Baluard-cli-amd64.tar.gz\n";
+        let sums = "cafe  Baluard-cli-amd64.zip\n";
         let sig_ok = signer.sign_legacy_with_comment(
             sums.as_bytes(),
             "timestamp:12345\tfile:SHA256SUMS\tversion:1.2.3",
@@ -897,27 +906,36 @@ mod tests {
         assert!(pk.verify(b"tampered", &decoded, true).is_err());
     }
 
+    /// Build the zip fixture the way the release archive is built: DEFLATED
+    /// entries carrying the two binaries (names may include subdirectories).
+    fn zip_fixture(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+            for (name, payload) in entries {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(payload).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
     #[test]
     fn extraction_unpacks_binaries() {
-        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
-        let mut builder = tar::Builder::new(Vec::new());
         let payload: &[u8] = b"#!/bin/sh\necho hi\n";
-        for name in [
-            exe_name("baluard"),
-            "sub/".to_owned() + &exe_name("baluard-daemon"),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(payload.len() as u64);
-            header.set_mode(0o755);
-            header.set_cksum();
-            builder.append_data(&mut header, name, payload).unwrap();
-        }
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(&builder.into_inner().unwrap()).unwrap();
-        let tgz = gz.finish().unwrap();
+        let zip = zip_fixture(&[
+            (exe_name("baluard").as_str(), payload),
+            (
+                format!("sub/{}", exe_name("baluard-daemon")).as_str(),
+                payload,
+            ),
+        ]);
 
-        let unpacked = extract_archive(&tgz, dir.path()).unwrap();
+        let unpacked = extract_archive(&zip, dir.path()).unwrap();
         assert_eq!(unpacked.len(), 2);
         for p in &unpacked {
             assert!(p.starts_with(dir.path()));
@@ -926,52 +944,20 @@ mod tests {
         }
     }
 
-    /// Hand-rolled ustar entry: tar::Builder refuses to write `..` paths,
-    /// and the adversary does not use our builder.
-    fn raw_tar_entry(name: &str, payload: &[u8]) -> Vec<u8> {
-        let mut block = [0u8; 512];
-        block[..name.len()].copy_from_slice(name.as_bytes());
-        block[100..107].copy_from_slice(b"0000644");
-        block[108..115].copy_from_slice(b"0000000");
-        block[116..123].copy_from_slice(b"0000000");
-        block[124..136].copy_from_slice(format!("{:011o}\0", payload.len()).as_bytes());
-        block[136..147].copy_from_slice(b"00000000000");
-        block[156] = b'0';
-        block[257..262].copy_from_slice(b"ustar");
-        block[263..265].copy_from_slice(b"00");
-        for b in &mut block[148..156] {
-            *b = b' ';
-        }
-        let sum: u32 = block.iter().map(|b| *b as u32).sum();
-        block[148..156].copy_from_slice(format!("{:06o}\0 ", sum).as_bytes());
-        let mut out = block.to_vec();
-        out.extend_from_slice(payload);
-        let pad = (512 - payload.len() % 512) % 512;
-        out.resize(out.len() + pad, 0);
-        out
-    }
-
+    /// zip entries carry `..` paths verbatim (the writer does not sanitize),
+    /// so the extractor must join by file name only.
     #[test]
     fn extraction_refuses_traversal_entries() {
-        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let mut builder = tar::Builder::new(Vec::new());
         let payload: &[u8] = b"evil";
-        for name in [exe_name("baluard"), exe_name("baluard-daemon")] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(payload.len() as u64);
-            header.set_cksum();
-            builder.append_data(&mut header, name, payload).unwrap();
-        }
-        let mut raw = builder.into_inner().unwrap();
-        raw.extend(raw_tar_entry("../evil", payload));
-        raw.extend(vec![0u8; 1024]);
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(&raw).unwrap();
-        let tgz = gz.finish().unwrap();
+        let zip = zip_fixture(&[
+            (exe_name("baluard").as_str(), payload),
+            (exe_name("baluard-daemon").as_str(), payload),
+            ("../evil", payload),
+        ]);
 
-        let unpacked = extract_archive(&tgz, dir.path()).expect("both binaries must extract");
+        let unpacked = extract_archive(&zip, dir.path()).expect("both binaries must extract");
         assert_eq!(unpacked.len(), 2);
         assert!(unpacked.iter().all(|p| p.starts_with(dir.path())));
         assert!(!dir.path().join("evil").exists());
@@ -981,16 +967,8 @@ mod tests {
     #[test]
     fn extraction_fails_when_binaries_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let mut builder = tar::Builder::new(Vec::new());
-        let payload: &[u8] = b"x";
-        let mut header = tar::Header::new_gnu();
-        header.set_size(payload.len() as u64);
-        header.set_cksum();
-        builder
-            .append_data(&mut header, "unrelated.txt", payload)
-            .unwrap();
-        let tgz = builder.into_inner().unwrap();
-        assert!(extract_archive(&tgz, dir.path()).is_err());
+        let zip = zip_fixture(&[("unrelated.txt", b"x")]);
+        assert!(extract_archive(&zip, dir.path()).is_err());
     }
 
     #[test]
@@ -1031,36 +1009,17 @@ mod tests {
         let signer = TestSigner::new();
         let pk = PublicKey::decode(&signer.public_key_text()).unwrap();
         let cli_script = format!("#!/bin/sh\necho baluard {}\n", env!("CARGO_PKG_VERSION"));
-        let mut builder = tar::Builder::new(Vec::new());
-        {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(cli_script.len() as u64);
-            header.set_mode(0o755);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, exe_name("baluard"), cli_script.as_bytes())
-                .unwrap();
-        }
-        {
-            let daemon_payload: &[u8] = b"new-binary";
-            let mut header = tar::Header::new_gnu();
-            header.set_size(daemon_payload.len() as u64);
-            header.set_mode(0o755);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, exe_name("baluard-daemon"), daemon_payload)
-                .unwrap();
-        }
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(&builder.into_inner().unwrap()).unwrap();
-        let archive = gz.finish().unwrap();
+        let archive = zip_fixture(&[
+            (exe_name("baluard").as_str(), cli_script.as_bytes()),
+            (exe_name("baluard-daemon").as_str(), b"new-binary"),
+        ]);
         // Sanity: what we serve must round-trip through our own extractor.
         {
             let probe_dir = tempfile::tempdir().unwrap();
             let probe = extract_archive(&archive, probe_dir.path()).unwrap();
             assert_eq!(probe.len(), 2);
         }
-        let asset = "Baluard-cli-amd64.tar.gz";
+        let asset = "Baluard-cli-amd64.zip";
         let sums = format!("{}  {asset}\n", sha256_hex(&archive));
         let sums_sig = signer.sign_legacy_with_comment(
             sums.as_bytes(),
@@ -1137,7 +1096,7 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn asset_name_matches_host() {
-        assert_eq!(cli_asset_name().unwrap(), "Baluard-cli-amd64.tar.gz");
+        assert_eq!(cli_asset_name().unwrap(), "Baluard-cli-amd64.zip");
     }
 
     #[test]

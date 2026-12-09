@@ -52,14 +52,20 @@ ART="$TMP/artifacts"
 OUT="$TMP/release-upload"
 VER=0.1.0
 
-# The stage script's content gate runs the tarball's baluard binary, so
+# The stage script's content gate runs the archive's baluard binary, so
 # fixtures carry a shim that reports the staged version.
-make_cli_tarball() {
+make_cli_zip() {
   local dest="$1"
   mkdir -p "$TMP/clibin"
   printf '#!/bin/sh\necho "baluard %s"\n' "$VER" > "$TMP/clibin/baluard"
-  chmod +x "$TMP/clibin/baluard"
-  tar -czf "$dest" -C "$TMP/clibin" baluard
+  chmod 755 "$TMP/clibin/baluard"
+  python3 -c 'import os, sys, zipfile
+dest, binary = sys.argv[1:3]
+with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
+    zi = zipfile.ZipInfo("baluard", (1980, 1, 1, 0, 0, 0))
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.external_attr = (0o755 << 16) | 0o100755
+    z.writestr(zi, open(binary, "rb").read())' "$dest" "$TMP/clibin/baluard"
 }
 
 make_artifacts() {
@@ -70,14 +76,14 @@ make_artifacts() {
   : > "$ART/Baluard_${VER}_amd64.deb.sig"
   : > "$ART/Baluard-${VER}-1.x86_64.rpm"
   : > "$ART/Baluard-${VER}-1.x86_64.rpm.sig"
-  make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
-  : > "$ART/baluard-${VER}-linux-amd64.tar.gz.sig"
+  make_cli_zip "$ART/baluard-${VER}-linux-amd64.zip"
+  : > "$ART/baluard-${VER}-linux-amd64.zip.sig"
   : > "$ART/Baluard_${VER}_x64-setup.exe"
   : > "$ART/Baluard_${VER}_x64-setup.exe.sig"
   : > "$ART/baluard-extension-${VER}-chrome.zip"
   : > "$ART/baluard-extension-${VER}-firefox.zip"
   : > "$ART/baluard-extension-${VER}-chrome.zip.sig"
-  : > "$ART/baluard-${VER}-macos-aarch64-non-notarized.zip"
+  : > "$ART/baluard-${VER}-macos-aarch64.zip"
   : > "$ART/SHA256SUMS"
   : > "$ART/SHA256SUMS.sig"
   : > "$ART/checksums.txt"
@@ -86,10 +92,10 @@ make_artifacts() {
 EXPECT=(
   Baluard-amd64.AppImage Baluard-amd64.AppImage.sig
   Baluard-amd64.deb Baluard-amd64.rpm
-  Baluard-cli-amd64.tar.gz
+  Baluard-cli-amd64.zip
   Baluard-amd64-setup.exe Baluard-amd64-setup.exe.sig
   Baluard-android.apk
-  Baluard-macos-aarch64-non-notarized.zip
+  Baluard-macos-aarch64.zip
   Baluard-extension-chrome.zip Baluard-extension-firefox.zip
   updater.pub SHA256SUMS SHA256SUMS.sig
 )
@@ -182,25 +188,26 @@ check_set "${EXPECT[@]}"
 # --- Case 3: CI layout (windows CLI archive name, macos dmg) collision-free ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
-make_cli_tarball "$ART/baluard-${VER}-macos-aarch64.tar.gz"
+make_cli_zip "$ART/baluard-${VER}-linux-amd64.zip"
+make_cli_zip "$ART/baluard-cli-${VER}-macos-aarch64.zip"
 : > "$ART/Baluard_${VER}_aarch64.dmg"
 : > "$ART/Baluard_${VER}_aarch64.app.tar.gz"
 : > "$ART/Baluard_${VER}_aarch64.app.tar.gz.sig"
-make_cli_tarball "$ART/baluard-${VER}-windows-x86_64.tar.gz"
+make_cli_zip "$ART/baluard-cli-${VER}-windows-x86_64.zip"
 PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --output "$OUT" "$ART" > "$TMP/out3.log" 2>&1
-# The Windows CLI tarball is a release artifact since CLI self-update ships;
-# it must be renamed in, not dropped or passed through unmapped.
-check_set Baluard-cli-amd64.tar.gz Baluard-cli-darwin-arm64.tar.gz Baluard-arm64.dmg \
-  Baluard-arm64.app.tar.gz Baluard-arm64.app.tar.gz.sig Baluard-cli-windows-x86_64.tar.gz \
+# The darwin and Windows CLI zips are release artifacts since CLI
+# self-update targets their stable names; they must be renamed in, not
+# dropped or passed through unmapped.
+check_set Baluard-cli-amd64.zip Baluard-cli-darwin-arm64.zip Baluard-arm64.dmg \
+  Baluard-arm64.app.tar.gz Baluard-arm64.app.tar.gz.sig Baluard-cli-windows-x86_64.zip \
   updater.pub SHA256SUMS SHA256SUMS.sig
-if [[ ! -f "$OUT/Baluard-cli-windows-x86_64.tar.gz" ]]; then
-  echo "FAIL: windows CLI tarball missing from the release set" >&2
+if [[ ! -f "$OUT/Baluard-cli-windows-x86_64.zip" ]]; then
+  echo "FAIL: windows CLI zip missing from the release set" >&2
   exit 1
 fi
-if [[ -f "$OUT/baluard-cli-windows-x86_64.tar.gz" ]]; then
-  echo "FAIL: windows CLI tarball staged under its unmapped name" >&2
+if [[ -f "$OUT/baluard-cli-windows-x86_64.zip" ]]; then
+  echo "FAIL: windows CLI zip staged under its unmapped name" >&2
   exit 1
 fi
 
@@ -209,7 +216,7 @@ fi
 # from 0.8.1 through 0.14.0) ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
+make_cli_zip "$ART/baluard-${VER}-linux-amd64.zip"
 : > "$ART/baluard-cli-linux-x86_64.tar.gz"
 if PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --output "$OUT" "$ART" > "$TMP/out4.log" 2>&1; then
@@ -244,7 +251,7 @@ fi
 # --- Case 5b: wrong arch or stale version must NOT pass the pinned rows ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
+make_cli_zip "$ART/baluard-${VER}-linux-amd64.zip"
 : > "$ART/baluard-0.0.9-linux-amd64.tar.gz"
 : > "$ART/Baluard_${VER}-1.aarch64.rpm"
 : > "$ART/Baluard_0.0.9_aarch64.app.tar.gz"
@@ -265,7 +272,7 @@ done
 # --- Case 5c: --require refuses an incomplete staged set ---
 rm -rf "$ART" "$OUT"
 mkdir -p "$ART"
-make_cli_tarball "$ART/baluard-${VER}-linux-amd64.tar.gz"
+make_cli_zip "$ART/baluard-${VER}-linux-amd64.zip"
 if PATH="$BIN:$PATH" "$STAGE" \
   --version "$VER" --require "Baluard-amd64.deb,Baluard-amd64.AppImage" \
   --output "$OUT" "$ART" > "$TMP/out5c.log" 2>&1; then

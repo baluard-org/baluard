@@ -11,11 +11,11 @@ STABLE_ASSETS=(
   Baluard-amd64.rpm
   Baluard-amd64-setup.exe
   Baluard-amd64-portable.zip
-  Baluard-cli-amd64.tar.gz
+  Baluard-cli-amd64.zip
   Baluard-android.apk
   Baluard-extension-chrome.zip
   Baluard-extension-firefox.zip
-  Baluard-macos-aarch64-non-notarized.zip
+  Baluard-macos-aarch64.zip
   Baluard-arm64.app.tar.gz
   SHA256SUMS
   updater.pub

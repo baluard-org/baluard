@@ -36,11 +36,10 @@ dotenvy.workspace = true
 keyring.workspace = true
 serde.workspace = true
 sha2.workspace = true
-flate2.workspace = true
 minisign-verify.workspace = true
 semver.workspace = true
-tar.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

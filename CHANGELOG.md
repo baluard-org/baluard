@@ -4,6 +4,9 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Desktop (macOS): the app is now signed with a Developer ID certificate and notarized by Apple, so Gatekeeper opens it without the right-click exception flow. The download also carries a stapled ticket, so the check works offline. The release asset is now `Baluard-macos-aarch64.zip` (the old `non-notarized` name is gone).
+- CLI: release archives move from `.tar.gz` to `.zip` (`Baluard-cli-amd64.zip`). CLI installs from before this release must reinstall manually once: their self-update targets the old filename, which no longer ships.
+
 ## 0.17.4 - 2026-12-08
 
 - Mobile (Android): system back gestures now preview the destination screen in the Twitter style, with the current screen shrinking, rounding its corners, and sliding away as you swipe. Every screen gets it, including settings sub-pages and the Git provider flow.
