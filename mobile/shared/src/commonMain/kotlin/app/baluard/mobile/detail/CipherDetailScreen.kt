@@ -81,7 +81,6 @@ import app.baluard.mobile.ui.components.CategoryBadge
 import app.baluard.mobile.ui.components.CipherAvatar
 import app.baluard.mobile.ui.components.CopyableFieldRow
 import app.baluard.mobile.ui.components.SectionCard
-import app.baluard.mobile.ui.components.UpgradeSheet
 import app.baluard.mobile.ui.theme.BaluardTheme
 
 /**
@@ -233,14 +232,11 @@ fun CipherDetailScreen(
 
             // TOTP Live Code Card if applicable
             if (s.hasTotp) {
-                var showTotpUpgrade by remember { mutableStateOf(false) }
                 TotpWidget(
                     vault = vault,
                     cipherId = s.id,
                     viewModel = totpViewModel,
-                    onUpgradeRequired = { showTotpUpgrade = true },
                 )
-                UpgradeSheet(shown = showTotpUpgrade, onDismiss = { showTotpUpgrade = false })
             }
 
             // Share as file: passphrase-guest reveal (Login-only; the

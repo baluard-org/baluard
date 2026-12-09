@@ -74,7 +74,7 @@ class EntitlementGateTest {
         // persisted cache a real app would already hold would flow through
         // current() with no refresh call.
         assertEquals(EntitlementPhase.Unknown, gate.current().phase)
-        assertFalse(gate.current().totpUnlocked)
+        assertFalse(gate.current().syncUnlocked)
     }
 
     @Test
@@ -87,7 +87,7 @@ class EntitlementGateTest {
         assertEquals(EntitlementPhase.Locked, eff.phase)
         assertFalse(eff.syncUnlocked)
         assertEquals(0, cache.saves) // Unavailable suppressed the rewrite
-        assertFalse(gate.current().totpUnlocked)
+        assertFalse(gate.current().syncUnlocked)
     }
 
     @Test
@@ -109,7 +109,6 @@ class EntitlementGateTest {
         assertEquals(EntitlementPhase.Fellowship, eff.phase)
         assertTrue(eff.syncUnlocked)
         assertTrue(eff.sharingUnlocked)
-        assertTrue(eff.totpUnlocked)
         assertTrue(gate.shouldShowSupporterStatus(eff))
     }
 
@@ -187,9 +186,9 @@ class EntitlementGateTest {
             save(CachedEntitlement(EntitlementPhase.Trial, trialEndsAtEpochMs = NOW + DAY_MS))
         }
         gate.initialize(FakeStore(StoreQuery.Unavailable), cache)
-        assertTrue(gate.current().totpUnlocked)
+        assertTrue(gate.current().syncUnlocked)
         now += DAY_MS + 1
-        assertFalse(gate.current().totpUnlocked)
+        assertFalse(gate.current().syncUnlocked)
         assertEquals(EntitlementPhase.Locked, gate.current().phase)
     }
 

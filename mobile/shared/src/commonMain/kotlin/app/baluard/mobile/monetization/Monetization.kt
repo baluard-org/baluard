@@ -6,7 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
 
-/** ADR 0102: one auto-renewing yearly subscription unlocks sync, sharing, and TOTP codes. */
+/** ADR 0102: one auto-renewing yearly subscription unlocks sync and sharing. TOTP codes are free; the Fellowship phase is comp'd access for the closed tester group. */
 const val SUBSCRIPTION_PRODUCT_ID = "baluard_supporter_yearly"
 
 /** Result of one store entitlement query. */
@@ -45,7 +45,6 @@ data class EffectiveEntitlement(
     val phase: EntitlementPhase,
     val syncUnlocked: Boolean,
     val sharingUnlocked: Boolean,
-    val totpUnlocked: Boolean,
     val trialEndsAtEpochMs: Long?,
     val trialDaysLeft: Int?,
 )
@@ -96,7 +95,6 @@ fun effectiveEntitlement(cache: CachedEntitlement?, nowEpochMs: Long): Effective
         phase = phase,
         syncUnlocked = unlocked,
         sharingUnlocked = unlocked,
-        totpUnlocked = unlocked,
         trialEndsAtEpochMs = trialEnds,
         trialDaysLeft = trialEnds?.let { (((it - nowEpochMs) + DAY_MS - 1) / DAY_MS).toInt() },
     )

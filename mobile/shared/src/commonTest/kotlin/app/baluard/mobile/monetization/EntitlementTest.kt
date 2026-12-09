@@ -90,7 +90,6 @@ class EntitlementTest {
             NOW,
         )
         assertEquals(EntitlementPhase.Locked, eff.phase)
-        assertFalse(eff.totpUnlocked)
     }
 
     // ── effectiveEntitlement ──
@@ -101,7 +100,6 @@ class EntitlementTest {
         assertEquals(EntitlementPhase.Unknown, eff.phase)
         assertFalse(eff.syncUnlocked)
         assertFalse(eff.sharingUnlocked)
-        assertFalse(eff.totpUnlocked)
         assertNull(eff.trialDaysLeft)
     }
 
@@ -111,7 +109,6 @@ class EntitlementTest {
         assertEquals(EntitlementPhase.Unlocked, eff.phase)
         assertTrue(eff.syncUnlocked)
         assertTrue(eff.sharingUnlocked)
-        assertTrue(eff.totpUnlocked)
         assertNull(eff.trialDaysLeft)
     }
 
@@ -124,7 +121,6 @@ class EntitlementTest {
         assertEquals(EntitlementPhase.Trial, eff.phase)
         assertTrue(eff.syncUnlocked)
         assertTrue(eff.sharingUnlocked)
-        assertTrue(eff.totpUnlocked)
         assertEquals(10, eff.trialDaysLeft)
     }
 
@@ -146,7 +142,6 @@ class EntitlementTest {
         assertEquals(EntitlementPhase.Locked, eff.phase)
         assertFalse(eff.syncUnlocked)
         assertFalse(eff.sharingUnlocked)
-        assertFalse(eff.totpUnlocked)
     }
 
     @Test
@@ -156,6 +151,5 @@ class EntitlementTest {
             NOW,
         )
         assertEquals(EntitlementPhase.Locked, eff.phase)
-        assertFalse(eff.totpUnlocked)
     }
 }
