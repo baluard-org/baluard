@@ -1,13 +1,20 @@
 //! The pure pairing-ceremony state machines (certified pairing note
 //! steps 3-10). No I/O lives here: methods take wire bytes and a
-//! caller-supplied monotonic `now_ms`, return outgoing bytes or a
-//! [`PairingError`], and leave all relay/socket handling to the client
-//! shells. Every wire-visible failure maps to the single generic
-//! `pairing_failed` outcome; the detailed [`PairingError`] stays local.
-
-use std::str::FromStr;
+//! caller-supplied unix-epoch-millisecond `now_ms`, return outgoing
+//! bytes or a [`PairingError`], and leave all relay/socket handling to
+//! the client shells. The epoch domain is deliberate: frame-1
+//! timestamps are unix-ms per the note, so TTL and skew share one
+//! clock. The cost is that a backwards clock jump can extend the
+//! 120 s TTL; it is bounded by the QR's single use.
+//!
+//! Signed transport frames (steps 7/9) ride the Noise channel through
+//! [`PhonePairing::seal`] and [`ExtensionPairing::seal`] (and their
+//! `open` counterparts), not in the clear. Every wire-visible failure
+//! maps to the single generic `pairing_failed` outcome; the detailed
+//! [`PairingError`] stays local.
 
 use snow::{HandshakeState, TransportState};
+use zeroize::Zeroizing;
 
 use crate::frames::{self, AckFrame, ApprovalFrame, Frame1};
 use crate::handshake::{extension_responder, phone_initiator};
@@ -42,18 +49,6 @@ impl Default for PairingLimits {
     }
 }
 
-impl PairingLimits {
-    #[cfg(test)]
-    pub fn fast() -> Self {
-        Self {
-            attempts: 2,
-            per_message_timeout_ms: 200,
-            ceremony_ttl_ms: 1_000,
-            timestamp_skew_ms: 5_000,
-        }
-    }
-}
-
 /// The phone's committed pin after the ack arrives (step 9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhonePin {
@@ -63,9 +58,20 @@ pub struct PhonePin {
     pub session_rid: SessionRid,
 }
 
+/// Lifecycle of the extension's committed pins (step 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinState {
+    /// Awaiting the first successful NK session.
+    Tentative,
+    /// Confirmed by a first NK session.
+    Final,
+    /// Tentative past the 10-minute expiry with no session. Delete it
+    /// and re-pair.
+    Expired,
+}
+
 /// The extension's committed pins (step 9). Tentative until the first
-/// NK session succeeds, and expired once
-/// [`ExtensionPins::is_tentative`] turns false without a session.
+/// NK session succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionPins {
     pub phone_ident: [u8; ED25519_KEY_LEN],
@@ -77,17 +83,31 @@ pub struct ExtensionPins {
 }
 
 impl ExtensionPins {
-    /// True while the pin still counts as tentative: not yet confirmed
-    /// by a first NK session and not yet past the 10-minute expiry.
-    pub fn is_tentative(&self, now_ms: u64) -> bool {
-        !self.confirmed && now_ms < self.tentative_expires_ms
+    /// The pin's lifecycle state at `now_ms`.
+    pub fn state(&self, now_ms: u64) -> PinState {
+        if self.confirmed {
+            PinState::Final
+        } else if now_ms >= self.tentative_expires_ms {
+            PinState::Expired
+        } else {
+            PinState::Tentative
+        }
     }
 
-    /// Marks the pins final after the first NK session succeeds.
-    pub fn confirm_session(&mut self) {
+    /// Marks the pins final after the first NK session succeeds. An
+    /// expired tentative pin is refused.
+    pub fn confirm_session(&mut self, now_ms: u64) -> Result<(), PairingError> {
+        if self.state(now_ms) == PinState::Expired {
+            return Err(PairingError::Phase);
+        }
         self.confirmed = true;
+        Ok(())
     }
 }
+
+/// Cipher overhead slack (tag plus small-type fields) for transport
+/// buffer sizing.
+const OVERHEAD_SLACK: usize = 128;
 
 /// SAS plus the peer fingerprint a client renders on its confirmation
 /// screen.
@@ -117,12 +137,11 @@ pub struct PhonePairing {
     hs: Option<HandshakeState>,
     transport: Option<TransportState>,
     ident: TetherIdentityKey,
-    phone_static: [u8; 32],
+    phone_static: Zeroizing<[u8; 32]>,
     pairing_id: PairingId,
     session_rid: SessionRid,
     handshake_hash: [u8; 32],
     sas: String,
-    limits: PairingLimits,
     attempts_left: u8,
     expires_at_ms: u64,
     phase: PhonePhase,
@@ -130,29 +149,26 @@ pub struct PhonePairing {
 }
 
 impl PhonePairing {
-    /// Starts the ceremony: builds the XN initiator with a fresh
-    /// per-pairing Noise static (decision 4) and returns msg1.
-    pub fn start(
-        qr: QrPayload,
-        ident: TetherIdentityKey,
-        now_ms: u64,
-    ) -> Result<(Self, Vec<u8>), PairingError> {
-        let params = snow::params::NoiseParams::from_str(crate::params::CEREMONY_PATTERN)
-            .map_err(|e| PairingError::Snow(e.to_string()))?;
-        let kp = snow::Builder::new(params).generate_keypair()?;
-        let static_bytes: [u8; 32] = kp.private.try_into().map_err(|_| PairingError::Internal)?;
-        Self::start_with_static(qr, ident, &static_bytes, now_ms)
-    }
-
-    /// `start` with the per-pairing static injected, for deterministic
-    /// tests and for clients that mint the static on their side.
+    /// Starts the ceremony with the caller-minted per-pairing Noise
+    /// static (decision 4) and returns msg1. The private half is held
+    /// zeroized-on-drop and serves the NK-responder role after
+    /// pairing; there is no way to start without supplying it, so a
+    /// pairing can never lose its session identity. Only Ed25519
+    /// extension identities are supported in v1: a QR claiming P-256
+    /// (`ext_alg` 2) is refused before any wire traffic.
     pub fn start_with_static(
         qr: QrPayload,
         ident: TetherIdentityKey,
         phone_static: &[u8; 32],
         now_ms: u64,
     ) -> Result<(Self, Vec<u8>), PairingError> {
+        if qr.ext_alg != EXT_ALG_ED25519 {
+            return Err(PairingError::Qr(crate::qr::QrError::UnsupportedExtAlg(
+                qr.ext_alg as u64,
+            )));
+        }
         let limits = PairingLimits::default();
+        let expires_at_ms = now_ms.saturating_add(limits.ceremony_ttl_ms);
         let prologue = crate::params::pairing_prologue(SUITE_V1, &qr.rid, &qr.secret);
         let mut hs = phone_initiator(&prologue, phone_static)?;
         let mut buf = vec![0u8; 65535];
@@ -164,16 +180,15 @@ impl PhonePairing {
             hs: Some(hs),
             transport: None,
             ident,
-            phone_static: *phone_static,
+            phone_static: Zeroizing::new(*phone_static),
             pairing_id,
             session_rid,
             handshake_hash: [0u8; 32],
             sas: String::new(),
-            limits,
             attempts_left: limits.attempts,
-            expires_at_ms: now_ms + limits.ceremony_ttl_ms,
+            expires_at_ms,
             phase: PhonePhase::AwaitingMsg2 {
-                deadline_ms: now_ms + limits.per_message_timeout_ms,
+                deadline_ms: now_ms.saturating_add(limits.per_message_timeout_ms),
             },
             pin: None,
         };
@@ -222,6 +237,7 @@ impl PhonePairing {
     /// trigger so the client log keeps the local detail.
     fn burn(&mut self, err: PairingError) -> PairingError {
         if self.attempts_left <= 1 {
+            self.attempts_left = 0;
             self.phase = PhonePhase::Failed;
         } else {
             self.attempts_left -= 1;
@@ -262,10 +278,19 @@ impl PhonePairing {
             self.hs = Some(hs);
             return Err(self.burn(PairingError::LengthViolation));
         }
-        let n3 = hs.write_message(&[], &mut buf)?;
+        // A write or transport split failing after a verified read is
+        // an internal fault: fail terminally instead of wedging the
+        // state machine.
+        let n3 = match hs.write_message(&[], &mut buf) {
+            Ok(n) => n,
+            Err(e) => return Err(self.fail(PairingError::Snow(e.to_string()))),
+        };
         let msg3 = buf[..n3].to_vec();
         self.handshake_hash.copy_from_slice(hs.get_handshake_hash());
-        self.transport = Some(hs.into_transport_mode()?);
+        self.transport = match hs.into_transport_mode() {
+            Ok(t) => Some(t),
+            Err(e) => return Err(self.fail(PairingError::Snow(e.to_string()))),
+        };
         self.sas = sas::sas_digits(&self.handshake_hash, SUITE_V1);
         self.phase = PhonePhase::AwaitingUser;
         let prompt = SasPrompt {
@@ -310,8 +335,11 @@ impl PhonePairing {
             self.pairing_id.expose(),
             self.session_rid.expose(),
         );
+        // The ack waits on a human confirming the extension's SAS
+        // screen, so step 9 bounds it by the TTL, never by the
+        // per-message timeout.
         self.phase = PhonePhase::AwaitingAck {
-            deadline_ms: (now_ms + self.limits.per_message_timeout_ms).min(self.expires_at_ms),
+            deadline_ms: self.expires_at_ms,
         };
         Ok(approval.encode().to_vec())
     }
@@ -319,15 +347,11 @@ impl PhonePairing {
     /// The ack arrived. Verifies it against the QR extension key and
     /// commits the phone pin (step 9).
     pub fn on_ack(&mut self, wire: &[u8], now_ms: u64) -> Result<PhonePin, PairingError> {
-        let deadline = match self.phase {
-            PhonePhase::AwaitingAck { deadline_ms } => deadline_ms,
-            _ => return Err(PairingError::Phase),
-        };
+        if !matches!(self.phase, PhonePhase::AwaitingAck { .. }) {
+            return Err(PairingError::Phase);
+        }
         if self.expired(now_ms) {
             return Err(self.fail(PairingError::TtlExpired));
-        }
-        if now_ms > deadline {
-            return Err(self.burn(PairingError::Timeout));
         }
         let ack = match AckFrame::decode(wire) {
             Ok(a) => a,
@@ -356,6 +380,61 @@ impl PhonePairing {
         self.pin = Some(pin.clone());
         self.phase = PhonePhase::Paired;
         Ok(pin)
+    }
+
+    /// Applies time-driven transitions with no wire input. A msg2
+    /// timeout burns budget (step 9: the phone counts msg2 timeouts);
+    /// TTL expiry is terminal. Shells call this from their timers so a
+    /// silent peer surfaces without a message arriving.
+    pub fn poll(&mut self, now_ms: u64) -> Result<(), PairingError> {
+        match self.phase {
+            PhonePhase::AwaitingMsg2 { deadline_ms } => {
+                if self.expired(now_ms) {
+                    return Err(self.fail(PairingError::TtlExpired));
+                }
+                if now_ms > deadline_ms {
+                    return Err(self.burn(PairingError::Timeout));
+                }
+            }
+            PhonePhase::AwaitingAck { .. } => {
+                if self.expired(now_ms) {
+                    return Err(self.fail(PairingError::TtlExpired));
+                }
+            }
+            PhonePhase::Failed => return Err(PairingError::Phase),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Seals application bytes over the established Noise transport
+    /// (step 10 sessions). Signed transport frames ride this channel;
+    /// the shell sends the returned bytes to the relay. Valid after
+    /// [`Self::on_msg2`] split the transport.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let Some(t) = self.transport.as_mut() else {
+            return Err(PairingError::Phase);
+        };
+        let mut buf = vec![0u8; plaintext.len() + OVERHEAD_SLACK];
+        let n = t
+            .write_message(plaintext, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    /// Opens one sealed transport message. Valid after
+    /// [`Self::on_msg2`].
+    pub fn open(&mut self, wire: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let Some(t) = self.transport.as_mut() else {
+            return Err(PairingError::Phase);
+        };
+        let mut buf = vec![0u8; wire.len() + OVERHEAD_SLACK];
+        let n = t
+            .read_message(wire, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
     }
 }
 
@@ -458,7 +537,8 @@ impl ExtensionPairing {
     }
 
     /// Mutable pin access for the shell to confirm the first NK
-    /// session ([`ExtensionPins::confirm_session`]).
+    /// session ([`ExtensionPins::confirm_session`]) and to drop an
+    /// expired pin.
     pub fn pins_mut(&mut self) -> Option<&mut ExtensionPins> {
         self.pins.as_mut()
     }
@@ -474,6 +554,7 @@ impl ExtensionPairing {
 
     fn burn(&mut self, err: PairingError) -> PairingError {
         if self.attempts_left <= 1 {
+            self.attempts_left = 0;
             self.phase = ExtensionPhase::Failed;
         } else {
             self.attempts_left -= 1;
@@ -481,9 +562,9 @@ impl ExtensionPairing {
         err
     }
 
-    fn handshake_expired(&self, now_ms: u64, deadline_ms: u64) -> Result<u64, PairingError> {
+    fn handshake_expired(&mut self, now_ms: u64, deadline_ms: u64) -> Result<u64, PairingError> {
         if self.expired(now_ms) {
-            return Err(PairingError::TtlExpired);
+            return Err(self.fail(PairingError::TtlExpired));
         }
         Ok(deadline_ms.min(self.expires_at_ms))
     }
@@ -499,7 +580,10 @@ impl ExtensionPairing {
             return Err(self.fail(PairingError::TtlExpired));
         }
         let prologue = crate::params::pairing_prologue(SUITE_V1, &self.qr.rid, &self.qr.secret);
-        let mut hs = extension_responder(&prologue)?;
+        let mut hs = match extension_responder(&prologue) {
+            Ok(h) => h,
+            Err(e) => return Err(self.fail(PairingError::Snow(e.to_string()))),
+        };
         let mut buf = vec![0u8; 65535];
         let read = match hs.read_message(wire, &mut buf) {
             Ok(n) => n,
@@ -508,11 +592,15 @@ impl ExtensionPairing {
         if read != 0 {
             return Err(self.burn(PairingError::LengthViolation));
         }
-        let n2 = hs.write_message(&[], &mut buf)?;
+        let n2 = match hs.write_message(&[], &mut buf) {
+            Ok(n) => n,
+            Err(e) => return Err(self.fail(PairingError::Snow(e.to_string()))),
+        };
         self.hs = Some(hs);
-        self.expires_at_ms = now_ms + self.limits.ceremony_ttl_ms;
+        // The TTL clock started at QR display; step 8 has no timer
+        // extension, so msg1 arrival never resets it.
         self.phase = ExtensionPhase::AwaitingMsg3 {
-            deadline_ms: (now_ms + self.limits.per_message_timeout_ms).min(self.expires_at_ms),
+            deadline_ms: now_ms.saturating_add(self.limits.per_message_timeout_ms),
         };
         Ok(buf[..n2].to_vec())
     }
@@ -526,7 +614,11 @@ impl ExtensionPairing {
         };
         self.handshake_expired(now_ms, deadline)?;
         if now_ms > deadline {
-            return Err(self.burn(PairingError::Timeout));
+            // Message timeouts are terminal for the extension: step 9
+            // counts only msg3 tag failures, exact-length violations,
+            // and frame-1 signature failures in its budget. The shell
+            // withdraws the relay registration on the failure.
+            return Err(self.fail(PairingError::Timeout));
         }
         let Some(mut hs) = self.hs.take() else {
             return Err(PairingError::Phase);
@@ -548,10 +640,13 @@ impl ExtensionPairing {
             .ok_or_else(|| self.fail(PairingError::Internal))?;
         self.phone_static.copy_from_slice(static_bytes);
         self.handshake_hash.copy_from_slice(hs.get_handshake_hash());
-        self.transport = Some(hs.into_transport_mode()?);
+        self.transport = match hs.into_transport_mode() {
+            Ok(t) => Some(t),
+            Err(e) => return Err(self.fail(PairingError::Snow(e.to_string()))),
+        };
         self.sas = sas::sas_digits(&self.handshake_hash, SUITE_V1);
         self.phase = ExtensionPhase::AwaitingFrame1 {
-            deadline_ms: (now_ms + self.limits.per_message_timeout_ms).min(self.expires_at_ms),
+            deadline_ms: now_ms.saturating_add(self.limits.per_message_timeout_ms),
         };
         Ok(())
     }
@@ -565,7 +660,8 @@ impl ExtensionPairing {
         };
         self.handshake_expired(now_ms, deadline)?;
         if now_ms > deadline {
-            return Err(self.burn(PairingError::Timeout));
+            // Terminal, not a budget burn: see on_msg3.
+            return Err(self.fail(PairingError::Timeout));
         }
         let frame = match Frame1::decode(wire) {
             Ok(f) => f,
@@ -631,6 +727,12 @@ impl ExtensionPairing {
             Ok(a) => a,
             Err(e) => return Err(self.burn(e)),
         };
+        // The approval names a phone identity; bind it to the key
+        // frame 1 verified before trusting its pairing/session ids.
+        match self.phone_ident {
+            Some(ident) if ident == approval.phone_ident => {}
+            _ => return Err(self.burn(PairingError::Signature)),
+        }
         let verified = frames::open_approval(
             &approval,
             SUITE_V1,
@@ -681,6 +783,57 @@ impl ExtensionPairing {
         self.phase = ExtensionPhase::Paired;
         Ok(ack.encode().to_vec())
     }
+
+    /// Applies time-driven transitions with no wire input. The
+    /// extension's message deadlines are terminal without burning
+    /// budget (step 9); TTL expiry is terminal. Shells call this from
+    /// their timers so a silent peer frees the relay registration.
+    pub fn poll(&mut self, now_ms: u64) -> Result<(), PairingError> {
+        match self.phase {
+            ExtensionPhase::AwaitingMsg3 { deadline_ms }
+            | ExtensionPhase::AwaitingFrame1 { deadline_ms } => {
+                if self.expired(now_ms) {
+                    return Err(self.fail(PairingError::TtlExpired));
+                }
+                if now_ms > deadline_ms {
+                    return Err(self.fail(PairingError::Timeout));
+                }
+            }
+            ExtensionPhase::Failed => return Err(PairingError::Phase),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Seals application bytes over the established Noise transport
+    /// (step 10 sessions). Signed transport frames ride this channel;
+    /// the shell sends the returned bytes to the relay. Valid after
+    /// [`Self::on_msg3`] split the transport.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let Some(t) = self.transport.as_mut() else {
+            return Err(PairingError::Phase);
+        };
+        let mut buf = vec![0u8; plaintext.len() + OVERHEAD_SLACK];
+        let n = t
+            .write_message(plaintext, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    /// Opens one sealed transport message. Valid after
+    /// [`Self::on_msg3`].
+    pub fn open(&mut self, wire: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let Some(t) = self.transport.as_mut() else {
+            return Err(PairingError::Phase);
+        };
+        let mut buf = vec![0u8; wire.len() + OVERHEAD_SLACK];
+        let n = t
+            .read_message(wire, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    }
 }
 
 #[cfg(test)]
@@ -716,23 +869,98 @@ mod tests {
     #[test]
     fn phone_start_produces_a_32_byte_msg1() {
         let phone = TetherIdentityKey::from_seed([9u8; 32]);
-        let (pairing, msg1) = PhonePairing::start(qr(relay_list()), phone, 1_000).unwrap();
+        let (pairing, msg1) =
+            PhonePairing::start_with_static(qr(relay_list()), phone, &[9u8; 32], 1_000).unwrap();
         assert_eq!(msg1.len(), crate::handshake::MSG1_LEN);
         assert_eq!(pairing.attempts_left(), ATTEMPT_BUDGET);
     }
 
     #[test]
+    fn p256_qr_is_refused_before_any_wire_traffic() {
+        let phone = TetherIdentityKey::from_seed([9u8; 32]);
+        let ext = TetherIdentityKey::from_seed([8u8; 32]);
+        // A 65-byte P-256 identity key (ext_alg 2) encodes fine but the
+        // phone core refuses it: v1 supports Ed25519 only.
+        let p256_qr = QrPayload {
+            ext_alg: crate::params::EXT_ALG_P256,
+            ext_key: vec![4u8; crate::params::P256_KEY_LEN],
+            ..qr(relay_list())
+        };
+        let _ = ext;
+        let err = PhonePairing::start_with_static(p256_qr, phone, &[9u8; 32], 1_000);
+        assert_eq!(
+            err.err(),
+            Some(PairingError::Qr(crate::qr::QrError::UnsupportedExtAlg(
+                crate::params::EXT_ALG_P256 as u64
+            )))
+        );
+    }
+
+    #[test]
     fn wrong_phase_input_is_refused_without_burning_budget() {
         let phone = TetherIdentityKey::from_seed([9u8; 32]);
-        let (mut pairing, _) = PhonePairing::start(qr(relay_list()), phone, 1_000).unwrap();
+        let (mut pairing, _) =
+            PhonePairing::start_with_static(qr(relay_list()), phone, &[9u8; 32], 1_000).unwrap();
         assert_eq!(pairing.on_user_confirmed(1_100), Err(PairingError::Phase));
         assert_eq!(pairing.attempts_left(), ATTEMPT_BUDGET);
     }
 
     #[test]
+    fn msg1_does_not_extend_the_ttl() {
+        // B1 regression: a relay with a photographed QR must not gain a
+        // fresh 120 s window by delaying msg1.
+        let ext = TetherIdentityKey::from_seed([8u8; 32]);
+        let (mut pairing, _) = ExtensionPairing::begin(
+            CeremonyRid::new([1u8; 16]),
+            TetherPairingSecret::new([2u8; 16]),
+            relay_list(),
+            ext,
+            1_000,
+        )
+        .unwrap();
+        let msg1 = [0u8; 32];
+        // Just inside what a reset clock would allow (display + 100 s
+        // + 100 s > TTL) but past the original TTL.
+        let late = 1_000 + CEREMONY_TTL_MS + 50_000;
+        assert_eq!(pairing.on_msg1(&msg1, late), Err(PairingError::TtlExpired));
+        assert!(pairing.is_failed());
+    }
+
+    #[test]
+    fn phone_poll_burns_a_msg2_timeout_and_ext_poll_is_terminal() {
+        let phone = TetherIdentityKey::from_seed([9u8; 32]);
+        let (mut phone_pairing, _) =
+            PhonePairing::start_with_static(qr(relay_list()), phone, &[9u8; 32], 1_000).unwrap();
+        phone_pairing
+            .poll(1_000 + PER_MESSAGE_TIMEOUT_MS + 1)
+            .unwrap_err();
+        assert_eq!(phone_pairing.attempts_left(), ATTEMPT_BUDGET - 1);
+
+        let ext = TetherIdentityKey::from_seed([8u8; 32]);
+        let (mut epairing, _) = ExtensionPairing::begin(
+            CeremonyRid::new([1u8; 16]),
+            TetherPairingSecret::new([2u8; 16]),
+            relay_list(),
+            ext,
+            1_000,
+        )
+        .unwrap();
+        let msg1 = [0u8; 32];
+        epairing.on_msg1(&msg1, 1_100).unwrap();
+        // The extension's message timeout is terminal without burning.
+        assert_eq!(
+            epairing.poll(1_100 + PER_MESSAGE_TIMEOUT_MS + 1),
+            Err(PairingError::Timeout)
+        );
+        assert!(epairing.is_failed());
+        assert_eq!(epairing.attempts_left(), ATTEMPT_BUDGET);
+    }
+
+    #[test]
     fn ttl_expiry_is_terminal_for_both_sides() {
         let phone = TetherIdentityKey::from_seed([9u8; 32]);
-        let (mut pairing, _) = PhonePairing::start(qr(relay_list()), phone, 1_000).unwrap();
+        let (mut pairing, _) =
+            PhonePairing::start_with_static(qr(relay_list()), phone, &[9u8; 32], 1_000).unwrap();
         assert_eq!(
             pairing.on_msg2(&[0u8; 48], 1_000 + CEREMONY_TTL_MS),
             Err(PairingError::TtlExpired)

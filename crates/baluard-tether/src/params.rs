@@ -70,7 +70,7 @@ pub fn len_prefixed(context: &[u8]) -> Vec<u8> {
 /// else. It never mixes into keys; Noise only confirms identical
 /// prologues and feeds `h`.
 pub fn pairing_prologue(suite: u8, rid: &[u8; 16], secret: &[u8; 16]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(PROTOCOL_CONTEXT.len() + 1 + 5 + 32);
+    let mut out = Vec::with_capacity(PROTOCOL_CONTEXT.len() + 1 + 4 + 32);
     out.extend_from_slice(PROTOCOL_CONTEXT);
     out.push(suite);
     out.extend_from_slice(b"pair");

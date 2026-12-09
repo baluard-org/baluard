@@ -82,13 +82,30 @@ impl From<CborError> for QrError {
 }
 
 /// The full QR payload. `ext_key` length is checked against `ext_alg`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct QrPayload {
     pub rid: [u8; 16],
     pub secret: [u8; 16],
     pub relays: Vec<String>,
     pub ext_alg: u8,
     pub ext_key: Vec<u8>,
+}
+
+// The QR secret never reaches logs: Debug redacts it.
+impl std::fmt::Debug for QrPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrPayload")
+            .field("rid", &hex_short(&self.rid))
+            .field("secret", &"[REDACTED]")
+            .field("relays", &self.relays)
+            .field("ext_alg", &self.ext_alg)
+            .field("ext_key_len", &self.ext_key.len())
+            .finish()
+    }
+}
+
+fn hex_short(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl QrPayload {
@@ -295,10 +312,15 @@ fn validate_relay_url(url: &str) -> Result<(), ()> {
     if host.is_empty() {
         return Err(());
     }
-    if let Some(port) = port
-        && (port.is_empty() || port.parse::<u16>().is_err())
-    {
-        return Err(());
+    if let Some(port) = port {
+        // Rust's integer parse accepts "+443"; relay URLs carry the
+        // canonical decimal form only.
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        if port.parse::<u16>().is_err() {
+            return Err(());
+        }
     }
     Ok(())
 }

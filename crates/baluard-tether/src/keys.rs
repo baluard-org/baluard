@@ -3,7 +3,7 @@
 //! desktop bridge pairing: a secret here is never persisted and never
 //! key material, and the type system enforces that.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::params::{ED25519_KEY_LEN, EXT_ALG_ED25519, EXT_ALG_P256, P256_KEY_LEN};
@@ -15,8 +15,6 @@ use crate::params::{ED25519_KEY_LEN, EXT_ALG_ED25519, EXT_ALG_P256, P256_KEY_LEN
 pub enum PairingError {
     /// Input arrived outside the current ceremony step.
     Phase,
-    /// The per-side attempt budget reached zero.
-    Budget,
     /// An expected message did not arrive within its timeout.
     Timeout,
     /// An AEAD tag check failed (msg2 on the phone, msg3 on the
@@ -42,7 +40,6 @@ impl std::fmt::Display for PairingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PairingError::Phase => write!(f, "input outside the current ceremony step"),
-            PairingError::Budget => write!(f, "attempt budget exhausted"),
             PairingError::Timeout => write!(f, "expected message timed out"),
             PairingError::TagFailure => write!(f, "handshake tag check failed"),
             PairingError::LengthViolation => write!(f, "wrong frame or payload length"),
@@ -164,7 +161,10 @@ impl TetherIdentityKey {
     ) -> Result<(), PairingError> {
         let vk = VerifyingKey::from_bytes(public).map_err(|_| PairingError::Signature)?;
         let sig = Signature::from_bytes(signature);
-        vk.verify(msg, &sig).map_err(|_| PairingError::Signature)
+        // verify_strict rejects small-order public keys; the plain
+        // verify accepts them.
+        vk.verify_strict(msg, &sig)
+            .map_err(|_| PairingError::Signature)
     }
 }
 

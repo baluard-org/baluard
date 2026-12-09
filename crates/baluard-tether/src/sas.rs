@@ -12,6 +12,15 @@ use crate::params::{PROTOCOL_CONTEXT, SAS_LABEL};
 
 /// Derives the 12-digit SAS from the final handshake hash and suite.
 pub fn sas_digits(handshake_hash: &[u8; 32], suite: u8) -> String {
+    sas_digits_with_modulus(handshake_hash, suite, 1_000_000_000_000)
+}
+
+/// `sas_digits` with an explicit modulus. `#[doc(hidden)]` test seam:
+/// the production 10^12 space makes a positive grind match untestable,
+/// and a small-modulus control is how the grind harness proves it
+/// bites.
+#[doc(hidden)]
+pub fn sas_digits_with_modulus(handshake_hash: &[u8; 32], suite: u8, modulus: u64) -> String {
     let hk = Hkdf::<Sha256>::new(Some(PROTOCOL_CONTEXT), handshake_hash);
     let mut info = Vec::with_capacity(SAS_LABEL.len() + 1);
     info.extend_from_slice(SAS_LABEL);
@@ -19,8 +28,17 @@ pub fn sas_digits(handshake_hash: &[u8; 32], suite: u8) -> String {
     let mut okm = [0u8; 8];
     hk.expand(&info, &mut okm)
         .expect("8-byte okm always fits sha256 output");
-    let value = u64::from_be_bytes(okm) % 1_000_000_000_000;
-    format!("{:06} {:06}", value / 1_000_000, value % 1_000_000)
+    let value = u64::from_be_bytes(okm) % modulus;
+    // Digit count of the largest representable value, not of the
+    // modulus itself (10^12 has 13 characters but 12-digit values).
+    let digits = (modulus - 1).to_string().len();
+    format!("{:0width$}", value, width = digits)
+        .as_bytes()
+        .rchunks(6)
+        .rev()
+        .map(|g| String::from_utf8_lossy(g).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Short identity fingerprint for the confirmation screens: first 8
