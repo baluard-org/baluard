@@ -707,6 +707,7 @@ impl VaultHandle {
         // Device names are settings-enc-sealed under the OUTGOING SMK:
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
+        let p2p_node_ids = self.stored_p2p_node_ids().ok();
         let contacts = self.peers().load_contacts().ok();
         // The avatar read must happen INSIDE the dropped-SMK window:
         // post-marker crash bytes are root-domain, which neither the
@@ -736,7 +737,8 @@ impl VaultHandle {
         }
         if let Some(s) = settings {
             let names = device_names.clone().filter(|m| !m.is_empty());
-            let _ = self.write_settings_with_names(&s, names);
+            let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
+            let _ = self.write_settings_with_names(&s, names, ids);
         }
         if let Some(c) = contacts {
             let _ = self.peers().save_contacts(&c);
@@ -773,6 +775,7 @@ impl VaultHandle {
         // Device names are settings-enc-sealed under the OUTGOING SMK:
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
+        let p2p_node_ids = self.stored_p2p_node_ids().ok();
         let contacts = self.peers().load_contacts().ok();
         let avatar_path = self.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
@@ -799,7 +802,8 @@ impl VaultHandle {
         }
         if let Some(s) = settings {
             let names = device_names.clone().filter(|m| !m.is_empty());
-            ok &= self.write_settings_with_names(&s, names).is_ok();
+            let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
+            ok &= self.write_settings_with_names(&s, names, ids).is_ok();
         }
         if let Some(c) = contacts {
             ok &= self.peers().save_contacts(&c).is_ok();
@@ -838,6 +842,7 @@ impl VaultHandle {
         // Device names are settings-enc-sealed under the OUTGOING SMK:
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
+        let p2p_node_ids = self.stored_p2p_node_ids().ok();
         let contacts = self.peers().load_contacts().ok();
         let avatar_path = self.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
@@ -868,7 +873,8 @@ impl VaultHandle {
         }
         if let Some(s) = settings {
             let names = device_names.clone().filter(|m| !m.is_empty());
-            ok &= self.write_settings_with_names(&s, names).is_ok();
+            let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
+            ok &= self.write_settings_with_names(&s, names, ids).is_ok();
         }
         if let Some(c) = contacts {
             ok &= self.peers().save_contacts(&c).is_ok();
@@ -1651,6 +1657,7 @@ impl VaultHandle {
                         fetch_favicons: v["fetch_favicons"].as_bool(),
                         slug: v["slug"].as_str().map(String::from),
                         device_names: None,
+                        p2p_node_ids: None,
                         enrollment_policy: serde_json::from_value(v["enrollment_policy"].clone())
                             .unwrap_or(crate::vault::manifest::EnrollmentPolicy::Strict),
                         // Space policy post-dates the legacy split: legacy
@@ -1759,21 +1766,32 @@ impl VaultHandle {
         &self,
         settings: &crate::vault::manifest::VaultSettings,
     ) -> Result<(), BaluardError> {
-        // Normal callers: read the stored map with the live key. The
+        // Normal callers: read the stored maps with the live key. The
         // rotation paths must use write_settings_with_names instead —
         // after the root swap this read would try the OLD file under
         // the NEW key and fail.
         let names = self.stored_device_names()?;
-        self.write_settings_with_names(settings, if names.is_empty() { None } else { Some(names) })
+        let node_ids = self.stored_p2p_node_ids()?;
+        self.write_settings_with_names(
+            settings,
+            if names.is_empty() { None } else { Some(names) },
+            if node_ids.is_empty() {
+                None
+            } else {
+                Some(node_ids)
+            },
+        )
     }
 
-    /// Settings rewrite with a caller-captured device-name map: the
-    /// rotation flows read the map BEFORE the root swap and hand it
-    /// back here afterwards.
+    /// Settings rewrite with caller-captured sealed maps: the rotation
+    /// flows read the maps BEFORE the root swap and hand them back here
+    /// afterwards (losing them would un-publish device names and P2P
+    /// NodeIds on every key rotation).
     pub(crate) fn write_settings_with_names(
         &self,
         settings: &crate::vault::manifest::VaultSettings,
         device_names: Option<std::collections::HashMap<String, String>>,
+        p2p_node_ids: Option<std::collections::HashMap<String, String>>,
     ) -> Result<(), BaluardError> {
         let pub_path = self.path.join("meta/settings-pub.json");
         let enc_path = self.path.join("meta/settings.enc");
@@ -1808,6 +1826,7 @@ impl VaultHandle {
             // C5: carry the caller-provided map across rewrites —
             // VaultSettings does not carry it.
             device_names,
+            p2p_node_ids,
             enrollment_policy: settings.enrollment_policy,
             space_invite_authority: settings.space_invite_authority,
             allow_viewer_export: settings.allow_viewer_export,
@@ -1912,6 +1931,65 @@ impl VaultHandle {
         Ok(enc.device_names.unwrap_or_default())
     }
 
+    /// Error-propagating read of the stored P2P NodeId map. A transient
+    /// settings.enc failure must not erase the map on rewrite (same rule
+    /// as stored_device_names).
+    pub fn stored_p2p_node_ids(
+        &self,
+    ) -> Result<std::collections::HashMap<String, String>, BaluardError> {
+        let unlocked = match &self.state {
+            VaultState::Unlocked(u) => u,
+            VaultState::Locked => return Ok(std::collections::HashMap::new()),
+        };
+        let enc_path = self.path.join("meta/settings.enc");
+        if !enc_path.exists() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let key = hkdf_derive::derive_settings_key(&unlocked.meta_ikm())
+            .map_err(|e| VaultError::Metadata(format!("settings key derivation: {e}")))?;
+        let data = std::fs::read(&enc_path)?;
+        let envelope = crate::vault::envelope::deserialize(&data)?;
+        let decrypted = crate::crypto::aead::decrypt(&key, &envelope)?;
+        let enc: crate::vault::manifest::EncryptedSettings = serde_json::from_slice(&decrypted)
+            .map_err(|e| VaultError::Metadata(format!("settings.enc parse: {e}")))?;
+        Ok(enc.p2p_node_ids.unwrap_or_default())
+    }
+
+    /// Publish this device's P2P NodeId into the encrypted settings map
+    /// (p2p-nodeid-discovery proposal: each device writes only its own
+    /// entry). No-op when the entry is unchanged, so repeated enables do
+    /// not dirty the git-tracked file.
+    pub fn store_p2p_node_id(&self, device_id: &str, node_id: &str) -> Result<(), BaluardError> {
+        let mut ids = self.stored_p2p_node_ids()?;
+        if ids.get(device_id).map(String::as_str) == Some(node_id) {
+            return Ok(());
+        }
+        ids.insert(device_id.to_string(), node_id.to_string());
+        let settings = self.get_settings()?;
+        self.write_settings_with_names(
+            &settings,
+            Some(self.stored_device_names()?).filter(|m| !m.is_empty()),
+            Some(ids),
+        )
+    }
+
+    /// Drop a device's published P2P NodeId (revocation): the revoked
+    /// device's NodeId must leave the roster with the roster delta, and
+    /// peers close its streams on the next roster refresh. Other
+    /// devices' entries are kept.
+    pub fn remove_p2p_node_id(&self, device_id: &str) -> Result<(), BaluardError> {
+        let mut ids = self.stored_p2p_node_ids()?;
+        if ids.remove(device_id).is_none() {
+            return Ok(());
+        }
+        let settings = self.get_settings()?;
+        self.write_settings_with_names(
+            &settings,
+            Some(self.stored_device_names()?).filter(|m| !m.is_empty()),
+            (!ids.is_empty()).then_some(ids),
+        )
+    }
+
     /// Fold plaintext device display names from meta/devices.json into the
     /// encrypted settings map and strip them from the registry file
     /// (audit C5: devices.json is git-tracked; names are PII). Idempotent —
@@ -1934,6 +2012,7 @@ impl VaultHandle {
 
         // Fold every non-empty name into the encrypted map and blank it.
         let mut names = self.stored_device_names()?;
+        let node_ids = self.stored_p2p_node_ids()?;
         let mut folded = false;
         for (id, entry) in reg.devices.iter_mut() {
             if !entry.name.is_empty() {
@@ -1954,6 +2033,7 @@ impl VaultHandle {
             fetch_favicons: settings.fetch_favicons,
             slug: settings.slug.clone(),
             device_names: Some(names),
+            p2p_node_ids: (!node_ids.is_empty()).then_some(node_ids),
             family_shared_collection: settings.family_shared_collection,
             default_add_collection: settings.default_add_collection,
             personal_merge: settings.personal_merge,
@@ -13683,7 +13763,7 @@ mod tests {
         // the file sealed under a stale key.
         std::fs::write(dir.path().join("meta/settings.enc"), b"garbage").unwrap();
         handle
-            .write_settings_with_names(&settings, None)
+            .write_settings_with_names(&settings, None, None)
             .expect("an undecryptable file must fall through to a write");
         let rescued = std::fs::read(dir.path().join("meta/settings.enc")).unwrap();
         assert_ne!(rescued, b"garbage".to_vec());
@@ -13691,6 +13771,78 @@ mod tests {
             .get_settings()
             .expect("the fall-through write must restore a readable file");
         assert_eq!(parsed, settings);
+    }
+
+    /// p2p-nodeid-discovery: NodeIds publish into the encrypted settings
+    /// map, so the map must round-trip, survive unrelated settings saves,
+    /// and update in place. A settings.enc written before the field existed
+    /// (serde default) must parse as an empty map, not an error.
+    #[test]
+    fn p2p_node_ids_round_trip_survive_settings_save_and_legacy_parse() {
+        let (dir, password) = create_test_vault();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
+
+        let node_id = "a".repeat(64);
+        handle.store_p2p_node_id("dev-1", &node_id).unwrap();
+        assert_eq!(
+            handle.stored_p2p_node_ids().unwrap().get("dev-1"),
+            Some(&node_id)
+        );
+
+        // An unrelated settings save must not drop the map.
+        let mut s = handle.get_settings().unwrap();
+        s.theme = Some(crate::types::ThemeMode::Light);
+        handle.save_settings(&s).unwrap();
+        assert_eq!(
+            handle.stored_p2p_node_ids().unwrap().get("dev-1"),
+            Some(&node_id),
+            "save_settings must carry the NodeId map across the rewrite"
+        );
+
+        // Re-publishing the same NodeId keeps the file byte-identical
+        // (the unchanged-skip keeps sync commits quiet).
+        let before = std::fs::read(dir.path().join("meta/settings.enc")).unwrap();
+        handle.store_p2p_node_id("dev-1", &node_id).unwrap();
+        let after = std::fs::read(dir.path().join("meta/settings.enc")).unwrap();
+        assert_eq!(before, after);
+
+        // A different NodeId replaces the entry.
+        let rotated = "b".repeat(64);
+        handle.store_p2p_node_id("dev-1", &rotated).unwrap();
+        assert_eq!(
+            handle.stored_p2p_node_ids().unwrap().get("dev-1"),
+            Some(&rotated)
+        );
+
+        // Legacy map carry: the write path must preserve OTHER devices'
+        // entries when a caller rewrites with an explicit map.
+        handle.store_p2p_node_id("dev-2", &node_id).unwrap();
+        let maps = handle.stored_p2p_node_ids().unwrap();
+        assert_eq!(maps.get("dev-2"), Some(&node_id));
+        assert_eq!(maps.len(), 2);
+
+        // A settings.enc without the field (pre-feature) parses empty.
+        let meta_ikm = handle.unlocked().meta_ikm();
+        let key = crate::crypto::hkdf_derive::derive_settings_key(&meta_ikm).unwrap();
+        let enc_path = dir.path().join("meta/settings.enc");
+        let data = std::fs::read(&enc_path).unwrap();
+        let plain = crate::crypto::aead::decrypt(
+            &key,
+            &crate::vault::envelope::deserialize(&data).unwrap(),
+        )
+        .unwrap();
+        let mut v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        v.as_object_mut().unwrap().remove("p2p_node_ids");
+        handle
+            .encrypt_and_write_meta(
+                &key,
+                &serde_json::to_vec(&v).unwrap(),
+                &enc_path,
+                handle.unlocked().current_epoch,
+            )
+            .unwrap();
+        assert!(handle.stored_p2p_node_ids().unwrap().is_empty());
     }
 
     /// Regression: a vault with a legacy plaintext settings.json must migrate

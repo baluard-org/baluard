@@ -2091,12 +2091,7 @@ impl<'a> DevicesHandle<'a> {
         drop(guard);
         self.0.autosync.refresh_enroll_vk(enroll_vk).await;
         #[cfg(feature = "p2p")]
-        {
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                &self.0.vault_path,
-            );
-            self.0.p2p.update_roster_pubkeys(&pubkeys).await;
-        }
+        self.refresh_p2p_roster_from_map().await;
         self.0.autosync.nudge(self_device_id).await;
         serde_json::to_string(&report).map_err(|e| format!("{e}"))
     }
@@ -2305,14 +2300,41 @@ impl<'a> DevicesHandle<'a> {
         let enroll_vk = handle.enroll_verify_key();
         drop(guard);
         self.0.autosync.refresh_enroll_vk(enroll_vk).await;
+        // The revoked device's NodeId must leave the encrypted map with
+        // the roster delta; peers close its streams on the refresh.
         #[cfg(feature = "p2p")]
         {
-            let pubkeys = baluard_core::sync::engine::SyncEngine::load_active_roster_pubkeys(
-                &self.0.vault_path,
-            );
-            self.0.p2p.update_roster_pubkeys(&pubkeys).await;
+            let g = self.0.inner.read().await;
+            if let Some(handle) = g.as_ref()
+                && handle.is_unlocked()
+                && let Err(e) = handle.remove_p2p_node_id(&device_id.to_string())
+            {
+                log::warn!("[devices] p2p node id removal: {e}");
+            }
         }
+        #[cfg(feature = "p2p")]
+        self.refresh_p2p_roster_from_map().await;
         Ok(json.to_string())
+    }
+
+    /// Roster refresh from the encrypted NodeId map (shared by
+    /// enrollment and revocation paths).
+    #[cfg(feature = "p2p")]
+    async fn refresh_p2p_roster_from_map(&self) {
+        let g = self.0.inner.read().await;
+        let Some(handle) = g.as_ref() else {
+            return;
+        };
+        if !handle.is_unlocked() {
+            return;
+        }
+        let meta_ikm = handle.unlocked().meta_ikm();
+        let own = handle.device_id.to_string();
+        drop(g);
+        if let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path) {
+            let ids = crate::p2p::peer_node_ids_from_map(&map, &own);
+            self.0.p2p.update_peer_node_ids(ids).await;
+        }
     }
 
     /// List enrolled devices.

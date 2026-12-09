@@ -2540,6 +2540,103 @@ mod activate_autosync_tests {
     }
 }
 
+#[cfg(feature = "p2p")]
+#[cfg(test)]
+mod p2p_enable_tests {
+    use super::VaultState;
+    use std::str::FromStr;
+    use std::sync::Arc;
+
+    const PASSWORD: &str = "correct horse battery";
+
+    async fn unlocked_state(dir: &tempfile::TempDir) -> Arc<VaultState> {
+        let state = VaultState::new(dir.path().to_path_buf());
+        let payload =
+            serde_json::json!({ "password": PASSWORD, "profile": "mobile_low" }).to_string();
+        state.create_vault(&payload).await.unwrap();
+        Arc::new(state)
+    }
+
+    fn attach_bare_remote(vault: &std::path::Path, bare: &std::path::Path) {
+        git2::Repository::init_opts(
+            bare,
+            git2::RepositoryInitOptions::new()
+                .bare(true)
+                .initial_head("main"),
+        )
+        .unwrap();
+        git2::Repository::open(vault)
+            .unwrap()
+            .remote("origin", bare.to_str().unwrap())
+            .unwrap();
+    }
+
+    /// p2p-nodeid-discovery: enable derives the endpoint seed per vault,
+    /// publishes this device's NodeId into the encrypted settings map
+    /// (ciphertext on any remote), and never reuses the roster signing
+    /// pubkey as the NodeId. Re-enabling keeps the same NodeId.
+    #[tokio::test]
+    async fn p2p_enable_publishes_derived_node_id_into_encrypted_map() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let state = unlocked_state(&dir).await;
+        attach_bare_remote(dir.path(), bare.path());
+        {
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let _ = repo.branch("main", &head, true);
+            let mut remote = repo.find_remote("origin").unwrap();
+            remote
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .unwrap();
+        }
+
+        let st = state.sync().p2p_enable().await.unwrap();
+        assert!(st.running, "enable must leave the endpoint running");
+        let node_id = st.node_id.expect("running endpoint reports its NodeId");
+
+        // The map carries exactly this device's entry, ciphertext on disk.
+        let g = state.inner.read().await;
+        let handle = g.as_ref().unwrap();
+        let map = handle.stored_p2p_node_ids().unwrap();
+        drop(g);
+        assert_eq!(map.len(), 1, "each device writes only its own entry");
+        let published = map.values().next().unwrap();
+        assert_eq!(
+            iroh::NodeId::from_str(published).unwrap().to_string(),
+            *published,
+            "the published value must be a canonical NodeId string"
+        );
+
+        // The NodeId never equals the roster signing pubkey (decision 1).
+        let pubkeys = crate::sync::active_roster_pubkeys(dir.path());
+        assert!(!pubkeys.is_empty());
+        let node_bytes = iroh::NodeId::from_str(published).unwrap();
+        for k in &pubkeys {
+            if let Ok(pk) = iroh::NodeId::from_bytes(k) {
+                assert_ne!(
+                    pk, node_bytes,
+                    "the P2P NodeId must not leak the roster signing pubkey"
+                );
+            }
+        }
+
+        // Deterministic per (device, vault): disable + re-enable keeps it.
+        state.sync().p2p_disable().await;
+        let st2 = state.sync().p2p_enable().await.unwrap();
+        assert_eq!(
+            st2.node_id.as_deref(),
+            Some(node_id.as_str()),
+            "re-enabling must not rotate the per-vault NodeId"
+        );
+        state.sync().p2p_disable().await;
+    }
+}
+
 #[cfg(test)]
 mod enroll_phrase_seal_tests {
     use super::VaultState;

@@ -757,9 +757,27 @@ impl<'a> SyncHandle<'a> {
     async fn refresh_p2p_roster(&self) {
         #[cfg(feature = "p2p")]
         {
-            let pubkeys = crate::sync::active_roster_pubkeys(&self.0.vault_path);
-            self.0.p2p.update_roster_pubkeys(&pubkeys).await;
+            let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
+                return;
+            };
+            if let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path) {
+                let device_id = crate::bridge_policy::first_device_id(&self.0.vault_path);
+                let ids = crate::p2p::peer_node_ids_from_map(&map, &device_id);
+                self.0.p2p.update_peer_node_ids(ids).await;
+            }
         }
+    }
+
+    /// Captured meta IKM for the settings-decryption helpers; None while
+    /// locked (the map is root-domain, the devkey seal is not enough).
+    #[cfg(feature = "p2p")]
+    async fn unlocked_meta_ikm(&self) -> Option<zeroize::Zeroizing<[u8; 64]>> {
+        let g = self.0.inner.read().await;
+        let handle = g.as_ref()?;
+        if !handle.is_unlocked() {
+            return None;
+        }
+        Some(handle.unlocked().meta_ikm())
     }
 
     pub async fn sync_init(&self) -> Result<crate::sync::InitOutcome, BaluardError> {
@@ -927,13 +945,60 @@ impl<'a> SyncHandle<'a> {
             if !unlocked {
                 return Err(BaluardError::Vault(baluard_core::error::VaultError::Locked));
             }
-            let seed = crate::sync::device_signing_seed(&self.0.vault_path, &auth)?;
-            let pubkeys = crate::sync::active_roster_pubkeys(&self.0.vault_path);
-            self.0
+            let device_id = auth
+                .device_id
+                .clone()
+                .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
+            // Pull first so peer NodeId entries and roster deltas are
+            // current before the roster is built (p2p-nodeid-discovery
+            // decision 3). Best-effort: a first-ever enable may have no
+            // remote yet.
+            let _ = self.0.autosync.pull_now_detailed(device_id.clone()).await;
+            let vault_id =
+                self.0.vault_id_str().await.map_err(|e| {
+                    BaluardError::Vault(baluard_core::error::VaultError::Metadata(e))
+                })?;
+            // settings.enc is root-domain: capture the meta IKM so the
+            // supervisor can re-read the peer map without vault state.
+            let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
+                return Err(BaluardError::Vault(baluard_core::error::VaultError::Locked));
+            };
+            let signing_seed = crate::sync::device_signing_seed(&self.0.vault_path, &auth)?;
+            let node_seed = crate::p2p::P2pManager::derive_node_seed(&signing_seed, &vault_id)
+                .map_err(|e| BaluardError::Vault(baluard_core::error::VaultError::Metadata(e)))?;
+            let current_map =
+                crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path).unwrap_or_default();
+            let peers = crate::p2p::peer_node_ids_from_map(&current_map, &device_id);
+            let ctx = crate::p2p::SupervisorContext {
+                vault_path: self.0.vault_path.clone(),
+                own_device_id: device_id.clone(),
+                dial_device_id: device_id.clone(),
+                devkey_seal: auth.devkey_seal.as_deref().copied(),
+                meta_ikm,
+                cycle_success: self.0.autosync.subscribe_cycle_success(),
+            };
+            let node_id = self
+                .0
                 .p2p
-                .start(&seed, self.0.vault_path.clone(), &pubkeys)
+                .start(&node_seed, self.0.vault_path.clone(), &peers, Some(ctx))
                 .await
                 .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))?;
+            // Publish this device's NodeId into the encrypted map. The
+            // nudge carries settings.enc through the signed-commit path;
+            // peers learn the new NodeId on their next pull.
+            {
+                let g = self.0.inner.read().await;
+                if let Some(handle) = g.as_ref() {
+                    handle
+                        .store_p2p_node_id(&device_id, &node_id)
+                        .map_err(|e| {
+                            BaluardError::Sync(baluard_core::error::SyncError::Git(format!(
+                                "p2p publish: {e}"
+                            )))
+                        })?;
+                }
+            }
+            self.0.autosync.nudge(device_id).await;
             Ok(self.0.p2p.status().await)
         }
         #[cfg(not(feature = "p2p"))]
@@ -975,8 +1040,14 @@ impl<'a> SyncHandle<'a> {
             let device_id = auth
                 .device_id
                 .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
-            let pubkeys = crate::sync::active_roster_pubkeys(&self.0.vault_path);
-            self.0.p2p.update_roster_pubkeys(&pubkeys).await;
+            // A peer missing from the encrypted map is not enrolled and
+            // must be refused: refresh the roster from the map first.
+            if let Some(meta_ikm) = self.unlocked_meta_ikm().await
+                && let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path)
+            {
+                let ids = crate::p2p::peer_node_ids_from_map(&map, &device_id);
+                self.0.p2p.update_peer_node_ids(ids).await;
+            }
             let outcome = self
                 .0
                 .p2p
@@ -989,8 +1060,14 @@ impl<'a> SyncHandle<'a> {
                 )
                 .await
                 .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))?;
-            let pubkeys_after = crate::sync::active_roster_pubkeys(&self.0.vault_path);
-            self.0.p2p.update_roster_pubkeys(&pubkeys_after).await;
+            // Post-transfer refresh: the fetched commits may carry a
+            // peer's freshly published NodeId.
+            if let Some(meta_ikm) = self.unlocked_meta_ikm().await
+                && let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path)
+            {
+                let ids = crate::p2p::peer_node_ids_from_map(&map, &device_id);
+                self.0.p2p.update_peer_node_ids(ids).await;
+            }
             crate::autosync::stamp_last_synced(&self.0.vault_path);
             Ok(outcome)
         }

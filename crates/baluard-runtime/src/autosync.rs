@@ -328,6 +328,10 @@ pub struct AutoSyncHandle {
     /// racing index.lock / ref updates / checkout → corruption. try_lock'd in
     /// fire_sync and background_loop; the loser bails out cleanly.
     cycle_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Bumped once per successful sync cycle (full cycle, pull-only, or
+    /// background pull). The P2P supervisor subscribes to dial enrolled
+    /// peers after every landed commit or pull (p2p-nodeid-discovery).
+    cycle_success_tx: tokio::sync::watch::Sender<u64>,
 }
 
 /// Throttle window for persisting the registry `last_synced` stamp: the
@@ -378,6 +382,7 @@ impl AutoSyncHandle {
     pub fn new(vault_path: &Path) -> Self {
         Self {
             vault_path: vault_path.to_path_buf(),
+            cycle_success_tx: tokio::sync::watch::channel(0).0,
             inner: Arc::new(Mutex::new(Inner {
                 active: false,
                 auto_enabled: true,
@@ -453,6 +458,11 @@ impl AutoSyncHandle {
         g.last_error = Some((msg, now_secs() as i64));
     }
 
+    /// Watch stream bumped once per successful sync cycle (see the field).
+    pub fn subscribe_cycle_success(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.cycle_success_tx.subscribe()
+    }
+
     /// Stamp a successful sync: advance the in-memory `last_sync` clock
     /// and, throttled, persist the registry `last_synced`. Best-effort —
     /// a registry failure never fails the cycle that earned the stamp.
@@ -472,6 +482,8 @@ impl AutoSyncHandle {
             let p = self.vault_path.clone();
             let _ = tokio::task::spawn_blocking(move || stamp_last_synced(&p)).await;
         }
+        self.cycle_success_tx
+            .send_modify(|c| *c = c.wrapping_add(1));
     }
 
     /// Phase 2b: number of conflicts currently paused for user decision.

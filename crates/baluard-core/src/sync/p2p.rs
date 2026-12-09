@@ -7,9 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use git2::{Oid, Repository};
+use hkdf::Hkdf;
 use iroh::{Endpoint, NodeAddr, NodeId, SecretKey};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use tokio::sync::watch;
+use zeroize::Zeroizing;
 
 use crate::error::{BaluardError, SyncError};
 use crate::sync::engine::{PullResult, SyncEngine};
@@ -17,6 +20,26 @@ use crate::sync::folder::with_folder_lock;
 
 /// Custom ALPN for Baluard P2P Git packfile sync.
 pub const P2P_ALPN: &[u8] = b"baluard/git-p2p/1";
+
+const P2P_NODE_INFO: &[u8] = b"baluard p2p node key";
+
+/// Derive the per-vault iroh node seed from the device signing seed
+/// (p2p-nodeid-discovery proposal). Salt = vault id, info = P2P_NODE_INFO.
+/// The NodeId must never equal the roster signing pubkey, and one device
+/// must present a different NodeId in every vault. Deterministic, so
+/// existing vaults need no migration. Lives with the P2P transport (not
+/// the crypto module) because it is a transport credential, not part of
+/// the key hierarchy.
+pub fn derive_p2p_node_seed(
+    device_signing_seed: &[u8; 32],
+    vault_id: &str,
+) -> Result<Zeroizing<[u8; 32]>, SyncError> {
+    let hk = Hkdf::<Sha256>::new(Some(vault_id.as_bytes()), device_signing_seed);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    hk.expand(P2P_NODE_INFO, &mut *seed)
+        .map_err(|e| SyncError::Git(format!("p2p node seed HKDF: {e}")))?;
+    Ok(seed)
+}
 
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
 const MAX_PACK_BYTES: usize = 64 * 1024 * 1024;
@@ -84,6 +107,18 @@ impl RosterAuthorizer {
 
     pub fn subscribe(&self) -> watch::Receiver<HashSet<NodeId>> {
         self.tx.subscribe()
+    }
+
+    /// Current authorized set, sorted by id bytes for stable status and
+    /// dial order.
+    pub fn allowed_peers(&self) -> Vec<NodeId> {
+        let mut ids: Vec<NodeId> = self
+            .allowed
+            .read()
+            .map(|g| g.iter().copied().collect())
+            .unwrap_or_default();
+        ids.sort_by_key(|id| id.as_bytes().to_vec());
+        ids
     }
 }
 
@@ -406,6 +441,22 @@ async fn read_frame(
 
 #[cfg(test)]
 mod tests {
+    /// The per-vault node seed is deterministic per (device, vault) and
+    /// never equals the signing seed: one vault must not link to another
+    /// via the NodeId.
+    #[test]
+    fn p2p_node_seed_deterministic_and_distinct() {
+        let seed = [7u8; 32];
+        let a = derive_p2p_node_seed(&seed, "vault-one").unwrap();
+        let b = derive_p2p_node_seed(&seed, "vault-one").unwrap();
+        assert_eq!(*a, *b, "same device + vault must derive the same seed");
+        let v2 = derive_p2p_node_seed(&seed, "vault-two").unwrap();
+        let other_device = derive_p2p_node_seed(&[8u8; 32], "vault-one").unwrap();
+        assert_ne!(*a, *v2);
+        assert_ne!(*a, *other_device);
+        assert_ne!(*a, seed);
+    }
+
     use super::*;
 
     /// Hermetic endpoints: the default relay map dials n0 relays, which this

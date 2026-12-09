@@ -1062,6 +1062,7 @@ impl<'a> KeyLifecycleMut<'a> {
         // the post-swap rewrite does not read the old file under the
         // new key.
         let old_device_names = self.0.stored_device_names()?;
+        let old_p2p_node_ids = self.0.stored_p2p_node_ids()?;
         // Refuse a tampered kit BEFORE the point of no return: the
         // post-commit rewrap would otherwise fail with the rotation
         // marker armed (the vault wedged until finalize).
@@ -1143,6 +1144,11 @@ impl<'a> KeyLifecycleMut<'a> {
                 None
             } else {
                 Some(old_device_names)
+            },
+            if old_p2p_node_ids.is_empty() {
+                None
+            } else {
+                Some(old_p2p_node_ids)
             },
         )?;
         self.0.ciphers().save_generator_history(&old_generator)?;
@@ -1573,6 +1579,7 @@ impl<'a> KeyLifecycleMut<'a> {
         // the post-swap rewrite does not read the old file under the
         // new key.
         let old_device_names = self.0.stored_device_names()?;
+        let old_p2p_node_ids = self.0.stored_p2p_node_ids()?;
         // Refuse a tampered kit BEFORE the point of no return: the
         // post-commit rewrap would otherwise fail with the rotation
         // marker armed (the vault wedged until finalize).
@@ -1652,6 +1659,11 @@ impl<'a> KeyLifecycleMut<'a> {
                 None
             } else {
                 Some(old_device_names)
+            },
+            if old_p2p_node_ids.is_empty() {
+                None
+            } else {
+                Some(old_p2p_node_ids)
             },
         )?;
         self.0.ciphers().save_generator_history(&old_generator)?;

@@ -821,6 +821,7 @@ impl<'a> SpaceAccessMut<'a> {
         // Device names ride settings.enc under the OUTGOING derivation;
         // the post-marker save reads nothing from disk.
         let device_names = self.0.stored_device_names()?;
+        let p2p_node_ids = self.0.stored_p2p_node_ids()?;
         let avatar_path = self.0.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
             .exists()
@@ -856,6 +857,11 @@ impl<'a> SpaceAccessMut<'a> {
                 None
             } else {
                 Some(device_names)
+            },
+            if p2p_node_ids.is_empty() {
+                None
+            } else {
+                Some(p2p_node_ids)
             },
         )?;
         files += 1;

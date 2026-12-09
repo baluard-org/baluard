@@ -497,6 +497,13 @@ pub struct EncryptedSettings {
     /// Rejected pairs: never suggest these pairings again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejected_app_packages: Option<Vec<crate::vault::manifest::AppDomainTrust>>,
+    /// P2P NodeIds, keyed by device UUID (p2p-nodeid-discovery proposal).
+    /// A NodeId resolves to addresses and connection timing via iroh
+    /// discovery, so it lives here (ciphertext on any remote) instead of
+    /// the git-tracked plaintext roster. Each device writes only its own
+    /// entry on `p2p enable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_node_ids: Option<std::collections::HashMap<String, String>>,
 }
 
 /// Vault enrollment policy for new device joins.
