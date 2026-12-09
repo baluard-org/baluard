@@ -1,0 +1,348 @@
+//! End-to-end pairing ceremony tests plus the certified note's
+//! implementation-gate tests: the MITM-grind e2e (pass 3) and the
+//! budget/TTL/skew/length matrices from step 11.
+//!
+//! Frame bytes cross these tests as plaintext: in production the shells
+//! encrypt each frame over the established Noise transport before the
+//! relay sees it, and decrypt before handing bytes back to the core.
+
+use baluard_tether::QrPayload;
+use baluard_tether::ceremony::{ExtensionPairing, PhonePairing};
+use baluard_tether::frames;
+use baluard_tether::keys::{CeremonyRid, PairingError, TetherIdentityKey, TetherPairingSecret};
+use baluard_tether::params::{CEREMONY_TTL_MS, EXT_ALG_ED25519, SUITE_V1, session_prologue};
+use baluard_tether::sas::sas_digits;
+use baluard_tether::session;
+
+const RID: [u8; 16] = [1u8; 16];
+const SECRET: [u8; 16] = [2u8; 16];
+const PHONE_SEED: [u8; 32] = [9u8; 32];
+const EXT_SEED: [u8; 32] = [8u8; 32];
+const PHONE_STATIC: [u8; 32] = [11u8; 32];
+
+fn relay_list() -> Vec<String> {
+    vec!["wss://relay.example/tether".to_string()]
+}
+
+fn ext_identity() -> TetherIdentityKey {
+    TetherIdentityKey::from_seed(EXT_SEED)
+}
+
+fn phone_identity() -> TetherIdentityKey {
+    TetherIdentityKey::from_seed(PHONE_SEED)
+}
+
+fn qr_for(ext: &TetherIdentityKey) -> QrPayload {
+    QrPayload::new_ed25519(RID, SECRET, relay_list(), ext.public_bytes())
+}
+
+fn begin_extension(now: u64) -> (ExtensionPairing, QrPayload) {
+    ExtensionPairing::begin(
+        CeremonyRid::new(RID),
+        TetherPairingSecret::new(SECRET),
+        relay_list(),
+        ext_identity(),
+        now,
+    )
+    .unwrap()
+}
+
+fn start_phone(qr: &QrPayload, now: u64) -> (PhonePairing, Vec<u8>) {
+    PhonePairing::start_with_static(qr.clone(), phone_identity(), &PHONE_STATIC, now).unwrap()
+}
+
+/// Drives the ceremony through frame 1 and both confirmations, and
+/// returns the parties plus the ack bytes.
+fn pair_through_ack(now: u64) -> (PhonePairing, ExtensionPairing) {
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _prompt) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+
+    let frame1 = phone.frame1(now + 40).unwrap();
+    let _ext_prompt = ext.on_frame1(&frame1, now + 50).unwrap();
+
+    let approval = phone.on_user_confirmed(now + 60).unwrap();
+    ext.on_user_confirmed(now + 70).unwrap();
+    let ack = ext.on_approval(&approval, now + 80).unwrap().unwrap();
+    phone.on_ack(&ack, now + 90).unwrap();
+    (phone, ext)
+}
+
+#[test]
+fn full_pairing_happy_path_with_pins_and_nk_session() {
+    let now = 1_000_000;
+    let (phone, mut ext) = pair_through_ack(now);
+
+    let pin = phone.pin().expect("phone pin committed after ack");
+    assert_eq!(pin.ext_alg, EXT_ALG_ED25519);
+    assert_eq!(pin.ext_key, qr_for(&ext_identity()).ext_key);
+    assert_eq!(phone.sas(), ext.sas());
+    assert_eq!(phone.sas().len(), 13);
+
+    let pins_static = ext.pins().unwrap().phone_static;
+    assert_eq!(pins_static, baluard_tether::x25519_public(&PHONE_STATIC));
+    assert_eq!(
+        ext.pins().unwrap().phone_ident,
+        phone_identity().public_bytes()
+    );
+    assert_eq!(
+        ext.pins().unwrap().pairing_id.expose(),
+        pin.pairing_id.expose()
+    );
+    assert_eq!(
+        ext.pins().unwrap().session_rid.expose(),
+        pin.session_rid.expose()
+    );
+
+    // Step 9: the extension pins stay tentative until the first NK
+    // session succeeds, and they expire after ten minutes.
+    assert!(ext.pins().unwrap().is_tentative(now + 100));
+    assert!(!ext.pins().unwrap().is_tentative(now + 100 + 600_000));
+
+    // Step 10: the NK session runs over the pinned statics with the
+    // approval-carried ids in the prologue. The extension initiates.
+    let prologue = session_prologue(SUITE_V1, pin.pairing_id.expose(), pin.session_rid.expose());
+    let (mut initiator, msg1) = session::session_initiator(&pins_static, &prologue).unwrap();
+    let responder_hs = session::session_responder(&PHONE_STATIC, &prologue).unwrap();
+
+    let mut buf = vec![0u8; 65535];
+    let mut responder_hs = responder_hs;
+    responder_hs.read_message(&msg1, &mut buf).unwrap();
+    let m2 = responder_hs.write_message(&[], &mut buf).unwrap();
+    let msg2 = buf[..m2].to_vec();
+    let mut responder = responder_hs.into_transport_mode().unwrap();
+    let mut initiator = initiator
+        .read_message(&msg2, &mut buf)
+        .and_then(|_| initiator.into_transport_mode())
+        .unwrap();
+    let out = initiator.write_message(b"open", &mut buf).unwrap();
+    let open_wire = buf[..out].to_vec();
+    let n = responder.read_message(&open_wire, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"open");
+    let out = responder.write_message(b"ok", &mut buf).unwrap();
+    let ok_wire = buf[..out].to_vec();
+    let n = initiator.read_message(&ok_wire, &mut buf).unwrap();
+    assert_eq!(&buf[..n], b"ok");
+
+    // The first NK session succeeded, so the pins go final.
+    ext.pins_mut().unwrap().confirm_session();
+    assert!(!ext.pins().unwrap().is_tentative(now + 700_000));
+}
+
+#[test]
+fn mitm_grind_with_secret_and_ext_key_fails_to_match_the_sas() {
+    // The attacker holds the QR secret and the stolen extension key,
+    // answers the phone as a fake responder, and grinds fresh msg2
+    // ephemerals trying to land the SAS the honest extension displays.
+    // Zero-length payloads make each candidate cost one X25519 key
+    // generation plus the se DH (pairing note Limits). The residual of
+    // this loop is 2000 / 10^12.
+    let honest_qr = qr_for(&ext_identity());
+
+    let (mut honest_ext, _) = begin_extension(1_000);
+    let (mut honest_phone, honest_msg1) = start_phone(&honest_qr, 1_000);
+    let honest_msg2 = honest_ext.on_msg1(&honest_msg1, 1_010).unwrap();
+    let (honest_msg3, _) = honest_phone.on_msg2(&honest_msg2, 1_020).unwrap();
+    honest_ext.on_msg3(&honest_msg3, 1_030).unwrap();
+    let honest_sas = honest_ext.sas().to_string();
+    let _ = (honest_msg1, honest_msg2, honest_msg3);
+
+    // Each grind candidate is a full fake ceremony: the phone's msg3 is
+    // bound to the attacker's msg2 ephemeral, so no byte-level replay
+    // across candidates exists. The cost per candidate is one X25519
+    // key generation plus the ee/se DH evaluations, exactly the model
+    // the pairing note's Limits section prices.
+    let attacker_prologue = baluard_tether::params::pairing_prologue(SUITE_V1, &RID, &SECRET);
+    let mut matched = 0usize;
+    for i in 0..300u64 {
+        let attacker_static = [50u8; 32];
+        let (mut phone, msg1) = PhonePairing::start_with_static(
+            honest_qr.clone(),
+            phone_identity(),
+            &attacker_static,
+            2_000 + i,
+        )
+        .unwrap();
+        let mut hs = baluard_tether::handshake::extension_responder(&attacker_prologue).unwrap();
+        let mut buf = vec![0u8; 65535];
+        hs.read_message(&msg1, &mut buf).unwrap();
+        let m2 = hs.write_message(&[], &mut buf).unwrap();
+        let fake_msg2 = buf[..m2].to_vec();
+        let (msg3, _) = phone.on_msg2(&fake_msg2, 2_000 + i + 10).unwrap();
+        hs.read_message(&msg3, &mut buf).unwrap();
+        let hash: [u8; 32] = hs
+            .get_handshake_hash()
+            .try_into()
+            .expect("blake2s hash is 32 bytes");
+        if sas_digits(&hash, SUITE_V1) == honest_sas {
+            matched += 1;
+        }
+    }
+    assert_eq!(matched, 0, "grind must not find the honest SAS");
+}
+
+#[test]
+fn three_bad_msg2s_exhaust_the_phone_budget() {
+    let now = 1_000;
+    let (_ext, qr) = begin_extension(now);
+    let (mut phone, _msg1) = start_phone(&qr, now);
+    let junk = vec![0xABu8; 48];
+    for i in 0..3 {
+        let err = phone.on_msg2(&junk, now + 10 + i).unwrap_err();
+        assert_eq!(err, PairingError::TagFailure);
+    }
+    assert!(phone.is_failed());
+    assert_eq!(
+        phone.on_msg2(&junk, now + 20),
+        Err(PairingError::Phase),
+        "a failed ceremony refuses further input"
+    );
+}
+
+#[test]
+fn junk_msg3s_exhaust_the_extension_budget() {
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    let _ = msg3;
+    for i in 0..3u64 {
+        let junk = vec![0x41u8; 10 + i as usize];
+        assert!(ext.on_msg3(&junk, now + 30 + i).is_err());
+    }
+    assert!(ext.is_failed());
+}
+
+#[test]
+fn frame1_timestamp_skew_is_a_budget_violation() {
+    let now = 10_000_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+
+    // One hour past the allowed 30-second skew.
+    for i in 0..3 {
+        let frame1 = phone.frame1(now + 3_600_000 + i).unwrap();
+        assert!(ext.on_frame1(&frame1, now + 100).is_err());
+    }
+    assert!(ext.is_failed());
+}
+
+#[test]
+fn forged_approval_without_the_phone_key_is_refused() {
+    let now = 10_000_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+    ext.on_user_confirmed(now + 60).unwrap();
+
+    // The attacker holds the secret and the extension key, but the
+    // approval carries the phone identity signature.
+    let impostor = TetherIdentityKey::from_seed([99u8; 32]);
+    let forged = frames::seal_approval(
+        &impostor,
+        SUITE_V1,
+        EXT_ALG_ED25519,
+        &[0u8; 32],
+        &RID,
+        &qr.ext_key,
+        &[3u8; 16],
+        &[4u8; 16],
+    );
+    assert!(ext.on_approval(&forged.encode(), now + 70).is_err());
+    assert_eq!(ext.pins(), None);
+}
+
+#[test]
+fn ack_timeout_burns_the_phone_budget_to_failure() {
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+
+    // The phone confirmed, but the extension never acks: the first
+    // on_ack call past the 10-second window burns one attempt.
+    phone.on_user_confirmed(now + 60).unwrap();
+    let err = phone.on_ack(&[0u8; 65], now + 11_000).unwrap_err();
+    assert_eq!(err, PairingError::Timeout);
+    assert_eq!(phone.attempts_left(), 2);
+    assert_eq!(phone.pin(), None);
+}
+
+#[test]
+fn second_msg1_on_a_live_rid_is_rejected_as_an_attempt() {
+    let now = 10_000_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (phone, msg1) = start_phone(&qr, now);
+    ext.on_msg1(&msg1, now + 10).unwrap();
+    assert!(ext.on_msg1(&msg1, now + 20).is_err());
+    assert_eq!(ext.attempts_left(), 2);
+    let _ = phone;
+}
+
+#[test]
+fn phone_ttl_expiry_is_terminal() {
+    let now = 1_000;
+    let (_ext, qr) = begin_extension(now);
+    let (mut phone, _msg1) = start_phone(&qr, now);
+    assert_eq!(
+        phone.on_msg2(&[0u8; 48], now + CEREMONY_TTL_MS),
+        Err(PairingError::TtlExpired)
+    );
+    assert!(phone.is_failed());
+}
+
+#[test]
+fn phone_per_message_timeout_burns_budget() {
+    let now = 1_000;
+    let (_ext, qr) = begin_extension(now);
+    let (mut phone, _msg1) = start_phone(&qr, now);
+    let err = phone.on_msg2(&[0u8; 48], now + 11_000).unwrap_err();
+    assert_eq!(err, PairingError::Timeout);
+    assert_eq!(phone.attempts_left(), 2);
+}
+
+#[test]
+fn dropped_ack_leaves_tentative_pins_and_no_phone_pin() {
+    // The benign direction from the pinning section: the phone never
+    // sees the ack, so it pins nothing; the extension that never
+    // received the approval pins nothing either. Only an acked phone
+    // and a confirmed extension pair up.
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+
+    // The phone confirms but the extension has not; the approval is
+    // held, no ack exists, and the phone pins nothing.
+    let approval = phone.on_user_confirmed(now + 60).unwrap();
+    let held = ext.on_approval(&approval, now + 70).unwrap();
+    assert!(held.is_none(), "ack held until the extension confirms");
+    assert_eq!(phone.pin(), None);
+    assert_eq!(ext.pins(), None);
+
+    // The extension confirms now; the held approval releases the ack.
+    let ack = ext.on_user_confirmed(now + 80).unwrap().unwrap();
+    assert!(ext.pins().unwrap().is_tentative(now + 90));
+    phone.on_ack(&ack, now + 95).unwrap();
+    assert!(phone.is_paired());
+    assert_eq!(phone.pin().unwrap().ext_key, qr.ext_key);
+}

@@ -36,6 +36,28 @@ pub const PURPOSE_EXTENSION_ACK: u8 = 0x03;
 pub const EXT_ALG_ED25519: u8 = 0x01;
 pub const EXT_ALG_P256: u8 = 0x02;
 
+/// Attempt budget per side (pairing note step 11; ADR item 13's bounded
+/// attempt budget).
+pub const ATTEMPT_BUDGET: u8 = 3;
+/// Hard stop per expected handshake message (pairing note step 11).
+pub const PER_MESSAGE_TIMEOUT_MS: u64 = 10_000;
+/// Extension-authoritative hard stop over the whole dialog phase
+/// (pairing note step 8).
+pub const CEREMONY_TTL_MS: u64 = 120_000;
+/// Frame-1 timestamp skew (ADR item 11).
+pub const TIMESTAMP_SKEW_MS: u64 = 30_000;
+/// Tentative extension pins expire after 10 minutes without a
+/// successful first NK session (pairing note step 9).
+pub const TENTATIVE_PIN_TTL_MS: u64 = 600_000;
+/// HKDF info label for the SAS derivation (pairing note step 8).
+pub const SAS_LABEL: &[u8] = b"baluard-tether/v1/sas";
+
+/// Identity public-key lengths (pairing note step 1): Ed25519 keys are
+/// 32-byte RFC 8032 values; P-256 keys are 65-byte uncompressed SEC1
+/// values.
+pub const ED25519_KEY_LEN: usize = 32;
+pub const P256_KEY_LEN: usize = 65;
+
 /// 1-byte length prefix over a context string, per ADR item 3.
 pub fn len_prefixed(context: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(context.len() + 1);

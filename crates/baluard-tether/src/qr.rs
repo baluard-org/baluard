@@ -16,7 +16,9 @@ use std::fmt;
 use crate::cbor::{
     CborError, Reader, write_array_header, write_bytes, write_map_header, write_text, write_uint,
 };
-use crate::params::{EXT_ALG_ED25519, EXT_ALG_P256, QR_PROTOCOL_VERSION, SUITE_V1};
+use crate::params::{
+    ED25519_KEY_LEN, EXT_ALG_ED25519, EXT_ALG_P256, P256_KEY_LEN, QR_PROTOCOL_VERSION, SUITE_V1,
+};
 
 /// Total payload cap for the QR byte-mode render (pairing note step 1).
 pub const MAX_QR_BYTES: usize = 768;
@@ -26,9 +28,6 @@ pub const MAX_RELAY_URL: usize = 128;
 pub const MAX_RELAYS: usize = 3;
 
 /// Identity public key lengths by algorithm.
-const ED25519_KEY_LEN: usize = 32;
-const P256_KEY_LEN: usize = 65;
-
 /// Map keys in canonical order (encoded-byte sort: length, then bytes).
 const KEY_V: &str = "v";
 const KEY_RID: &str = "rid";

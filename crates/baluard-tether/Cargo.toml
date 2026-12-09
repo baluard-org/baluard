@@ -6,6 +6,12 @@ license.workspace = true
 
 [dependencies]
 snow = { workspace = true }
+ed25519-dalek = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+x25519-dalek = { workspace = true }
+rand_core_06 = { workspace = true }
 
 [lints]
 workspace = true
