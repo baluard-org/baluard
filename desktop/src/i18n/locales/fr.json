@@ -581,7 +581,12 @@
     "p2pNoRecoveryWarn": "Le mode P2P seul n’offre aucune sauvegarde hors appareil : perdre tous vos appareils entraîne la perte du coffre, sauf avec une sauvegarde Git ou dossier.",
     "p2pNodeIdLabel": "Adresse de cet appareil",
     "p2pPeerPlaceholder": "Adresse de l’appareil pair",
-    "p2pSyncNow": "Synchroniser"
+    "p2pSyncNow": "Synchroniser",
+    "p2pPeersLabel": "Appareils inscrits",
+    "p2pPeerNever": "Pas encore vu",
+    "p2pSeenMinutes": "Vu il y a {minutes} min",
+    "p2pSeenHours": "Vu il y a {hours} h",
+    "p2pSeenDays": "Vu il y a {days} j"
   },
   "settings": {
     "faviconLabel": "Afficher les icônes des sites web",

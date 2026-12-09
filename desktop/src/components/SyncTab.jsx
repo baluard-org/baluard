@@ -63,7 +63,12 @@ export default function SyncTab() {
   // and pushes the history; every device follows on its next sync.
   const [migUrl, setMigUrl] = createSignal("");
   const [migBusy, setMigBusy] = createSignal(false);
-  const [p2pStatus, setP2pStatus] = createSignal({ enabled: false, running: false, node_id: null });
+  const [p2pStatus, setP2pStatus] = createSignal({
+    enabled: false,
+    running: false,
+    node_id: null,
+    peers: [],
+  });
   const [p2pBusy, setP2pBusy] = createSignal(false);
   const [p2pPeer, setP2pPeer] = createSignal("");
   const [migConfirm, setMigConfirm] = createSignal(false);
@@ -575,6 +580,14 @@ const [customError, setCustomError] = createSignal(null);
     }
   }
 
+  function p2pLastSeenLabel(ms) {
+    if (ms == null) return t("sync.p2pPeerNever");
+    const minutes = Math.max(1, Math.floor((Date.now() - ms) / 60000));
+    if (minutes < 60) return t("sync.p2pSeenMinutes", { minutes });
+    if (minutes < 1440) return t("sync.p2pSeenHours", { hours: Math.floor(minutes / 60) });
+    return t("sync.p2pSeenDays", { days: Math.floor(minutes / 1440) });
+  }
+
   async function toggleP2p() {
     setP2pBusy(true);
     setCustomError(null);
@@ -891,6 +904,23 @@ const [customError, setCustomError] = createSignal(null);
                           </code>
                           <CopyButton value={p2pStatus().node_id} />
                         </div>
+                      </div>
+                    </Show>
+                    <Show when={p2pStatus().peers?.length}>
+                      <div class="space-y-1">
+                        <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pPeersLabel")}</div>
+                        <For each={p2pStatus().peers}>
+                          {(peer) => (
+                            <div class="rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5 space-y-0.5">
+                              <code class="text-[11px] font-mono text-[var(--color-text)] break-all select-all">
+                                {peer.node_id}
+                              </code>
+                              <div class="text-[10px] text-[var(--color-muted)]">
+                                {p2pLastSeenLabel(peer.last_seen_ms)}
+                              </div>
+                            </div>
+                          )}
+                        </For>
                       </div>
                     </Show>
                     <div class="flex items-center gap-2">

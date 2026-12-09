@@ -664,7 +664,12 @@
     "p2pNoRecoveryWarn": "Solo P2P no tiene copia fuera del dispositivo: si pierdes todos tus dispositivos perderás tu bóveda, salvo que uses respaldo Git o por carpeta.",
     "p2pNodeIdLabel": "Dirección de este dispositivo",
     "p2pPeerPlaceholder": "Dirección del otro dispositivo",
-    "p2pSyncNow": "Sincronizar"
+    "p2pSyncNow": "Sincronizar",
+    "p2pPeersLabel": "Dispositivos registrados",
+    "p2pPeerNever": "Aún no visto",
+    "p2pSeenMinutes": "Visto hace {minutes} min",
+    "p2pSeenHours": "Visto hace {hours} h",
+    "p2pSeenDays": "Visto hace {days} d"
   },
   "autosync": {
     "upToDate": "Todos los cambios sincronizados",

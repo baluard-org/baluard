@@ -712,7 +712,12 @@
     "p2pNoRecoveryWarn": "P2P-only has no off-device backup: losing all enrolled devices loses your vault unless paired with a Git or folder backup.",
     "p2pNodeIdLabel": "This device address",
     "p2pPeerPlaceholder": "Peer device address",
-    "p2pSyncNow": "Sync peer"
+    "p2pSyncNow": "Sync peer",
+    "p2pPeersLabel": "Enrolled devices",
+    "p2pPeerNever": "Not seen yet",
+    "p2pSeenMinutes": "Last seen {minutes} min ago",
+    "p2pSeenHours": "Last seen {hours} h ago",
+    "p2pSeenDays": "Last seen {days} d ago"
   },
   "autosync": {
     "upToDate": "All changes synced",

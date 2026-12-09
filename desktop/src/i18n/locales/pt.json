@@ -712,7 +712,12 @@
     "p2pNoRecoveryWarn": "Apenas P2P não tem cópia fora do dispositivo: perder todos os dispositivos apaga seu cofre, a menos que combine com backup Git ou pasta.",
     "p2pNodeIdLabel": "Endereço deste dispositivo",
     "p2pPeerPlaceholder": "Endereço do outro dispositivo",
-    "p2pSyncNow": "Sincronizar"
+    "p2pSyncNow": "Sincronizar",
+    "p2pPeersLabel": "Dispositivos registados",
+    "p2pPeerNever": "Ainda não visto",
+    "p2pSeenMinutes": "Visto há {minutes} min",
+    "p2pSeenHours": "Visto há {hours} h",
+    "p2pSeenDays": "Visto há {days} d"
   },
   "autosync": {
     "upToDate": "Todas as alterações sincronizadas",

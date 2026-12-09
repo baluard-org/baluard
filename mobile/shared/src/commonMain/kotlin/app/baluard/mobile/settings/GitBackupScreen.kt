@@ -40,16 +40,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.baluard.mobile.platform.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import app.baluard.mobile.MobileDeviceFlow
 import app.baluard.mobile.MobileDeviceFlowStatus
 import app.baluard.mobile.MobileProvider
@@ -78,6 +81,22 @@ import app.baluard.mobile.ui.theme.BaluardMono
  * server with the probe/trust flow. setup_sync creates-or-reuses the
  * repository and pushes.
  */
+/** One rostered peer in the P2P status card: NodeId plus liveness stamp. */
+private data class P2pPeerUi(val nodeId: String, val lastSeenMs: Long?)
+
+/** Relative liveness label for a peer's last-seen stamp. */
+private fun p2pLastSeenLabel(lastSeenMs: Long?): String = when {
+    lastSeenMs == null -> t("settings.p2pPeerNever")
+    else -> {
+        val minutes = ((Clock.currentTimeMillis() - lastSeenMs) / 60_000L).coerceAtLeast(1L)
+        when {
+            minutes < 60L -> t("settings.p2pSeenMinutes", minutes)
+            minutes < 60L * 24L -> t("settings.p2pSeenHours", minutes / 60L)
+            else -> t("settings.p2pSeenDays", minutes / (60L * 24L))
+        }
+    }
+}
+
 @Composable
 fun GitBackupScreen(
     vault: MobileVault,
@@ -89,16 +108,26 @@ fun GitBackupScreen(
     val folderBridge = rememberFolderSyncBridge()
     var p2pRunning by remember { mutableStateOf(false) }
     var p2pNodeId by remember { mutableStateOf<String?>(null) }
+    var p2pPeers by remember { mutableStateOf(listOf<P2pPeerUi>()) }
     var p2pPeer by remember { mutableStateOf("") }
     var p2pBusy by remember { mutableStateOf(false) }
-    LaunchedEffect(vault) {
-        runCatching {
-            val raw = repo.p2pStatus(vault)
-            val obj = Json.parseToJsonElement(raw) as? JsonObject
-            p2pRunning = obj?.get("running")?.jsonPrimitive?.content == "true"
-            p2pNodeId = (obj?.get("node_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val loadP2pStatus: () -> Unit = {
+        scope.launch {
+            runCatching {
+                val raw = repo.p2pStatus(vault)
+                val obj = Json.parseToJsonElement(raw) as? JsonObject
+                p2pRunning = obj?.get("running")?.jsonPrimitive?.content == "true"
+                p2pNodeId = (obj?.get("node_id") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                p2pPeers = (obj?.get("peers") as? JsonArray)?.mapNotNull { entry ->
+                    val peer = entry as? JsonObject ?: return@mapNotNull null
+                    val id = (peer["node_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: return@mapNotNull null
+                    P2pPeerUi(id, (peer["last_seen_ms"] as? JsonPrimitive)?.longOrNull)
+                } ?: emptyList()
+            }
         }
     }
+    LaunchedEffect(vault) { loadP2pStatus() }
     var gitProvider by remember { mutableStateOf(MobileProvider.GIT_HUB) }
     var gitPat by remember { mutableStateOf("") }
     var gitRepo by remember { mutableStateOf("") }
@@ -840,9 +869,11 @@ fun GitBackupScreen(
                                     repo.p2pDisable(vault)
                                     p2pRunning = false
                                     p2pNodeId = null
+                                    p2pPeers = emptyList()
                                 } else {
                                     p2pNodeId = repo.p2pEnable(vault)
                                     p2pRunning = true
+                                    loadP2pStatus()
                                 }
                             } catch (e: CancellationException) {
                                 throw e
@@ -913,6 +944,44 @@ fun GitBackupScreen(
                             }
                         }
                     }
+                    if (p2pPeers.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            t("settings.p2pPeersLabel"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        p2pPeers.forEach { peer ->
+                            Spacer(Modifier.height(4.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(8.dp),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                SelectionContainer {
+                                    Text(
+                                        peer.nodeId,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = BaluardMono),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Text(
+                                    p2pLastSeenLabel(peer.lastSeenMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     BaluardTextField(
                         value = p2pPeer,
@@ -930,6 +999,7 @@ fun GitBackupScreen(
                                     repo.p2pSync(vault, p2pPeer.trim())
                                     Toast.success(t("settings.p2pSynced"))
                                     p2pPeer = ""
+                                    loadP2pStatus()
                                     onSyncNudge()
                                 } catch (e: CancellationException) {
                                     throw e
