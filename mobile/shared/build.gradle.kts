@@ -118,8 +118,12 @@ android {
 // prebuilt BaluardShared.framework placed on the Xcode project's
 // FRAMEWORK_SEARCH_PATHS instead; this shim keeps the Xcode script-phase
 // contract alive for everything the host can do (Compose resources into the
-// app bundle). macOS hosts keep the real task, hence the host guard.
-if (System.getProperty("os.name")?.contains("linux", ignoreCase = true) == true) {
+// app bundle). macOS hosts keep the real task. Without an Xcode environment
+// (plain Android builds) KGP registers a placeholder under the same name, so
+// only register when nothing claimed it yet.
+if (System.getProperty("os.name")?.contains("linux", ignoreCase = true) == true &&
+    tasks.findByName("embedAndSignAppleFrameworkForXcode") == null
+) {
     tasks.register("embedAndSignAppleFrameworkForXcode") {
         dependsOn("syncComposeResourcesForIos")
     }

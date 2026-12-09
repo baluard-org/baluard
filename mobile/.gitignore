@@ -23,3 +23,4 @@ iosApp/BaluardCore/Generated/
 # xtool-on-Linux toolchain shims (SweetPad actool/ibtool symlinks, machine-local)
 iosApp/actool
 iosApp/ibtool
+iosApp/xtool/
