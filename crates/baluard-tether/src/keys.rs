@@ -221,22 +221,29 @@ mod tests {
         assert_eq!(identity_alg_for_len(65), Some(EXT_ALG_P256));
         assert_eq!(identity_alg_for_len(31), None);
     }
-}
-
-#[cfg(test)]
-mod verify_strict_tests {
-    use super::*;
-
     #[test]
     fn small_order_public_key_is_rejected_by_verify_strict() {
-        // The Ed25519 identity point is small-order: plain verify
-        // accepts signatures from it, verify_strict refuses.
+        // N4: the Ed25519 identity point is small-order. For A =
+        // identity, [h]A is identity, so R' = [S]B: a signature with
+        // R = basepoint and S = 1 verifies under plain verify for any
+        // message, and verify_strict must refuse it.
         let mut small = [0u8; ED25519_KEY_LEN];
         small[0] = 1;
-        let key = TetherIdentityKey::from_seed([4u8; 32]);
+        let mut sig = [0u8; 64];
+        // Compressed Ed25519 basepoint.
+        sig[0] = 0x58;
+        for byte in sig[1..32].iter_mut() {
+            *byte = 0x66;
+        }
+        sig[32] = 1;
         let msg = b"payload";
-        let honest = key.sign(msg);
-        // Honest signature with a small-order verification key fails.
-        assert!(TetherIdentityKey::verify(&small, msg, &honest).is_err());
+        let plain_ok = {
+            use ed25519_dalek::Verifier;
+            let vk = VerifyingKey::from_bytes(&small).unwrap();
+            let s = Signature::from_bytes(&sig);
+            vk.verify(msg, &s).is_ok()
+        };
+        assert!(plain_ok, "plain verify accepts the identity-key signature");
+        assert!(TetherIdentityKey::verify(&small, msg, &sig).is_err());
     }
 }

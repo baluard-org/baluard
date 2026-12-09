@@ -267,6 +267,12 @@ impl PhonePairing {
             return Err(self.fail(PairingError::TtlExpired));
         }
         if now_ms > deadline {
+            // Re-arm like poll() so a late valid msg2 after one burn
+            // still lands in a fresh window instead of burning again.
+            let rearmed = now_ms.saturating_add(self.limits.per_message_timeout_ms);
+            self.phase = PhonePhase::AwaitingMsg2 {
+                deadline_ms: rearmed,
+            };
             return Err(self.burn(PairingError::Timeout));
         }
         let Some(mut hs) = self.hs.take() else {
@@ -446,10 +452,16 @@ impl PhonePairing {
 
     /// Deletes the ceremony transport state (step 10): call after the
     /// ack is handled; production sessions run over fresh NK
-    /// transports from [`crate::session`], never this one.
-    pub fn finish(&mut self) {
+    /// transports from [`crate::session`], never this one. Refused
+    /// before a terminal phase so a mid-handshake call cannot wedge
+    /// the state machine with the phase still live.
+    pub fn finish(&mut self) -> Result<(), PairingError> {
+        if !matches!(self.phase, PhonePhase::Paired | PhonePhase::Failed) {
+            return Err(PairingError::Phase);
+        }
         self.hs = None;
         self.transport = None;
+        Ok(())
     }
 }
 
@@ -859,10 +871,16 @@ impl ExtensionPairing {
 
     /// Deletes the ceremony transport state (step 10): call after the
     /// ack is sent; production sessions run over fresh NK transports
-    /// from [`crate::session`], never this one.
-    pub fn finish(&mut self) {
+    /// from [`crate::session`], never this one. Refused before a
+    /// terminal phase so a mid-handshake call cannot wedge the state
+    /// machine with the phase still live.
+    pub fn finish(&mut self) -> Result<(), PairingError> {
+        if !matches!(self.phase, ExtensionPhase::Paired | ExtensionPhase::Failed) {
+            return Err(PairingError::Phase);
+        }
         self.hs = None;
         self.transport = None;
+        Ok(())
     }
 }
 
@@ -903,6 +921,18 @@ mod tests {
             PhonePairing::start_with_static(qr(relay_list()), phone, &[9u8; 32], 1_000).unwrap();
         assert_eq!(msg1.len(), crate::handshake::MSG1_LEN);
         assert_eq!(pairing.attempts_left(), ATTEMPT_BUDGET);
+    }
+
+    #[test]
+    fn hand_built_qr_with_wrong_key_length_is_refused_at_start() {
+        let phone = TetherIdentityKey::from_seed([9u8; 32]);
+        let mut bad = qr(relay_list());
+        bad.ext_key = vec![0u8; 31];
+        let err = PhonePairing::start_with_static(bad, phone, &[9u8; 32], 1_000);
+        assert_eq!(
+            err.err(),
+            Some(PairingError::Qr(crate::qr::QrError::KeyLengthMismatch))
+        );
     }
 
     #[test]

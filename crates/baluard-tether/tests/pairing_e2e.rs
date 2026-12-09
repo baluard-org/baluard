@@ -587,8 +587,29 @@ fn finish_deletes_the_ceremony_transport_state() {
     let ack = ext.on_approval(&approval, now + 80).unwrap().unwrap();
     phone.on_ack(&ack, now + 90).unwrap();
 
-    phone.finish();
-    ext.finish();
+    phone.finish().unwrap();
+    ext.finish().unwrap();
     assert_eq!(phone.seal(b"x").unwrap_err(), PairingError::Phase);
     assert_eq!(ext.seal(b"x").unwrap_err(), PairingError::Phase);
+}
+
+#[test]
+fn confirmed_phase_dies_at_the_ttl_via_poll() {
+    // N2 residual: the extension confirmed first and the approval is
+    // still in flight; the Confirmed hold dies at the TTL too.
+    let now = 1_000;
+    let (mut ext, qr) = begin_extension(now);
+    let (mut phone, msg1) = start_phone(&qr, now);
+    let msg2 = ext.on_msg1(&msg1, now + 10).unwrap();
+    let (msg3, _) = phone.on_msg2(&msg2, now + 20).unwrap();
+    ext.on_msg3(&msg3, now + 30).unwrap();
+    let frame1 = phone.frame1(now + 40).unwrap();
+    ext.on_frame1(&frame1, now + 50).unwrap();
+    ext.on_user_confirmed(now + 60).unwrap();
+    assert_eq!(
+        ext.poll(now + CEREMONY_TTL_MS),
+        Err(PairingError::TtlExpired)
+    );
+    assert!(ext.is_failed());
+    let _ = phone;
 }
