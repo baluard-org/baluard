@@ -732,7 +732,6 @@ impl VaultState {
                 // E2E harness opt-out: explicit sync commands in tests must
                 // not race the debounced background push/pull.
                 if has_remote
-                    && self.autosync_allowed.load(Ordering::SeqCst)
                     && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0")
                     && self
                         .activate_autosync_if_generation(
@@ -742,6 +741,7 @@ impl VaultState {
                             enroll_vk,
                         )
                         .await
+                    && self.autosync_allowed.load(Ordering::SeqCst)
                 {
                     // Pull remote changes the moment the vault opens so the UI
                     // reflects other-device edits immediately (event-driven,
@@ -1002,9 +1002,7 @@ impl VaultState {
     /// does not advance across the seal copy.
     #[cfg(feature = "git-sync")]
     pub(crate) async fn ensure_autosync_active(&self, device_id: String) {
-        if !self.autosync_allowed.load(Ordering::SeqCst)
-            || std::env::var("BALUARD_AUTOSYNC").ok().as_deref() == Some("0")
-        {
+        if std::env::var("BALUARD_AUTOSYNC").ok().as_deref() == Some("0") {
             return;
         }
         let (lock_gen, devkey_seal, enroll_vk) = {
@@ -2495,6 +2493,49 @@ mod activate_autosync_tests {
         assert!(
             d.to_lowercase().contains("git") || d.len() > 8,
             "detail should carry the real failure text, got: {d}"
+        );
+    }
+
+    #[tokio::test]
+    async fn free_tier_disallows_auto_sync_but_allows_manual_sync_now() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let state = unlocked_state(&dir).await;
+        attach_bare_remote(dir.path(), bare.path());
+        {
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let _ = repo.branch("main", &head, true);
+            let mut remote = repo.find_remote("origin").unwrap();
+            remote
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .unwrap();
+        }
+        state.lock().await.unwrap();
+
+        state.sync().set_autosync_allowed(false).await;
+        state.unlock(PASSWORD).await.unwrap();
+
+        assert!(
+            state.autosync.is_active().await,
+            "remote-bearing vault must stay active for status and manual sync"
+        );
+        state.autosync.nudge("test-device".to_string()).await;
+        let status = state.autosync.status().await;
+        assert_eq!(
+            status.pending, 0,
+            "automatic mutation nudge must no-op when autosync is disallowed"
+        );
+
+        let report = state.sync().sync_now().await.unwrap();
+        assert_ne!(
+            report,
+            crate::autosync::PullReport::Idle,
+            "manual sync_now must execute rather than short-circuiting as Idle"
         );
     }
 }

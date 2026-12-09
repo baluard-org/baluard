@@ -257,6 +257,10 @@ struct Inner {
     /// git work keeps running (C3 break).
     debounce_gen: u64,
     active: bool,
+    /// ADR 0102: whether automatic/background sync (loop, debounce, focus,
+    /// background flush, offline probe) is allowed. False on mobile free tier
+    /// while keeping `active` true so manual `sync_now` still works.
+    auto_enabled: bool,
     state: AutoSyncState,
     last_sync: Option<u64>,
     pending: u32,
@@ -376,6 +380,7 @@ impl AutoSyncHandle {
             vault_path: vault_path.to_path_buf(),
             inner: Arc::new(Mutex::new(Inner {
                 active: false,
+                auto_enabled: true,
                 state: AutoSyncState::Idle,
                 last_sync: None,
                 pending: 0,
@@ -498,7 +503,7 @@ impl AutoSyncHandle {
         }
         g.pending_conflicts.remove(0);
         if g.pending_conflicts.is_empty() {
-            if !g.active {
+            if !g.active || !g.auto_enabled {
                 g.state = AutoSyncState::Idle;
                 return;
             }
@@ -592,7 +597,7 @@ impl AutoSyncHandle {
     pub async fn on_background(&self) {
         let (device_id, generation) = {
             let mut g = self.inner.lock().await;
-            if !g.active || g.state != AutoSyncState::Dirty {
+            if !g.active || !g.auto_enabled || g.state != AutoSyncState::Dirty {
                 return;
             }
             // Explicit cancel (amendment #1): don't race the timer.
@@ -666,7 +671,7 @@ impl AutoSyncHandle {
     pub async fn offline_tick(&self, device_id: String) {
         let offline = {
             let g = self.inner.lock().await;
-            g.active && g.state == AutoSyncState::Offline
+            g.active && g.auto_enabled && g.state == AutoSyncState::Offline
         };
         if offline {
             let _ = self.pull_only(device_id).await;
@@ -706,11 +711,37 @@ impl AutoSyncHandle {
         } else {
             AutoSyncState::NeedsDecision
         };
-        let me = self.clone();
-        let gen_id = g.generation;
-        g.loop_handle = Some(tokio::spawn(async move {
-            me.background_loop(device_id, gen_id).await;
-        }));
+        if g.auto_enabled {
+            let me = self.clone();
+            let gen_id = g.generation;
+            g.loop_handle = Some(tokio::spawn(async move {
+                me.background_loop(device_id, gen_id).await;
+            }));
+        }
+    }
+
+    /// Enable or disable automatic/background sync without tearing down
+    /// `active` or key material, so manual `sync_now` keeps working on the
+    /// free tier while background loops and triggers stop immediately.
+    pub async fn set_auto_enabled(&self, enabled: bool) {
+        let mut g = self.inner.lock().await;
+        g.auto_enabled = enabled;
+        if !enabled {
+            g.debounce_gen = g.debounce_gen.wrapping_add(1);
+            if let Some(h) = g.debounce.take() {
+                h.abort();
+            }
+            if let Some(h) = g.loop_handle.take() {
+                h.abort();
+            }
+        } else if g.active && g.loop_handle.is_none() {
+            let me = self.clone();
+            let device_id = g.device_id.clone();
+            let gen_id = g.generation;
+            g.loop_handle = Some(tokio::spawn(async move {
+                me.background_loop(device_id, gen_id).await;
+            }));
+        }
     }
 
     /// Test-only: force the coordinator into a given state. Used to exercise
@@ -956,7 +987,7 @@ impl AutoSyncHandle {
     pub async fn nudge_focus_pull(&self, device_id: String) {
         let skip = {
             let g = self.inner.lock().await;
-            if !g.active {
+            if !g.active || !g.auto_enabled {
                 return;
             }
             match g.last_sync {
@@ -975,7 +1006,7 @@ impl AutoSyncHandle {
     /// syncing".
     pub async fn nudge(&self, device_id: String) {
         let mut g = self.inner.lock().await;
-        if !g.active {
+        if !g.active || !g.auto_enabled {
             return;
         }
         // Phase 2b: if a conflict is paused for decision, DO NOT clobber the

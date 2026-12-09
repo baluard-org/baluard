@@ -68,4 +68,16 @@ class SupporterBannerPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun shownWhenDeviceClockMovesBackwards() {
+        assertTrue(
+            shouldShowSupporterBanner(
+                isSupporter = false,
+                firstManualSyncDone = true,
+                lastDismissedEpochMs = NOW + 5 * DAY_MS,
+                nowEpochMs = NOW,
+            ),
+        )
+    }
 }

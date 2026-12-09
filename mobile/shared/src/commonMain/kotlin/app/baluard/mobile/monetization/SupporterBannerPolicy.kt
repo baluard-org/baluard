@@ -14,6 +14,6 @@ fun shouldShowSupporterBanner(
     nowEpochMs: Long,
 ): Boolean {
     if (isSupporter || !firstManualSyncDone) return false
-    if (lastDismissedEpochMs <= 0L) return true
+    if (lastDismissedEpochMs <= 0L || lastDismissedEpochMs > nowEpochMs) return true
     return (nowEpochMs - lastDismissedEpochMs) >= SUPPORTER_BANNER_INTERVAL_MS
 }

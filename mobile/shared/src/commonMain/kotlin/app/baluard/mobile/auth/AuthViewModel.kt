@@ -114,7 +114,7 @@ class AuthViewModel(private val repo: VaultRepository) {
                 v.unlockWithKek(kek)
             }
             session.adopt(path, MobileSessionVault(v), kek = kek)
-            armAutosyncAfterKekUnlock(v, syncUnlocked)
+            armAutosyncAfterKekUnlock(v)
             UnlockResult.Success
         } catch (e: BaluardException.DeviceUnpaired) {
             UnlockResult.DeviceMismatch
@@ -128,12 +128,11 @@ class AuthViewModel(private val repo: VaultRepository) {
      * capped autofill process shares that landing), so the main app must
      * arm the coordinator itself: the password unlock's tail performs the
      * same activation. Without it, every biometric unlock reported
-     * "No sync is set up" while the vault had a remote configured. Locked
-     * entitlements never arm (ADR 0102); a failed arm stays silent because
-     * the unlock itself succeeded and the next password unlock heals it.
+     * "No sync is set up" while the vault had a remote configured. When
+     * autosync is disallowed (free tier), setAutosyncAllowed(false) has
+     * already disabled background sync while keeping manual syncNow wired.
      */
-    private suspend fun armAutosyncAfterKekUnlock(vault: MobileVault, syncUnlocked: Boolean) {
-        if (!syncUnlocked) return
+    private suspend fun armAutosyncAfterKekUnlock(vault: MobileVault) {
         runCatching { vault.activateAutosyncAfterRemote() }
     }
 

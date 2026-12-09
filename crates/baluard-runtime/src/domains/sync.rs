@@ -69,13 +69,7 @@ impl<'a> SyncHandle<'a> {
         .open_repo()
         .and_then(|repo| baluard_core::sync::engine::SyncEngine::has_remote(&repo))
         .unwrap_or(false);
-        if has_remote
-            && self
-                .0
-                .autosync_allowed
-                .load(std::sync::atomic::Ordering::SeqCst)
-            && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0")
-        {
+        if has_remote && std::env::var("BALUARD_AUTOSYNC").ok().as_deref() != Some("0") {
             self.0
                 .activate_autosync_if_generation(lock_gen, device_id, devkey_seal, enroll_vk)
                 .await;
@@ -90,16 +84,13 @@ impl<'a> SyncHandle<'a> {
     }
 
     /// ADR 0102: the mobile app layer turns unlock-time auto-sync on or off
-    /// with the subscription entitlement. Off also stops a loop that an
-    /// earlier entitled unlock started, so a lapse mid-session takes effect
-    /// without waiting for the next event.
+    /// with the subscription entitlement. Off stops the background loop and
+    /// automatic triggers while keeping manual `sync_now` wired.
     pub async fn set_autosync_allowed(&self, allowed: bool) {
         self.0
             .autosync_allowed
             .store(allowed, std::sync::atomic::Ordering::SeqCst);
-        if !allowed {
-            self.0.autosync.deactivate().await;
-        }
+        self.0.autosync.set_auto_enabled(allowed).await;
     }
 
     /// Phase 2b-2: decrypt the head pending conflict's base/local/remote
