@@ -88,6 +88,8 @@ pub(crate) struct LinuxTray {
     app: AppHandle,
     /// Shared with LinuxTrayState so the app can query current liveness.
     host_offline: Arc<AtomicBool>,
+    /// Last label pushed by tray_set_p2p; re-read on every menu render.
+    pub(crate) p2p_status: String,
     /// The theme listener flips this; hosts re-read IconPixmap on update.
     dark: bool,
     icon_light_glyph: ksni::Icon,
@@ -116,6 +118,7 @@ impl LinuxTray {
             icon_dark_glyph,
             app,
             host_offline,
+            p2p_status: "P2P sync: off".into(),
             guidance_emitted: AtomicBool::new(false),
         }
     }
@@ -165,6 +168,13 @@ impl ksni::Tray for LinuxTray {
             ksni::menu::StandardItem {
                 label: "Show".into(),
                 activate: Box::new(|t: &mut Self| show_main_window(&t.app)),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            ksni::menu::StandardItem {
+                label: self.p2p_status.clone(),
+                enabled: false,
                 ..Default::default()
             }
             .into(),

@@ -117,10 +117,16 @@ async function relayHostStatus() {
   return invoke("relay_host_status");
 }
 
+// Push a one-line peer-to-peer status into the tray menus. The menu item
+// is disabled text, not a button; mapping lives in the caller.
+async function setTrayP2p(label) {
+  return invoke("tray_set_p2p", { label });
+}
+
 async function getPendingAgentSummary() {
   const raw = await daemon("agents.pending_summary");
   const data = JSON.parse(raw);
   return data && data.count > 0 && data.first ? data : null;
 }
 
-export { daemon, showWindow, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, getPendingAgentSummary, setAllowScreenshots, relayHostStart, relayHostStop, relayHostStatus };
+export { daemon, showWindow, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, getPendingAgentSummary, setAllowScreenshots, relayHostStart, relayHostStop, relayHostStatus, setTrayP2p };

@@ -1870,6 +1870,32 @@ struct HostedRelay {
     listen: std::net::SocketAddr,
 }
 
+/// Push the peer-to-peer status line into the tray menus. The frontend
+/// maps daemon `sync.p2p.status` to a short label and calls this; the
+/// menu item itself stays disabled (status, not a button).
+#[tauri::command]
+async fn tray_set_p2p(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(handle) = app
+            .try_state::<LinuxTrayState>()
+            .and_then(|s| s.handle.lock().ok().and_then(|g| g.clone()))
+        {
+            let _ = handle.update(|t| t.p2p_status = label).await;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(item) = app
+            .try_state::<std::sync::Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>()
+            .and_then(|s| s.lock().ok().and_then(|g| g.clone()))
+        {
+            let _ = item.set_text(label);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn relay_host_start(
     app: tauri::AppHandle,
@@ -2342,12 +2368,17 @@ pub fn run() {
             #[cfg(not(target_os = "linux"))]
             {
                 let show = tauri::menu::MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
+                let p2p_status =
+                    tauri::menu::MenuItem::with_id(app, "p2p-status", "P2P sync: off", false, None::<&str>)?;
                 let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
                 let menu = MenuBuilder::new(app)
                     .item(&show)
                     .separator()
+                    .item(&p2p_status)
+                    .separator()
                     .item(&quit)
                     .build()?;
+                app.manage(std::sync::Mutex::new(Some(p2p_status)));
 
                 let tray_icon = tauri::image::Image::from_bytes(
                     include_bytes!("../icons/tray_black.png")
@@ -2649,6 +2680,7 @@ pub fn run() {
             clipboard_mark_concealed,
             clipboard_write_concealed,
             get_desktop_prefs,
+            tray_set_p2p,
             relay_host_start,
             relay_host_stop,
             relay_host_status,

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { initDeepLink, flushPendingEntry } from "./lib/deepLink.js";
 import { useI18n } from "./i18n/index.jsx";
-import { daemon, showWindow, getDesktopPrefs } from "./lib/daemon.js";
+import { daemon, showWindow, getDesktopPrefs, setTrayP2p } from "./lib/daemon.js";
 import { toastInfo } from "./context/toastSignal.js";
 import { disableAutofill } from "./lib/disableAutofill.js";
 import { useAuth } from "./context/AuthContext.jsx";
@@ -92,6 +92,32 @@ export default function App() {
       );
     },
   );
+  // Tray peer-to-peer status line: refresh on unlock and every minute.
+  // Locked vaults and daemon errors both land on the same muted label.
+  let pushTrayP2p = async () => {
+    let label = "P2P sync: off";
+    try {
+      const st = JSON.parse(await daemon("sync.p2p.status"));
+      if (st.running) {
+        const n = Array.isArray(st.peers) ? st.peers.length : 0;
+        label = n > 0 ? `P2P sync: on (${n} ${n === 1 ? "peer" : "peers"})` : "P2P sync: on";
+      }
+    } catch {
+      label = "P2P sync: locked";
+    }
+    try {
+      await setTrayP2p(label);
+    } catch {}
+  };
+  createEffect(
+    () => auth.status(),
+    (status) => {
+      if (status === "unlocked") pushTrayP2p();
+    },
+  );
+  const trayP2pTimer = setInterval(pushTrayP2p, 60000);
+  onCleanup(() => clearInterval(trayP2pTimer));
+
   onSettled(() => {
     (async () => {
       try {
