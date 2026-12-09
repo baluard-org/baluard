@@ -1861,10 +1861,9 @@ async fn set_allow_screenshots(app: AppHandle, enabled: bool) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
-/// Read desktop prefs (for the Settings UI to reflect current state).
 /// One hosted tether-relay instance (ADR 0114 decision 6: self-hosting is
-/// the desktop answer to "no CLI"). Dropping the stop sender is not enough
-/// by itself - `serve` ends only when the shutdown future resolves.
+/// the desktop answer to "no CLI"). Sending on `stop` flips the watch the
+/// relay's party loops select on, so live sessions end with the toggle.
 struct HostedRelay {
     stop: tokio::sync::oneshot::Sender<()>,
     listen: std::net::SocketAddr,
@@ -1952,6 +1951,7 @@ async fn relay_host_status(app: tauri::AppHandle) -> Option<String> {
     guard.as_ref().map(|h| h.listen.to_string())
 }
 
+/// Load the stored desktop prefs (window-behavior toggles) for the UI.
 #[tauri::command]
 async fn get_desktop_prefs() -> DesktopPrefs {
     tauri::async_runtime::spawn_blocking(load_desktop_prefs)

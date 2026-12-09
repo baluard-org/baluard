@@ -189,6 +189,9 @@ enum Commands {
         /// Maximum concurrent rooms across all peers.
         #[arg(long, default_value = "256")]
         max_rooms: usize,
+        /// Rooms one client IP may create at once.
+        #[arg(long, default_value = "4")]
+        max_rooms_per_ip: usize,
         /// Honor X-Forwarded-For for per-IP room limits (only behind a proxy).
         #[arg(long)]
         trust_proxy: bool,
@@ -2175,10 +2178,12 @@ fn main() {
         Commands::Relay {
             listen,
             max_rooms,
+            max_rooms_per_ip,
             trust_proxy,
         } => commands::relay::run(commands::relay::RelayArgs {
             listen,
             max_rooms,
+            max_rooms_per_ip,
             trust_proxy,
         }),
         Commands::Agent { action } => {

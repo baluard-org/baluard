@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 pub struct RelayArgs {
     pub listen: String,
     pub max_rooms: usize,
+    pub max_rooms_per_ip: usize,
     pub trust_proxy: bool,
 }
 
@@ -20,6 +21,7 @@ pub fn run(args: RelayArgs) -> Result<(), Box<dyn std::error::Error>> {
     let config = RelayConfig {
         listen,
         max_rooms: args.max_rooms,
+        max_rooms_per_ip: args.max_rooms_per_ip,
         trust_proxy: args.trust_proxy,
         ..RelayConfig::new(listen)
     };
