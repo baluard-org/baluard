@@ -45,6 +45,7 @@ data class EffectiveEntitlement(
     val phase: EntitlementPhase,
     val syncUnlocked: Boolean,
     val sharingUnlocked: Boolean,
+    val p2pUnlocked: Boolean,
     val trialEndsAtEpochMs: Long?,
     val trialDaysLeft: Int?,
 )
@@ -95,6 +96,7 @@ fun effectiveEntitlement(cache: CachedEntitlement?, nowEpochMs: Long): Effective
         phase = phase,
         syncUnlocked = unlocked,
         sharingUnlocked = unlocked,
+        p2pUnlocked = unlocked,
         trialEndsAtEpochMs = trialEnds,
         trialDaysLeft = trialEnds?.let { (((it - nowEpochMs) + DAY_MS - 1) / DAY_MS).toInt() },
     )

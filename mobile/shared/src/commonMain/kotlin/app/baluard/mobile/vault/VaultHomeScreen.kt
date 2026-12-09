@@ -73,6 +73,7 @@ import app.baluard.mobile.detail.normalizeTypeTag
 import app.baluard.mobile.detail.typeLabelKey
 import app.baluard.mobile.i18n.t
 import app.baluard.mobile.platform.BaluardBrandLock
+import app.baluard.mobile.ui.components.BaluardCard
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
@@ -139,6 +140,55 @@ private fun HomeSearchField(
     )
 }
 
+@Composable
+private fun SupporterMilestoneBanner(
+    onSupportClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BaluardCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = t("supporter.bannerTitle"),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = t("supporter.bannerDismiss"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = t("supporter.bannerBody"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            BaluardOutlinedButton(
+                text = t("supporter.bannerCta"),
+                onClick = onSupportClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultHomeScreen(
@@ -163,6 +213,9 @@ fun VaultHomeScreen(
     onDetachVault: suspend (String) -> Unit = {},
     onAddVault: () -> Unit = {},
     onCreateVault: () -> Unit = {},
+    showSupporterBanner: Boolean = false,
+    onSupportClick: () -> Unit = {},
+    onDismissSupporterBanner: () -> Unit = {},
     revision: Int = 0,
 ) {
     val ciphers by listViewModel.ciphers.collectAsState()
@@ -408,6 +461,12 @@ fun VaultHomeScreen(
             ) {
             if (query.isEmpty()) {
                 searchField()
+                if (showSupporterBanner) {
+                    SupporterMilestoneBanner(
+                        onSupportClick = onSupportClick,
+                        onDismiss = onDismissSupporterBanner,
+                    )
+                }
             }
             if (switchOpen) {
                 LaunchedEffect(Unit) {

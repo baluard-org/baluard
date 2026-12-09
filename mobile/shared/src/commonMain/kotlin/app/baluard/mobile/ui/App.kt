@@ -257,8 +257,12 @@ fun App(
         // baseline is the last_sync stamp at arm time, because a FAILED
         // cycle returns to Idle without advancing it.
         var pushPending by remember { mutableStateOf(false) }
+        var pushInFlight by remember { mutableStateOf(false) }
         var pushArmEpoch by remember { mutableStateOf(0) }
         var pendingBaselineSync by remember { mutableStateOf<ULong?>(null) }
+        val supporterBannerPrefs = remember { app.baluard.mobile.platform.SupporterBannerPrefs() }
+        var firstManualSyncDone by remember { mutableStateOf(supporterBannerPrefs.hasCompletedFirstManualSync()) }
+        var lastBannerDismissedMs by remember { mutableStateOf(supporterBannerPrefs.lastDismissedEpochMs()) }
         var detailOrigin by remember { mutableStateOf<Nav?>(null) }
         // Clone-in-progress target: chosen at repo pick, consumed at enroll.
         var pendingVaultPath by remember { mutableStateOf<String?>(null) }
@@ -406,12 +410,7 @@ fun App(
         // Shared sync runner: guarantees a visible spin, then reports the
         // outcome phase. Used by the hub and the filtered entry lists.
         val startSync: (MobileVault, (SyncPhase) -> Unit) -> Unit = { vault, setPhase ->
-            // ADR 0102: sync is gated on store builds; the button opens the
-            // upgrade sheet instead of running a pull that reports success
-            // while doing nothing.
-            if (!entitlement.syncUnlocked) {
-                showSyncUpgrade = true
-            } else scope.launch {
+            scope.launch {
                 runSyncCycle(
                     doPull = { sync.syncNow(vault) },
                     afterPull = {
@@ -422,7 +421,17 @@ fun App(
                         saveRevision++
                     },
                     setPhase = setPhase,
-                    onResult = { _, tag, detail -> syncOutcomeToast(tag, detail, ::t) },
+                    onResult = { ok, tag, detail ->
+                        if (ok) {
+                            pushPending = false
+                            pushInFlight = false
+                            if (!firstManualSyncDone) {
+                                supporterBannerPrefs.markFirstManualSyncCompleted()
+                                firstManualSyncDone = true
+                            }
+                        }
+                        syncOutcomeToast(tag, detail, ::t)
+                    },
                 )
             }
         }
@@ -629,12 +638,19 @@ fun App(
                     // push, so neither may light the icon. Never write false
                     // here: a second mutation must not clear the first one's
                     // still-armed push.
-                    if (armed && st != null && st.active &&
+                    if (st != null && st.active &&
                         !st.state.equals("needsdecision", true)
                     ) {
-                        pendingBaselineSync = st.lastSync
-                        pushPending = true
-                        pushArmEpoch++
+                        if (armed) {
+                            pendingBaselineSync = st.lastSync
+                            pushPending = true
+                            pushInFlight = true
+                            pushArmEpoch++
+                        } else {
+                            pushPending = true
+                            pushInFlight = false
+                            Toast.show("info", t("sync.savedLocallyTapToSync"), manual = true)
+                        }
                     }
                     conflictVm.refresh(v)
                     runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(v) }
@@ -647,8 +663,8 @@ fun App(
         // end of the wait and its outcome are read from polled status. The
         // wall-clock cap only backs a wedged runtime (SYNC_OP_TIMEOUT is 60s);
         // every new mutation restarts the watcher with a fresh budget.
-        LaunchedEffect(pushPending, pushArmEpoch) {
-            if (!pushPending) return@LaunchedEffect
+        LaunchedEffect(pushInFlight, pushArmEpoch) {
+            if (!pushInFlight) return@LaunchedEffect
             val startMark = TimeSource.Monotonic.markNow()
             var sawQueued = false
             var sawFlight = false
@@ -673,15 +689,20 @@ fun App(
                     }
                     PendingPushAction.Failure -> {
                         pushPending = false
+                        pushInFlight = false
                         scope.launch { flashPushResult(false, { homeSyncPhase = it }, { homeSyncPhase }) }
                         scope.launch { flashPushResult(false, { listSyncPhase = it }, { listSyncPhase }) }
                     }
-                    PendingPushAction.Clear -> pushPending = false
+                    PendingPushAction.Clear -> {
+                        pushPending = false
+                        pushInFlight = false
+                    }
                 }
-                if (!pushPending) break
+                if (!pushInFlight) break
                 delay(1_000)
             }
             pushPending = false
+            pushInFlight = false
         }
 
         val currentRoot = when {
@@ -767,6 +788,18 @@ fun App(
                                     syncPhase = homeSyncPhase,
                                     pending = pushPending,
                                     onSyncClick = { startSync(vault) { homeSyncPhase = it } },
+                                    showSupporterBanner = app.baluard.mobile.monetization.shouldShowSupporterBanner(
+                                        isSupporter = entitlement.syncUnlocked,
+                                        firstManualSyncDone = firstManualSyncDone,
+                                        lastDismissedEpochMs = lastBannerDismissedMs,
+                                        nowEpochMs = app.baluard.mobile.platform.Clock.currentTimeMillis(),
+                                    ),
+                                    onSupportClick = { showSyncUpgrade = true },
+                                    onDismissSupporterBanner = {
+                                        val now = app.baluard.mobile.platform.Clock.currentTimeMillis()
+                                        supporterBannerPrefs.markDismissed(now)
+                                        lastBannerDismissedMs = now
+                                    },
                                     onAddEntry = { nav = Nav.Edit(null) },
                                     onOpenGenerator = { nav = Nav.Generator },
                                     onOpenSettings = {

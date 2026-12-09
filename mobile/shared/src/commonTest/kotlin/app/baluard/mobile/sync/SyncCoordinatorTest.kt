@@ -39,7 +39,7 @@ class SyncCoordinatorTest {
     }
 
     @Test
-    fun lockedEntitlementSkipsEverySyncEvent() = runTest {
+    fun lockedEntitlementSkipsAutoSyncButAllowsManualSyncNow() = runTest {
         Entitlements.initialize(
             LockedTestStore,
             MemoryEntitlementCache().apply { save(CachedEntitlement(EntitlementPhase.Locked)) },
@@ -50,9 +50,9 @@ class SyncCoordinatorTest {
         assertFalse(sync.onMutation(vault))
         sync.onForeground(vault)
         sync.onBackground(vault)
-        sync.syncNow(vault)
         sync.offlineTick(vault)
-        assertEquals(emptyList(), vault.calls)
+        sync.syncNow(vault)
+        assertEquals(listOf("syncNow"), vault.calls)
     }
 
     @Test

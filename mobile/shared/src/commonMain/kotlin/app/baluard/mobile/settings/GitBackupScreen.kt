@@ -29,6 +29,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,8 +57,10 @@ import app.baluard.mobile.platform.copyToClipboard
 import app.baluard.mobile.MobileVault
 import app.baluard.mobile.data.VaultRepository
 import app.baluard.mobile.i18n.t
+import app.baluard.mobile.monetization.Entitlements
 import app.baluard.mobile.platform.openUrl
 import app.baluard.mobile.platform.rememberFolderSyncBridge
+import app.baluard.mobile.ui.components.UpgradeSheet
 import app.baluard.mobile.ui.components.BaluardDivider
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
@@ -804,7 +807,23 @@ fun GitBackupScreen(
                 )
             }
 
+            val entitlement by Entitlements.state.collectAsState()
+            var showP2pUpgrade by remember { mutableStateOf(false) }
+
             SectionCard(title = t("settings.p2pTitle")) {
+                if (!entitlement.p2pUnlocked) {
+                    Text(
+                        t("settings.p2pUpgradeBody"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BaluardOutlinedButton(
+                        text = t("upgrade.subscribe"),
+                        onClick = { showP2pUpgrade = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
                 Text(
                     t("settings.p2pHint"),
                     style = MaterialTheme.typography.bodySmall,
@@ -925,7 +944,9 @@ fun GitBackupScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+                }
             }
+            UpgradeSheet(shown = showP2pUpgrade, onDismiss = { showP2pUpgrade = false })
         }
     }
 }

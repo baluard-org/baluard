@@ -81,13 +81,10 @@ class SyncCoordinator(
     }
 
     /** User "Sync now" — a full reconcile: commit admitted dirty paths,
-     * pull, push (the runtime's sync_now). Returns the outcome (tag plus
-     * scrubbed detail), or null when the transport call threw ("locked" =
-     * subscription gate). */
-    suspend fun syncNow(vault: MobileVaultInterface): SyncPullOutcome? {
-        if (gated()) return SyncPullOutcome(tag = "locked", detail = null)
-        return runCatching { vault.`syncNow`() }.getOrNull()
-    }
+     * pull, push (the runtime's sync_now). Manual git sync is free on all
+     * tiers; only automatic/background sync is gated. */
+    suspend fun syncNow(vault: MobileVaultInterface): SyncPullOutcome? =
+        runCatching { vault.`syncNow`() }.getOrNull()
 
     /**
      * Host-scheduled 30s connectivity probe (plan §3.5). The runtime no-ops

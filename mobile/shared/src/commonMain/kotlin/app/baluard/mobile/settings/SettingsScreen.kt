@@ -366,11 +366,7 @@ fun SettingsScreen(
                         else -> t("settings.syncNow")
                     },
                     onClick = {
-                        // ADR 0102: sync is gated on store builds; the button
-                        // opens the upgrade sheet instead of doing nothing.
-                        if (!entitlement.syncUnlocked) {
-                            showSyncUpgrade = true
-                        } else if (syncPhase == SyncPhase.Idle) {
+                        if (syncPhase == SyncPhase.Idle) {
                             scope.launch {
                                 runSyncCycle(
                                     doPull = { coordinator.syncNow(vault) },
@@ -436,21 +432,19 @@ fun SettingsScreen(
                 }
                 }
             }
-            if (entitlement.syncUnlocked) {
-                SectionCard(title = t("settings.onlineBackupTitle")) {
-                    BaluardOutlinedButton(
-                        text = t("settings.gitBackup"),
-                        onClick = onOpenGitBackup,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        t("settings.gitBackupDesc"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 2.dp),
-                    )
-                }
+            SectionCard(title = t("settings.onlineBackupTitle")) {
+                BaluardOutlinedButton(
+                    text = t("settings.gitBackup"),
+                    onClick = onOpenGitBackup,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    t("settings.gitBackupDesc"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
             }
             UpgradeSheet(shown = showSyncUpgrade, onDismiss = { showSyncUpgrade = false })
 
