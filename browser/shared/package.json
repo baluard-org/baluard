@@ -15,12 +15,14 @@
     "solid-js": "^2.0.4"
   },
   "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
     "cross-env": "^10.1.0",
+    "jsdom": "^31.0.1",
+    "jsqr": "^1.4.0",
+    "qrcode": "^1.5.4",
     "sharp": "^0.35.6",
     "vite": "8.4.0",
-    "vitest": "^5.1.2",
-    "jsdom": "^31.0.1",
-    "@solidjs/vite-plugin": "3.0.1"
+    "vitest": "^5.1.2"
   },
   "allowScripts": {
     "sharp@0.33.5": true

@@ -354,6 +354,41 @@ mod tests {
         assert_eq!(QrPayload::decode(&bytes).unwrap(), p);
     }
 
+    fn max_shaped() -> QrPayload {
+        let mk = |i: usize| {
+            let base = format!("wss://relay{i}.example.invalid/");
+            format!("{base}{}", "p".repeat(MAX_RELAY_URL - base.len()))
+        };
+        QrPayload {
+            rid: [0x11; 16],
+            secret: [0x22; 16],
+            relays: vec![mk(1), mk(2), mk(3)],
+            ext_alg: EXT_ALG_P256,
+            ext_key: vec![0x33; P256_KEY_LEN],
+        }
+    }
+
+    #[test]
+    fn max_shaped_fixture_is_locked() {
+        // The extension screen-scan test (browser/shared qr-scan.test.js)
+        // rebuilds this payload in JS against this exact hex; changing
+        // the codec must change both.
+        let p = max_shaped();
+        let bytes = p.encode().unwrap();
+        let fixture = "a7617601637269645011111111111111111111111111111111657375697465016673656372657450222222222222222222222222222222226672656c6179738378807773733a2f2f72656c6179312e6578616d706c652e696e76616c69642f70707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707078807773733a2f2f72656c6179322e6578616d706c652e696e76616c69642f70707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707078807773733a2f2f72656c6179332e6578616d706c652e696e76616c69642f707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070676578745f616c6702676578745f6b657958413333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333";
+        let fixture: Vec<u8> = (0..fixture.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&fixture[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(bytes, fixture);
+        assert_eq!(QrPayload::decode(&fixture).unwrap(), p);
+    }
+
+    #[test]
+    fn max_shaped_fits_the_cap() {
+        assert!(max_shaped().encode().unwrap().len() <= MAX_QR_BYTES);
+    }
+
     #[test]
     fn encoding_is_deterministic_and_canonical() {
         let a = sample().encode().unwrap();
