@@ -13,9 +13,10 @@
 //! - The first connection creates the room and is the creator; the second
 //!   joins; every further connection is closed with 1008.
 //! - Frames are binary only, forwarded verbatim to the peer. Text frames
-//!   close with 1002, oversize frames with 1009. The upgrade rejects
-//!   messages over `FRAME_CAP` at the wire boundary, so a hostile client
-//!   cannot make the relay buffer a large frame before rejecting it.
+//!   close with 1002. Input over `FRAME_CAP` is rejected by the decoder
+//!   at the wire boundary before reassembly: the connection simply ends
+//!   (a poisoned WebSocket cannot emit a close frame), which clients
+//!   treat like any other "relay said no".
 //! - A creator waiting for its joiner expires after `pairing_window`
 //!   regardless of traffic (the pairing ceremony completes well inside
 //!   it), bounding per-IP room squatting.
@@ -71,13 +72,17 @@ pub const FRAME_CAP: usize = 64 * 1024;
 
 const CLOSE_ROOM_FULL: u16 = 1008;
 const CLOSE_BAD_FRAME: u16 = 1002;
-const CLOSE_OVERSIZE: u16 = 1009;
 const CLOSE_PEER_LEFT: u16 = 1001;
 const CLOSE_IDLE: u16 = 4001;
 const CLOSE_ROOM_TTL: u16 = 4002;
 
 /// Bound on waiting for the peer's close reply after sending ours.
 const CLOSE_HANDSHAKE_GRACE: Duration = Duration::from_millis(1000);
+
+/// Bound on a single WebSocket write. A peer that stops reading stalls
+/// its pump; the pump then exits, its queue fills, and every later send
+/// to it fails fast instead of pinning tasks on a dead socket.
+const RELAY_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Monotonic room generation. A rid may be reused after its room dies;
 /// the generation makes every teardown stale-safe.
@@ -169,8 +174,9 @@ struct RelayState {
     config: Arc<RelayConfig>,
     stats: Arc<RelayStats>,
     /// Flips once when `serve_on`'s shutdown future resolves. Every party
-    /// and watchdog exits promptly, so a host (the desktop toggle) stops
-    /// live sessions instead of letting upgraded sockets outlive "off".
+    /// exits promptly (watchdogs are aborted with their room), so a host
+    /// (the desktop toggle) stops live sessions instead of letting
+    /// upgraded sockets outlive "off".
     shutdown: watch::Receiver<bool>,
 }
 
@@ -178,6 +184,10 @@ impl RelayState {
     /// Removes the room only when it is still exactly this generation.
     /// Stale parties and stale watchdogs pass their own generation, so a
     /// rid reused by a fresh room is never torn down from under it.
+    /// Returns the removed room WITHOUT aborting its watchdog: the
+    /// watchdog task itself removes through here, and an abort would
+    /// cancel its own remaining teardown (per-IP decrement, closes).
+    /// Non-watchdog callers must call `room.watchdog.abort()`.
     async fn remove_room(&self, rid: &[u8; 16], generation: u64) -> Option<Room> {
         let mut rooms = self.rooms.lock().await;
         if rooms.get(rid).map(|r| r.generation) != Some(generation) {
@@ -185,13 +195,13 @@ impl RelayState {
         }
         let room = rooms.remove(rid).expect("generation checked above");
         drop(rooms);
-        room.watchdog.abort();
         self.dec_per_ip(&room.creator_ip).await;
         Some(room)
     }
 
     /// Removes a generation-matched room only while it still has no
     /// joiner: the pairing-window expiry for a creator-only room.
+    /// Watchdog-safe: never aborts the watchdog (see remove_room).
     async fn remove_room_if_unjoined(&self, rid: &[u8; 16], generation: u64) -> Option<Room> {
         let mut rooms = self.rooms.lock().await;
         let room = rooms.get(rid)?;
@@ -200,7 +210,6 @@ impl RelayState {
         }
         let room = rooms.remove(rid).expect("generation checked above");
         drop(rooms);
-        room.watchdog.abort();
         self.dec_per_ip(&room.creator_ip).await;
         Some(room)
     }
@@ -231,17 +240,21 @@ fn close_frame(code: u16) -> Message {
 }
 
 fn client_ip(headers: &HeaderMap, fallback: IpAddr, trust_proxy: bool) -> IpAddr {
+    // Strictly the last entry of the LAST X-Forwarded-For line: that is
+    // the entry the nearest trusted proxy appended. Earlier entries come
+    // from the client's own header and are never consulted; a missing or
+    // unparseable last entry falls back to the socket address instead of
+    // to a client-controlled one.
     if trust_proxy
         && let Some(ip) = headers
             .get_all("x-forwarded-for")
             .iter()
+            .rev()
             .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .filter_map(|v| v.trim().parse::<IpAddr>().ok())
-            .next_back()
+            .next()
+            .and_then(|line| line.rsplit(',').next())
+            .and_then(|entry| entry.trim().parse::<IpAddr>().ok())
     {
-        // The last entry is the one the nearest trusted proxy appended;
-        // earlier entries come from the client's own header.
         return ip;
     }
     fallback
@@ -405,7 +418,7 @@ async fn register(
                 .stats
                 .closes_idle
                 .fetch_add(1, Ordering::Relaxed);
-            let _ = room.creator_out.send(close_frame(CLOSE_IDLE)).await;
+            let _ = room.creator_out.try_send(close_frame(CLOSE_IDLE));
         }
         // Whole-room age bound: whoever is still connected at expiry is
         // closed, and the room is gone for any later connection.
@@ -415,9 +428,9 @@ async fn register(
                 .stats
                 .closes_ttl
                 .fetch_add(1, Ordering::Relaxed);
-            let _ = room.creator_out.send(close_frame(CLOSE_ROOM_TTL)).await;
+            let _ = room.creator_out.try_send(close_frame(CLOSE_ROOM_TTL));
             if let Some(joiner) = room.joiner_out {
-                let _ = joiner.send(close_frame(CLOSE_ROOM_TTL)).await;
+                let _ = joiner.try_send(close_frame(CLOSE_ROOM_TTL));
             }
         }
     });
@@ -443,7 +456,10 @@ async fn run_party(state: RelayState, rid: [u8; 16], ip: IpAddr, socket: WebSock
 
     let out_pump = tokio::spawn(async move {
         while let Some(msg) = party_rx.recv().await {
-            if sink.send(msg).await.is_err() {
+            if tokio::time::timeout(RELAY_WRITE_TIMEOUT, sink.send(msg))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -463,15 +479,16 @@ async fn run_party(state: RelayState, rid: [u8; 16], ip: IpAddr, socket: WebSock
         Outcome::Joiner(generation) => joiner_loop(&state, rid, generation, &mut in_rx).await,
     };
     if let Some(code) = self_close {
-        let _ = party_tx.send(close_frame(code)).await;
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_GRACE, party_tx.send(close_frame(code))).await;
     }
 
     // Dropping the channel ends the outbound pump; teardown already sent
-    // every close frame the contract requires. Then drain inbound briefly
-    // so the peer's close reply completes the handshake instead of racing
-    // an abrupt TCP reset.
+    // every close frame the contract requires. Bound both pump waits so a
+    // stalled socket cannot pin this task, then drain inbound briefly so
+    // the peer's close reply completes the handshake instead of racing an
+    // abrupt TCP reset.
     drop(party_tx);
-    let _ = out_pump.await;
+    let _ = tokio::time::timeout(CLOSE_HANDSHAKE_GRACE, out_pump).await;
     let _ = tokio::time::timeout(CLOSE_HANDSHAKE_GRACE, &mut in_pump).await;
     in_pump.abort();
 }
@@ -516,16 +533,8 @@ async fn party_loop(
             }
             FrameOutcome::Ended => break Some(CLOSE_IDLE),
             FrameOutcome::Frame(Message::Binary(data)) => {
-                if data.len() > FRAME_CAP {
-                    state
-                        .stats
-                        .closes_frame_violation
-                        .fetch_add(1, Ordering::Relaxed);
-                    if let Some(room) = state.remove_room(&rid, generation).await {
-                        notify_peer(&room, from_creator, CLOSE_OVERSIZE).await;
-                    }
-                    break Some(CLOSE_OVERSIZE);
-                }
+                // Over-cap input never reaches the loop: the decoder
+                // rejects it at the wire boundary and ends the pump.
                 if !relay_frame(state, rid, generation, data, from_creator).await {
                     // The room vanished (peer teardown, backpressure, or a
                     // rid reuse): this orphan party exits at once.
@@ -538,7 +547,8 @@ async fn party_loop(
                     .closes_frame_violation
                     .fetch_add(1, Ordering::Relaxed);
                 if let Some(room) = state.remove_room(&rid, generation).await {
-                    notify_peer(&room, from_creator, CLOSE_BAD_FRAME).await;
+                    room.watchdog.abort();
+                    notify_peer(&room, from_creator, CLOSE_BAD_FRAME);
                 }
                 break Some(CLOSE_BAD_FRAME);
             }
@@ -555,13 +565,18 @@ async fn party_loop(
     }
 }
 
-async fn notify_peer(room: &Room, from_creator: bool, code: u16) {
+/// Policy close for the OTHER side. try_send, never await: the peer's
+/// outbound queue may be full (that is often WHY we are tearing down),
+/// and a stalled socket must never stall the healthy party. A dropped
+/// close costs nothing: the peer exits via generation miss, idle, or
+/// host shutdown.
+fn notify_peer(room: &Room, from_creator: bool, code: u16) {
     if from_creator {
         if let Some(joiner) = room.joiner_out.as_ref() {
-            let _ = joiner.send(close_frame(code)).await;
+            let _ = joiner.try_send(close_frame(code));
         }
     } else {
-        let _ = room.creator_out.send(close_frame(code)).await;
+        let _ = room.creator_out.try_send(close_frame(code));
     }
 }
 
@@ -574,10 +589,9 @@ async fn creator_loop(
     let self_close = party_loop(state, rid, generation, in_rx, true).await;
     // The room dies with the creator either way, so a probed rid cannot
     // outlive its creator. A stale generation makes this a no-op.
-    if let Some(room) = state.remove_room(&rid, generation).await
-        && let Some(joiner) = room.joiner_out
-    {
-        let _ = joiner.send(close_frame(CLOSE_PEER_LEFT)).await;
+    if let Some(room) = state.remove_room(&rid, generation).await {
+        room.watchdog.abort();
+        notify_peer(&room, true, CLOSE_PEER_LEFT);
     }
     self_close
 }
@@ -592,7 +606,8 @@ async fn joiner_loop(
     // The joiner leaving kills the room, and the creator learns which
     // policy fired. A stale generation makes this a no-op.
     if let Some(room) = state.remove_room(&rid, generation).await {
-        let _ = room.creator_out.send(close_frame(CLOSE_PEER_LEFT)).await;
+        room.watchdog.abort();
+        notify_peer(&room, false, CLOSE_PEER_LEFT);
     }
     self_close
 }
@@ -650,9 +665,10 @@ async fn relay_frame(
                 .closes_backpressure
                 .fetch_add(1, Ordering::Relaxed);
             if let Some(room) = state.remove_room(&rid, generation).await {
-                let _ = room.creator_out.send(close_frame(CLOSE_PEER_LEFT)).await;
+                room.watchdog.abort();
+                let _ = room.creator_out.try_send(close_frame(CLOSE_PEER_LEFT));
                 if let Some(joiner) = room.joiner_out {
-                    let _ = joiner.send(close_frame(CLOSE_PEER_LEFT)).await;
+                    let _ = joiner.try_send(close_frame(CLOSE_PEER_LEFT));
                 }
             }
             false
@@ -961,11 +977,38 @@ mod tests {
         let mut creator = connect(relay.addr, &rid).await;
         let joiner = connect(relay.addr, &rid).await;
         // The joiner never reads. Enough volume to fill the TCP buffers,
-        // the outbound pump's 64 slots, and trigger backpressure.
+        // the outbound pump's 64 slots, and trigger backpressure. The
+        // flood may hit a reset once the relay tears the room down
+        // mid-flood; tolerate send failures.
         for _ in 0..300 {
-            send(&mut creator, &vec![7u8; 32 * 1024]).await;
+            if creator
+                .send(WsMessage::Binary(vec![7u8; 32 * 1024].into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
         }
-        assert_eq!(recv_close(&mut creator).await, CLOSE_PEER_LEFT);
+        // The creator must see the room die: the 1001 close, a transport
+        // error, or a bare end - never an open socket. Trailing relayed
+        // frames may flush before the teardown lands.
+        let mut ended = false;
+        for _ in 0..8 {
+            match tokio::time::timeout(Duration::from_millis(1500), creator.next()).await {
+                Err(_) => panic!("creator socket stayed open"),
+                Ok(Some(Err(_))) | Ok(None) => {
+                    ended = true;
+                    break;
+                }
+                Ok(Some(Ok(WsMessage::Close(f)))) => {
+                    assert_eq!(u16::from(f.expect("close frame").code), CLOSE_PEER_LEFT);
+                    ended = true;
+                    break;
+                }
+                Ok(Some(Ok(_))) => continue,
+            }
+        }
+        assert!(ended, "creator never saw the room die");
         let stats = reqwest_stats(relay.addr).await;
         assert!(stats.closes_backpressure >= 1);
         // And the shared table still serves a fresh room.
@@ -1009,17 +1052,19 @@ mod tests {
     #[tokio::test]
     async fn rid_reuse_survives_old_room_watchdogs() {
         let mut config = RelayConfig::new("127.0.0.1:0".parse().unwrap());
-        config.room_ttl = Duration::from_secs(2);
+        config.room_ttl = Duration::from_millis(500);
         let relay = spawn_relay(config).await;
         let rid = rid_str(22);
         {
             let mut creator = connect(relay.addr, &rid).await;
             creator.close(None).await.unwrap();
         }
-        // Fresh room on the same rid, joined and relaying.
+        // Fresh room on the same rid. The old room was removed and its
+        // watchdog aborted with it, so nothing fires at the old TTL; the
+        // fresh room relays normally (inside its own TTL window).
         let mut creator = connect(relay.addr, &rid).await;
         let mut joiner = connect(relay.addr, &rid).await;
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         send(&mut creator, b"survivor").await;
         assert_eq!(recv_binary(&mut joiner).await, b"survivor");
     }
@@ -1033,10 +1078,15 @@ mod tests {
         config.max_rooms_per_ip = 1;
         let relay = spawn_relay(config).await;
         let mut squatter = connect(relay.addr, &rid_str(23)).await;
-        squatter
-            .send(WsMessage::Ping(Vec::new().into()))
-            .await
-            .unwrap();
+        // Sustained traffic across the whole window: pings count as
+        // liveness for the idle bound but the pairing window ignores it.
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            squatter
+                .send(WsMessage::Ping(Vec::new().into()))
+                .await
+                .unwrap();
+        }
         assert_eq!(recv_close(&mut squatter).await, CLOSE_IDLE);
         // The slot is free again for the same IP.
         let mut next = connect(relay.addr, &rid_str(24)).await;
@@ -1087,13 +1137,63 @@ mod tests {
         let mut creator = connect(relay.addr, &rid).await;
         let mut joiner = connect(relay.addr, &rid).await;
         creator.close(None).await.unwrap();
-        // The joiner ignores the pushed close and keeps talking.
+        // The joiner keeps talking BEFORE reading the pushed close (a
+        // tungstenite client refuses sends once it saw a close). The
+        // ping lands on an already-dead room, so the loop must exit and
+        // drop its socket right after the pushed close - a second close
+        // frame may race the client's auto-reply, but the connection
+        // must END promptly either way. Without the room-alive check the
+        // pinging orphan keeps the socket open until the idle bound.
         tokio::time::sleep(Duration::from_millis(150)).await;
         joiner
             .send(WsMessage::Ping(Vec::new().into()))
             .await
             .unwrap();
         assert_eq!(recv_close(&mut joiner).await, CLOSE_PEER_LEFT);
+        match tokio::time::timeout(Duration::from_secs(2), joiner.next()).await {
+            Err(_) => panic!("orphan socket stayed open"),
+            Ok(Some(Ok(WsMessage::Close(_)))) => {}
+            Ok(Some(Ok(other))) => panic!("orphan got {other:?}"),
+            Ok(None) => {}
+            Ok(Some(Err(_))) => {}
+        }
+    }
+
+    /// Host shutdown ends live sessions: the party loops watch the
+    /// shutdown flip and close, so "off" really means off.
+    #[tokio::test]
+    async fn host_shutdown_ends_live_sessions() {
+        let mut relay = spawn_relay(RelayConfig::new("127.0.0.1:0".parse().unwrap())).await;
+        let rid = rid_str(31);
+        let mut creator = connect(relay.addr, &rid).await;
+        let mut joiner = connect(relay.addr, &rid).await;
+        send(&mut creator, b"before").await;
+        assert_eq!(recv_binary(&mut joiner).await, b"before");
+        if let Some(tx) = relay.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+        // Uniform outcome: whichever party loop finishes first pushes its
+        // own close; the peer's room-death close follows. Both codes mean
+        // the same thing.
+        for party in [&mut creator, &mut joiner] {
+            let code = recv_close(party).await;
+            assert!(code == CLOSE_IDLE || code == CLOSE_PEER_LEFT, "got {code}");
+        }
+    }
+
+    /// A joined room outlives the pairing window; the unjoined expiry
+    /// only hits creator-only rooms.
+    #[tokio::test]
+    async fn joined_room_survives_pairing_window() {
+        let mut config = RelayConfig::new("127.0.0.1:0".parse().unwrap());
+        config.pairing_window = Duration::from_millis(300);
+        let relay = spawn_relay(config).await;
+        let rid = rid_str(32);
+        let mut creator = connect(relay.addr, &rid).await;
+        let mut joiner = connect(relay.addr, &rid).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        send(&mut creator, b"still-here").await;
+        assert_eq!(recv_binary(&mut joiner).await, b"still-here");
     }
 
     async fn reqwest_stats(addr: SocketAddr) -> StatsJson {

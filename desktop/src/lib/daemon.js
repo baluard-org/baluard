@@ -105,8 +105,8 @@ async function setCloseToTray(enabled) {
 // Host/stop the tether rendezvous relay inside the desktop app (ADR 0114
 // decision 6). The address answers plain HTTP; TLS terminates at the user's
 // reverse proxy when they publish it.
-async function relayHostStart(port) {
-  return invoke("relay_host_start", { port: port ?? null });
+async function relayHostStart(port, trustProxy) {
+  return invoke("relay_host_start", { port: port ?? null, trustProxy: trustProxy ?? null });
 }
 
 async function relayHostStop() {

@@ -1899,6 +1899,7 @@ async fn tray_set_p2p(app: tauri::AppHandle, label: String) -> Result<(), String
 async fn relay_host_start(
     app: tauri::AppHandle,
     port: Option<u16>,
+    trust_proxy: Option<bool>,
 ) -> Result<String, String> {
     // Bind before taking the state lock so no std-Mutex guard is held
     // across an await (the command future must stay Send).
@@ -1913,7 +1914,10 @@ async fn relay_host_start(
     if guard.is_some() {
         return Err("Relay is already running".into());
     }
-    let config = baluard_relay::RelayConfig::new(bound);
+    // Proxy front ends set X-Forwarded-For; without the flag every
+    // visitor shares the proxy's per-IP room budget.
+    let mut config = baluard_relay::RelayConfig::new(bound);
+    config.trust_proxy = trust_proxy.unwrap_or(false);
     tokio::spawn(async move {
         let _ = baluard_relay::serve_on(
             listener,
