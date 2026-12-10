@@ -1538,6 +1538,19 @@ impl<'a> WireAdapter<'a> {
                     Err(e) => Err(RuntimeError::Internal(format!("JSON error: {e}"))),
                 }
             }
+            "sync.p2p.enable" => match self.0.sync().p2p_enable().await {
+                Ok(st) => Ok(WireReply {
+                    body: (serde_json::to_string(&st).unwrap_or_else(|_| "{}".to_string())),
+                }),
+                Err(crate::sync::BaluardError::Vault(crate::sync::VaultError::Locked)) => Err(
+                    RuntimeError::Internal("Vault is locked. Unlock first.".into()),
+                ),
+                Err(e) => Err(RuntimeError::Internal(e.to_string())),
+            },
+            "sync.p2p.status" => Ok(WireReply {
+                body: (serde_json::to_string(&self.0.sync().p2p_status().await)
+                    .unwrap_or_else(|_| "{}".to_string())),
+            }),
             "sync.p2p.disable" => {
                 let st = self.0.sync().p2p_disable().await;
                 Ok(WireReply {
