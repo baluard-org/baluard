@@ -716,6 +716,13 @@ impl VaultState {
             let devkey_seal = guard.as_ref().and_then(|h| h.devkey_seal());
             // Enrollment-proof verifier (public key material only).
             let enroll_vk = guard.as_ref().and_then(|h| h.enroll_verify_key());
+            // Persisted P2P flag (ADR 0123 startup dial): read before the
+            // guard drops; resume re-reads state under its own checks.
+            #[cfg(feature = "p2p")]
+            let p2p_persisted = guard
+                .as_ref()
+                .map(|h| h.stored_p2p_enabled().unwrap_or(false))
+                .unwrap_or(false);
             // Drop the handle guard before the post-unlock tail: the
             // no-remote expiry sweep takes the write lock and would
             // self-deadlock behind it.
@@ -743,6 +750,16 @@ impl VaultState {
                         .await
                     && self.autosync_allowed.load(Ordering::SeqCst)
                 {
+                    // Re-arm P2P from the persisted flag when a lock,
+                    // background stop, or process kill tore it down
+                    // (review B1/R8: the endpoint dies with the session,
+                    // the flag outlives it). Resume is a quiet no-op while
+                    // running; the user's explicit disable cleared the
+                    // flag at the source.
+                    #[cfg(feature = "p2p")]
+                    if p2p_persisted && let Err(e) = self.sync().p2p_resume().await {
+                        log::warn!("[p2p] unlock resume skipped: {e}");
+                    }
                     // Pull remote changes the moment the vault opens so the UI
                     // reflects other-device edits immediately (event-driven,
                     // not waiting on the 30-min idle cadence). Spawned off the
@@ -990,14 +1007,12 @@ impl VaultState {
         self.autosync
             .activate(device_id, devkey_seal, enroll_vk)
             .await;
-        // Re-arm P2P when a lock/background teardown left the enabled
-        // flag set; inert when the user explicitly disabled the feature.
-        #[cfg(feature = "p2p")]
-        if self.p2p.is_enabled() {
-            let _ = self.sync().p2p_resume().await;
-        }
         if self.autosync_lock_generation.load(Ordering::SeqCst) != unlock_generation {
             self.autosync.deactivate().await;
+            // A lock that raced a resume leaves the endpoint running with
+            // a live meta IKM: tear it down with the session (review B2).
+            #[cfg(feature = "p2p")]
+            self.p2p.stop().await;
             return false;
         }
         true
@@ -1034,8 +1049,6 @@ impl VaultState {
         // Stop cover timer + auto-sync first
         self.stop_cover_timer().await;
         self.autosync.deactivate().await;
-        #[cfg(feature = "p2p")]
-        self.p2p.stop().await;
         self.cover_pending.store(false, Ordering::Relaxed);
         self.cover_session.fetch_add(1, Ordering::Relaxed);
 
@@ -1043,6 +1056,13 @@ impl VaultState {
         if let Some(ref mut handle) = *guard {
             handle.lock();
         }
+
+        // Stop P2P only after the handle locked: a resume that passed the
+        // unlock check can no longer start after this point (review B2).
+        // The write lock stays held across the stop, so a concurrent
+        // resume's snapshot blocks until lock() completes.
+        #[cfg(feature = "p2p")]
+        self.p2p.stop().await;
         // Bump under the write lock so an unlock tail that read the
         // pre-lock handle cannot activate autosync after handle.lock().
         self.autosync_lock_generation.fetch_add(1, Ordering::SeqCst);
@@ -2681,6 +2701,39 @@ mod p2p_enable_tests {
             "resume must not rotate the per-vault NodeId"
         );
         state.sync().p2p_disable().await;
+    }
+
+    /// Process-kill simulation: the persisted flag survives a fresh state
+    /// instance, so the unlock tail must re-arm the endpoint (ADR 0123
+    /// startup dial).
+    #[tokio::test]
+    async fn p2p_resume_after_process_restart_rearms_from_persisted_flag() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let _ = unlocked_state(&dir).await;
+        let state = unlocked_state(&dir).await;
+        attach_bare_remote(dir.path(), bare.path());
+        {
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let _ = repo.branch("main", &head, true);
+            let mut remote = repo.find_remote("origin").unwrap();
+            remote
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .unwrap();
+        }
+
+        state.sync().p2p_enable().await.unwrap();
+        drop(state);
+        // A fresh VaultState models the process restart: memory flags gone.
+        let state2 = unlocked_state(&dir).await;
+        let st = state2.sync().p2p_resume().await.unwrap();
+        assert!(st.running, "unlock-tail resume must re-arm after a restart");
+        state2.sync().p2p_disable().await;
     }
 
     /// After an explicit disable the enabled flag is cleared and resume

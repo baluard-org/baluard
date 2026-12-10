@@ -157,7 +157,12 @@ const SKIPPED_DETAIL: &str = "Pull skipped: uncommitted local changes are blocki
 /// all of them: the frozen-dot wedge lived in exactly the divergence
 /// between two inline copies of this logic. Returns (fresh, detail) —
 /// fresh = the pull applied remote state (success bookkeeping).
-fn apply_pull_outcome(g: &mut Inner, r: PullReport, facts: PullFacts) -> (bool, Option<String>) {
+fn apply_pull_outcome(
+    g: &mut Inner,
+    r: PullReport,
+    facts: PullFacts,
+    paused: &std::sync::atomic::AtomicBool,
+) -> (bool, Option<String>) {
     match r {
         PullReport::Pulled | PullReport::UpToDate | PullReport::KeptLocal => {
             g.access_denied_streak = 0;
@@ -213,6 +218,7 @@ fn apply_pull_outcome(g: &mut Inner, r: PullReport, facts: PullFacts) -> (bool, 
             if !facts.pending_conflicts.is_empty() {
                 g.pending_conflicts = facts.pending_conflicts;
                 g.state = AutoSyncState::NeedsDecision;
+                paused.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             (false, None)
         }
@@ -328,6 +334,10 @@ pub struct AutoSyncHandle {
     /// racing index.lock / ref updates / checkout → corruption. try_lock'd in
     /// fire_sync and background_loop; the loser bails out cleanly.
     cycle_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Conflict-pause mirror for the P2P supervisor (no handle borrow):
+    /// true while `state == NeedsDecision`. Advisory — a stale true just
+    /// skips dial passes until the next transition refreshes it.
+    paused_flag: Arc<std::sync::atomic::AtomicBool>,
     /// Bumped once per successful sync cycle (full cycle, pull-only, or
     /// background pull). The P2P supervisor subscribes to dial enrolled
     /// peers after every landed commit or pull (p2p-nodeid-discovery).
@@ -409,6 +419,7 @@ impl AutoSyncHandle {
                 generation: 0,
             })),
             cycle_lock: Arc::new(tokio::sync::Mutex::new(())),
+            paused_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -517,11 +528,13 @@ impl AutoSyncHandle {
         if g.pending_conflicts.is_empty() {
             if !g.active || !g.auto_enabled {
                 g.state = AutoSyncState::Idle;
+                self.clear_paused();
                 return;
             }
             // Re-sync: the merge commit + any queued mutations. Going to Dirty
             // arms the debounce; pending (if any nudges landed) is preserved.
             g.state = AutoSyncState::Dirty;
+            self.clear_paused();
             // Arm a fresh debounce so the push happens promptly.
             // Retire any pending timer by generation (never abort: the
             // task may already be inside fire_sync holding cycle_lock).
@@ -805,6 +818,7 @@ impl AutoSyncHandle {
         g.generation = g.generation.wrapping_add(1);
         g.active = false;
         g.state = AutoSyncState::Idle;
+        self.clear_paused();
         g.pending = 0;
         // A fresh session starts with a clean slate: a denial streak from
         // the previous unlock must not survive a lock/relock (review F6).
@@ -887,6 +901,21 @@ impl AutoSyncHandle {
         Ok(())
     }
 
+    /// Pause mirror for the P2P supervisor context.
+    pub fn paused_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.paused_flag)
+    }
+
+    /// Shared cycle lock for the P2P supervisor context.
+    pub fn cycle_lock_handle(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.cycle_lock)
+    }
+
+    fn clear_paused(&self) {
+        self.paused_flag
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub async fn cycle_lock_owned(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.cycle_lock).lock_owned().await
     }
@@ -949,7 +978,7 @@ impl AutoSyncHandle {
         // alone once left the mobile toast guessing (2026-11-13 incident).
         let (report, detail, fresh) = match outcome {
             Ok(Ok(Ok((r, facts)))) => {
-                let (fresh, detail) = apply_pull_outcome(&mut g, r, facts);
+                let (fresh, detail) = apply_pull_outcome(&mut g, r, facts, &self.paused_flag);
                 (r, detail, fresh)
             }
             Ok(Ok(Err(ref e))) => {
@@ -1433,7 +1462,7 @@ impl AutoSyncHandle {
             }
             match outcome {
                 Ok(Ok(Ok((r, facts)))) => {
-                    let (f, _) = apply_pull_outcome(&mut g, r, facts);
+                    let (f, _) = apply_pull_outcome(&mut g, r, facts, &self.paused_flag);
                     fresh = f;
                 }
                 Ok(Ok(Err(ref e))) => {
@@ -2274,8 +2303,9 @@ mod tests {
         );
 
         let handle = AutoSyncHandle::new(&clone_path);
+        let paused = handle.paused_flag();
         let mut inner = handle.inner.blocking_lock();
-        let (fresh, _) = apply_pull_outcome(&mut inner, report, facts);
+        let (fresh, _) = apply_pull_outcome(&mut inner, report, facts, &paused);
         assert!(!fresh, "paused pull must not advance last_sync");
         assert_eq!(inner.state, AutoSyncState::NeedsDecision);
         assert_eq!(inner.pending_conflicts.len(), 1);

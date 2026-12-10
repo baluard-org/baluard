@@ -569,6 +569,12 @@ fun App(
                 // before any other sync event can fire.
                 runCatching { Entitlements.refresh() }.getOrNull()?.let { ent ->
                     auth.applyAutosyncPolicy(ent.syncUnlocked)
+                    // P2P rides the same gate (review R7): a lapsed trial
+                    // or lost entitlement must stop the endpoint, not keep
+                    // syncing behind the locked settings card.
+                    if (!ent.p2pUnlocked) {
+                        auth.vault()?.let { v -> runCatching { repo.p2pDisable(v) } }
+                    }
                 }
             }
             auth.vault()?.let { v ->

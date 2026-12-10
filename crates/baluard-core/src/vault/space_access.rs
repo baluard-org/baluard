@@ -822,6 +822,7 @@ impl<'a> SpaceAccessMut<'a> {
         // the post-marker save reads nothing from disk.
         let device_names = self.0.stored_device_names()?;
         let p2p_node_ids = self.0.stored_p2p_node_ids()?;
+        let p2p_enabled = self.0.stored_p2p_enabled()?;
         let avatar_path = self.0.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
             .exists()
@@ -863,6 +864,7 @@ impl<'a> SpaceAccessMut<'a> {
             } else {
                 Some(p2p_node_ids)
             },
+            p2p_enabled,
         )?;
         files += 1;
         self.0.peers().save_contacts(&contacts)?;

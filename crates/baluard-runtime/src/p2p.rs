@@ -76,22 +76,46 @@ struct ActiveNode {
 /// The session-stable inputs the supervisor needs to refresh the peer
 /// roster itself (it decrypts settings.enc with the captured meta IKM —
 /// the devkey seal is NOT enough, settings.enc is root-domain).
+/// Sync-side material the supervisor reads fresh on every dial pass.
+/// Capturing it once left a stale meta IKM after a key rotation, which
+/// silently froze the roster (revoked peers stayed authorized).
+#[derive(Clone)]
+pub(crate) struct P2pMaterial {
+    pub meta_ikm: zeroize::Zeroizing<[u8; 64]>,
+    pub devkey_seal: Option<[u8; 32]>,
+    pub device_id: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct SupervisorContext {
     pub vault_path: PathBuf,
-    pub own_device_id: String,
-    pub dial_device_id: String,
-    pub devkey_seal: Option<[u8; 32]>,
-    pub meta_ikm: zeroize::Zeroizing<[u8; 64]>,
     pub cycle_success: tokio::sync::watch::Receiver<u64>,
+    /// Conflict pause mirror: dials stop while autosync is paused.
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
+    /// Serializes supervisor transfers against manual sync cycles.
+    pub cycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Lazy P2P node manager. Pays zero network/battery cost until `start` is called.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct P2pManager {
     inner: Arc<Mutex<Option<ActiveNode>>>,
     enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Latest sync-side material, pushed by the domain whenever it reads
+    /// it fresh (enable, resume, roster refresh). None = not armed.
+    material: Arc<tokio::sync::watch::Sender<Option<P2pMaterial>>>,
     last_seen: Arc<Mutex<HashMap<NodeId, u64>>>,
+}
+
+impl Default for P2pManager {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+            enabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            material: Arc::new(tokio::sync::watch::channel(None).0),
+            last_seen: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
 }
 
 /// Read the peer NodeId map straight from settings.enc without a vault
@@ -143,6 +167,18 @@ impl P2pManager {
         self.enabled.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Push fresh sync-side material; the supervisor picks it up on the
+    /// next dial pass. None disarms (disable).
+    pub(crate) fn set_material(&self, m: Option<P2pMaterial>) {
+        // send_replace, not send: the channel has no receivers, and send
+        // refuses to store once the last one drops.
+        self.material.send_replace(m);
+    }
+
+    fn material(&self) -> Option<P2pMaterial> {
+        self.material.borrow().clone()
+    }
+
     pub async fn running(&self) -> bool {
         self.inner.lock().await.is_some()
     }
@@ -172,6 +208,8 @@ impl P2pManager {
 
     /// Start the `iroh` endpoint on the per-vault derived node seed with the
     /// enrolled peer NodeIds as the roster, and spawn the dial supervisor.
+    /// Does not touch the enabled flag: the domain owns it, so a disable
+    /// racing a resume cannot silently re-arm the feature.
     pub(crate) async fn start(
         &self,
         node_seed: &[u8; 32],
@@ -241,7 +279,6 @@ impl P2pManager {
             accept_task,
             supervisor_task,
         });
-        self.set_enabled(true);
         Ok(node_id)
     }
 
@@ -344,6 +381,7 @@ impl P2pManager {
 /// pull that may carry newly published NodeIds), and the interval fallback
 /// for peer appearance while idle. Exits when the endpoint stops.
 async fn supervise(mgr: P2pManager, ctx: SupervisorContext) {
+    eprintln!("[probe] supervise entry");
     let mut cycle = ctx.cycle_success.clone();
     loop {
         dial_roster(&mgr, &ctx).await;
@@ -363,14 +401,36 @@ async fn supervise(mgr: P2pManager, ctx: SupervisorContext) {
 }
 
 async fn dial_roster(mgr: &P2pManager, ctx: &SupervisorContext) {
-    let map = match decrypt_p2p_node_ids(&ctx.meta_ikm, &ctx.vault_path) {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    let ids = peer_node_ids_from_map(&map, &ctx.own_device_id);
-    if ids.is_empty() {
+    // A conflict pause means the git side refuses remote tips; integrating
+    // P2P tips behind its back would race the resolution flow.
+    if ctx.paused.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    // Serialize against manual p2p_sync / sync cycles the way the domain
+    // path does, so a supervisor pass cannot interleave a cycle.
+    let _cycle = ctx.cycle_lock.clone().lock_owned().await;
+    let Some(mat) = mgr.material() else {
+        eprintln!("[probe] dial_roster: no material");
+        return;
+    };
+    let map = match decrypt_p2p_node_ids(&mat.meta_ikm, &ctx.vault_path) {
+        Ok(m) => {
+            eprintln!("[probe] dial_roster: map ok, {} entries", m.len());
+            m
+        }
+        // Fail closed: an undecryptable map (key rotation with a stale
+        // snapshot) must clear the roster rather than keep stale peers
+        // authorized. The domain refreshes the material on its next
+        // fresh read.
+        Err(e) => {
+            eprintln!("[probe] dial_roster: decrypt failed: {e}");
+            mgr.update_peer_node_ids(std::iter::empty()).await;
+            return;
+        }
+    };
+    let ids = peer_node_ids_from_map(&map, &mat.device_id);
+    // Always publish the refreshed roster, including the empty set: the
+    // last revoked peer must not linger on the authorizer.
     mgr.update_peer_node_ids(ids.iter().copied()).await;
     for peer in ids {
         let _ = mgr
@@ -378,8 +438,8 @@ async fn dial_roster(mgr: &P2pManager, ctx: &SupervisorContext) {
                 peer,
                 "main",
                 &ctx.vault_path,
-                &ctx.dial_device_id,
-                ctx.devkey_seal,
+                &mat.device_id,
+                mat.devkey_seal,
             )
             .await;
     }
@@ -568,13 +628,16 @@ mod tests {
 
         let mgr = P2pManager::new();
         let derived = P2pManager::derive_node_seed(&[6u8; 32], "vault-sup").unwrap();
+        mgr.set_material(Some(P2pMaterial {
+            meta_ikm,
+            devkey_seal: None,
+            device_id: "self-device".into(),
+        }));
         let ctx = SupervisorContext {
             vault_path: vault_path.clone(),
-            own_device_id: "self-device".into(),
-            dial_device_id: "dial-dev".into(),
-            devkey_seal: None,
-            meta_ikm,
             cycle_success: cycle_rx,
+            paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cycle_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         mgr.start(&derived, vault_path.clone(), &[], Some(ctx))
             .await

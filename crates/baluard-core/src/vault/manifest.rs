@@ -504,6 +504,11 @@ pub struct EncryptedSettings {
     /// entry on `p2p enable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_node_ids: Option<std::collections::HashMap<String, String>>,
+    /// Whether this device wants P2P sync armed (ADR 0123 startup dial).
+    /// Survives process restarts so unlock can resume the endpoint; the
+    /// in-memory manager flag stays the UI status mirror.
+    #[serde(default)]
+    pub p2p_enabled: bool,
 }
 
 /// Vault enrollment policy for new device joins.

@@ -760,12 +760,37 @@ impl<'a> SyncHandle<'a> {
             let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
                 return;
             };
-            if let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path) {
-                let device_id = crate::bridge_policy::first_device_id(&self.0.vault_path);
-                let ids = crate::p2p::peer_node_ids_from_map(&map, &device_id);
-                self.0.p2p.update_peer_node_ids(ids).await;
+            let (unlocked, auth) = self.snapshot_sync_auth().await;
+            let device_id = auth
+                .device_id
+                .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
+            match crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path) {
+                Ok(map) => {
+                    let ids = crate::p2p::peer_node_ids_from_map(&map, &device_id);
+                    self.0.p2p.update_peer_node_ids(ids).await;
+                    // Refresh the supervisor's material so a rotation
+                    // during this session heals on the next dial pass
+                    // (review B1).
+                    if unlocked {
+                        self.0.p2p.set_material(Some(crate::p2p::P2pMaterial {
+                            meta_ikm,
+                            devkey_seal: self.devkey_seal_for_p2p().await,
+                            device_id,
+                        }));
+                    }
+                }
+                // Undecryptable after a rotation: fail closed until the
+                // material refreshes.
+                Err(_) => self.0.p2p.update_peer_node_ids(std::iter::empty()).await,
             }
         }
+    }
+
+    /// Current devkey seal for the supervisor context (fresh per refresh).
+    #[cfg(feature = "p2p")]
+    async fn devkey_seal_for_p2p(&self) -> Option<[u8; 32]> {
+        let g = self.0.inner.read().await;
+        g.as_ref().and_then(|h| h.devkey_seal()).as_deref().copied()
     }
 
     /// Captured meta IKM for the settings-decryption helpers; None while
@@ -949,12 +974,29 @@ impl<'a> SyncHandle<'a> {
                 .device_id
                 .clone()
                 .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
+            // Enable publishes settings.enc, which the commit policy
+            // reserves for owners/admins; an Editor would commit a file
+            // every peer refuses.
+            if !device_can_publish_settings(&self.0.vault_path, &device_id) {
+                return Err(BaluardError::Sync(baluard_core::error::SyncError::Git(
+                    "P2P sync requires an owner or admin role on this vault".into(),
+                )));
+            }
             // Pull first so peer NodeId entries and roster deltas are
             // current before the roster is built (p2p-nodeid-discovery
             // decision 3). Best-effort: a first-ever enable may have no
             // remote yet.
             let _ = self.0.autosync.pull_now_detailed(device_id.clone()).await;
-            let node_id = self.p2p_start_core(&auth).await?;
+            let node_id = match self.p2p_start_core(&auth).await {
+                Ok(id) => id,
+                Err(e) => {
+                    self.0.p2p.set_material(None);
+                    return Err(e);
+                }
+            };
+            // start() no longer arms the flag (a disable racing a resume
+            // must win), so enable owns it explicitly.
+            self.0.p2p.set_enabled(true);
             // Publish this device's NodeId into the encrypted map. The
             // nudge carries settings.enc through the signed-commit path;
             // peers learn the new NodeId on their next pull.
@@ -968,6 +1010,18 @@ impl<'a> SyncHandle<'a> {
                                 "p2p publish: {e}"
                             )))
                         })?;
+                }
+            }
+            // Persist the armed flag so a process kill (mobile) resumes
+            // the endpoint at the next unlock (ADR 0123 startup dial).
+            {
+                let g = self.0.inner.read().await;
+                if let Some(handle) = g.as_ref() {
+                    handle.set_p2p_enabled(true).map_err(|e| {
+                        BaluardError::Sync(baluard_core::error::SyncError::Git(format!(
+                            "p2p persist: {e}"
+                        )))
+                    })?;
                 }
             }
             self.0.autosync.nudge(device_id).await;
@@ -985,7 +1039,22 @@ impl<'a> SyncHandle<'a> {
     pub async fn p2p_resume(&self) -> Result<crate::p2p::P2pStatus, BaluardError> {
         #[cfg(feature = "p2p")]
         {
-            if !self.0.p2p.is_enabled() || self.0.p2p.status().await.running {
+            // Source of truth is the persisted flag: it survives process
+            // restarts, so unlock resumes a phone-killed endpoint (ADR 0123
+            // startup dial). A lock racing the start below bumps the
+            // generation and the re-check tears the endpoint back down.
+            let generation = self
+                .0
+                .autosync_lock_generation
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let persisted = {
+                let g = self.0.inner.read().await;
+                match g.as_ref() {
+                    Some(handle) => handle.stored_p2p_enabled()?,
+                    None => false,
+                }
+            };
+            if !persisted || self.0.p2p.status().await.running {
                 return Ok(self.0.p2p.status().await);
             }
             let (unlocked, auth) = self.snapshot_sync_auth().await;
@@ -993,6 +1062,15 @@ impl<'a> SyncHandle<'a> {
                 return Ok(self.0.p2p.status().await);
             }
             self.p2p_start_core(&auth).await?;
+            let still_unlocked = self
+                .0
+                .autosync_lock_generation
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == generation;
+            // A disable that raced the start leaves enabled=false; honor it.
+            if !still_unlocked || !self.0.p2p.is_enabled() {
+                self.0.p2p.stop().await;
+            }
             Ok(self.0.p2p.status().await)
         }
         #[cfg(not(feature = "p2p"))]
@@ -1025,13 +1103,19 @@ impl<'a> SyncHandle<'a> {
         let current_map =
             crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path).unwrap_or_default();
         let peers = crate::p2p::peer_node_ids_from_map(&current_map, &device_id);
+        // Arm the supervisor's material BEFORE the endpoint starts so the
+        // first dial pass sees current sync-side state; the domain
+        // refreshes it whenever it reads the map fresh.
+        self.0.p2p.set_material(Some(crate::p2p::P2pMaterial {
+            meta_ikm: meta_ikm.clone(),
+            devkey_seal: auth.devkey_seal.as_deref().copied(),
+            device_id: device_id.clone(),
+        }));
         let ctx = crate::p2p::SupervisorContext {
             vault_path: self.0.vault_path.clone(),
-            own_device_id: device_id.clone(),
-            dial_device_id: device_id,
-            devkey_seal: auth.devkey_seal.as_deref().copied(),
-            meta_ikm,
             cycle_success: self.0.autosync.subscribe_cycle_success(),
+            paused: self.0.autosync.paused_flag(),
+            cycle_lock: self.0.autosync.cycle_lock_handle(),
         };
         self.0
             .p2p
@@ -1044,7 +1128,18 @@ impl<'a> SyncHandle<'a> {
         #[cfg(feature = "p2p")]
         {
             self.0.p2p.set_enabled(false);
+            // Disarm the supervisor material before the teardown so no
+            // in-flight dial pass can race the stop.
+            self.0.p2p.set_material(None);
             self.0.p2p.stop().await;
+            // Persist the cleared flag: resume must stay inert across a
+            // process restart.
+            {
+                let g = self.0.inner.read().await;
+                if let Some(handle) = g.as_ref() {
+                    let _ = handle.set_p2p_enabled(false);
+                }
+            }
             self.0.p2p.status().await
         }
         #[cfg(not(feature = "p2p"))]
@@ -1112,6 +1207,36 @@ impl<'a> SyncHandle<'a> {
             )))
         }
     }
+}
+
+/// Whether this device may publish settings.enc (P2P enable does).
+/// Legacy personal vaults have no members subtree and stay
+/// admin-equivalent; in strict vaults an unbound device is a pending
+/// joiner and must not enable P2P.
+#[cfg(feature = "p2p")]
+fn device_can_publish_settings(vault_path: &std::path::Path, device_id: &str) -> bool {
+    use baluard_core::vault::members::{list_device_bindings, list_members};
+    let Ok(members) = list_members(vault_path) else {
+        return true;
+    };
+    if members.is_empty() {
+        return true;
+    }
+    let Ok(device_uuid) = uuid::Uuid::parse_str(device_id) else {
+        return false;
+    };
+    for member in members {
+        for binding in list_device_bindings(vault_path, member.id) {
+            if binding.device_id == device_uuid {
+                return matches!(
+                    member.role,
+                    baluard_core::vault::members::MemberRole::Owner
+                        | baluard_core::vault::members::MemberRole::Admin
+                );
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
