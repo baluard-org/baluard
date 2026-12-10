@@ -108,6 +108,9 @@ impl<A: std::io::Write, B: std::io::Write> std::io::Write for MultiWriter<A, B> 
     }
 }
 
+#[cfg(unix)]
+mod notify;
+
 fn main() -> anyhow::Result<()> {
     // HID-enumerate child mode (hwkey::fido): must run before any daemon
     // state exists; a parent spawns us to keep IOKit crashes out of the
@@ -413,6 +416,12 @@ async fn run(socket_path: &str, vault_path: &str, active_slug: &Option<String>) 
 
     log::info!("baluard-daemon listening on {socket_path}");
     log::info!("Vault path: {vault_path}");
+
+    // Type=notify readiness: systemd holds `restart`/`start` open until this
+    // lands, so CLI commands chained after the restart cannot race the bind.
+    // Unset NOTIFY_SOCKET (plain runs, e2e) keeps this a no-op.
+    #[cfg(unix)]
+    let _ = notify::notify_ready();
 
     // MCP agent endpoint (ADR 0116). Loopback-only; bind failure is
     // logged and non-fatal so the vault IPC service survives, and
