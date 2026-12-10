@@ -241,4 +241,6 @@ async function main() {
   await controller.start({ relays, identSeedB64: seedB64 });
 }
 
-void main();
+// Auto-boot only on the real pairing page; importing this module from
+// tests must not start the flow (it would need the chrome mock).
+if (document.getElementById("pair-root")) void main();

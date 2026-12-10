@@ -58,4 +58,25 @@ describe("showStates holding-state safety", () => {
     showStates(ui, "sas_holding", null);
     expect(hidden(ui.actions)).toBe(false);
   });
+
+  it("paired renders success and the persist-failure variant", () => {
+    const ui = makeUi();
+    showStates(ui, "paired", { persistFailed: false });
+    expect(ui.status.textContent).not.toBe("");
+    expect(hidden(ui.ttl)).toBe(true);
+    const ui2 = makeUi();
+    showStates(ui2, "paired", { persistFailed: true });
+    expect(ui2.status.textContent).not.toBe(ui.status.textContent);
+  });
+
+  it("frame-driven holding keeps buttons hidden once awaitingPhone is sticky", () => {
+    const ui = makeUi();
+    showStates(ui, "sas", { digits: "1", fingerprint: "f" });
+    showStates(ui, "sas_holding", { awaitingPhone: true });
+    expect(hidden(ui.actions)).toBe(true);
+    // A later no-data holding emission (approval frame arrived) must
+    // not flash the buttons back: the controller now passes the flag.
+    showStates(ui, "sas_holding", { awaitingPhone: true });
+    expect(hidden(ui.actions)).toBe(true);
+  });
 });

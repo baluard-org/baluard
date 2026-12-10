@@ -460,7 +460,7 @@ internal val FR: Map<String, String> = mapOf(
     "settings.tetherPaired" to "Associé : {0}",
     "settings.tetherPairingId" to "Association {0}",
     "settings.tetherListening" to "En attente du navigateur…",
-    "settings.tetherEnded" to "Session terminée.",
+    "settings.tetherUnreachable" to "Navigateur associé injoignable, nouvelle tentative.",
     "settings.tetherFailed" to "Échec de l'association : {0}",
     "settings.tetherSasTitle" to "Confirmez le code",
     "settings.tetherSasHint" to "Comparez-le au code affiché par le navigateur que vous venez de scanner.",

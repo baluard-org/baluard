@@ -1,10 +1,13 @@
 package app.baluard.mobile.tether
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import app.baluard.mobile.MobileTether
 import app.baluard.mobile.mobileTetherNew
 import app.baluard.mobile.mobileTetherResume
 import app.baluard.mobile.platform.Clock
 import app.baluard.mobile.platform.TetherSocket
+import app.baluard.mobile.platform.platformLogE
 import app.baluard.mobile.platform.TetherSocketClosed
 import app.baluard.mobile.platform.tetherSocket
 import kotlin.io.encoding.Base64
@@ -122,7 +125,9 @@ class TetherPairingFlow(
                 extKey = pin.extKey,
                 pairingIdB64 = pin.pairingIdB64,
                 sessionRidB64 = pin.sessionRidB64,
-                sessionStaticB64 = pin.sessionStaticB64,
+                // The static rides the object accessor, not the pin
+                // record, so a generated toString can never print it.
+                sessionStaticB64 = ffi.sessionStaticB64(),
             )
         this.record = record
         runCatching { socket.close() }
@@ -137,12 +142,17 @@ class TetherPairingFlow(
      * redialled in a loop - the phone is reachable whenever this
      * coroutine runs.
      */
-    suspend fun serveSessions() {
+    /**
+     * [onFaults] reports the consecutive-fault count so the UI can
+     * flag the browser as unreachable; 0 means serving recovered.
+     */
+    suspend fun serveSessions(onFaults: (Int) -> Unit = {}) {
         val ffi = ffi ?: throw TetherFailed("phase")
         val record = record ?: throw TetherFailed("phase")
         // Exponential backoff so a refusing relay or an offline
         // network cannot hot-loop on a process-lifetime scope.
         var backoffMs = 1_000L
+        var faults = 0
         while (!closed) {
             val sock = tetherSocket()
             val connectedAt = now()
@@ -156,6 +166,10 @@ class TetherPairingFlow(
                     if (now() - connectedAt > SESSION_IDLE_MS) backoffMs = 1_000L
                     val msg1 = sock.receive(SESSION_IDLE_MS) ?: continue
                     sock.send(ffi.sessionAnswer(msg1))
+                    if (faults > 0) {
+                        faults = 0
+                        onFaults(0)
+                    }
                     backoffMs = 1_000L
                     while (true) {
                         val frame = sock.receive(SESSION_IDLE_MS) ?: break
@@ -166,15 +180,23 @@ class TetherPairingFlow(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: TetherSocketClosed) {
-                // Relay idled the room or the extension closed it.
-            } catch (_: TetherFailed) {
+            } catch (e: TetherSocketClosed) {
+                faults += 1
+                onFaults(faults)
+                platformLogE(LOG_TAG, "session room closed (fault $faults)")
+            } catch (e: TetherFailed) {
                 // Junk handshake frame: the next dial arms a fresh responder.
-            } catch (_: Exception) {
+                faults += 1
+                onFaults(faults)
+                platformLogE(LOG_TAG, "bad handshake frame (fault $faults): ${e.message}")
+            } catch (e: Exception) {
                 // Uniffi faults surface as generated exceptions the
                 // common source set cannot name; any of them means
                 // this handshake failed - the next dial arms a fresh
                 // responder.
+                faults += 1
+                onFaults(faults)
+                platformLogE(LOG_TAG, "serve fault $faults: ${e.message ?: "unknown"}")
             } finally {
                 runCatching { sock.close() }
             }
@@ -189,6 +211,8 @@ class TetherPairingFlow(
         runCatching { socket.close() }
     }
 }
+
+private const val LOG_TAG = "tether"
 
 /** The extension pings {"t":"ping","ts":<n>}; echo the same ts back. */
 fun echoPong(receivedJson: String): String {
@@ -207,6 +231,17 @@ fun echoPong(receivedJson: String): String {
 object TetherStore {
     private val prefs = app.baluard.mobile.platform.TetherPrefs()
     private const val KEY = "pairedBrowser"
+
+    /** Serve faults in a row before the UI flags the browser unreachable. */
+    private const val UNREACHABLE_FAULTS = 3
+
+    /**
+     * Compose-observed: true after [UNREACHABLE_FAULTS] consecutive
+     * serve faults, false again on a served handshake. The settings
+     * card reads it to tell the user the browser cannot be reached.
+     */
+    var unreachable by androidx.compose.runtime.mutableStateOf(false)
+        private set
 
     @Volatile
     private var flow: TetherPairingFlow? = null
@@ -232,9 +267,10 @@ object TetherStore {
         this.flow = flow
         this.lastRecord = record
         prefs.put(KEY, encodeRecord(record))
+        unreachable = false
         serveJob = scope.launch {
             try {
-                flow.serveSessions()
+                flow.serveSessions { faults -> unreachable = faults >= UNREACHABLE_FAULTS }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Throwable) {

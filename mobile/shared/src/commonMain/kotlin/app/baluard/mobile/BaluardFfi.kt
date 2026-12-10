@@ -214,6 +214,7 @@ interface MobileTetherInterface {
     fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
     fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
     fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
+    fun sessionStaticB64(): kotlin.String
 }
 
 expect fun mobileTetherNew(): MobileTether
@@ -423,6 +424,7 @@ expect class MobileTether : MobileTetherInterface {
     override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
     override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
     override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
+    override fun sessionStaticB64(): kotlin.String
     fun close()
 }
 
@@ -491,7 +493,6 @@ data class MobileTetherPin(
     var extKey: kotlin.ByteArray,
     var pairingIdB64: kotlin.String,
     var sessionRidB64: kotlin.String,
-    var sessionStaticB64: kotlin.String,
 )
 
 data class MobileTetherSas(

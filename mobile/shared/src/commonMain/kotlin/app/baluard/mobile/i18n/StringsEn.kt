@@ -469,7 +469,7 @@ internal val EN: Map<String, String> = mapOf(
     "settings.tetherPaired" to "Paired: {0}",
     "settings.tetherPairingId" to "Pairing {0}",
     "settings.tetherListening" to "Listening for the browser…",
-    "settings.tetherEnded" to "Session ended.",
+    "settings.tetherUnreachable" to "Paired browser unreachable, retrying.",
     "settings.tetherFailed" to "Pairing failed: {0}",
     "settings.tetherSasTitle" to "Confirm the code",
     "settings.tetherSasHint" to "Match it against the code on the browser you just scanned.",

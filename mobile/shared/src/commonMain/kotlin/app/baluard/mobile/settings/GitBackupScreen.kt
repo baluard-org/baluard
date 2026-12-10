@@ -1106,6 +1106,14 @@ private fun PairedBrowsersCard() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        if (TetherStore.unreachable) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                t("settings.tetherUnreachable"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BaluardOutlinedButton(

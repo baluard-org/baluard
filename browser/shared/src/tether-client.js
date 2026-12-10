@@ -44,9 +44,11 @@ export function createPairingController({
     ridB64: null,
     frameChain: null,
     confirmSent: false,
+    awaitingPhone: false,
   };
 
   const TERMINAL = new Set(["paired", "failed", "expired"]);
+const PERSIST_TIMEOUT_MS = 2000;
 
   function setState(phase, data = null) {
     if (TERMINAL.has(ctx.phase)) return;
@@ -134,7 +136,7 @@ export function createPairingController({
         case "sas":
         case "sas_holding": {
           ctx.phase = "sas_holding";
-          ctx.onState("sas_holding");
+          ctx.onState("sas_holding", { awaitingPhone: ctx.awaitingPhone });
           const res = await ctx.call("tether_on_approval", { approval_b64: b64, now_ms: t });
           if (TERMINAL.has(ctx.phase)) return;
           // Exactly one of this call or confirmSas sees the released
@@ -160,7 +162,12 @@ export function createPairingController({
           let persistFailed = false;
           if (pins && ctx.persist) {
             try {
-              await ctx.persist({ pins, relays: ctx.relays, pairedAt: ctx.now() });
+              // chrome.storage writes have hung in the wild; a stuck
+              // persist must not leave the tab on "completing".
+              await Promise.race([
+                ctx.persist({ pins, relays: ctx.relays, pairedAt: ctx.now() }),
+                new Promise((resolve) => setTimeout(resolve, PERSIST_TIMEOUT_MS)),
+              ]);
             } catch {
               persistFailed = true;
             }
@@ -238,6 +245,7 @@ export function createPairingController({
           // Extension confirmed first; the approval rides the phone's
           // frame. Tag the state so the UI hides the buttons and does
           // not re-read the SAS digits (B3/N1).
+          ctx.awaitingPhone = true;
           setState("sas_holding", { awaitingPhone: true });
         }
       } catch {

@@ -280,6 +280,7 @@ actual class MobileTether(private val inner: MobileTetherInterface, private val 
     actual override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionAnswer(msg1) }
     actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionOpen(frame) }
     actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionSeal(plaintext) }
+    actual override fun sessionStaticB64(): kotlin.String = mapIosErrors { inner.sessionStaticB64() }
     actual fun close() = onClose()
 }
 

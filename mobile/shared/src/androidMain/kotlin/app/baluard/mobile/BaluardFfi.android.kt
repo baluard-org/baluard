@@ -72,8 +72,8 @@ private fun MobileSyncStatus.toUniffi(): UniffiMobileSyncStatus = UniffiMobileSy
 private fun UniffiMobileSyncStatus.toCommon(): MobileSyncStatus = MobileSyncStatus(active = active, state = state, lastSync = lastSync, pending = pending)
 private fun MobileTetherBegin.toUniffi(): UniffiMobileTetherBegin = UniffiMobileTetherBegin(msg1 = msg1, relays = relays, ridB64 = ridB64)
 private fun UniffiMobileTetherBegin.toCommon(): MobileTetherBegin = MobileTetherBegin(msg1 = msg1, relays = relays, ridB64 = ridB64)
-private fun MobileTetherPin.toUniffi(): UniffiMobileTetherPin = UniffiMobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64, sessionStaticB64 = sessionStaticB64)
-private fun UniffiMobileTetherPin.toCommon(): MobileTetherPin = MobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64, sessionStaticB64 = sessionStaticB64)
+private fun MobileTetherPin.toUniffi(): UniffiMobileTetherPin = UniffiMobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64)
+private fun UniffiMobileTetherPin.toCommon(): MobileTetherPin = MobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64)
 private fun MobileTetherSas.toUniffi(): UniffiMobileTetherSas = UniffiMobileTetherSas(msg3 = msg3, sas = sas, fingerprint = fingerprint)
 private fun UniffiMobileTetherSas.toCommon(): MobileTetherSas = MobileTetherSas(msg3 = msg3, sas = sas, fingerprint = fingerprint)
 private fun PassphraseConfig.toUniffi(): UniffiPassphraseConfig = UniffiPassphraseConfig(wordCount = wordCount, separator = separator, upper = upper, number = number, symbol = symbol)
@@ -299,6 +299,7 @@ actual class MobileTether(internal val inner: UniffiMobileTether) : MobileTether
     actual override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionAnswer(msg1) }
     actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionOpen(frame) }
     actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionSeal(plaintext) }
+    actual override fun sessionStaticB64(): kotlin.String = mapUniffiErrors { inner.sessionStaticB64() }
     actual override fun close() = inner.close()
 }
 

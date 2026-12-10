@@ -431,7 +431,7 @@ internal val PT: Map<String, String> = mapOf(
     "settings.tetherPaired" to "Emparelhado: {0}",
     "settings.tetherPairingId" to "Emparelhamento {0}",
     "settings.tetherListening" to "Aguardando o navegador…",
-    "settings.tetherEnded" to "Sessão encerrada.",
+    "settings.tetherUnreachable" to "Navegador pareado inalcançável, tentando novamente.",
     "settings.tetherFailed" to "Falha no emparelhamento: {0}",
     "settings.tetherSasTitle" to "Confirme o código",
     "settings.tetherSasHint" to "Compare com o código do navegador que você acabou de escanear.",

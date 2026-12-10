@@ -231,6 +231,18 @@ describe("pairing controller", () => {
     await ctl.confirmSas();
     expect(fakes.calls.filter((op) => op === "tether_on_user_confirmed").length).toBe(confirmCalls);
     expect(ctl.phase).toBe("sas_holding");
+    // The approval frame arriving later must not flash the buttons:
+    // the frame-driven holding emission carries the sticky flag
+    // (the old code emitted bare sas_holding and the UI showed the
+    // buttons again for a tick).
+    fakes.config.approvalHeld = true;
+    fakes.config.ackB64 = b64(new Uint8Array([7, 7]));
+    ctl.relay.onframe(frame([9, 0, 4]));
+    await vi.advanceTimersByTimeAsync(0);
+    const holdingStates = states.filter(([phase, data]) => phase === "sas_holding");
+    expect(holdingStates.length).toBeGreaterThan(1);
+    expect(holdingStates.at(-1)[1]).toEqual({ awaitingPhone: true });
+    expect(ctl.phase).toBe("completing");
   });
 
   it("polls in every live phase, not just qr/sas/completing (R1)", async () => {

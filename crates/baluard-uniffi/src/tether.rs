@@ -41,10 +41,6 @@ pub struct MobileTetherPin {
     /// the raw bytes).
     pub pairing_id_b64: String,
     pub session_rid_b64: String,
-    /// The phone's per-pairing Noise static, url-safe base64. The
-    /// phone persists this privately (app-internal prefs) so sessions
-    /// survive a process restart; it never travels anywhere else.
-    pub session_static_b64: String,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -129,7 +125,6 @@ impl MobileTether {
                     ext_key,
                     pairing_id_b64,
                     session_rid_b64,
-                    session_static_b64,
                 }),
             }),
         }))
@@ -213,7 +208,6 @@ impl MobileTether {
                 ext_key: pin.ext_key.clone(),
                 pairing_id_b64: b64(pin.pairing_id.expose()),
                 session_rid_b64: b64(pin.session_rid.expose()),
-                session_static_b64: b64(&st.session_static.unwrap()),
             }
         };
         st.pin = Some(record.clone());
@@ -221,6 +215,18 @@ impl MobileTether {
             pairing.finish().map_err(|e| failed(short_reason(&e)))?;
         }
         Ok(record)
+    }
+
+    /// The phone's per-pairing Noise static, url-safe base64. Kept
+    /// off the [MobileTetherPin] record so a generated toString can
+    /// never print it; the phone persists this privately (app-internal
+    /// prefs) so sessions survive a process restart.
+    pub fn session_static_b64(&self) -> Result<String, TetherError> {
+        let st = self.st.lock().map_err(|_| failed("lock"))?;
+        use base64::Engine as _;
+        st.session_static
+            .map(|s| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s))
+            .ok_or_else(|| failed("phase"))
     }
 
     /// Time-driven transitions; call from a timer.
@@ -469,15 +475,28 @@ mod tests {
         );
     }
 
-    /// B5: the pin carries the per-pairing static so a restart can
-    /// rebuild a session-capable object from prefs alone.
+    /// B5: the static stays reachable for persistence (through the
+    /// accessor, never the pin record) so a restart can rebuild a
+    /// session-capable object from prefs alone.
     #[test]
     fn pin_carries_session_static_and_resume_answers_sessions() {
-        let (_phone, ext, pin) = paired_pair();
-        assert_eq!(pin.session_static_b64.len(), 43); // 32 bytes url-safe b64
+        let (phone, ext, pin) = paired_pair();
+        let static_b64 = phone.session_static_b64().unwrap();
+        assert_eq!(static_b64.len(), 43); // 32 bytes url-safe b64
+        // The record carries only public ids; the static is not a field.
+        let rebuilt = MobileTetherPin {
+            ext_alg: pin.ext_alg,
+            ext_key: pin.ext_key.clone(),
+            pairing_id_b64: pin.pairing_id_b64.clone(),
+            session_rid_b64: pin.session_rid_b64.clone(),
+        };
+        assert_eq!(rebuilt.ext_alg, pin.ext_alg);
+        assert_eq!(rebuilt.ext_key, pin.ext_key);
+        assert_eq!(rebuilt.pairing_id_b64, pin.pairing_id_b64);
+        assert_eq!(rebuilt.session_rid_b64, pin.session_rid_b64);
 
         let resumed = MobileTether::resume(
-            pin.session_static_b64.clone(),
+            static_b64.clone(),
             pin.pairing_id_b64.clone(),
             pin.session_rid_b64.clone(),
             pin.ext_alg,
@@ -511,7 +530,7 @@ mod tests {
         );
         assert!(
             MobileTether::resume(
-                pin.session_static_b64.clone(),
+                static_b64.clone(),
                 "short".into(),
                 pin.session_rid_b64.clone(),
                 1,

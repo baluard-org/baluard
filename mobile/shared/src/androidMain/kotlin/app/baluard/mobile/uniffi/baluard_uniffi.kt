@@ -1401,6 +1401,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_seal(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_static_b64(): Int
+
   external fun uniffi_baluard_uniffi_checksum_constructor_mobiletether_new(): Int
 
   external fun uniffi_baluard_uniffi_checksum_constructor_mobiletether_resume(): Int
@@ -2312,6 +2314,11 @@ internal object UniffiLib {
   external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_seal(
     `ptr`: Long,
     `plaintext`: RustBuffer.ByValue,
+    uniffi_out_err: Pointer,
+  ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_static_b64(
+    `ptr`: Long,
     uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
@@ -3305,6 +3312,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_seal() and 0xFFFF) != 13333) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_static_b64() and 0xFFFF) != 23735) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_constructor_mobiletether_new() and 0xFFFF) != 30850) {
@@ -4969,6 +4979,14 @@ public interface MobileTetherInterface {
    */
   fun `sessionSeal`(`plaintext`: kotlin.ByteArray): kotlin.ByteArray
 
+  /**
+   * The phone's per-pairing Noise static, url-safe base64. Kept
+   * off the [MobileTetherPin] record so a generated toString can
+   * never print it; the phone persists this privately (app-internal
+   * prefs) so sessions survive a process restart.
+   */
+  fun `sessionStaticB64`(): kotlin.String
+
   companion object
 }
 
@@ -5274,6 +5292,25 @@ open class MobileTether :
           UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_seal(
             it,
             FfiConverterByteArray.lower(`plaintext`),
+            _status,
+          )
+        }
+      },
+    )
+
+  /**
+   * The phone's per-pairing Noise static, url-safe base64. Kept
+   * off the [MobileTetherPin] record so a generated toString can
+   * never print it; the phone persists this privately (app-internal
+   * prefs) so sessions survive a process restart.
+   */
+  @Throws(TetherException::class)
+  override fun `sessionStaticB64`(): kotlin.String =
+    FfiConverterString.lift(
+      callWithHandle {
+        uniffiRustCallWithError(TetherException) { _status ->
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_static_b64(
+            it,
             _status,
           )
         }
@@ -11284,12 +11321,6 @@ data class MobileTetherPin(
    */
   var `pairingIdB64`: kotlin.String,
   var `sessionRidB64`: kotlin.String,
-  /**
-   * The phone's per-pairing Noise static, url-safe base64. The
-   * phone persists this privately (app-internal prefs) so sessions
-   * survive a process restart; it never travels anywhere else.
-   */
-  var `sessionStaticB64`: kotlin.String,
 ) {
   companion object
 }
@@ -11304,7 +11335,6 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
       FfiConverterByteArray.read(buf),
       FfiConverterString.read(buf),
       FfiConverterString.read(buf),
-      FfiConverterString.read(buf),
     )
 
   override fun allocationSize(value: MobileTetherPin) =
@@ -11312,8 +11342,7 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
       FfiConverterUByte.allocationSize(value.`extAlg`) +
         FfiConverterByteArray.allocationSize(value.`extKey`) +
         FfiConverterString.allocationSize(value.`pairingIdB64`) +
-        FfiConverterString.allocationSize(value.`sessionRidB64`) +
-        FfiConverterString.allocationSize(value.`sessionStaticB64`)
+        FfiConverterString.allocationSize(value.`sessionRidB64`)
     )
 
   override fun write(
@@ -11324,7 +11353,6 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
     FfiConverterByteArray.write(value.`extKey`, buf)
     FfiConverterString.write(value.`pairingIdB64`, buf)
     FfiConverterString.write(value.`sessionRidB64`, buf)
-    FfiConverterString.write(value.`sessionStaticB64`, buf)
   }
 }
 
