@@ -14,10 +14,9 @@ object E2eTags {
     // Pre-vault onboarding.
     const val ONBOARDING_CREATE = "e2e/onboarding/create"
 
-    // Vault creation wizard.
+    // Vault creation wizard. The family purpose moved to the Space screen
+    // (spaces commit 82370001); the wizard is personal-only now.
     const val CREATE_NAME = "e2e/create/name"
-    const val CREATE_PURPOSE_PERSONAL = "e2e/create/purposePersonal"
-    const val CREATE_PURPOSE_FAMILY = "e2e/create/purposeFamily"
     const val CREATE_PASSWORD = "e2e/create/password"
     const val CREATE_CONFIRM = "e2e/create/confirm"
     const val CREATE_DEVICE_NAME = "e2e/create/deviceName"
@@ -45,4 +44,11 @@ object E2eTags {
     const val EDIT_DELETE = "e2e/edit/delete"
     const val EDIT_FAVORITE = "e2e/edit/favorite"
     const val EDIT_PASSWORD = "e2e/edit/password"
+
+    // Spaces: family creation lives on the Space screen (settings).
+    const val SPACE_FAMILY_CREATE = "e2e/space/familyCreate"
+    const val SPACE_FAMILY_NAME = "e2e/space/familyName"
+    const val SPACE_FAMILY_PASSWORD = "e2e/space/familyPassword"
+    const val SPACE_FAMILY_CONFIRM = "e2e/space/familyConfirm"
+    const val SPACE_FAMILY_SUBMIT = "e2e/space/familySubmit"
 }

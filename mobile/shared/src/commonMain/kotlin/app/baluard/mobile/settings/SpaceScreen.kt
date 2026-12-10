@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -45,6 +46,8 @@ import app.baluard.mobile.platform.deviceDisplayName
 import app.baluard.mobile.ui.components.BaluardDivider
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
+import app.baluard.mobile.ui.E2eTags
+import app.baluard.mobile.ui.e2eTestTagsAsResourceId
 import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.theme.BaluardTheme
@@ -282,7 +285,7 @@ fun SpaceScreen(
                             familyConfirm = ""
                             showCreateFamily = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().testTag(E2eTags.SPACE_FAMILY_CREATE),
                     )
                     if (spaceTeam != null && !spaceTeam!!.flipped && !spaceTeam!!.isPair &&
                         (spaceTeam!!.purpose.isEmpty() || spaceTeam!!.purpose == "family")
@@ -301,6 +304,10 @@ fun SpaceScreen(
                 }
                 if (showCreateFamily) {
                     AlertDialog(
+                        // Dialog windows do not inherit the activity root's
+                        // testTagsAsResourceId; Maestro needs it set here to
+                        // see the dialog's tags.
+                        modifier = Modifier.e2eTestTagsAsResourceId(),
                         onDismissRequest = { if (!familyBusy) showCreateFamily = false },
                         title = { Text(t("space.familyCreateTitle")) },
                         text = {
@@ -311,6 +318,7 @@ fun SpaceScreen(
                                     onValueChange = { familyName = it },
                                     label = t("onboarding.vaultName"),
                                     enabled = !familyBusy,
+                                    modifier = Modifier.testTag(E2eTags.SPACE_FAMILY_NAME),
                                 )
                                 BaluardTextField(
                                     value = familyPassword,
@@ -318,6 +326,7 @@ fun SpaceScreen(
                                     label = t("onboarding.kitPassword"),
                                     isPassword = true,
                                     enabled = !familyBusy,
+                                    modifier = Modifier.testTag(E2eTags.SPACE_FAMILY_PASSWORD),
                                 )
                                 BaluardTextField(
                                     value = familyConfirm,
@@ -325,6 +334,7 @@ fun SpaceScreen(
                                     label = t("onboarding.confirmPassword"),
                                     isPassword = true,
                                     enabled = !familyBusy,
+                                    modifier = Modifier.testTag(E2eTags.SPACE_FAMILY_CONFIRM),
                                 )
                             }
                         },
@@ -332,6 +342,7 @@ fun SpaceScreen(
                             TextButton(
                                 enabled = !familyBusy,
                                 onClick = { runCreateFamily() },
+                                modifier = Modifier.testTag(E2eTags.SPACE_FAMILY_SUBMIT),
                             ) { Text(t("space.familyCreateBtn")) }
                         },
                         dismissButton = {

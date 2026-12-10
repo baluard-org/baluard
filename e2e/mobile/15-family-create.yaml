@@ -1,8 +1,9 @@
 # Baluard E2E, flow 15: founding a FAMILY vault from the phone.
-# Drives the purpose selector, the words-once vault phrase, and the
-# second words-once Space Recovery Kit screen, ending on the family
-# hub (which always renders its SHARED folder). DEDICATED-DEVICE-ONLY:
-# clearState wipes every vault in the app.
+# The personal vault is created first (the create wizard is
+# personal-only since 82370001); the Family Space is then founded from
+# Settings > Space, which switches the app into the new family vault.
+# Ends on the family hub (which always renders its SHARED folder).
+# DEDICATED-DEVICE-ONLY: clearState wipes every vault in the app.
 # Params: maestro test -e BALUARD_E2E_MASTER_PW=...
 appId: app.baluard.mobile
 name: 15-family-create
@@ -16,14 +17,11 @@ name: 15-family-create
 - assertVisible: "Baluard"
 - tapOn:
     id: "e2e/onboarding/create"
-# Purpose: Family (the selector sits below the device-name field).
-- tapOn:
-    id: "e2e/create/purposeFamily"
 # Name field is pre-filled "Personal"; replace it.
 - tapOn:
     id: "e2e/create/name"
 - eraseText: 20
-- inputText: "Familia"
+- inputText: "Personal"
 - tapOn:
     id: "e2e/create/password"
 - inputText: "${BALUARD_E2E_MASTER_PW}"
@@ -32,14 +30,13 @@ name: 15-family-create
     id: "e2e/create/confirm"
 - inputText: "${BALUARD_E2E_MASTER_PW}"
 - hideKeyboard
-# The purpose row pushed the submit lower; scroll to it before tapping.
 - scrollUntilVisible:
     element:
       id: "e2e/create/submit"
     direction: DOWN
 - tapOn:
     id: "e2e/create/submit"
-# Words-once: the vault recovery phrase.
+# Words-once: the personal vault recovery phrase.
 - scrollUntilVisible:
     element:
       id: "e2e/recovery/ack"
@@ -52,12 +49,36 @@ name: 15-family-create
     direction: DOWN
 - tapOn:
     id: "e2e/recovery/continue"
-# Kit-at-birth adds a final confirmation dialog after Continue, before
-# the family kit screen appears.
+# Kit-at-birth adds a final confirmation dialog after Continue.
 - tapOn:
     id: "e2e/recovery/finalConfirm"
-# Kit-at-birth: the ceremony phrase IS the family kit, so there is no
-# second phrase screen; the hub renders directly with the Shared section.
+- extendedWaitUntil:
+    visible:
+      id: "e2e/home/settings"
+    timeout: 45000
+# Settings > Shared Vaults category > Space > Create Family Space; the
+# dialog mints a separate family vault and the app switches into it.
+- tapOn:
+    id: "e2e/home/settings"
+- tapOn: "Shared Vaults"
+- tapOn: "Manage vault rules"
+- tapOn:
+    id: "e2e/space/familyCreate"
+- tapOn:
+    id: "e2e/space/familyName"
+- eraseText: 20
+- inputText: "Familia"
+- tapOn:
+    id: "e2e/space/familyPassword"
+- inputText: "${BALUARD_E2E_MASTER_PW}"
+- tapOn:
+    id: "e2e/space/familyConfirm"
+- inputText: "${BALUARD_E2E_MASTER_PW}"
+- tapOn:
+    id: "e2e/space/familySubmit"
+# Words-once: the new family vault's recovery-kit phrase.
+- tapOn: "Done"
+# The family hub renders its SHARED folder directly.
 - extendedWaitUntil:
     visible: "SHARED"
     timeout: 45000
