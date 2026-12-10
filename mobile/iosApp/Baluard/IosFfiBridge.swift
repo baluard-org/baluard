@@ -211,6 +211,41 @@ private final class SwiftDeviceFlowWrapper: MobileDeviceFlowInterface {
     func verificationUri() -> String { inner.verificationUri() }
 }
 
+private final class SwiftTetherWrapper: MobileTetherInterface {
+    private let inner: MobileTether
+    init(inner: MobileTether) { self.inner = inner }
+    func begin(qrBytes: KotlinByteArray, nowMs: UInt64) -> BaluardShared.MobileTetherBegin {
+        let r = try! inner.begin(qrBytes: toData(qrBytes), nowMs: nowMs)
+        return BaluardShared.MobileTetherBegin(msg1: toKotlinByteArray(r.msg1), relays: r.relays, ridB64: r.ridB64)
+    }
+    func confirm(nowMs: UInt64) -> KotlinByteArray {
+        toKotlinByteArray(try! inner.confirm(nowMs: nowMs))
+    }
+    func frame1(nowMs: UInt64) -> KotlinByteArray {
+        toKotlinByteArray(try! inner.frame1(nowMs: nowMs))
+    }
+    func isPaired() -> Bool { inner.isPaired() }
+    func onAck(ack: KotlinByteArray, nowMs: UInt64) -> BaluardShared.MobileTetherPin {
+        let r = try! inner.onAck(ack: toData(ack), nowMs: nowMs)
+        return BaluardShared.MobileTetherPin(extAlg: r.extAlg, extKey: toKotlinByteArray(r.extKey), pairingIdB64: r.pairingIdB64, sessionRidB64: r.sessionRidB64)
+    }
+    func onMsg2(msg2: KotlinByteArray, nowMs: UInt64) -> BaluardShared.MobileTetherSas {
+        let r = try! inner.onMsg2(msg2: toData(msg2), nowMs: nowMs)
+        return BaluardShared.MobileTetherSas(msg3: toKotlinByteArray(r.msg3), sas: r.sas, fingerprint: r.fingerprint)
+    }
+    func poll(nowMs: UInt64) { try! inner.poll(nowMs: nowMs) }
+    func sessionAnswer(msg1: KotlinByteArray) -> KotlinByteArray {
+        toKotlinByteArray(try! inner.sessionAnswer(msg1: toData(msg1)))
+    }
+    func sessionOpen(frame: KotlinByteArray) -> KotlinByteArray {
+        toKotlinByteArray(try! inner.sessionOpen(frame: toData(frame)))
+    }
+    func sessionSeal(plaintext: KotlinByteArray) -> KotlinByteArray {
+        toKotlinByteArray(try! inner.sessionSeal(plaintext: toData(plaintext)))
+    }
+    func sessionStaticB64() -> String { inner.sessionStaticB64() }
+}
+
 private final class SwiftVaultWrapper: MobileVaultInterface {
     private let inner: MobileVault
     init(inner: MobileVault) { self.inner = inner }
@@ -735,6 +770,15 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
 }
 
 final class IosFfiBridge: IosBaluardFfiBridge {
+    func mobileTetherNew() -> BaluardShared.MobileTether {
+        BaluardShared.MobileTether(inner: SwiftTetherWrapper(inner: MobileTether()), onClose: {})
+    }
+
+    func mobileTetherResume(sessionStaticB64: String, pairingIdB64: String, sessionRidB64: String, extAlg: UInt8, extKey: KotlinByteArray) -> BaluardShared.MobileTether {
+        let inner = try! MobileTether.resume(sessionStaticB64: sessionStaticB64, pairingIdB64: pairingIdB64, sessionRidB64: sessionRidB64, extAlg: extAlg, extKey: toData(extKey))
+        return BaluardShared.MobileTether(inner: SwiftTetherWrapper(inner: inner), onClose: {})
+    }
+
     func backgroundFetch(path: String) async throws -> KotlinBoolean {
         try await withMappedErrors {
             KotlinBoolean(bool: try await Baluard.backgroundFetch(path: path))

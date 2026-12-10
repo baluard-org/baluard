@@ -908,6 +908,8 @@ build-ios:
 	ssh attd-zenx.local "set -e
 	security unlock-keychain -p '$keychain_pass' \$HOME/Library/Keychains/baluard-build.keychain-db
 	cd /Users/esteban/Dev/Baluard/baluard
+	/opt/homebrew/bin/just ios-xcframework > /tmp/baluard-xfw.log 2>&1
+	cd mobile && ./gradlew :shared:linkReleaseFrameworkIosArm64 > /tmp/baluard-link.log 2>&1 && cd ..
 	rm -rf build/ios-export build/Baluard.xcarchive
 	xcodebuild -project mobile/iosApp/Baluard.xcodeproj -scheme Baluard -configuration Release -destination 'generic/platform=iOS' -archivePath build/Baluard.xcarchive -allowProvisioningUpdates -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_785T7JSXTB.p8 -authenticationKeyID 785T7JSXTB -authenticationKeyIssuerID 2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c OTHER_CODE_SIGN_FLAGS='--keychain=\$HOME/Library/Keychains/baluard-build.keychain-db' archive > /tmp/baluard-archive.log 2>&1
 	grep -q 'BUILD SUCCEEDED' /tmp/baluard-archive.log
