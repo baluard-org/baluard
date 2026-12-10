@@ -19,11 +19,13 @@ import IconBackfillSection from "./IconBackfillSection.jsx";
 import AttachmentsSection from "./AttachmentsSection.jsx";
 import MsgBoardNotice from "./MsgBoardNotice.jsx";
 
+// Solid dark chips: the brand label colors are tuned for dark backgrounds and
+// the old /30 washes turned pastel-on-pastel under the light theme.
 const PROVIDER_STYLES = {
-  github: { bg: "bg-gray-800", border: "border-gray-600", text: "text-white" },
-  gitlab: { bg: "bg-orange-900/30", border: "border-orange-700/50", text: "text-orange-300" },
-  bitbucket: { bg: "bg-blue-900/30", border: "border-blue-700/50", text: "text-blue-300" },
-  codeberg: { bg: "bg-teal-900/30", border: "border-teal-700/50", text: "text-teal-300" },
+  github: { bg: "bg-gray-800", border: "border-gray-700", text: "text-white" },
+  gitlab: { bg: "bg-gray-800", border: "border-gray-700", text: "text-orange-300" },
+  bitbucket: { bg: "bg-gray-800", border: "border-gray-700", text: "text-blue-300" },
+  codeberg: { bg: "bg-gray-800", border: "border-gray-700", text: "text-teal-300" },
 };
 
 const PROVIDER_KEYS = ["github", "gitlab", "bitbucket", "codeberg"];
@@ -1009,7 +1011,7 @@ const [customError, setCustomError] = createSignal(null);
                           class={`flex items-center gap-3 p-4 rounded-xl border transition-all cursor-pointer ${style.bg} ${style.border} hover:opacity-80`}
                         >
                           <span class={`text-sm font-bold ${style.text}`}>{providerLabel(key)}</span>
-                          <span class="text-[10px] text-[var(--color-muted)] ml-auto">
+                          <span class="text-[10px] text-gray-400 ml-auto">
                             {(() => {
                               const m = authMethodFor(key);
                               if (m === "device-flow") return t("sync.authMethodDeviceFlow");
@@ -1250,7 +1252,7 @@ const [customError, setCustomError] = createSignal(null);
                   <p class="text-[10px] text-[var(--color-muted)]">{t("sync.webOAuthInstructions")}</p>
                   <Show when={selectedProvider() === "codeberg"}>
                     <div class="p-2 rounded-lg bg-yellow-950/20 border border-yellow-900/30">
-                      <p class="text-[10px] text-yellow-300 leading-relaxed">{t("sync.codebergFullAccessWarning")}</p>
+                      <p class="text-[10px] text-[var(--color-warning)] leading-relaxed">{t("sync.codebergFullAccessWarning")}</p>
                     </div>
                   </Show>
                   <div class="flex justify-center">
@@ -1284,7 +1286,7 @@ const [customError, setCustomError] = createSignal(null);
 
               <Show when={getConnectedProviderInfo()}>
                 <div class="p-3 rounded-xl bg-green-950/20 border border-green-900/30">
-                  <p class="text-xs text-green-400 font-bold">
+                  <p class="text-xs text-[var(--color-success)] font-bold">
                     {t("sync.connectedAs", { username: getConnectedProviderInfo().username || "" })}{getConnectedProviderInfo().key ? ` \u00B7 ${providerLabel(getConnectedProviderInfo().key)}` : ""}
                   </p>
                 </div>
@@ -1471,10 +1473,10 @@ const [customError, setCustomError] = createSignal(null);
             <div class="space-y-4">
               <div class="p-4 rounded-xl bg-yellow-950/20 border border-yellow-900/30 space-y-2">
                 <div class="flex items-center gap-2">
-                  <IconAlert class="w-4 h-4 text-yellow-400" />
-                  <h5 class="text-xs font-bold text-yellow-400">{t("sync.warningTitle")}</h5>
+                  <IconAlert class="w-4 h-4 text-[var(--color-warning)]" />
+                  <h5 class="text-xs font-bold text-[var(--color-warning)]">{t("sync.warningTitle")}</h5>
                 </div>
-                <p class="text-[10px] text-yellow-300">{t("sync.warningDescription")}</p>
+                <p class="text-[10px] text-[var(--color-warning)]">{t("sync.warningDescription")}</p>
                 <Show when={syncStatus()?.remote_url}>
                   <p class="text-[10px] text-[var(--color-muted)] font-mono break-all">{syncStatus().remote_url}</p>
                 </Show>

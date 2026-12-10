@@ -147,7 +147,7 @@ export default function IconBackfillSection() {
       <p class="text-[10px] text-[var(--color-muted)] leading-relaxed">{t("sync.iconsDesc")}</p>
       <Show
         when={faviconsEnabled()}
-        fallback={<p class="text-[10px] text-yellow-400/90">{t("errors.backfillDisabled")}</p>}
+        fallback={<p class="text-[10px] text-[var(--color-warning)]">{t("errors.backfillDisabled")}</p>}
       >
         <Show when={!iconsState()?.running && iconsState()?.finished && (iconsState()?.total ?? 0) > 0}>
           <p class="text-[10px] text-[var(--color-muted)]">
