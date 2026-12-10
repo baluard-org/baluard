@@ -450,6 +450,12 @@ impl PhonePairing {
         Ok(buf)
     }
 
+    /// The per-pairing static the sessions after this pairing must
+    /// answer with (the extension pinned its public half from msg3).
+    pub fn session_static(&self) -> &[u8; 32] {
+        &self.phone_static
+    }
+
     /// Deletes the ceremony transport state (step 10): call after the
     /// ack is handled; production sessions run over fresh NK
     /// transports from [`crate::session`], never this one. Refused

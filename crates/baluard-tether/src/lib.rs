@@ -21,9 +21,11 @@ pub mod qr;
 pub mod sas;
 pub mod session;
 
-pub use ceremony::{ExtensionPins, PhonePin, SasPrompt};
+pub use ceremony::{ExtensionPins, PhonePin, PinState, SasPrompt};
+pub use keys::{CeremonyRid, PairingId, SessionRid};
 pub use keys::{PairingError, TetherIdentityKey, TetherPairingSecret};
 pub use qr::{MAX_QR_BYTES, MAX_RELAY_URL, QrError, QrPayload};
+pub use session::{PhoneSession, session_initiator};
 
 use rand_core_06::{OsRng, RngCore};
 
@@ -33,6 +35,14 @@ pub(crate) fn random16() -> [u8; 16] {
     let mut bytes = [0u8; 16];
     OsRng.fill_bytes(&mut bytes);
     bytes
+}
+
+/// Client-side randomness for shells: per-pairing Noise statics and
+/// identity seeds. Errors only on OS entropy failure.
+pub fn random_bytes(len: usize) -> Result<Vec<u8>, PairingError> {
+    let mut bytes = vec![0u8; len];
+    OsRng.fill_bytes(&mut bytes);
+    Ok(bytes)
 }
 
 // On wasm32 every random draw in this crate and in snow routes through

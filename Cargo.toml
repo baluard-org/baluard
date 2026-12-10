@@ -2,6 +2,7 @@
 members = [
     "crates/baluard-core",
     "crates/baluard-tether",
+    "crates/baluard-tether-smoke",
     "crates/baluard-proto",
     "crates/baluard-runtime",
     "crates/baluard-relay",

@@ -77,10 +77,101 @@ pub fn complete_initiator(
     Ok(hs.into_transport_mode()?)
 }
 
+/// Overhead slack (tag plus small-type fields) for transport buffers.
+const SESSION_SLACK: usize = 128;
+
+/// The phone's production NK session (responder side). The shell feeds
+/// it the extension's msg1 from the relay, then seals and opens frames.
+/// The session static is the per-pairing static the ceremony generated
+/// (see [`crate::ceremony::PhonePairing::session_static`]).
+pub struct PhoneSession {
+    hs: Option<HandshakeState>,
+    transport: Option<snow::TransportState>,
+}
+
+impl PhoneSession {
+    /// Arms the responder; returns nothing on the wire until
+    /// [`Self::answer`] consumes the extension's msg1.
+    pub fn new(own_static: &[u8; 32], prologue: &[u8]) -> Result<Self, PairingError> {
+        Ok(Self {
+            hs: Some(session_responder(own_static, prologue)?),
+            transport: None,
+        })
+    }
+
+    /// Consumes the extension's session msg1 and returns msg2. The
+    /// transport is live afterwards ([`Self::seal`]/[`Self::open`]).
+    pub fn answer(&mut self, msg1: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let hs = self.hs.take().ok_or(PairingError::Phase)?;
+        let (pair, _hash) = complete_responder(hs, msg1)?;
+        self.transport = Some(pair.phone);
+        Ok(pair.msg2)
+    }
+
+    fn transport(&mut self) -> Result<&mut snow::TransportState, PairingError> {
+        self.transport.as_mut().ok_or(PairingError::Phase)
+    }
+
+    /// Seals one application frame for the extension.
+    pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let t = self.transport()?;
+        let mut buf = vec![0u8; plaintext.len() + SESSION_SLACK];
+        let n = t
+            .write_message(plaintext, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+
+    /// Opens one sealed frame from the extension.
+    pub fn open(&mut self, wire: &[u8]) -> Result<Vec<u8>, PairingError> {
+        let t = self.transport()?;
+        let mut buf = vec![0u8; wire.len() + SESSION_SLACK];
+        let n = t
+            .read_message(wire, &mut buf)
+            .map_err(|e| PairingError::Snow(e.to_string()))?;
+        buf.truncate(n);
+        Ok(buf)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::params::{SUITE_V1, session_prologue};
+
+    #[test]
+    fn phone_session_answers_the_extension_and_exchanges_frames() {
+        let pairing_static = [9u8; 32];
+        let prologue = session_prologue(SUITE_V1, &[5u8; 16], &[6u8; 16]);
+        let pinned_public = crate::x25519_public(&pairing_static);
+        let (initiator, msg1) = session_initiator(&pinned_public, &prologue).unwrap();
+
+        let mut session = crate::session::PhoneSession::new(&pairing_static, &prologue).unwrap();
+        let msg2 = session.answer(&msg1).unwrap();
+        let mut extension = complete_initiator(initiator, &msg2).unwrap();
+
+        let mut buf = vec![0u8; 65535];
+        let n = extension.write_message(b"ping", &mut buf).unwrap();
+        let opened = session.open(&buf[..n]).unwrap();
+        assert_eq!(opened, b"ping");
+        let pong = session.seal(b"pong:Pixel").unwrap();
+        let n = extension.read_message(&pong, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"pong:Pixel");
+    }
+
+    #[test]
+    fn phone_session_refuses_work_outside_the_handshake_window() {
+        let prologue = session_prologue(SUITE_V1, &[5u8; 16], &[6u8; 16]);
+        let mut session = crate::session::PhoneSession::new(&[1u8; 32], &prologue).unwrap();
+        assert!(matches!(session.seal(b"x"), Err(PairingError::Phase)));
+        assert!(matches!(session.open(b"x"), Err(PairingError::Phase)));
+        // Double-answer is a phase fault too.
+        let pinned_public = crate::x25519_public(&[1u8; 32]);
+        let (_, msg1) = session_initiator(&pinned_public, &prologue).unwrap();
+        session.answer(&msg1).unwrap();
+        assert!(matches!(session.answer(&msg1), Err(PairingError::Phase)));
+    }
 
     #[test]
     fn nk_session_round_trips_payloads_with_authenticated_prologue() {

@@ -290,7 +290,19 @@ impl QrPayload {
 /// valid port, no userinfo, and no length surprises (the caller bounds
 /// the total length).
 fn validate_relay_url(url: &str) -> Result<(), ()> {
-    let rest = url.strip_prefix("wss://").ok_or(())?;
+    // Plain ws:// is allowed only under the smoke feature: the local
+    // relay smoke has no TLS front, and production builds never enable
+    // it, keeping the wss-only QR invariant intact.
+    let rest = url
+        .strip_prefix("wss://")
+        .or_else(|| {
+            if cfg!(feature = "smoke-ws") {
+                url.strip_prefix("ws://")
+            } else {
+                None
+            }
+        })
+        .ok_or(())?;
     let authority_end = rest.find('/').unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() {
@@ -589,5 +601,21 @@ mod tests {
         assert!(qr.validate().is_err());
         qr.relays = vec!["wss://r.example:8443/t".into()];
         assert!(qr.validate().is_ok());
+    }
+}
+
+#[cfg(all(test, feature = "smoke-ws"))]
+mod smoke_ws_tests {
+    #[test]
+    fn ws_scheme_is_accepted_under_the_smoke_feature() {
+        let qr = crate::QrPayload::new_ed25519(
+            [1u8; 16],
+            [2u8; 16],
+            vec!["ws://127.0.0.1:6099".to_string()],
+            [3u8; 32],
+        );
+        let bytes = qr.encode().unwrap();
+        let back = crate::QrPayload::decode(&bytes).unwrap();
+        assert_eq!(back.relays, vec!["ws://127.0.0.1:6099".to_string()]);
     }
 }

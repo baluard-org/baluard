@@ -1,0 +1,19 @@
+[package]
+name = "baluard-tether-smoke"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "phone-sim"
+path = "src/main.rs"
+
+[dependencies]
+baluard-tether = { path = "../baluard-tether" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

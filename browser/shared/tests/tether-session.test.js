@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import { runTetherPing } from "../src/tether-session.js";
+
+// Stateful fake relay: hands frames to the client and records sends.
+function fakeRelay(onSend) {
+  const relay = {
+    sent: [],
+    onframe: null,
+    onclose: null,
+    connect: async () => {},
+    close: () => {},
+    send: (bytes) => {
+      relay.sent.push(bytes);
+      onSend?.(relay.sent.length);
+    },
+    deliver: (bytes) => relay.onframe?.(bytes),
+  };
+  return relay;
+}
+
+function b64(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function unb64(s) {
+  const raw = atob(s);
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+const PINS = {
+  state: "final",
+  pairing_id_b64: "AAAAAAAAAAAAAAAAAAAAAA",
+  session_rid_b64: "AAAAAAAAAAAAAAAAAAAAAA",
+  phone_ident_b64: b64(new Uint8Array(32)),
+  phone_static_b64: b64(new Uint8Array(32)),
+};
+
+const RELAYS = ["wss://relay.example.invalid"];
+
+describe("runTetherPing", () => {
+  it("completes handshake, pings, and reports the pong", async () => {
+    // The simulated phone answers positionally: msg2 after msg1, pong after ping.
+    const MSG2 = new Uint8Array([4, 5, 6]);
+    const PONGFRAME = new Uint8Array([7, 8]);
+    let relay = null;
+    relay = fakeRelay((n) => {
+      if (n === 1) setTimeout(() => relay.deliver(MSG2), 5);
+      if (n === 2) setTimeout(() => relay.deliver(PONGFRAME), 5);
+    });
+    let sealCount = 0;
+    const call = async (op, payload) => {
+      if (op === "tether_session_init_pins") {
+        expect(payload.pins.pairing_id_b64).toBe(PINS.pairing_id_b64);
+        return { session_msg1_b64: b64(new Uint8Array([1, 2, 3])) };
+      }
+      if (op === "tether_session_recv") return { ok: true };
+      if (op === "tether_session_seal") {
+        sealCount += 1;
+        const plain = JSON.parse(new TextDecoder().decode(unb64(payload.plaintext_b64)));
+        expect(plain.t).toBe("ping");
+        return { frame_b64: b64(new Uint8Array([9])) };
+      }
+      if (op === "tether_session_open") {
+        const pong = JSON.stringify({ t: "pong", ts: 123 });
+        return { plaintext_b64: b64(new TextEncoder().encode(pong)) };
+      }
+      throw new Error("unexpected op " + op);
+    };
+
+    const result = await runTetherPing({
+      call,
+      now: () => 1_000,
+      pins: PINS,
+      relays: RELAYS,
+      openRelay: () => relay,
+      frameTimeoutMs: 1_000,
+    });
+    expect(result.pong.t).toBe("pong");
+    expect(sealCount).toBe(1);
+    // msg1 then the sealed ping went out over the relay, in order.
+    expect(relay.sent.length).toBe(2);
+    expect(unb64(b64(relay.sent[0]))).toEqual(new Uint8Array([1, 2, 3]));
+    expect(relay.sent[1]).toEqual(new Uint8Array([9]));
+  });
+
+  it("rejects expired pins and empty relays without touching the relay", async () => {
+    const relay = fakeRelay();
+    await expect(
+      runTetherPing({
+        call: async () => {
+          throw new Error("must not call");
+        },
+        now: () => 0,
+        pins: { ...PINS, state: "expired" },
+        relays: RELAYS,
+        openRelay: () => relay,
+      }),
+    ).rejects.toThrow("expired");
+    await expect(
+      runTetherPing({
+        call: async () => {
+          throw new Error("must not call");
+        },
+        now: () => 0,
+        pins: PINS,
+        relays: [],
+        openRelay: () => relay,
+      }),
+    ).rejects.toThrow("failed");
+    expect(relay.sent.length).toBe(0);
+  });
+
+  it("fails when the phone never answers", async () => {
+    const relay = fakeRelay(null);
+    await expect(
+      runTetherPing({
+        call: async (op) => {
+          if (op === "tether_session_init_pins") return { session_msg1_b64: b64(new Uint8Array([1])) };
+          throw new Error("unexpected " + op);
+        },
+        now: () => 0,
+        pins: PINS,
+        relays: RELAYS,
+        openRelay: () => relay,
+        frameTimeoutMs: 50,
+      }),
+    ).rejects.toThrow();
+    expect(relay.sent.length).toBe(1);
+  });
+});

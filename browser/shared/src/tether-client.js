@@ -42,6 +42,7 @@ export function createPairingController({
     expired: false,
     heldApproval: null, // b64 approval awaiting the user's SAS confirm
     ridB64: null,
+    frameChain: null,
   };
 
   function setState(phase, data = null) {
@@ -65,6 +66,7 @@ export function createPairingController({
       ctx.relay.close();
       ctx.relay = null;
     }
+    ctx.frameChain = null;
   }
 
   async function tickPoll() {
@@ -175,7 +177,14 @@ export function createPairingController({
         ctx.ridB64 = res.rid_b64;
         const url = openRelay(res.relays[0], res.rid_b64);
         ctx.relay = url;
-        ctx.relay.onframe = (bytes) => void onFrame(bytes);
+        // Frames serialize: the phone speaks msg3 and frame1
+        // back-to-back, and two overlapping ceremony ops race the same
+        // phase (a real fault the relay smoke caught).
+        ctx.relay.onframe = (bytes) => {
+          ctx.frameChain = (ctx.frameChain ?? Promise.resolve()).then(() =>
+            onFrame(bytes),
+          );
+        };
         ctx.relay.onclose = () => {
           if (ctx.phase !== "paired" && ctx.phase !== "failed" && !ctx.expired) {
             fail();
@@ -184,6 +193,7 @@ export function createPairingController({
         await ctx.relay.connect();
         setState("qr", {
           qrB64: res.qr_b64,
+          ridB64: res.rid_b64,
           relay: res.relays[0],
           deadlineMs: ctx.deadlineMs,
         });

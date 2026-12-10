@@ -230,6 +230,27 @@ pub(crate) fn handle_tether_op(op: &str, req: &serde_json::Value) -> Result<Stri
             });
             Ok(json!({ "session_msg1_b64": b64_encode(&msg1) }).to_string())
         }
+        "tether_session_init_pins" => {
+            // Session phase outside the pairing tab: the background or
+            // popup rebuilds the initiator from the persisted pins
+            // alone (the tab's ceremony state is gone).
+            let pins = req.get("pins").ok_or("missing pins")?;
+            let pairing_id: [u8; 16] = b64_decode(pins, "pairing_id_b64")?
+                .try_into()
+                .map_err(|_| "pairing_id_b64 must be 16 bytes".to_string())?;
+            let session_rid: [u8; 16] = b64_decode(pins, "session_rid_b64")?
+                .try_into()
+                .map_err(|_| "session_rid_b64 must be 16 bytes".to_string())?;
+            let phone_static: [u8; 32] = b64_decode(pins, "phone_static_b64")?
+                .try_into()
+                .map_err(|_| "phone_static_b64 must be 32 bytes".to_string())?;
+            let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
+            let (hs, msg1) = session_initiator(&phone_static, &prologue).map_err(pairing_err)?;
+            TETHER.with(|cell| {
+                cell.borrow_mut().session_hs = Some(hs);
+            });
+            Ok(json!({ "session_msg1_b64": b64_encode(&msg1) }).to_string())
+        }
         "tether_session_recv" => {
             let msg2 = b64_decode(req, "msg_b64")?;
             let hs = TETHER

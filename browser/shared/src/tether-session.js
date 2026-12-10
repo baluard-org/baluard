@@ -1,0 +1,88 @@
+// Post-pairing NK session client. Runs anywhere with the persisted
+// pins (popup, background): rebuilds the initiator from pins alone,
+// answers the handshake over the relay room named by the session rid,
+// and exchanges one ping/pong to prove the channel end to end.
+
+import { relayUrlFor, ridUrlSegment } from "./tether-relay.js";
+
+function b64ToBytes(b64) {
+  const raw = atob(String(b64));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64(bytes) {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+
+const FRAME_TIMEOUT_MS = 10_000;
+
+/**
+ * Drives one ping/pong session against the paired phone.
+ * `pins` is the persisted tetherPairing.pins record (state, pairing_id_b64,
+ * session_rid_b64, phone_ident_b64, phone_static_b64); `relays` is the
+ * configured relay URL list; `openRelay(url)` returns a TetherRelay-shaped
+ * client; `call(op, payload)` is the wasm bridge.
+ * Resolves `{ rttMs, pong }` or throws Error("failed").
+ */
+export async function runTetherPing({ call, now, pins, relays, openRelay, frameTimeoutMs = FRAME_TIMEOUT_MS }) {
+  if (!pins || !Array.isArray(relays) || relays.length === 0) {
+    throw new Error("failed");
+  }
+  if (pins.state === "expired") {
+    throw new Error("expired");
+  }
+  const t0 = now();
+  const relay = openRelay(relayUrlFor(relays[0], ridUrlSegment(pins.session_rid_b64)));
+  let phase = "handshake";
+  let pong = null;
+  let settle = null;
+  const waiter = new Promise((resolve) => {
+    settle = resolve;
+  });
+  const timeout = setTimeout(() => settle?.({ timeout: true }), frameTimeoutMs);
+
+  relay.onframe = async (bytes) => {
+    try {
+      const b64 = bytesToB64(bytes);
+      if (phase === "handshake") {
+        phase = "session";
+        await call("tether_session_recv", { msg_b64: b64 });
+        const ping = await call("tether_session_seal", {
+          plaintext_b64: bytesToB64(new TextEncoder().encode(JSON.stringify({ t: "ping", ts: now() }))),
+        });
+        relay.send(b64ToBytes(ping.frame_b64));
+      } else if (phase === "session") {
+        const opened = await call("tether_session_open", { frame_b64: b64 });
+        const raw = b64ToBytes(opened.plaintext_b64);
+        const msg = JSON.parse(new TextDecoder().decode(raw));
+        if (msg && msg.t === "pong") {
+          pong = msg;
+          settle?.({ pong });
+        }
+      }
+    } catch {
+      settle?.({ error: true });
+    }
+  };
+  relay.onclose = () => settle?.({ closed: true });
+
+  try {
+    await relay.connect();
+    const init = await call("tether_session_init_pins", { pins, now_ms: now() });
+    relay.send(b64ToBytes(init.session_msg1_b64));
+    const done = await waiter;
+    if (!pong) throw new Error(done && done.expired ? "expired" : "failed");
+    return { rttMs: now() - t0, pong };
+  } finally {
+    clearTimeout(timeout);
+    relay.onframe = null;
+    relay.onclose = null;
+    try {
+      relay.close();
+    } catch {}
+  }
+}

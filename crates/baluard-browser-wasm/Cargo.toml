@@ -12,6 +12,9 @@ workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+smoke-ws = ["baluard-tether/smoke-ws"]
+
 [dependencies]
 aes-gcm.workspace = true
 baluard-tether = { path = "../baluard-tether" }

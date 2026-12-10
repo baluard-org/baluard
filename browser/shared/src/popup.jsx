@@ -2,6 +2,9 @@ import { render } from "@solidjs/web";
 import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "solid-js";
 import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.js";
 import { parseRelayList } from "./tether-relay.js";
+import { TetherRelay } from "./tether-relay.js";
+import { runTetherPing } from "./tether-session.js";
+import { loadWasmCore } from "./wasm-core.js";
 import { supportsDeviceFlow } from "./git-provider.js";
 import { originOf } from "./url.js";
 import { probePasskeyPageState } from "./passkey-probe.js";
@@ -50,6 +53,31 @@ const [settingsTab, setSettingsTab] = createSignal("general");
 // Phone pairing (tether, ADR 0114): the committed pins live in
 // chrome.storage.local under tetherPairing; relays are plain settings.
 const [tetherPairing, setTetherPairing] = createSignal(null);
+const [tetherPingState, setTetherPingState] = createSignal(null); // null | "running" | "ok" | "failed" | "expired" | "norelay"
+
+async function testTetherConnection() {
+  const record = tetherPairing();
+  if (!record?.pins) return;
+  const relays = parseRelayList(tetherRelaysText());
+  if (relays.length === 0) {
+    setTetherPingState("norelay");
+    return;
+  }
+  setTetherPingState("running");
+  try {
+    const wasm = await loadWasmCore({});
+    await runTetherPing({
+      call: (op, payload) => wasm.call(op, payload),
+      now: () => Date.now(),
+      pins: record.pins,
+      relays,
+      openRelay: (url) => new TetherRelay(url),
+    });
+    setTetherPingState("ok");
+  } catch (e) {
+    setTetherPingState(e && e.message === "expired" ? "expired" : "failed");
+  }
+}
 const [tetherRelaysText, setTetherRelaysText] = createSignal("");
 const [inlineAutofill, setInlineAutofill] = createSignal(true);
 const [copyTotpEnabled, setCopyTotpEnabled] = createSignal(true);
@@ -1516,11 +1544,27 @@ function PhonePairSection() {
           {t("phonePairBtn")}
         </button>
         <Show when={paired}>
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            data-testid="tether-ping"
+            disabled={tetherPingState() === "running"}
+            onClick={() => void testTetherConnection()}
+          >
+            {t("phoneTestConnection")}
+          </button>
           <button type="button" class="btn-secondary btn-sm" onClick={() => void removeTetherPairing()}>
             {t("phoneRemovePairing")}
           </button>
         </Show>
       </div>
+      <Show when={paired && tetherPingState()}>
+        <div
+          class={["state-desc", { "pair-error": ["failed", "expired", "norelay"].includes(tetherPingState()) }]}
+        >
+          {t(`phonePing_${tetherPingState()}`)}
+        </div>
+      </Show>
     </div>
   );
 }
