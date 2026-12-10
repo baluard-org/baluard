@@ -168,9 +168,16 @@ impl P2pManager {
 
     /// Push fresh sync-side material; the supervisor picks it up on the
     /// next dial pass. None disarms (disable).
-    pub(crate) fn set_material(&self, m: Option<P2pMaterial>) {
-        // send_replace, not send: the channel has no receivers, and send
-        // refuses to store once the last one drops.
+    /// Arm or disarm the supervisor material. Arming is refused unless an
+    /// endpoint is live: storing session key material into a stopped
+    /// manager would break the zeroize-on-lock invariant (a lock's stop
+    /// would otherwise race a refresh's arm and lose). Clearing is always
+    /// allowed. `start` arms via the initial-material parameter while it
+    /// still holds the inner lock, bypassing this gate legitimately.
+    pub(crate) async fn set_material(&self, m: Option<P2pMaterial>) {
+        if m.is_some() && self.inner.lock().await.is_none() {
+            return;
+        }
         self.material.send_replace(m);
     }
 
@@ -215,6 +222,7 @@ impl P2pManager {
         vault_path: PathBuf,
         peer_node_ids: &[NodeId],
         supervisor: Option<SupervisorContext>,
+        initial_material: Option<P2pMaterial>,
     ) -> Result<String, String> {
         let mut guard = self.inner.lock().await;
         if let Some(active) = guard.as_ref() {
@@ -278,6 +286,12 @@ impl P2pManager {
             accept_task,
             supervisor_task,
         });
+        // Arm the initial material under the same lock that made the
+        // endpoint live, so the first supervisor dial pass sees it and no
+        // lock() can interleave between "running" and "armed".
+        if let Some(m) = initial_material {
+            self.material.send_replace(Some(m));
+        }
         Ok(node_id)
     }
 
@@ -286,7 +300,8 @@ impl P2pManager {
     /// session key material and must not outlive the stop (zeroize-on-lock
     /// invariant); every resume path re-arms it from a fresh read.
     pub async fn stop(&self) {
-        self.set_material(None);
+        // Direct replace: clearing is unconditional (no live-endpoint gate).
+        self.material.send_replace(None);
         let mut guard = self.inner.lock().await;
         if let Some(active) = guard.take() {
             active.accept_task.abort();
@@ -455,7 +470,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let peer_id = node_from_seed([9u8; 32]);
         let _node = mgr
-            .start(&derived, tmp.path().to_path_buf(), &[peer_id], None)
+            .start(&derived, tmp.path().to_path_buf(), &[peer_id], None, None)
             .await
             .unwrap();
 
@@ -494,7 +509,7 @@ mod tests {
         let mgr = P2pManager::new();
         let tmp = tempfile::tempdir().unwrap();
         let node_id = mgr
-            .start(&derived, tmp.path().to_path_buf(), &[], None)
+            .start(&derived, tmp.path().to_path_buf(), &[], None, None)
             .await
             .unwrap();
         mgr.stop().await;
@@ -506,7 +521,7 @@ mod tests {
 
         // Deterministic across stop/start on the same manager.
         let again = mgr
-            .start(&derived, tmp.path().to_path_buf(), &[], None)
+            .start(&derived, tmp.path().to_path_buf(), &[], None, None)
             .await
             .unwrap();
         assert_eq!(node_id, again);
@@ -516,7 +531,7 @@ mod tests {
         let mgr2 = P2pManager::new();
         let tmp2 = tempfile::tempdir().unwrap();
         let other_id = mgr2
-            .start(&other, tmp2.path().to_path_buf(), &[], None)
+            .start(&other, tmp2.path().to_path_buf(), &[], None, None)
             .await
             .unwrap();
         assert_ne!(node_id, other_id);
@@ -532,9 +547,15 @@ mod tests {
         let peer_a = node_from_seed([9u8; 32]);
         let peer_b = node_from_seed([10u8; 32]);
         let tmp = tempfile::tempdir().unwrap();
-        mgr.start(&derived, tmp.path().to_path_buf(), &[peer_a, peer_b], None)
-            .await
-            .unwrap();
+        mgr.start(
+            &derived,
+            tmp.path().to_path_buf(),
+            &[peer_a, peer_b],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         let mut expected = vec![peer_a, peer_b];
         expected.sort_by_key(|id| id.as_bytes().to_vec());
@@ -556,7 +577,7 @@ mod tests {
         let derived = P2pManager::derive_node_seed(&[4u8; 32], "vault-s").unwrap();
         let peer = node_from_seed([12u8; 32]);
         let tmp = tempfile::tempdir().unwrap();
-        mgr.start(&derived, tmp.path().to_path_buf(), &[peer], None)
+        mgr.start(&derived, tmp.path().to_path_buf(), &[peer], None, None)
             .await
             .unwrap();
 
@@ -622,19 +643,24 @@ mod tests {
 
         let mgr = P2pManager::new();
         let derived = P2pManager::derive_node_seed(&[6u8; 32], "vault-sup").unwrap();
-        mgr.set_material(Some(P2pMaterial {
-            meta_ikm,
-            devkey_seal: None,
-            device_id: "self-device".into(),
-        }));
         let ctx = SupervisorContext {
             vault_path: vault_path.clone(),
             cycle_success: cycle_rx,
             paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        mgr.start(&derived, vault_path.clone(), &[], Some(ctx))
-            .await
-            .unwrap();
+        mgr.start(
+            &derived,
+            vault_path.clone(),
+            &[],
+            Some(ctx),
+            Some(P2pMaterial {
+                meta_ikm,
+                devkey_seal: None,
+                device_id: "self-device".into(),
+            }),
+        )
+        .await
+        .unwrap();
 
         // The supervisor's first pass must roster exactly the published
         // peers (own entry dropped, envelope-sealed map read back).

@@ -2330,19 +2330,22 @@ impl<'a> DevicesHandle<'a> {
         }
         let meta_ikm = handle.unlocked().meta_ikm();
         let own = handle.device_id.to_string();
+        let seal = handle.devkey_seal();
         drop(g);
         if let Ok(map) = crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path) {
             let ids = crate::p2p::peer_node_ids_from_map(&map, &own);
             self.0.p2p.update_peer_node_ids(ids).await;
             // The revoke path just changed the map: push fresh material so
             // the supervisor's next dial pass uses the current key and
-            // roster (review N3). devkey_seal rides as None here — dial
-            // passes sign with the sync-side seal refreshed elsewhere.
-            self.0.p2p.set_material(Some(crate::p2p::P2pMaterial {
-                devkey_seal: None,
-                meta_ikm,
-                device_id: own,
-            }));
+            // roster with a live seal (review N3).
+            self.0
+                .p2p
+                .set_material(Some(crate::p2p::P2pMaterial {
+                    devkey_seal: seal.as_deref().copied(),
+                    meta_ikm,
+                    device_id: own,
+                }))
+                .await;
         }
     }
 

@@ -755,9 +755,10 @@ impl<'a> SyncHandle<'a> {
     }
 
     /// Refresh the peer roster and the supervisor material from the
-    /// encrypted map (revoke, status reads, foreground resume).
-    #[cfg(feature = "p2p")]
+    /// encrypted map (revoke, status reads, foreground resume). No-op
+    /// without the p2p feature.
     pub async fn refresh_p2p_roster(&self) {
+        #[cfg(feature = "p2p")]
         {
             let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
                 return;
@@ -774,11 +775,14 @@ impl<'a> SyncHandle<'a> {
                     // during this session heals on the next dial pass
                     // (review B1).
                     if unlocked {
-                        self.0.p2p.set_material(Some(crate::p2p::P2pMaterial {
-                            meta_ikm,
-                            devkey_seal: self.devkey_seal_for_p2p().await,
-                            device_id,
-                        }));
+                        self.0
+                            .p2p
+                            .set_material(Some(crate::p2p::P2pMaterial {
+                                meta_ikm,
+                                devkey_seal: self.devkey_seal_for_p2p().await,
+                                device_id,
+                            }))
+                            .await;
                     }
                 }
                 // Undecryptable after a rotation: fail closed until the
@@ -996,7 +1000,7 @@ impl<'a> SyncHandle<'a> {
             let node_id = match self.p2p_start_core(&auth).await {
                 Ok(id) => id,
                 Err(e) => {
-                    self.0.p2p.set_material(None);
+                    self.0.p2p.set_material(None).await;
                     return Err(e);
                 }
             };
@@ -1078,7 +1082,7 @@ impl<'a> SyncHandle<'a> {
                 return Ok(self.0.p2p.status().await);
             }
             if let Err(e) = self.p2p_start_core(&auth).await {
-                self.0.p2p.set_material(None);
+                self.0.p2p.set_material(None).await;
                 self.0.p2p.set_enabled(false);
                 return Err(e);
             }
@@ -1134,14 +1138,9 @@ impl<'a> SyncHandle<'a> {
         let current_map =
             crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path).unwrap_or_default();
         let peers = crate::p2p::peer_node_ids_from_map(&current_map, &device_id);
-        // Arm the supervisor's material BEFORE the endpoint starts so the
+        // Arm the supervisor's material via the start parameter so the
         // first dial pass sees current sync-side state; the domain
         // refreshes it whenever it reads the map fresh.
-        self.0.p2p.set_material(Some(crate::p2p::P2pMaterial {
-            meta_ikm: meta_ikm.clone(),
-            devkey_seal: auth.devkey_seal.as_deref().copied(),
-            device_id: device_id.clone(),
-        }));
         let ctx = crate::p2p::SupervisorContext {
             vault_path: self.0.vault_path.clone(),
             cycle_success: self.0.autosync.subscribe_cycle_success(),
@@ -1149,7 +1148,17 @@ impl<'a> SyncHandle<'a> {
         };
         self.0
             .p2p
-            .start(&node_seed, self.0.vault_path.clone(), &peers, Some(ctx))
+            .start(
+                &node_seed,
+                self.0.vault_path.clone(),
+                &peers,
+                Some(ctx),
+                Some(crate::p2p::P2pMaterial {
+                    meta_ikm,
+                    devkey_seal: auth.devkey_seal.as_deref().copied(),
+                    device_id,
+                }),
+            )
             .await
             .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))
     }
@@ -1157,13 +1166,9 @@ impl<'a> SyncHandle<'a> {
     pub async fn p2p_disable(&self) -> crate::p2p::P2pStatus {
         #[cfg(feature = "p2p")]
         {
-            self.0.p2p.set_enabled(false);
-            // Disarm the supervisor material before the teardown so no
-            // in-flight dial pass can race the stop.
-            self.0.p2p.set_material(None);
-            self.0.p2p.stop().await;
-            // Persist the cleared flag: resume must stay inert across a
-            // process restart.
+            // Persist the cleared flag BEFORE the teardown (review risk 1:
+            // a resume landing mid-disable re-reads it and must find it
+            // already false).
             {
                 let g = self.0.inner.read().await;
                 if let Some(handle) = g.as_ref() {
@@ -1171,6 +1176,11 @@ impl<'a> SyncHandle<'a> {
                     let _ = handle.set_p2p_enabled(&device_id, false);
                 }
             }
+            self.0.p2p.set_enabled(false);
+            // Disarm the supervisor material before the teardown so no
+            // in-flight dial pass can race the stop.
+            self.0.p2p.set_material(None).await;
+            self.0.p2p.stop().await;
             self.0.p2p.status().await
         }
         #[cfg(not(feature = "p2p"))]
