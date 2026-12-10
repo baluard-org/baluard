@@ -175,7 +175,11 @@ impl P2pManager {
     /// allowed. `start` arms via the initial-material parameter while it
     /// still holds the inner lock, bypassing this gate legitimately.
     pub(crate) async fn set_material(&self, m: Option<P2pMaterial>) {
-        if m.is_some() && self.inner.lock().await.is_none() {
+        // The guard must span the check AND the send: a stop racing the
+        // arm would otherwise clear after our check and leave the material
+        // armed with no endpoint (the exact zeroize-on-lock hole).
+        let guard = self.inner.lock().await;
+        if m.is_some() && guard.is_none() {
             return;
         }
         self.material.send_replace(m);
@@ -276,6 +280,12 @@ impl P2pManager {
                 });
             }
         });
+        // Arm the initial material BEFORE the supervisor spawns so the
+        // first dial pass sees it on every runtime flavor, under the same
+        // lock that makes the endpoint live.
+        if let Some(m) = initial_material {
+            self.material.send_replace(Some(m));
+        }
         let supervisor_task = match supervisor {
             Some(ctx) => tokio::spawn(supervise(self.clone(), ctx)),
             None => tokio::spawn(async {}),
@@ -286,12 +296,6 @@ impl P2pManager {
             accept_task,
             supervisor_task,
         });
-        // Arm the initial material under the same lock that made the
-        // endpoint live, so the first supervisor dial pass sees it and no
-        // lock() can interleave between "running" and "armed".
-        if let Some(m) = initial_material {
-            self.material.send_replace(Some(m));
-        }
         Ok(node_id)
     }
 
@@ -300,9 +304,10 @@ impl P2pManager {
     /// session key material and must not outlive the stop (zeroize-on-lock
     /// invariant); every resume path re-arms it from a fresh read.
     pub async fn stop(&self) {
-        // Direct replace: clearing is unconditional (no live-endpoint gate).
-        self.material.send_replace(None);
         let mut guard = self.inner.lock().await;
+        // Clear under the inner lock so a racing set_material arm cannot
+        // land after the teardown (zeroize-on-lock).
+        self.material.send_replace(None);
         if let Some(active) = guard.take() {
             active.accept_task.abort();
             active.supervisor_task.abort();
