@@ -316,15 +316,19 @@ mod imp {
 
     fn classify_probe_error(err: &BaluardError, url: &str) -> ProbeOutcome {
         let detail = format_sync_error_for(err, Some(url));
-        let kind = if matches!(err, BaluardError::Sync(SyncError::HostKeyUntrusted { .. }))
-            || detail.contains("host_key_untrusted")
-        {
-            ProbeFailureKind::HostUntrusted
-        } else if matches!(err, BaluardError::Sync(SyncError::HostKeyChanged(_)))
+        // The host_key_untrusted marker carries changed keys too (the
+        // observation records changed:true), so the changed check must run
+        // first or a rotated host key would surface as a first-contact
+        // trust offer.
+        let kind = if matches!(err, BaluardError::Sync(SyncError::HostKeyChanged(_)))
             || detail.contains("\"changed\":true")
             || (detail.contains("changed") && detail.contains("known_hosts"))
         {
             ProbeFailureKind::HostChanged
+        } else if matches!(err, BaluardError::Sync(SyncError::HostKeyUntrusted { .. }))
+            || detail.contains("host_key_untrusted")
+        {
+            ProbeFailureKind::HostUntrusted
         } else if matches!(err, BaluardError::Sync(SyncError::RemoteEmpty))
             || detail.contains("empty")
         {

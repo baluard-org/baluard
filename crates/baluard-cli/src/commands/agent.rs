@@ -506,6 +506,22 @@ fn agent_call(
         .map_err(|e| format!("invalid agent daemon response: {e}"))
 }
 
+/// Agent approval gates resolve the master password like every other CLI
+/// surface: BALUARD_PASSWORD for deliberate scripting, then a TTY prompt.
+/// A terminal is only required when there is nothing to read from.
+fn agent_master_password(prompt: &str) -> Result<zeroize::Zeroizing<String>, String> {
+    match std::env::var("BALUARD_PASSWORD") {
+        Ok(pw) if pw.len() >= 8 => Ok(zeroize::Zeroizing::new(pw)),
+        Ok(_) => Err("BALUARD_PASSWORD must be at least 8 characters".into()),
+        Err(_) if !std::io::stdin().is_terminal() => {
+            Err("interactive prompt requires a terminal to supply master password".into())
+        }
+        Err(_) => Ok(zeroize::Zeroizing::new(
+            rpassword::prompt_password(prompt).map_err(|e| e.to_string())?,
+        )),
+    }
+}
+
 pub fn handle_agent_action(
     action: crate::AgentAction,
     socket: Option<&str>,
@@ -513,14 +529,7 @@ pub fn handle_agent_action(
     let (route, payload) = match action {
         crate::AgentAction::Pending => ("agents.pending", serde_json::json!({})),
         crate::AgentAction::Approve { request_id } => {
-            if !std::io::stdin().is_terminal() {
-                return Err(
-                    "interactive prompt requires a terminal to supply master password".into(),
-                );
-            }
-            let password = zeroize::Zeroizing::new(rpassword::prompt_password(
-                "Master password (to approve agent request): ",
-            )?);
+            let password = agent_master_password("Master password (to approve agent request): ")?;
             (
                 "agents.approve",
                 serde_json::json!({
@@ -558,15 +567,10 @@ pub fn handle_agent_action(
                     let secs = parse_duration_secs(dur)?;
                     payload["duration_secs"] = serde_json::Value::Number(secs.into());
                 }
-                if !std::io::stdin().is_terminal() {
-                    return Err(
-                        "interactive prompt requires a terminal to supply master password".into(),
-                    );
-                }
-                let password = rpassword::prompt_password(
-                    "Master password (to enable agent auto-approval): ",
-                )?;
-                payload["master_password"] = serde_json::Value::String(password);
+                let password =
+                    agent_master_password("Master password (to enable agent auto-approval): ")?;
+                payload["master_password"] =
+                    serde_json::Value::String(password.as_str().to_owned());
             }
             let response = client::request_to("agents.set_yolo", &payload.to_string(), socket)?;
             if !response.success {
@@ -625,15 +629,11 @@ pub fn handle_agent_action(
                     && !current["auto_approve"].as_bool().unwrap_or(false);
             let mut payload_value = serde_json::Value::Object(payload);
             if turning_on {
-                if !std::io::stdin().is_terminal() {
-                    return Err(
-                        "interactive prompt requires a terminal to supply master password".into(),
-                    );
-                }
-                let password = rpassword::prompt_password(
+                let password = agent_master_password(
                     "Master password (to turn on the SSH agent for this device): ",
                 )?;
-                payload_value["master_password"] = serde_json::Value::String(password);
+                payload_value["master_password"] =
+                    serde_json::Value::String(password.as_str().to_owned());
             }
             let response =
                 client::request_to("agent.policy.set", &payload_value.to_string(), socket)?;

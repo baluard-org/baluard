@@ -203,7 +203,7 @@ try {
   await popupPage.waitForSelector(".baluard-popup");
   const bodyText = await popupPage.evaluate(() => document.body.innerText);
   if (bodyText.includes("Welcome to Baluard")) {
-    await popupPage.getByRole("button", { name: "I have the Baluard app installed" }).click();
+    await popupPage.getByRole("button", { name: /Use with the Baluard app/ }).click();
     await popupPage.waitForSelector(".pair-code-input");
     const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "chromium" }));
     const code = JSON.parse(started).pair_code;
@@ -453,6 +453,12 @@ try {
   // ── 8. Toggle off restores natives; back on re-wraps live ──
   const settings = await ctx.newPage();
   await settings.goto(`chrome-extension://${EXT_ID}/popup.html`);
+  // The popup persists UI state across reopen (b40bbf00): an earlier leg
+  // may have left the settings view open, which hides the header gear.
+  await settings.waitForSelector(".baluard-popup");
+  if (await settings.locator(".settings-header .back-link").count()) {
+    await settings.locator(".settings-header .back-link").first().click();
+  }
   await settings.waitForSelector(".header-actions button");
   await settings.locator(".header-actions button").first().click();
   const pkToggle = settings.locator(".setting-row input[type=checkbox]").nth(2);

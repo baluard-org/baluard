@@ -263,7 +263,7 @@ try {
   await popup.waitForText("Baluard");
   const body = await popup.eval("document.body.innerText");
   if (body.includes("Welcome to Baluard")) {
-    await popup.clickButton("I have the Baluard app installed");
+    await popup.clickButton("Use with the Baluard app");
     await popup.waitForText("Link this browser to the Baluard app");
     const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "chromium" }));
     const code = JSON.parse(started).pair_code;

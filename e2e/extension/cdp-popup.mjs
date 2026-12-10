@@ -81,7 +81,7 @@ export class PopupCdp {
   async clickButton(label) {
     const ok = await this.eval(`(() => {
       const b = [...document.querySelectorAll("button")].find(
-        (x) => x.textContent.trim() === ${JSON.stringify(label)},
+        (x) => x.textContent.includes(${JSON.stringify(label)}),
       );
       if (!b) return false;
       b.click();

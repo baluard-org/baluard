@@ -160,7 +160,7 @@ try {
   };
   const clickButton = async (label) => {
     const ok = await exec(
-      `const b = Array.from(document.querySelectorAll("button")).find((b) => b.textContent.trim() === ${JSON.stringify(label)});
+      `const b = Array.from(document.querySelectorAll("button")).find((b) => b.textContent.includes(${JSON.stringify(label)}));
        if (!b) return false; b.click(); return true;`,
     );
     if (!ok) fail(`button not found: ${label}`);
@@ -178,7 +178,7 @@ try {
 
   // ---- Pairing ceremony: welcome -> code -> held pair_complete -> approve.
   await waitText("Welcome to Baluard");
-  await clickButton("I have the Baluard app installed");
+  await clickButton("Use with the Baluard app");
   await waitText("Link this browser to the Baluard app");
 
   const started = await desktop("bridge.pair_start", JSON.stringify({ browser: "firefox" }));
