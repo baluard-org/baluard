@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -69,6 +71,11 @@ import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
 import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.components.BaluardTopBar
+import app.baluard.mobile.tether.TetherPairingFlow
+import app.baluard.mobile.tether.TetherSasPrompt
+import app.baluard.mobile.tether.TetherStore
+import app.baluard.mobile.platform.TetherQrScannerDialog
+import kotlinx.coroutines.channels.Channel
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.theme.BaluardTheme
@@ -1017,6 +1024,152 @@ fun GitBackupScreen(
                 }
             }
             UpgradeSheet(shown = showP2pUpgrade, onDismiss = { showP2pUpgrade = false })
+
+            PairedBrowsersCard()
+        }
+    }
+}
+
+/**
+ * Phone pairing for the browser extension (tether, ADR 0114). Scans
+ * the extension's QR, runs the SAS confirmation, and keeps the NK
+ * session echo alive while the app is foregrounded.
+ */
+@Composable
+private fun PairedBrowsersCard() {
+    val scope = rememberCoroutineScope()
+    var record by remember { mutableStateOf(TetherStore.record) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var sas by remember { mutableStateOf<TetherSasPrompt?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var sasChannel by remember { mutableStateOf<Channel<Boolean>?>(null) }
+
+    fun startPairing(qr: ByteArray) {
+        scope.launch {
+            val channel = Channel<Boolean>(Channel.UNLIMITED)
+            sasChannel = channel
+            busy = true
+            status = null
+            val flow = TetherPairingFlow()
+            try {
+                val result = flow.pair(qr) { prompt ->
+                    sas = prompt
+                    channel.receive()
+                }
+                TetherStore.attach(flow, result)
+                record = result
+                status = t("settings.tetherListening")
+                flow.serveSessions()
+                status = t("settings.tetherEnded")
+                TetherStore.detach()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = t("settings.tetherFailed", (e.message ?: "error"))
+                flow.close()
+            } finally {
+                busy = false
+                sas = null
+                sasChannel = null
+            }
+        }
+    }
+
+    SectionCard(title = t("settings.tetherTitle")) {
+        Text(
+            t("settings.tetherHint"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        record?.let { rec ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                t("settings.tetherPaired", rec.label.ifEmpty { "browser" }),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                t("settings.tetherPairingId", rec.pairingIdB64.take(8)),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        status?.let { msg ->
+            Spacer(Modifier.height(6.dp))
+            Text(
+                msg,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BaluardOutlinedButton(
+                text = t("settings.tetherScan"),
+                onClick = { scanning = true },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+            )
+            if (record != null) {
+                BaluardOutlinedButton(
+                    text = t("settings.tetherRemove"),
+                    onClick = {
+                        TetherStore.remove()
+                        record = null
+                        status = null
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (scanning) {
+            TetherQrScannerDialog(
+                onResult = { bytes ->
+                    scanning = false
+                    if (bytes != null) startPairing(bytes)
+                },
+                onDismiss = { scanning = false },
+            )
+        }
+
+        sas?.let { prompt ->
+            val onDecision: (Boolean) -> Unit = { approved ->
+                sas = null
+                scope.launch { sasChannel?.send(approved) }
+            }
+            AlertDialog(
+                onDismissRequest = { onDecision(false) },
+                title = { Text(t("settings.tetherSasTitle")) },
+                text = {
+                    Column {
+                        Text(
+                            prompt.digits,
+                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = BaluardMono),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            t("settings.tetherSasFingerprint", prompt.fingerprint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            t("settings.tetherSasHint"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onDecision(true) }) { Text(t("settings.tetherConfirm")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onDecision(false) }) { Text(t("settings.tetherDeny")) }
+                },
+            )
         }
     }
 }

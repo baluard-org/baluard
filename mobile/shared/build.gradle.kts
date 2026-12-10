@@ -80,6 +80,15 @@ kotlin {
             // running the Rust locked fetch (objects only, no unlock).
             implementation("androidx.work:work-runtime-ktx:2.9.1")
             implementation("androidx.documentfile:documentfile:1.0.1")
+            // Tether (ADR 0114): the relay is a WebSocket byte pipe
+            // (OkHttp), and the pairing QR carries raw CBOR bytes the
+            // scanner must decode byte-exact (CameraX + zxing core;
+            // journeyapps' wrapper only exposes re-decoded strings).
+            implementation("com.squareup.okhttp3:okhttp:4.12.0")
+            implementation("androidx.camera:camera-camera2:1.4.2")
+            implementation("androidx.camera:camera-lifecycle:1.4.2")
+            implementation("androidx.camera:camera-view:1.4.2")
+            implementation("com.google.zxing:core:3.5.3")
         }
     }
 }

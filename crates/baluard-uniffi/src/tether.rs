@@ -16,6 +16,11 @@ use baluard_tether::{PhoneSession, QrPayload, TetherIdentityKey};
 pub struct MobileTetherBegin {
     /// msg1 to send over the relay (the phone speaks first).
     pub msg1: Vec<u8>,
+    /// Relay endpoints from the QR; the shell dials relays[0].
+    pub relays: Vec<String>,
+    /// The ceremony rid, standard base64; the shell joins
+    /// <relay>/p/<rid base64url-nopad>.
+    pub rid_b64: String,
 }
 
 /// SAS plus peer fingerprint for the confirmation screen.
@@ -89,11 +94,20 @@ impl MobileTether {
         let ident_seed = baluard_tether::random_bytes(32).map_err(|e| failed(e.to_string()))?;
         let ident_seed: [u8; 32] = ident_seed.try_into().map_err(|_| failed("rng"))?;
         let ident = TetherIdentityKey::from_seed(ident_seed);
+        let relays = qr.relays.clone();
+        let rid_b64 = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(qr.rid)
+        };
         let (pairing, msg1) = PhonePairing::start_with_static(qr, ident, &static_seed, now_ms)
             .map_err(|e| failed(e.to_string()))?;
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
         st.pairing = Some(pairing);
-        Ok(MobileTetherBegin { msg1 })
+        Ok(MobileTetherBegin {
+            msg1,
+            relays,
+            rid_b64,
+        })
     }
 
     /// Consumes the extension's msg2; returns msg3 plus the SAS data
@@ -239,6 +253,10 @@ mod tests {
 
         let phone = MobileTether::new();
         let begin = phone.begin(qr_bytes, 1_100).unwrap();
+        assert_eq!(
+            begin.relays,
+            vec!["wss://relay.example.invalid".to_string()]
+        );
         let msg2 = ext.on_msg1(&begin.msg1, 1_200).unwrap();
 
         let sas = phone.on_msg2(msg2, 1_300).unwrap();

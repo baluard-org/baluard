@@ -6,6 +6,7 @@ package app.baluard.mobile
 import app.baluard.mobile.uniffi.BaluardException as UniffiBaluardException
 import app.baluard.mobile.uniffi.MobileCloneJob as UniffiMobileCloneJob
 import app.baluard.mobile.uniffi.MobileDeviceFlow as UniffiMobileDeviceFlow
+import app.baluard.mobile.uniffi.MobileTether as UniffiMobileTether
 import app.baluard.mobile.uniffi.MobileHardwareTransport as UniffiMobileHardwareTransport
 import app.baluard.mobile.uniffi.MobileTransportProtocol as UniffiMobileTransportProtocol
 import app.baluard.mobile.uniffi.MobileVault as UniffiMobileVault
@@ -17,6 +18,9 @@ import app.baluard.mobile.uniffi.MobileProviderConfig as UniffiMobileProviderCon
 import app.baluard.mobile.uniffi.MobileRecoveryPhrase as UniffiMobileRecoveryPhrase
 import app.baluard.mobile.uniffi.MobileRepo as UniffiMobileRepo
 import app.baluard.mobile.uniffi.MobileSyncStatus as UniffiMobileSyncStatus
+import app.baluard.mobile.uniffi.MobileTetherBegin as UniffiMobileTetherBegin
+import app.baluard.mobile.uniffi.MobileTetherPin as UniffiMobileTetherPin
+import app.baluard.mobile.uniffi.MobileTetherSas as UniffiMobileTetherSas
 import app.baluard.mobile.uniffi.PassphraseConfig as UniffiPassphraseConfig
 import app.baluard.mobile.uniffi.PasswordConfig as UniffiPasswordConfig
 import app.baluard.mobile.uniffi.SyncPullOutcome as UniffiSyncPullOutcome
@@ -66,6 +70,12 @@ private fun MobileRepo.toUniffi(): UniffiMobileRepo = UniffiMobileRepo(name = na
 private fun UniffiMobileRepo.toCommon(): MobileRepo = MobileRepo(name = name, fullName = fullName, cloneUrl = cloneUrl, private = private, vaultSlug = vaultSlug, vaultId = vaultId)
 private fun MobileSyncStatus.toUniffi(): UniffiMobileSyncStatus = UniffiMobileSyncStatus(active = active, state = state, lastSync = lastSync, pending = pending)
 private fun UniffiMobileSyncStatus.toCommon(): MobileSyncStatus = MobileSyncStatus(active = active, state = state, lastSync = lastSync, pending = pending)
+private fun MobileTetherBegin.toUniffi(): UniffiMobileTetherBegin = UniffiMobileTetherBegin(msg1 = msg1, relays = relays, ridB64 = ridB64)
+private fun UniffiMobileTetherBegin.toCommon(): MobileTetherBegin = MobileTetherBegin(msg1 = msg1, relays = relays, ridB64 = ridB64)
+private fun MobileTetherPin.toUniffi(): UniffiMobileTetherPin = UniffiMobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64)
+private fun UniffiMobileTetherPin.toCommon(): MobileTetherPin = MobileTetherPin(extAlg = extAlg, extKey = extKey, pairingIdB64 = pairingIdB64, sessionRidB64 = sessionRidB64)
+private fun MobileTetherSas.toUniffi(): UniffiMobileTetherSas = UniffiMobileTetherSas(msg3 = msg3, sas = sas, fingerprint = fingerprint)
+private fun UniffiMobileTetherSas.toCommon(): MobileTetherSas = MobileTetherSas(msg3 = msg3, sas = sas, fingerprint = fingerprint)
 private fun PassphraseConfig.toUniffi(): UniffiPassphraseConfig = UniffiPassphraseConfig(wordCount = wordCount, separator = separator, upper = upper, number = number, symbol = symbol)
 private fun UniffiPassphraseConfig.toCommon(): PassphraseConfig = PassphraseConfig(wordCount = wordCount, separator = separator, upper = upper, number = number, symbol = symbol)
 private fun PasswordConfig.toUniffi(): UniffiPasswordConfig = UniffiPasswordConfig(length = length, upper = upper, numbers = numbers, symbols = symbols)
@@ -82,6 +92,8 @@ private fun MobileHardwareTransport.toUniffi(): UniffiMobileHardwareTransport =
         override fun read(): ByteArray = this@toUniffi.read()
         override fun shutdown() = this@toUniffi.shutdown()
     }
+
+actual fun mobileTetherNew(): MobileTether = mapUniffiErrors { MobileTether(app.baluard.mobile.uniffi.MobileTether()) }
 
 actual class MobileCloneJob(internal val inner: UniffiMobileCloneJob) : MobileCloneJobInterface, AutoCloseable {
     actual override fun cancel() = mapUniffiErrors { inner.cancel() }
@@ -272,6 +284,20 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun hardwareStatus(platformCapable: kotlin.Boolean): kotlin.String = mapUniffiErrors { inner.hardwareStatus(platformCapable) }
     actual override suspend fun unlockWithSecurityKey(masterPassword: kotlin.String, transport: MobileHardwareTransport) = mapUniffiErrors { inner.unlockWithSecurityKey(masterPassword, transport.toUniffi()) }
     actual override suspend fun unlockWithSecurityKeyAndKek(kek: kotlin.ByteArray, transport: MobileHardwareTransport) = mapUniffiErrors { inner.unlockWithSecurityKeyAndKek(kek, transport.toUniffi()) }
+    actual override fun close() = inner.close()
+}
+
+actual class MobileTether(internal val inner: UniffiMobileTether) : MobileTetherInterface, AutoCloseable {
+    actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapUniffiErrors { inner.begin(qrBytes, nowMs).toCommon() }
+    actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.confirm(nowMs) }
+    actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.frame1(nowMs) }
+    actual override fun isPaired(): kotlin.Boolean = mapUniffiErrors { inner.isPaired() }
+    actual override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin = mapUniffiErrors { inner.onAck(ack, nowMs).toCommon() }
+    actual override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas = mapUniffiErrors { inner.onMsg2(msg2, nowMs).toCommon() }
+    actual override fun poll(nowMs: kotlin.ULong) = mapUniffiErrors { inner.poll(nowMs) }
+    actual override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionAnswer(msg1) }
+    actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionOpen(frame) }
+    actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionSeal(plaintext) }
     actual override fun close() = inner.close()
 }
 

@@ -242,7 +242,7 @@ def map_expr_to_uniffi(expr: str, type_str: str, record_names: set[str], enum_na
     t = type_str.strip()
     if t.endswith("?"):
         inner = t[:-1].strip()
-        if inner in record_names or inner in enum_names or inner in ("MobileHardwareTransport", "MobileVault", "MobileCloneJob", "MobileDeviceFlow"):
+        if inner in record_names or inner in enum_names or inner in ("MobileHardwareTransport", "MobileVault", "MobileCloneJob", "MobileDeviceFlow", "MobileTether"):
             return f"{expr}?.let {{ {map_expr_to_uniffi('it', inner, record_names, enum_names)} }}"
         return expr
     m = re.match(r"^(?:kotlin\.collections\.)?List<(.+)>$", t)
@@ -255,7 +255,7 @@ def map_expr_to_uniffi(expr: str, type_str: str, record_names: set[str], enum_na
         return f"{expr}.toUniffi()"
     if t == "MobileHardwareTransport":
         return f"{expr}.toUniffi()"
-    if t in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow"):
+    if t in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow", "MobileTether"):
         return f"{expr}.inner"
     return expr
 
@@ -264,7 +264,7 @@ def map_expr_to_common(expr: str, type_str: str, record_names: set[str], enum_na
     t = type_str.strip()
     if t.endswith("?"):
         inner = t[:-1].strip()
-        if inner in record_names or inner in enum_names or inner in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow"):
+        if inner in record_names or inner in enum_names or inner in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow", "MobileTether"):
             return f"{expr}?.let {{ {map_expr_to_common('it', inner, record_names, enum_names)} }}"
         return expr
     m = re.match(r"^(?:kotlin\.collections\.)?List<(.+)>$", t)
@@ -275,7 +275,7 @@ def map_expr_to_common(expr: str, type_str: str, record_names: set[str], enum_na
         return expr
     if t in record_names or t in enum_names:
         return f"{expr}.toCommon()"
-    if t in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow"):
+    if t in ("MobileVault", "MobileCloneJob", "MobileDeviceFlow", "MobileTether"):
         return f"{t}({expr})"
     return expr
 
@@ -288,6 +288,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "MobileDeviceFlowInterface",
         "MobileHardwareTransport",
         "MobileVaultInterface",
+        "MobileTetherInterface",
     ]
     iface_methods: dict[str, list[Method]] = {}
     for iname in interfaces_needed:
@@ -325,10 +326,13 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         c_lines.append("}")
         c_lines.append("")
 
+    c_lines.append("expect fun mobileTetherNew(): MobileTether")
+    c_lines.append("")
     for cls_name, iface_name in [
         ("MobileCloneJob", "MobileCloneJobInterface"),
         ("MobileDeviceFlow", "MobileDeviceFlowInterface"),
         ("MobileVault", "MobileVaultInterface"),
+        ("MobileTether", "MobileTetherInterface"),
     ]:
         c_lines.append(f"expect class {cls_name} : {iface_name} {{")
         for m in iface_methods[iface_name]:
@@ -386,6 +390,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "import app.baluard.mobile.uniffi.BaluardException as UniffiBaluardException",
         "import app.baluard.mobile.uniffi.MobileCloneJob as UniffiMobileCloneJob",
         "import app.baluard.mobile.uniffi.MobileDeviceFlow as UniffiMobileDeviceFlow",
+        "import app.baluard.mobile.uniffi.MobileTether as UniffiMobileTether",
         "import app.baluard.mobile.uniffi.MobileHardwareTransport as UniffiMobileHardwareTransport",
         "import app.baluard.mobile.uniffi.MobileTransportProtocol as UniffiMobileTransportProtocol",
         "import app.baluard.mobile.uniffi.MobileVault as UniffiMobileVault",
@@ -450,10 +455,16 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "",
     ])
 
+    a_lines.append(
+        "actual fun mobileTetherNew(): MobileTether ="
+        " mapUniffiErrors { MobileTether(app.baluard.mobile.uniffi.MobileTether()) }"
+    )
+    a_lines.append("")
     for cls_name, iface_name in [
         ("MobileCloneJob", "MobileCloneJobInterface"),
         ("MobileDeviceFlow", "MobileDeviceFlowInterface"),
         ("MobileVault", "MobileVaultInterface"),
+        ("MobileTether", "MobileTetherInterface"),
     ]:
         a_lines.append(
             f"actual class {cls_name}(internal val inner: Uniffi{cls_name}) : {iface_name}, AutoCloseable {{"
@@ -506,6 +517,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "package app.baluard.mobile",
         "",
         "interface IosBaluardFfiBridge {",
+        "    fun mobileTetherNew(): MobileTether",
     ]
     for fn in top_funcs:
         susp = "suspend " if fn.is_suspend else ""
@@ -552,10 +564,16 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "",
     ])
 
+    i_lines.append(
+        "actual fun mobileTetherNew(): MobileTether ="
+        " mapIosErrors { MobileTether(IosBaluardBridgeRegistry.requireBridge().mobileTetherNew()) }"
+    )
+    i_lines.append("")
     for cls_name, iface_name in [
         ("MobileCloneJob", "MobileCloneJobInterface"),
         ("MobileDeviceFlow", "MobileDeviceFlowInterface"),
         ("MobileVault", "MobileVaultInterface"),
+        ("MobileTether", "MobileTetherInterface"),
     ]:
         i_lines.append(
             f"actual class {cls_name}(private val inner: {iface_name}, private val onClose: () -> Unit = {{}}) : {iface_name} {{"

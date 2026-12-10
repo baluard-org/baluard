@@ -4,6 +4,7 @@
 package app.baluard.mobile
 
 interface IosBaluardFfiBridge {
+    fun mobileTetherNew(): MobileTether
     suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean
     suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob
     suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob
@@ -71,6 +72,8 @@ private inline fun <T> mapIosErrors(block: () -> T): T = try {
 } catch (t: Throwable) {
     throw mapIosThrowable(t)
 }
+
+actual fun mobileTetherNew(): MobileTether = mapIosErrors { MobileTether(IosBaluardBridgeRegistry.requireBridge().mobileTetherNew()) }
 
 actual class MobileCloneJob(private val inner: MobileCloneJobInterface, private val onClose: () -> Unit = {}) : MobileCloneJobInterface {
     actual override fun cancel() = mapIosErrors { inner.cancel() }
@@ -261,6 +264,20 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun hardwareStatus(platformCapable: kotlin.Boolean): kotlin.String = mapIosErrors { inner.hardwareStatus(platformCapable) }
     actual override suspend fun unlockWithSecurityKey(masterPassword: kotlin.String, transport: MobileHardwareTransport) = mapIosErrors { inner.unlockWithSecurityKey(masterPassword, transport) }
     actual override suspend fun unlockWithSecurityKeyAndKek(kek: kotlin.ByteArray, transport: MobileHardwareTransport) = mapIosErrors { inner.unlockWithSecurityKeyAndKek(kek, transport) }
+    actual fun close() = onClose()
+}
+
+actual class MobileTether(private val inner: MobileTetherInterface, private val onClose: () -> Unit = {}) : MobileTetherInterface {
+    actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapIosErrors { inner.begin(qrBytes, nowMs) }
+    actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.confirm(nowMs) }
+    actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.frame1(nowMs) }
+    actual override fun isPaired(): kotlin.Boolean = mapIosErrors { inner.isPaired() }
+    actual override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin = mapIosErrors { inner.onAck(ack, nowMs) }
+    actual override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas = mapIosErrors { inner.onMsg2(msg2, nowMs) }
+    actual override fun poll(nowMs: kotlin.ULong) = mapIosErrors { inner.poll(nowMs) }
+    actual override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionAnswer(msg1) }
+    actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionOpen(frame) }
+    actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapIosErrors { inner.sessionSeal(plaintext) }
     actual fun close() = onClose()
 }
 

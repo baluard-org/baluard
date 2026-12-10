@@ -203,6 +203,21 @@ interface MobileVaultInterface {
     suspend fun unlockWithSecurityKeyAndKek(kek: kotlin.ByteArray, transport: MobileHardwareTransport)
 }
 
+interface MobileTetherInterface {
+    fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
+    fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
+    fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
+    fun isPaired(): kotlin.Boolean
+    fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
+    fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
+    fun poll(nowMs: kotlin.ULong)
+    fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
+    fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
+    fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
+}
+
+expect fun mobileTetherNew(): MobileTether
+
 expect class MobileCloneJob : MobileCloneJobInterface {
     override fun cancel()
     override suspend fun waitDone()
@@ -395,6 +410,20 @@ expect class MobileVault : MobileVaultInterface {
     fun close()
 }
 
+expect class MobileTether : MobileTetherInterface {
+    override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
+    override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
+    override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
+    override fun isPaired(): kotlin.Boolean
+    override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
+    override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
+    override fun poll(nowMs: kotlin.ULong)
+    override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
+    override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
+    override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
+    fun close()
+}
+
 data class EncryptedBackup(
     var container: kotlin.ByteArray,
     var entries: kotlin.UInt,
@@ -447,6 +476,25 @@ data class MobileSyncStatus(
     var state: kotlin.String,
     var lastSync: kotlin.ULong?,
     var pending: kotlin.UInt,
+)
+
+data class MobileTetherBegin(
+    var msg1: kotlin.ByteArray,
+    var relays: List<kotlin.String>,
+    var ridB64: kotlin.String,
+)
+
+data class MobileTetherPin(
+    var extAlg: kotlin.UByte,
+    var extKey: kotlin.ByteArray,
+    var pairingIdB64: kotlin.String,
+    var sessionRidB64: kotlin.String,
+)
+
+data class MobileTetherSas(
+    var msg3: kotlin.ByteArray,
+    var sas: kotlin.String,
+    var fingerprint: kotlin.String,
 )
 
 data class PassphraseConfig(
