@@ -412,6 +412,8 @@ internal val PT: Map<String, String> = mapOf(
     "settings.folderSyncDone" to "Sincronização por pasta ativada.",
     "settings.p2pTitle" to "Sincronização direta entre dispositivos",
     "settings.p2pHint" to "Sincronize diretamente entre seus dispositivos vinculados sem conta na nuvem.",
+    "settings.subGit" to "Git",
+    "settings.subP2p" to "P2P",
     "settings.p2pEnable" to "Ativar P2P",
     "settings.p2pDisable" to "Desativar P2P",
     "settings.p2pNoRecoveryWarn" to "A sincronização direta entre dispositivos não tem cópia online: perder todos os dispositivos apaga seu cofre, a menos que você também faça backup online ou em pasta.",

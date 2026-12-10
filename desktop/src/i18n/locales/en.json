@@ -560,6 +560,8 @@
   },
   "sync": {
     "title": "Vault Sync",
+    "tabGit": "Git",
+    "tabP2p": "P2P",
     "description": "Connect an online account (GitHub, GitLab, Bitbucket, or Codeberg) to keep your vault backed up and synced across your devices.",
     "statusActive": "Synced",
     "providerGitHub": "GitHub",

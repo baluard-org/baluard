@@ -441,6 +441,8 @@ internal val FR: Map<String, String> = mapOf(
     "settings.folderSyncDone" to "Synchronisation par dossier activée.",
     "settings.p2pTitle" to "Synchronisation pair-à-pair directe",
     "settings.p2pHint" to "Synchronisez directement entre vos appareils inscrits sans compte cloud.",
+    "settings.subGit" to "Git",
+    "settings.subP2p" to "P2P",
     "settings.p2pEnable" to "Activer P2P",
     "settings.p2pDisable" to "Désactiver P2P",
     "settings.p2pNoRecoveryWarn" to "La synchronisation directe entre appareils n’offre aucune sauvegarde en ligne : perdre tous vos appareils entraîne la perte du coffre, sauf avec une sauvegarde en ligne ou par dossier.",

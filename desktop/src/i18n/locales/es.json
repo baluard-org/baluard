@@ -512,6 +512,8 @@
   },
   "sync": {
     "title": "Sincronización de bóveda",
+    "tabGit": "Git",
+    "tabP2p": "P2P",
     "description": "Conecta una cuenta en línea (GitHub, GitLab, Bitbucket o Codeberg) para respaldar y sincronizar tu bóveda entre tus dispositivos.",
     "statusActive": "Sincronizada",
     "providerGitHub": "GitHub",

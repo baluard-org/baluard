@@ -85,6 +85,7 @@ import app.baluard.mobile.vault.TagListScreen
 import app.baluard.mobile.vault.VaultHomeScreen
 import app.baluard.mobile.vault.VaultListViewModel
 import app.baluard.mobile.settings.GitBackupScreen
+import app.baluard.mobile.settings.P2pSettingsScreen
 import app.baluard.mobile.settings.PeopleScreen
 import app.baluard.mobile.settings.ActivityScreen
 import app.baluard.mobile.settings.CollectionsScreen
@@ -130,6 +131,7 @@ internal sealed interface Nav {
     data object Contacts : Nav
     data object Outboxes : Nav
     data object GitBackup : Nav
+    data object P2pSettings : Nav
     data object Diagnostics : Nav
     data class EntryList(val kind: EntryListKind) : Nav
     data object CategoryList : Nav
@@ -140,7 +142,7 @@ private fun navDepth(nav: Nav): Int = when (nav) {
     is Nav.List -> 0
     is Nav.Detail, Nav.Generator, Nav.Settings, is Nav.EntryList, Nav.CategoryList, Nav.TagList -> 1
     // Settings sub-pages sit one level below Settings: back animates a pop.
-    Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.Diagnostics -> 2
+    Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.P2pSettings, Nav.Diagnostics -> 2
     is Nav.Edit, is Nav.Notes -> 2
 }
 
@@ -154,7 +156,7 @@ internal fun predictiveBackDestination(nav: Nav, origin: Nav?): Nav? = when (nav
     Nav.List -> null
     is Nav.Notes -> Nav.Detail(nav.cipherId)
     is Nav.Detail, is Nav.Edit -> origin ?: Nav.List
-    Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.Diagnostics -> Nav.Settings
+    Nav.People, Nav.Collections, Nav.Groups, Nav.Space, Nav.Activity, Nav.Contacts, Nav.Outboxes, Nav.GitBackup, Nav.P2pSettings, Nav.Diagnostics -> Nav.Settings
     else -> Nav.List
 }
 
@@ -996,6 +998,7 @@ fun App(
                                     onOpenOutboxes = { nav = Nav.Outboxes },
                                     onOpenDiagnostics = { nav = Nav.Diagnostics },
                                     onOpenGitBackup = { nav = Nav.GitBackup },
+                                    onOpenP2pSettings = { nav = Nav.P2pSettings },
                                     selectedCategory = settingsCategory,
                                     onSelectCategory = { settingsCategory = it },
                                     onVaultTimeoutChange = { token ->
@@ -1063,6 +1066,12 @@ fun App(
                                     onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.GitBackup -> GitBackupScreen(
+                                    vault = vault,
+                                    repo = repo,
+                                    onBack = { nav = Nav.Settings },
+                                    onSyncNudge = { notifyMutation() },
+                                )
+                                Nav.P2pSettings -> P2pSettingsScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },

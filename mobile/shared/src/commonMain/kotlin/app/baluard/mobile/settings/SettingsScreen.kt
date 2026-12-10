@@ -213,6 +213,7 @@ fun SettingsScreen(
     onOpenOutboxes: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onOpenGitBackup: () -> Unit = {},
+    onOpenP2pSettings: () -> Unit = {},
     selectedCategory: SettingsCategory? = null,
     onSelectCategory: (SettingsCategory?) -> Unit = {},
     onBack: () -> Unit = {},
@@ -434,13 +435,24 @@ fun SettingsScreen(
             }
             SectionCard(title = t("settings.onlineBackupTitle")) {
                 BaluardOutlinedButton(
-                    text = t("settings.gitBackup"),
+                    text = t("settings.subGit"),
                     onClick = onOpenGitBackup,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(6.dp))
                 Text(
                     t("settings.gitBackupDesc"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                BaluardOutlinedButton(
+                    text = t("settings.subP2p"),
+                    onClick = onOpenP2pSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    t("settings.p2pHint"),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 2.dp),

@@ -450,6 +450,8 @@ internal val EN: Map<String, String> = mapOf(
     "settings.folderSyncDone" to "Folder sync enabled.",
     "settings.p2pTitle" to "Direct peer-to-peer sync",
     "settings.p2pHint" to "Sync directly between your enrolled devices with no cloud account.",
+    "settings.subGit" to "Git",
+    "settings.subP2p" to "P2P",
     "settings.p2pEnable" to "Enable P2P",
     "settings.p2pDisable" to "Disable P2P",
     "settings.p2pNoRecoveryWarn" to "Direct device-to-device sync has no online backup: losing all your devices loses your vault unless you also back up online or to a folder.",

@@ -4,7 +4,7 @@ import { useVault } from "../context/VaultContext.jsx";
 import { useAuth } from "../context/AuthContext.jsx";
 import { theme, setTheme } from "../context/themeSignal.js";
 import { useI18n } from "../i18n/index.jsx";
-import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, setAllowScreenshots, relayHostStart, relayHostStop, relayHostStatus } from "../lib/daemon.js";
+import { daemon, getDesktopPrefs, setRunInBackground, setCloseToTray, setStartHidden, getRenderState, setCompatibleRendering, setAllowScreenshots } from "../lib/daemon.js";
 import { isEnabled as autostartEnabled, enable as autostartEnable, disable as autostartDisable } from "@tauri-apps/plugin-autostart";
 import ConfirmModal from "./ConfirmModal.jsx";
 import { sanitizeError, generatePassphrase } from "../lib/utils.js";
@@ -32,56 +32,7 @@ import BridgeTab from "./BridgeTab.jsx";
 import RecoveryPhraseCard from "./RecoveryPhraseCard.jsx";
 import LegacyTab from "./LegacyTab.jsx";
 import AboutTab from "./AboutTab.jsx";
-
-function SubTabBar(props) {
-  function handleKeyDown(e, index) {
-    const tabs = props.tabs;
-    if (!tabs || tabs.length === 0) return;
-    let nextIndex = null;
-    if (e.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") nextIndex = 0;
-    else if (e.key === "End") nextIndex = tabs.length - 1;
-    if (nextIndex === null) return;
-    e.preventDefault();
-    const nextTab = tabs[nextIndex];
-    props.onChange(nextTab.id);
-    e.currentTarget.parentElement
-      ?.querySelector(`[data-testid="settings-tab-${nextTab.id}"]`)
-      ?.focus();
-  }
-
-  return (
-    <div
-      role="tablist"
-      aria-label={props.label}
-      class="flex flex-wrap items-center gap-1.5 pb-3 border-b border-[var(--color-border)]"
-    >
-      <For each={props.tabs}>
-        {(tab, index) => (
-          <button
-            type="button"
-            id={`settings-subtab-${tab.id}`}
-            role="tab"
-            aria-selected={props.active === tab.id ? "true" : "false"}
-            aria-controls={`settings-tabpanel-${tab.id}`}
-            tabIndex={props.active === tab.id ? 0 : -1}
-            data-testid={`settings-tab-${tab.id}`}
-            onClick={() => props.onChange(tab.id)}
-            onKeyDown={(e) => handleKeyDown(e, index())}
-            class={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-              props.active === tab.id
-                ? "bg-[var(--color-primary)] text-[var(--color-primary-text)]"
-                : "text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)]"
-            }`}
-          >
-            {tab.label}
-          </button>
-        )}
-      </For>
-    </div>
-  );
-}
+import SubTabBar from "./SubTabBar.jsx";
 
 function TabButton(props) {
   const Icon = props.icon;
@@ -243,9 +194,7 @@ export default function SettingsModal() {
   const [allowScreenshots, setAllowScreenshotsSignal] = createSignal(false);
   const [launchAtLogin, setLaunchAtLoginSignal] = createSignal(false);
   // Tether relay host: null = off, otherwise the listening address.
-  const [relayAddr, setRelayAddr] = createSignal(null);
   // Honor X-Forwarded-For behind a reverse proxy; takes effect on start.
-  const [relayTrustProxy, setRelayTrustProxy] = createSignal(false);
 
   // Linux compatible rendering (WebKitGTK workaround). Setting cycles
   // automatic → on → off → automatic; `active` mirrors what the backend
@@ -539,12 +488,6 @@ export default function SettingsModal() {
         setLaunchAtLoginSignal(await autostartEnabled());
       } catch {}
 
-      // Relay host lives in the Tauri layer, so it survives modal reloads.
-      try {
-        const addr = await relayHostStatus();
-        setRelayAddr(addr || null);
-      } catch {}
-
       // Linux compatible rendering state (also Tauri layer). One call fills
       // platform flag, current decision, and the user setting.
       try {
@@ -685,28 +628,6 @@ export default function SettingsModal() {
       toastSuccess(t(next ? "settings.closeToTrayEnabled" : "settings.closeToTrayDisabled"));
     } catch (e) {
       setCloseToTraySignal(!next);
-      toastError(sanitizeError(e, t));
-    }
-  }
-
-  // Tether relay host (ADR 0114): phones and extensions dial this address
-  // for pairing and sessions. The relay is vault-free by design.
-  async function toggleRelayHost() {
-    if (relayAddr()) {
-      try {
-        await relayHostStop();
-        setRelayAddr(null);
-        toastSuccess(t("settings.relayHostDisabled"));
-      } catch (e) {
-        toastError(sanitizeError(e, t));
-      }
-      return;
-    }
-    try {
-      const addr = await relayHostStart(null, relayTrustProxy());
-      setRelayAddr(addr);
-      toastSuccess(t("settings.relayHostEnabled", { addr }));
-    } catch (e) {
       toastError(sanitizeError(e, t));
     }
   }
@@ -1421,36 +1342,6 @@ export default function SettingsModal() {
                       class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${launchAtLogin() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
                     >
                       {launchAtLogin() ? t("settings.enabled") : t("settings.disabled")}
-                    </button>
-                  </div>
-                  <div class="flex items-center justify-between">
-                    <div class="flex flex-col flex-1 pr-4">
-                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostLabel")}</span>
-                      <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.relayHostDesc")}</span>
-                      <Show when={relayAddr()}>
-                        <code class="text-[10px] font-mono text-[var(--color-text)] mt-1 select-all">{relayAddr()}</code>
-                      </Show>
-                    </div>
-                    <button
-                      data-testid="relay-host-toggle"
-                      onClick={toggleRelayHost}
-                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${relayAddr() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
-                    >
-                      {relayAddr() ? t("settings.enabled") : t("settings.disabled")}
-                    </button>
-                  </div>
-                  {/* Relay sub-setting: proxy awareness, locked while the relay runs */}
-                  <div class="flex items-center justify-between pl-4 border-l border-[var(--color-border)]">
-                    <div class="flex flex-col flex-1 pr-4">
-                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostTrustProxy")}</span>
-                    </div>
-                    <button
-                      data-testid="relay-trust-proxy-toggle"
-                      disabled={!!relayAddr()}
-                      onClick={() => setRelayTrustProxy(!relayTrustProxy())}
-                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all ${relayTrustProxy() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)]"} ${relayAddr() ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
-                    >
-                      {relayTrustProxy() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
                   <div class="flex items-center justify-between">

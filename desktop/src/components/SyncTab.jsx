@@ -2,11 +2,12 @@ import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "sol
 import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "../i18n/index.jsx";
 import { useVaultSwitcher } from "../context/VaultSwitcherContext.jsx";
-import { daemon } from "../lib/daemon.js";
+import { daemon, relayHostStart, relayHostStop, relayHostStatus } from "../lib/daemon.js";
+import SubTabBar from "./SubTabBar.jsx";
 import { createProviderConnect } from "../lib/providerConnect.js";
 import { providerLabel as providerLabelT } from "../lib/providers.js";
 import { sanitizeError } from "../lib/utils.js";
-import { toastSuccess, toastWarning } from "../context/toastSignal.js";
+import { toastSuccess, toastError, toastWarning } from "../context/toastSignal.js";
 import { normalizeSlug } from "../lib/slug.js";
 import { IconUpload, IconDownload, IconRefresh, IconAlert, IconSpinner } from "./Icon.jsx";
 import FocusTrap from "./FocusTrap.jsx";
@@ -71,6 +72,9 @@ export default function SyncTab() {
   });
   const [p2pBusy, setP2pBusy] = createSignal(false);
   const [p2pPeer, setP2pPeer] = createSignal("");
+const [syncTab, setSyncTab] = createSignal("git");
+const [relayAddr, setRelayAddr] = createSignal(null);
+const [relayTrustProxy, setRelayTrustProxy] = createSignal(false);
   const [migConfirm, setMigConfirm] = createSignal(false);
   const [isManager, setIsManager] = createSignal(false);
   // Advanced Options: power users override the OAuth client_id (independence
@@ -174,16 +178,18 @@ const [customError, setCustomError] = createSignal(null);
     setLoading(true);
     setError(null);
     try {
-      const [statusRaw, providersRaw, remoteRaw, p2pRaw] = await Promise.all([
+      const [statusRaw, providersRaw, remoteRaw, p2pRaw, relayRaw] = await Promise.all([
         daemon("sync.status_json"),
         daemon("provider.list"),
         daemon("space.remote").catch(() => null),
         daemon("sync.p2p.status").catch(() => null),
+        relayHostStatus().catch(() => null),
       ]);
       const status = JSON.parse(statusRaw);
       const providers = JSON.parse(providersRaw);
       setSyncStatus(status);
       setProviderList(providers);
+      if (relayRaw) setRelayAddr(relayRaw || null);
       if (p2pRaw) {
         try {
           setP2pStatus(JSON.parse(p2pRaw));
@@ -588,6 +594,28 @@ const [customError, setCustomError] = createSignal(null);
     return t("sync.p2pSeenDays", { days: Math.floor(minutes / 1440) });
   }
 
+  // Tether relay host (ADR 0114): phones and extensions dial this address
+  // for pairing and sessions. The relay is vault-free by design.
+  async function toggleRelayHost() {
+    if (relayAddr()) {
+      try {
+        await relayHostStop();
+        setRelayAddr(null);
+        toastSuccess(t("settings.relayHostDisabled"));
+      } catch (e) {
+        toastError(sanitizeError(e, t));
+      }
+      return;
+    }
+    try {
+      const addr = await relayHostStart(null, relayTrustProxy());
+      setRelayAddr(addr);
+      toastSuccess(t("settings.relayHostEnabled", { addr }));
+    } catch (e) {
+      toastError(sanitizeError(e, t));
+    }
+  }
+
   async function toggleP2p() {
     setP2pBusy(true);
     setCustomError(null);
@@ -785,10 +813,145 @@ const [customError, setCustomError] = createSignal(null);
     return m ? m[1].replace(/^\/+|\/+$/g, "") : null;
   }
 
+  // Git-tab folder-sync row: complementary method, shown in every git state.
+  const FolderSyncRow = () => (
+    <div class="border-t border-[var(--color-border)] pt-3 flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div class="text-xs font-medium text-[var(--color-text)]">{t("sync.folderSync")}</div>
+        <div class="text-[10px] text-[var(--color-muted)]">{t("sync.folderSyncHint")}</div>
+      </div>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={customBusy() !== null}
+        onClick={doFolderSetup}
+      >
+        {t("sync.folderSyncAction")}
+      </Button>
+    </div>
+  );
+
+  // P2P-tab body (ADR 0113): direct iroh sync between enrolled devices,
+  // plus the tether relay host moved in from General & Security.
+  const P2pPanel = () => (
+    <div class="space-y-3 pt-3">
+      <div class="space-y-2" data-testid="p2p-sync-section">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-[var(--color-text)]">{t("sync.p2pTitle")}</div>
+            <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pHint")}</div>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={p2pBusy()}
+            onClick={toggleP2p}
+            data-testid="p2p-toggle-btn"
+          >
+            {p2pStatus().running ? t("sync.p2pDisable") : t("sync.p2pEnable")}
+          </Button>
+        </div>
+        <Show when={p2pStatus().running}>
+          <div class="rounded-lg border border-[var(--color-warning)] bg-[var(--color-surface)] p-2 text-[10px] text-[var(--color-text)]">
+            {t("sync.p2pNoRecoveryWarn")}
+          </div>
+          <Show when={p2pStatus().node_id}>
+            <div class="space-y-1">
+              <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pNodeIdLabel")}</div>
+              <div class="flex items-center justify-between gap-2 rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5">
+                <code class="text-[11px] font-mono text-[var(--color-text)] break-all select-all">
+                  {p2pStatus().node_id}
+                </code>
+                <CopyButton value={p2pStatus().node_id} />
+              </div>
+            </div>
+          </Show>
+          <Show when={p2pStatus().peers?.length}>
+            <div class="space-y-1">
+              <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pPeersLabel")}</div>
+              <For each={p2pStatus().peers}>
+                {(peer) => (
+                  <div class="rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5 space-y-0.5">
+                    <code class="text-[11px] font-mono text-[var(--color-text)] break-all select-all">
+                      {peer.node_id}
+                    </code>
+                    <div class="text-[10px] text-[var(--color-muted)]">
+                      {p2pLastSeenLabel(peer.last_seen_ms)}
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+          <div class="flex items-center gap-2">
+            <input
+              type="text"
+              value={p2pPeer()}
+              onInput={(e) => setP2pPeer(e.target.value)}
+              placeholder={t("sync.p2pPeerPlaceholder")}
+              class="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs font-mono text-[var(--color-text)]"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={p2pBusy() || !p2pPeer().trim()}
+              onClick={syncP2pPeer}
+            >
+              {t("sync.p2pSyncNow")}
+            </Button>
+          </div>
+        </Show>
+      </div>
+
+      <div class="border-t border-[var(--color-border)] pt-3 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostLabel")}</span>
+            <span class="block text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.relayHostDesc")}</span>
+            <Show when={relayAddr()}>
+              <code class="text-[10px] font-mono text-[var(--color-text)] mt-1 select-all">{relayAddr()}</code>
+            </Show>
+          </div>
+          <button
+            data-testid="relay-host-toggle"
+            onClick={toggleRelayHost}
+            class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${relayAddr() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
+          >
+            {relayAddr() ? t("settings.enabled") : t("settings.disabled")}
+          </button>
+        </div>
+        <div class="flex items-center justify-between pl-4 border-l border-[var(--color-border)]">
+          <div class="flex flex-col flex-1 pr-4">
+            <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostTrustProxy")}</span>
+          </div>
+          <button
+            data-testid="relay-trust-proxy-toggle"
+            disabled={!!relayAddr()}
+            onClick={() => setRelayTrustProxy(!relayTrustProxy())}
+            class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all ${relayTrustProxy() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)]"} ${relayAddr() ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
+            {relayTrustProxy() ? t("settings.enabled") : t("settings.disabled")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   // ── Render ──
 
   return (
     <div class="space-y-6">
+      <SubTabBar
+        label={t("sync.title")}
+        active={syncTab()}
+        onChange={setSyncTab}
+        tabs={[
+          { id: "git", label: t("sync.tabGit") },
+          { id: "p2p", label: t("sync.tabP2p") },
+        ]}
+      />
+
+      <Show when={syncTab() === "git"}>
       {/* Plain-words explainer lives on the website; git stays invisible in-app. */}
       <div class="flex items-center justify-end -mt-1">
         <ExternalLink
@@ -809,6 +972,7 @@ const [customError, setCustomError] = createSignal(null);
           <p class="text-sm text-[var(--color-muted)]">{t("settings.syncNotAvailable")}</p>
         </div>
       </Show>
+      </Show>
 
       <Show when={topState() !== "unavailable"}>
         {/* Loading */}
@@ -819,6 +983,7 @@ const [customError, setCustomError] = createSignal(null);
         </Show>
 
         <Show when={!loading()}>
+          <Show when={syncTab() === "git"}>
           {/* ── State A: Not Connected ── */}
           <Show when={topState() === "A"}>
             <div class="space-y-4">
@@ -856,91 +1021,6 @@ const [customError, setCustomError] = createSignal(null);
                       );
                     }}
                   </For>
-                </div>
-
-                {/* Local folder sync (ADR 0112): Dropbox, Drive, iCloud, Syncthing. */}
-                <div class="border-t border-[var(--color-border)] pt-3 flex items-center justify-between gap-2">
-                  <div class="min-w-0">
-                    <div class="text-xs font-medium text-[var(--color-text)]">{t("sync.folderSync")}</div>
-                    <div class="text-[10px] text-[var(--color-muted)]">{t("sync.folderSyncHint")}</div>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={customBusy() !== null}
-                    onClick={doFolderSetup}
-                  >
-                    {t("sync.folderSyncAction")}
-                  </Button>
-                </div>
-
-                {/* Direct P2P sync (ADR 0113): iroh QUIC between enrolled devices. */}
-                <div class="border-t border-[var(--color-border)] pt-3 space-y-2" data-testid="p2p-sync-section">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="min-w-0">
-                      <div class="text-xs font-medium text-[var(--color-text)]">{t("sync.p2pTitle")}</div>
-                      <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pHint")}</div>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={p2pBusy()}
-                      onClick={toggleP2p}
-                      data-testid="p2p-toggle-btn"
-                    >
-                      {p2pStatus().running ? t("sync.p2pDisable") : t("sync.p2pEnable")}
-                    </Button>
-                  </div>
-                  <Show when={p2pStatus().running}>
-                    <div class="rounded-lg border border-[var(--color-warning)] bg-[var(--color-surface)] p-2 text-[10px] text-[var(--color-text)]">
-                      {t("sync.p2pNoRecoveryWarn")}
-                    </div>
-                    <Show when={p2pStatus().node_id}>
-                      <div class="space-y-1">
-                        <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pNodeIdLabel")}</div>
-                        <div class="flex items-center justify-between gap-2 rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5">
-                          <code class="text-[11px] font-mono text-[var(--color-text)] break-all select-all">
-                            {p2pStatus().node_id}
-                          </code>
-                          <CopyButton value={p2pStatus().node_id} />
-                        </div>
-                      </div>
-                    </Show>
-                    <Show when={p2pStatus().peers?.length}>
-                      <div class="space-y-1">
-                        <div class="text-[10px] text-[var(--color-muted)]">{t("sync.p2pPeersLabel")}</div>
-                        <For each={p2pStatus().peers}>
-                          {(peer) => (
-                            <div class="rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5 space-y-0.5">
-                              <code class="text-[11px] font-mono text-[var(--color-text)] break-all select-all">
-                                {peer.node_id}
-                              </code>
-                              <div class="text-[10px] text-[var(--color-muted)]">
-                                {p2pLastSeenLabel(peer.last_seen_ms)}
-                              </div>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                    <div class="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={p2pPeer()}
-                        onInput={(e) => setP2pPeer(e.target.value)}
-                        placeholder={t("sync.p2pPeerPlaceholder")}
-                        class="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs font-mono text-[var(--color-text)]"
-                      />
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={p2pBusy() || !p2pPeer().trim()}
-                        onClick={syncP2pPeer}
-                      >
-                        {t("sync.p2pSyncNow")}
-                      </Button>
-                    </div>
-                  </Show>
                 </div>
 
                 {/* Custom remote: power users pointing at their own Git server. */}
@@ -1415,6 +1495,13 @@ const [customError, setCustomError] = createSignal(null);
                 </button>
               </div>
             </div>
+          </Show>
+
+          <FolderSyncRow />
+          </Show>
+
+          <Show when={syncTab() === "p2p"}>
+            <P2pPanel />
           </Show>
 
           {/* ── Site icons backfill ── */}

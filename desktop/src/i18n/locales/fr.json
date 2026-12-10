@@ -424,6 +424,8 @@
   },
   "sync": {
     "title": "Synchronisation du coffre",
+    "tabGit": "Git",
+    "tabP2p": "P2P",
     "description": "Connectez un compte en ligne (GitHub, GitLab, Bitbucket ou Codeberg) pour sauvegarder et synchroniser votre coffre sur tous vos appareils.",
     "statusActive": "Synchronisé",
     "providerGitHub": "GitHub",
