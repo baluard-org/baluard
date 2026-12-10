@@ -754,8 +754,10 @@ impl<'a> SyncHandle<'a> {
         }
     }
 
-    async fn refresh_p2p_roster(&self) {
-        #[cfg(feature = "p2p")]
+    /// Refresh the peer roster and the supervisor material from the
+    /// encrypted map (revoke, status reads, foreground resume).
+    #[cfg(feature = "p2p")]
+    pub async fn refresh_p2p_roster(&self) {
         {
             let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
                 return;
@@ -951,6 +953,10 @@ impl<'a> SyncHandle<'a> {
     pub async fn p2p_status(&self) -> crate::p2p::P2pStatus {
         #[cfg(feature = "p2p")]
         {
+            // Every status read is a chance to heal a rotation-stale
+            // supervisor (review N3): refresh roster + material while the
+            // session can still decrypt settings.enc.
+            self.refresh_p2p_roster().await;
             self.0.p2p.status().await
         }
         #[cfg(not(feature = "p2p"))]
@@ -1017,7 +1023,7 @@ impl<'a> SyncHandle<'a> {
             {
                 let g = self.0.inner.read().await;
                 if let Some(handle) = g.as_ref() {
-                    handle.set_p2p_enabled(true).map_err(|e| {
+                    handle.set_p2p_enabled(&device_id, true).map_err(|e| {
                         BaluardError::Sync(baluard_core::error::SyncError::Git(format!(
                             "p2p persist: {e}"
                         )))
@@ -1050,26 +1056,51 @@ impl<'a> SyncHandle<'a> {
             let persisted = {
                 let g = self.0.inner.read().await;
                 match g.as_ref() {
-                    Some(handle) => handle.stored_p2p_enabled()?,
+                    Some(handle) => {
+                        let device_id = handle.device_id.to_string();
+                        handle.stored_p2p_enabled(&device_id)?
+                    }
                     None => false,
                 }
             };
             if !persisted || self.0.p2p.status().await.running {
                 return Ok(self.0.p2p.status().await);
             }
+            // The in-memory flag starts false on a fresh process; resume
+            // owns it from here, exactly like enable (review N1: without
+            // this, the post-start race check tears the freshly restarted
+            // endpoint right back down).
+            self.0.p2p.set_enabled(true);
             let (unlocked, auth) = self.snapshot_sync_auth().await;
             if !unlocked {
+                self.0.p2p.set_enabled(false);
+                self.0.p2p.stop().await;
                 return Ok(self.0.p2p.status().await);
             }
-            self.p2p_start_core(&auth).await?;
+            if let Err(e) = self.p2p_start_core(&auth).await {
+                self.0.p2p.set_material(None);
+                self.0.p2p.set_enabled(false);
+                return Err(e);
+            }
             let still_unlocked = self
                 .0
                 .autosync_lock_generation
                 .load(std::sync::atomic::Ordering::SeqCst)
                 == generation;
-            // A disable that raced the start leaves enabled=false; honor it.
-            if !still_unlocked || !self.0.p2p.is_enabled() {
+            // Re-read the flag: a disable that raced the start clears it.
+            let persisted_now = {
+                let g = self.0.inner.read().await;
+                match g.as_ref() {
+                    Some(handle) => {
+                        let device_id = handle.device_id.to_string();
+                        handle.stored_p2p_enabled(&device_id)?
+                    }
+                    None => false,
+                }
+            };
+            if !still_unlocked || !persisted_now {
                 self.0.p2p.stop().await;
+                self.0.p2p.set_enabled(false);
             }
             Ok(self.0.p2p.status().await)
         }
@@ -1115,7 +1146,6 @@ impl<'a> SyncHandle<'a> {
             vault_path: self.0.vault_path.clone(),
             cycle_success: self.0.autosync.subscribe_cycle_success(),
             paused: self.0.autosync.paused_flag(),
-            cycle_lock: self.0.autosync.cycle_lock_handle(),
         };
         self.0
             .p2p
@@ -1137,7 +1167,8 @@ impl<'a> SyncHandle<'a> {
             {
                 let g = self.0.inner.read().await;
                 if let Some(handle) = g.as_ref() {
-                    let _ = handle.set_p2p_enabled(false);
+                    let device_id = handle.device_id.to_string();
+                    let _ = handle.set_p2p_enabled(&device_id, false);
                 }
             }
             self.0.p2p.status().await
@@ -1217,7 +1248,7 @@ impl<'a> SyncHandle<'a> {
 fn device_can_publish_settings(vault_path: &std::path::Path, device_id: &str) -> bool {
     use baluard_core::vault::members::{list_device_bindings, list_members};
     let Ok(members) = list_members(vault_path) else {
-        return true;
+        return false;
     };
     if members.is_empty() {
         return true;

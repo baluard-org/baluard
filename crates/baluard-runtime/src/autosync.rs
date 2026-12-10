@@ -906,11 +906,6 @@ impl AutoSyncHandle {
         Arc::clone(&self.paused_flag)
     }
 
-    /// Shared cycle lock for the P2P supervisor context.
-    pub fn cycle_lock_handle(&self) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(&self.cycle_lock)
-    }
-
     fn clear_paused(&self) {
         self.paused_flag
             .store(false, std::sync::atomic::Ordering::Relaxed);

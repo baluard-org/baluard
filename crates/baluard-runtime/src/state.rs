@@ -721,7 +721,10 @@ impl VaultState {
             #[cfg(feature = "p2p")]
             let p2p_persisted = guard
                 .as_ref()
-                .map(|h| h.stored_p2p_enabled().unwrap_or(false))
+                .map(|h| {
+                    h.stored_p2p_enabled(&h.device_id.to_string())
+                        .unwrap_or(false)
+                })
                 .unwrap_or(false);
             // Drop the handle guard before the post-unlock tail: the
             // no-remote expiry sweep takes the write lock and would
@@ -2714,7 +2717,6 @@ mod p2p_enable_tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let bare = tempfile::tempdir().unwrap();
-        let _ = unlocked_state(&dir).await;
         let state = unlocked_state(&dir).await;
         attach_bare_remote(dir.path(), bare.path());
         {
@@ -2729,8 +2731,10 @@ mod p2p_enable_tests {
 
         state.sync().p2p_enable().await.unwrap();
         drop(state);
-        // A fresh VaultState models the process restart: memory flags gone.
-        let state2 = unlocked_state(&dir).await;
+        // A fresh VaultState + unlock models the process restart: the
+        // in-memory enabled flag is gone, only the persisted flag remains.
+        let state2 = VaultState::new(dir.path().to_path_buf());
+        state2.unlock(PASSWORD).await.unwrap();
         let st = state2.sync().p2p_resume().await.unwrap();
         assert!(st.running, "unlock-tail resume must re-arm after a restart");
         state2.sync().p2p_disable().await;

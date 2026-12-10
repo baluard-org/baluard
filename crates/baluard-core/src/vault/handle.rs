@@ -708,7 +708,7 @@ impl VaultHandle {
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
         let p2p_node_ids = self.stored_p2p_node_ids().ok();
-        let p2p_enabled = self.stored_p2p_enabled().unwrap_or(false);
+        let p2p_enabled_by_device = self.stored_p2p_enabled_map().ok();
         let contacts = self.peers().load_contacts().ok();
         // The avatar read must happen INSIDE the dropped-SMK window:
         // post-marker crash bytes are root-domain, which neither the
@@ -739,7 +739,12 @@ impl VaultHandle {
         if let Some(s) = settings {
             let names = device_names.clone().filter(|m| !m.is_empty());
             let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
-            let _ = self.write_settings_with_names(&s, names, ids, p2p_enabled);
+            let _ = self.write_settings_with_names(
+                &s,
+                names,
+                ids,
+                p2p_enabled_by_device.clone().filter(|m| !m.is_empty()),
+            );
         }
         if let Some(c) = contacts {
             let _ = self.peers().save_contacts(&c);
@@ -777,7 +782,7 @@ impl VaultHandle {
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
         let p2p_node_ids = self.stored_p2p_node_ids().ok();
-        let p2p_enabled = self.stored_p2p_enabled().unwrap_or(false);
+        let p2p_enabled_by_device = self.stored_p2p_enabled_map().ok();
         let contacts = self.peers().load_contacts().ok();
         let avatar_path = self.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
@@ -806,7 +811,12 @@ impl VaultHandle {
             let names = device_names.clone().filter(|m| !m.is_empty());
             let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
             ok &= self
-                .write_settings_with_names(&s, names, ids, p2p_enabled)
+                .write_settings_with_names(
+                    &s,
+                    names,
+                    ids,
+                    p2p_enabled_by_device.clone().filter(|m| !m.is_empty()),
+                )
                 .is_ok();
         }
         if let Some(c) = contacts {
@@ -847,7 +857,7 @@ impl VaultHandle {
         // capture before the swap, hand to the rewrite below.
         let device_names = self.stored_device_names().ok();
         let p2p_node_ids = self.stored_p2p_node_ids().ok();
-        let p2p_enabled = self.stored_p2p_enabled().unwrap_or(false);
+        let p2p_enabled_by_device = self.stored_p2p_enabled_map().ok();
         let contacts = self.peers().load_contacts().ok();
         let avatar_path = self.path.join("meta/avatar.enc");
         let avatar_bytes = avatar_path
@@ -880,7 +890,12 @@ impl VaultHandle {
             let names = device_names.clone().filter(|m| !m.is_empty());
             let ids = p2p_node_ids.clone().filter(|m| !m.is_empty());
             ok &= self
-                .write_settings_with_names(&s, names, ids, p2p_enabled)
+                .write_settings_with_names(
+                    &s,
+                    names,
+                    ids,
+                    p2p_enabled_by_device.clone().filter(|m| !m.is_empty()),
+                )
                 .is_ok();
         }
         if let Some(c) = contacts {
@@ -1665,7 +1680,14 @@ impl VaultHandle {
                         slug: v["slug"].as_str().map(String::from),
                         device_names: None,
                         p2p_node_ids: None,
-                        p2p_enabled: v["p2p_enabled"].as_bool().unwrap_or(false),
+                        p2p_enabled_by_device: v
+                            .get("p2p_enabled_by_device")
+                            .and_then(|x| x.as_object())
+                            .map(|o| {
+                                o.iter()
+                                    .filter_map(|(k, v)| Some((k.clone(), v.as_bool()?)))
+                                    .collect()
+                            }),
                         enrollment_policy: serde_json::from_value(v["enrollment_policy"].clone())
                             .unwrap_or(crate::vault::manifest::EnrollmentPolicy::Strict),
                         // Space policy post-dates the legacy split: legacy
@@ -1780,7 +1802,7 @@ impl VaultHandle {
         // the NEW key and fail.
         let names = self.stored_device_names()?;
         let node_ids = self.stored_p2p_node_ids()?;
-        let p2p_enabled = self.stored_p2p_enabled()?;
+        let p2p_enabled_by_device = self.stored_p2p_enabled_map()?;
         self.write_settings_with_names(
             settings,
             if names.is_empty() { None } else { Some(names) },
@@ -1789,7 +1811,7 @@ impl VaultHandle {
             } else {
                 Some(node_ids)
             },
-            p2p_enabled,
+            (!p2p_enabled_by_device.is_empty()).then_some(p2p_enabled_by_device),
         )
     }
 
@@ -1802,7 +1824,7 @@ impl VaultHandle {
         settings: &crate::vault::manifest::VaultSettings,
         device_names: Option<std::collections::HashMap<String, String>>,
         p2p_node_ids: Option<std::collections::HashMap<String, String>>,
-        p2p_enabled: bool,
+        p2p_enabled_by_device: Option<std::collections::HashMap<String, bool>>,
     ) -> Result<(), BaluardError> {
         let pub_path = self.path.join("meta/settings-pub.json");
         let enc_path = self.path.join("meta/settings.enc");
@@ -1838,7 +1860,7 @@ impl VaultHandle {
             // VaultSettings does not carry it.
             device_names,
             p2p_node_ids,
-            p2p_enabled,
+            p2p_enabled_by_device,
             enrollment_policy: settings.enrollment_policy,
             space_invite_authority: settings.space_invite_authority,
             allow_viewer_export: settings.allow_viewer_export,
@@ -1967,20 +1989,18 @@ impl VaultHandle {
         Ok(enc.p2p_node_ids.unwrap_or_default())
     }
 
-    /// Publish this device's P2P NodeId into the encrypted settings map
-    /// (p2p-nodeid-discovery proposal: each device writes only its own
-    /// entry). No-op when the entry is unchanged, so repeated enables do
-    /// not dirty the git-tracked file.
-    /// Whether this device wants P2P sync armed (ADR 0123 startup dial).
-    /// False when the vault is locked or the file is absent.
-    pub fn stored_p2p_enabled(&self) -> Result<bool, BaluardError> {
+    /// The per-device P2P armed map (ADR 0123). Empty when the vault is
+    /// locked or the file is absent.
+    pub fn stored_p2p_enabled_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, bool>, BaluardError> {
         let unlocked = match &self.state {
             VaultState::Unlocked(u) => u,
-            VaultState::Locked => return Ok(false),
+            VaultState::Locked => return Ok(std::collections::HashMap::new()),
         };
         let enc_path = self.path.join("meta/settings.enc");
         if !enc_path.exists() {
-            return Ok(false);
+            return Ok(std::collections::HashMap::new());
         }
         let key = hkdf_derive::derive_settings_key(&unlocked.meta_ikm())
             .map_err(|e| VaultError::Metadata(format!("settings key derivation: {e}")))?;
@@ -1989,15 +2009,28 @@ impl VaultHandle {
         let decrypted = crate::crypto::aead::decrypt(&key, &envelope)?;
         let enc: crate::vault::manifest::EncryptedSettings = serde_json::from_slice(&decrypted)
             .map_err(|e| VaultError::Metadata(format!("settings.enc parse: {e}")))?;
-        Ok(enc.p2p_enabled)
+        Ok(enc.p2p_enabled_by_device.unwrap_or_default())
     }
 
-    /// Arm or disarm the persisted P2P flag. No-op when unchanged so
-    /// toggling never dirties git.
-    pub fn set_p2p_enabled(&self, on: bool) -> Result<(), BaluardError> {
-        if self.stored_p2p_enabled()? == on {
+    /// Whether this device wants P2P sync armed (ADR 0123 startup dial).
+    /// False when the vault is locked, the file is absent, or the device
+    /// has no entry.
+    pub fn stored_p2p_enabled(&self, device_id: &str) -> Result<bool, BaluardError> {
+        Ok(self
+            .stored_p2p_enabled_map()?
+            .get(device_id)
+            .copied()
+            .unwrap_or(false))
+    }
+
+    /// Arm or disarm THIS device's persisted P2P flag. No-op when
+    /// unchanged so toggling never dirties git.
+    pub fn set_p2p_enabled(&self, device_id: &str, on: bool) -> Result<(), BaluardError> {
+        let mut map = self.stored_p2p_enabled_map()?;
+        if map.get(device_id).copied().unwrap_or(false) == on {
             return Ok(());
         }
+        map.insert(device_id.to_string(), on);
         let settings = self.get_settings()?;
         let ids = self.stored_p2p_node_ids()?;
         let names = self.stored_device_names()?;
@@ -2005,10 +2038,14 @@ impl VaultHandle {
             &settings,
             if names.is_empty() { None } else { Some(names) },
             if ids.is_empty() { None } else { Some(ids) },
-            on,
+            (!map.is_empty()).then_some(map),
         )
     }
 
+    /// Publish this device's P2P NodeId into the encrypted settings map
+    /// (p2p-nodeid-discovery proposal: each device writes only its own
+    /// entry). No-op when the entry is unchanged, so repeated enables do
+    /// not dirty the git-tracked file.
     pub fn store_p2p_node_id(&self, device_id: &str, node_id: &str) -> Result<(), BaluardError> {
         let mut ids = self.stored_p2p_node_ids()?;
         if ids.get(device_id).map(String::as_str) == Some(node_id) {
@@ -2020,7 +2057,7 @@ impl VaultHandle {
             &settings,
             Some(self.stored_device_names()?).filter(|m| !m.is_empty()),
             Some(ids),
-            self.stored_p2p_enabled()?,
+            (!self.stored_p2p_enabled_map()?.is_empty()).then_some(self.stored_p2p_enabled_map()?),
         )
     }
 
@@ -2038,7 +2075,7 @@ impl VaultHandle {
             &settings,
             Some(self.stored_device_names()?).filter(|m| !m.is_empty()),
             (!ids.is_empty()).then_some(ids),
-            self.stored_p2p_enabled()?,
+            (!self.stored_p2p_enabled_map()?.is_empty()).then_some(self.stored_p2p_enabled_map()?),
         )
     }
 
@@ -2084,7 +2121,8 @@ impl VaultHandle {
             default_uri_match: settings.default_uri_match,
             fetch_favicons: settings.fetch_favicons,
             slug: settings.slug.clone(),
-            p2p_enabled: self.stored_p2p_enabled().unwrap_or(false),
+            p2p_enabled_by_device: (!self.stored_p2p_enabled_map().unwrap_or_default().is_empty())
+                .then_some(self.stored_p2p_enabled_map().unwrap_or_default()),
             device_names: Some(names),
             p2p_node_ids: (!node_ids.is_empty()).then_some(node_ids),
             family_shared_collection: settings.family_shared_collection,
@@ -13816,7 +13854,7 @@ mod tests {
         // the file sealed under a stale key.
         std::fs::write(dir.path().join("meta/settings.enc"), b"garbage").unwrap();
         handle
-            .write_settings_with_names(&settings, None, None, false)
+            .write_settings_with_names(&settings, None, None, None)
             .expect("an undecryptable file must fall through to a write");
         let rescued = std::fs::read(dir.path().join("meta/settings.enc")).unwrap();
         assert_ne!(rescued, b"garbage".to_vec());
@@ -13834,23 +13872,24 @@ mod tests {
         let mut handle = VaultHandle::open(dir.path()).unwrap();
         handle.unlock(&password).unwrap();
 
-        assert!(!handle.stored_p2p_enabled().unwrap());
-        handle.set_p2p_enabled(true).unwrap();
-        assert!(handle.stored_p2p_enabled().unwrap());
+        assert!(!handle.stored_p2p_enabled("dev-1").unwrap());
+        handle.set_p2p_enabled("dev-1", true).unwrap();
+        assert!(handle.stored_p2p_enabled("dev-1").unwrap());
+        assert!(!handle.stored_p2p_enabled("dev-2").unwrap());
 
         // An unrelated settings save must not drop the flag.
         let mut s = handle.get_settings().unwrap();
         s.theme = Some(crate::types::ThemeMode::Light);
         handle.save_settings(&s).unwrap();
-        assert!(handle.stored_p2p_enabled().unwrap());
+        assert!(handle.stored_p2p_enabled("dev-1").unwrap());
 
         // Lock + unlock: the flag is ciphertext on disk, not session state.
         handle.lock();
         handle.unlock(&password).unwrap();
-        assert!(handle.stored_p2p_enabled().unwrap());
+        assert!(handle.stored_p2p_enabled("dev-1").unwrap());
 
-        handle.set_p2p_enabled(false).unwrap();
-        assert!(!handle.stored_p2p_enabled().unwrap());
+        handle.set_p2p_enabled("dev-1", false).unwrap();
+        assert!(!handle.stored_p2p_enabled("dev-1").unwrap());
     }
 
     /// p2p-nodeid-discovery: NodeIds publish into the encrypted settings

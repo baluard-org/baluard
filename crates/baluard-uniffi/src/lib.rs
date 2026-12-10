@@ -1184,9 +1184,18 @@ impl MobileVault {
         let dn = self.device_id().await;
         self.state.autosync.on_foreground(dn).await;
         // Restart the P2P endpoint torn down by the matching background
-        // stop; a no-op while disabled or locked.
+        // stop; a no-op while disabled or locked. A running endpoint gets
+        // a roster/material refresh instead, healing a rotation-stale
+        // supervisor (review N3).
         #[cfg(feature = "p2p")]
-        let _ = self.state.sync().p2p_resume().await;
+        {
+            let sync = self.state.sync();
+            if sync.p2p_status().await.running {
+                sync.refresh_p2p_roster().await;
+            } else {
+                let _ = sync.p2p_resume().await;
+            }
+        }
     }
 
     /// FLUSH any pending debounce immediately on background (OS suspends the

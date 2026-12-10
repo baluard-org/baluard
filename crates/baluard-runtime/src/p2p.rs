@@ -73,9 +73,6 @@ struct ActiveNode {
     supervisor_task: JoinHandle<()>,
 }
 
-/// The session-stable inputs the supervisor needs to refresh the peer
-/// roster itself (it decrypts settings.enc with the captured meta IKM —
-/// the devkey seal is NOT enough, settings.enc is root-domain).
 /// Sync-side material the supervisor reads fresh on every dial pass.
 /// Capturing it once left a stale meta IKM after a key rotation, which
 /// silently froze the roster (revoked peers stayed authorized).
@@ -92,8 +89,10 @@ pub(crate) struct SupervisorContext {
     pub cycle_success: tokio::sync::watch::Receiver<u64>,
     /// Conflict pause mirror: dials stop while autosync is paused.
     pub paused: Arc<std::sync::atomic::AtomicBool>,
-    /// Serializes supervisor transfers against manual sync cycles.
-    pub cycle_lock: Arc<tokio::sync::Mutex<()>>,
+    // Deliberately NO autosync cycle lock here: a peer dial can hold a
+    // transfer open for up to 180s, and holding the cycle lock that long
+    // starves git cycles (they try_lock and bail). Correctness is already
+    // guaranteed by the folder lock both integrations take.
 }
 
 /// Lazy P2P node manager. Pays zero network/battery cost until `start` is called.
@@ -282,8 +281,12 @@ impl P2pManager {
         Ok(node_id)
     }
 
-    /// Stop the `iroh` endpoint (used on vault lock, disable, or mobile background).
+    /// Stop the `iroh` endpoint (used on vault lock, disable, or mobile
+    /// background). Also disarms the supervisor material: the meta IKM is
+    /// session key material and must not outlive the stop (zeroize-on-lock
+    /// invariant); every resume path re-arms it from a fresh read.
     pub async fn stop(&self) {
+        self.set_material(None);
         let mut guard = self.inner.lock().await;
         if let Some(active) = guard.take() {
             active.accept_task.abort();
@@ -381,7 +384,6 @@ impl P2pManager {
 /// pull that may carry newly published NodeIds), and the interval fallback
 /// for peer appearance while idle. Exits when the endpoint stops.
 async fn supervise(mgr: P2pManager, ctx: SupervisorContext) {
-    eprintln!("[probe] supervise entry");
     let mut cycle = ctx.cycle_success.clone();
     loop {
         dial_roster(&mgr, &ctx).await;
@@ -406,24 +408,16 @@ async fn dial_roster(mgr: &P2pManager, ctx: &SupervisorContext) {
     if ctx.paused.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    // Serialize against manual p2p_sync / sync cycles the way the domain
-    // path does, so a supervisor pass cannot interleave a cycle.
-    let _cycle = ctx.cycle_lock.clone().lock_owned().await;
     let Some(mat) = mgr.material() else {
-        eprintln!("[probe] dial_roster: no material");
         return;
     };
     let map = match decrypt_p2p_node_ids(&mat.meta_ikm, &ctx.vault_path) {
-        Ok(m) => {
-            eprintln!("[probe] dial_roster: map ok, {} entries", m.len());
-            m
-        }
+        Ok(m) => m,
         // Fail closed: an undecryptable map (key rotation with a stale
         // snapshot) must clear the roster rather than keep stale peers
         // authorized. The domain refreshes the material on its next
         // fresh read.
-        Err(e) => {
-            eprintln!("[probe] dial_roster: decrypt failed: {e}");
+        Err(_) => {
             mgr.update_peer_node_ids(std::iter::empty()).await;
             return;
         }
@@ -637,7 +631,6 @@ mod tests {
             vault_path: vault_path.clone(),
             cycle_success: cycle_rx,
             paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            cycle_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         mgr.start(&derived, vault_path.clone(), &[], Some(ctx))
             .await

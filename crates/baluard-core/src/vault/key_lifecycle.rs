@@ -1063,7 +1063,7 @@ impl<'a> KeyLifecycleMut<'a> {
         // new key.
         let old_device_names = self.0.stored_device_names()?;
         let old_p2p_node_ids = self.0.stored_p2p_node_ids()?;
-        let old_p2p_enabled = self.0.stored_p2p_enabled()?;
+        let old_p2p_enabled_map = self.0.stored_p2p_enabled_map()?;
         // Refuse a tampered kit BEFORE the point of no return: the
         // post-commit rewrap would otherwise fail with the rotation
         // marker armed (the vault wedged until finalize).
@@ -1151,7 +1151,7 @@ impl<'a> KeyLifecycleMut<'a> {
             } else {
                 Some(old_p2p_node_ids)
             },
-            old_p2p_enabled,
+            (!old_p2p_enabled_map.is_empty()).then_some(old_p2p_enabled_map.clone()),
         )?;
         self.0.ciphers().save_generator_history(&old_generator)?;
         // S1a-3: address book re-encrypted under the new contacts key.
@@ -1582,7 +1582,7 @@ impl<'a> KeyLifecycleMut<'a> {
         // new key.
         let old_device_names = self.0.stored_device_names()?;
         let old_p2p_node_ids = self.0.stored_p2p_node_ids()?;
-        let old_p2p_enabled = self.0.stored_p2p_enabled()?;
+        let old_p2p_enabled_map = self.0.stored_p2p_enabled_map()?;
         // Refuse a tampered kit BEFORE the point of no return: the
         // post-commit rewrap would otherwise fail with the rotation
         // marker armed (the vault wedged until finalize).
@@ -1668,7 +1668,7 @@ impl<'a> KeyLifecycleMut<'a> {
             } else {
                 Some(old_p2p_node_ids)
             },
-            old_p2p_enabled,
+            (!old_p2p_enabled_map.is_empty()).then_some(old_p2p_enabled_map.clone()),
         )?;
         self.0.ciphers().save_generator_history(&old_generator)?;
         // S1a-3: address book re-encrypted under the new contacts key.
