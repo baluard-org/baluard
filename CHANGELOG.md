@@ -4,6 +4,12 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.18.0 - 2026-12-10
+
+- Mobile and desktop: peer-to-peer sync is here. Your devices find each other automatically and sync directly over the network without touching your git provider first. Peers show in the sync settings with their last-seen time, the endpoint survives backgrounding and app restarts, and the desktop tray reports the P2P status at a glance. Connections are peer-authenticated end to end, and only encrypted node IDs are ever published to your vault's git history. Part of Baluard Supporter.
+- Browser extension and mobile (Android): pair the extension with your phone. Scan the pairing QR with the app, confirm the matching 12-digit code on both screens, and the phone answers the extension's Test-connection pings whenever the app is running. Pairing survives app restarts; remove the pairing from either side at any time.
+- Desktop and CLI: you can now host your own pairing relay. The desktop app gains a "Host relay for my devices" toggle in settings, and the CLI gains `baluard relay`. The relay is vault-free, holds no keys, and only passes opaque encrypted frames between your own devices.
+- Mobile (Android): manual git sync and online backup are now free on every tier. Baluard Supporter (9.99 USD/year, 14-day free trial) keeps gating automatic background sync, peer-to-peer sync, and shared vaults. A one-time Supporter banner appears after your first successful manual sync.
 - Desktop (macOS): the app is now signed with a Developer ID certificate and notarized by Apple, so Gatekeeper opens it without the right-click exception flow. The download also carries a stapled ticket, so the check works offline. The release asset is now `Baluard-macos-aarch64.zip` (the old `non-notarized` name is gone).
 - CLI: release archives move from `.tar.gz` to `.zip` (`Baluard-cli-amd64.zip`). CLI installs from before this release must reinstall manually once: their self-update targets the old filename, which no longer ships.
 
