@@ -60,9 +60,8 @@ async function testTetherConnection() {
   if (!record?.pins) return;
   // The relays recorded at pairing win; the text field is only the
   // fallback (an edited field must not silently move the session).
-  const relays =
-    parseRelayList((record.relays || []).join(",")) ||
-    parseRelayList(tetherRelaysText());
+  const recorded = parseRelayList((record.relays || []).join(","));
+  const relays = recorded.length > 0 ? recorded : parseRelayList(tetherRelaysText());
   if (relays.length === 0) {
     setTetherPingState("norelay");
     return;

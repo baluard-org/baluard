@@ -145,9 +145,15 @@ class TetherPairingFlow(
         var backoffMs = 1_000L
         while (!closed) {
             val sock = tetherSocket()
+            val connectedAt = now()
             try {
                 sock.connect(relayUrlFor(record.relayBase, record.sessionRidB64))
                 while (true) {
+                    // A room that survives an idle wait proves the
+                    // relay is healthy: a later failure is not a
+                    // connect storm, so restart the climb from the
+                    // floor instead of parking the phone at the cap.
+                    if (now() - connectedAt > SESSION_IDLE_MS) backoffMs = 1_000L
                     val msg1 = sock.receive(SESSION_IDLE_MS) ?: continue
                     sock.send(ffi.sessionAnswer(msg1))
                     backoffMs = 1_000L
@@ -203,6 +209,7 @@ object TetherStore {
     private const val KEY = "pairedBrowser"
 
     private var flow: TetherPairingFlow? = null
+    private var serveJob: kotlinx.coroutines.Job? = null
     private var lastRecord: TetherPairRecord? = null
     private val scope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
@@ -223,8 +230,18 @@ object TetherStore {
         this.flow = flow
         this.lastRecord = record
         prefs.put(KEY, encodeRecord(record))
-        scope.launch {
-            runCatching { flow.serveSessions() }
+        serveJob = scope.launch {
+            try {
+                flow.serveSessions()
+            } catch (_: Exception) {
+                // A dead loop must not pin [flow]: clearing it lets
+                // the next ON_START resume re-arm serving.
+            } finally {
+                if (this@TetherStore.flow === flow) {
+                    this@TetherStore.flow = null
+                    serveJob = null
+                }
+            }
         }
     }
 
@@ -249,6 +266,8 @@ object TetherStore {
 
     fun detach() {
         flow?.close()
+        serveJob?.cancel()
+        serveJob = null
         flow = null
     }
 

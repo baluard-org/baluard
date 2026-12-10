@@ -142,7 +142,7 @@ function render() {
   return { desc, qrWrap, canvas, status, ttl, sasBlock, actions, confirmBtn, denyBtn };
 }
 
-function showStates(ui, phase, data) {
+export function showStates(ui, phase, data) {
   ui.qrWrap.classList.toggle("hidden", phase !== "qr");
   const sasVisible = phase === "sas" || phase === "sas_holding";
   const awaitingPhone = Boolean(data && data.awaitingPhone);
