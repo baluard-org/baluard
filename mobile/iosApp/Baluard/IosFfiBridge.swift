@@ -243,7 +243,7 @@ private final class SwiftTetherWrapper: MobileTetherInterface {
     func sessionSeal(plaintext: KotlinByteArray) -> KotlinByteArray {
         toKotlinByteArray(try! inner.sessionSeal(plaintext: toData(plaintext)))
     }
-    func sessionStaticB64() -> String { inner.sessionStaticB64() }
+    func sessionStaticB64() -> String { try! inner.sessionStaticB64() }
 }
 
 private final class SwiftVaultWrapper: MobileVaultInterface {
