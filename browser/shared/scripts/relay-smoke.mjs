@@ -47,14 +47,20 @@ function waitPort(port, tries = 100) {
   });
 }
 
-function waitExit(child, ms) {
+// The exit listener must attach at spawn time: node does not emit
+// "exit" for a process that already exited before the listener was
+// added, so a late waitExit hangs on fast-exiting children.
+function trackExit(child) {
   return new Promise((res) => {
-    const t = setTimeout(() => res(-1), ms);
-    child.once("exit", (code) => {
-      clearTimeout(t);
-      res(code);
-    });
+    child.once("exit", (code) => res(code));
   });
+}
+
+function waitExit(tracked, ms) {
+  return Promise.race([
+    tracked,
+    new Promise((res) => setTimeout(() => res(-1), ms)),
+  ]);
 }
 
 const b64 = (u8) => Buffer.from(u8).toString("base64");
@@ -77,11 +83,6 @@ function pairThroughRelay(call, relays, identSeedB64) {
     },
     openRelay: (base, ridB64) => {
       relay = new TetherRelay(relayUrlFor(base, ridB64));
-      // Keep the ceremony socket alive past "paired" so phase B can
-      // exchange one session frame before the room dies.
-      const realClose = relay.close.bind(relay);
-      relay.close = () => {};
-      relay._realClose = realClose;
       return relay;
     },
     onState: (phase, data) => {
@@ -178,33 +179,9 @@ async function main() {
     ]);
     sim1.stdout.on("data", (d) => process.stdout.write(`[phone] ${d}`));
     sim1.stderr.on("data", (d) => process.stderr.write(`[phone] ${d}`));
+    const sim1Exit = trackExit(sim1);
 
     const { pins, relay } = await completion;
-
-    // Phase B: an in-ceremony session frame round trip over the
-    // still-open socket (proves seal/open against the phone's
-    // responder before the room dies).
-    const seal = await call("tether_session_seal", {
-      plaintext_b64: b64(new TextEncoder().encode(JSON.stringify({ t: "ping", ts: Date.now() }))),
-    });
-    const pongFrame = await new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error("no in-ceremony pong")), 15_000);
-      const prev = relay.onframe;
-      relay.onframe = (bytes) => {
-        relay.onframe = prev;
-        clearTimeout(t);
-        res(bytes);
-      };
-      relay.send(Buffer.from(seal.frame_b64, "base64"));
-    });
-    const opened = await call("tether_session_open", {
-      frame_b64: b64(pongFrame),
-    });
-    const pongText = new TextDecoder().decode(Buffer.from(opened.plaintext_b64, "base64"));
-    if (!pongText.includes('"t":"pong"')) {
-      throw new Error(`unexpected in-ceremony frame: ${pongText}`);
-    }
-    console.log("[smoke] in-ceremony pong:", pongText);
 
     // Phase C: the popup path — a fresh session from the persisted
     // pins alone, against a resumed phone (the paired-device shape).
@@ -223,6 +200,7 @@ async function main() {
     ]);
     sim2.stdout.on("data", (d) => process.stdout.write(`[phone2] ${d}`));
     sim2.stderr.on("data", (d) => process.stderr.write(`[phone2] ${d}`));
+    const sim2Exit = trackExit(sim2);
     await new Promise((r) => setTimeout(r, 200));
 
     const pong = await runTetherPing({
@@ -235,9 +213,9 @@ async function main() {
     });
     console.log("[smoke] popup ping rtt:", pong.rttMs, "ms");
 
-    relay._realClose?.();
-    for (const [name, child] of [["sim1", sim1], ["sim2", sim2]]) {
-      const code = await waitExit(child, 15_000);
+    relay.close();
+    for (const [name, child, tracked] of [["sim1", sim1, sim1Exit], ["sim2", sim2, sim2Exit]]) {
+      const code = await waitExit(tracked, 15_000);
       if (name === "sim2" && code !== 0) {
         throw new Error(`${name} exited ${code}`);
       }

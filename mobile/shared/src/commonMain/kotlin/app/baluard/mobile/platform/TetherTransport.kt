@@ -20,6 +20,9 @@ interface TetherSocket {
     fun close()
 }
 
+/** The relay socket closed (peer left, relay idle, or send refused). */
+class TetherSocketClosed : Exception("tether socket closed")
+
 expect fun tetherSocket(): TetherSocket
 
 /**
@@ -41,5 +44,17 @@ expect class TetherPrefs() {
  * bytes, not a re-decoded string. [onResult] receives the bytes (null
  * = cancelled or unreadable); [onDismiss] tears the scanner down.
  */
+/** UI strings for the scanner dialog (kept out of the platform layer). */
+data class TetherScanStrings(
+    val title: String,
+    val cancel: String,
+    val permissionNeeded: String,
+    val retry: String,
+)
+
 @Composable
-expect fun TetherQrScannerDialog(onResult: (ByteArray?) -> Unit, onDismiss: () -> Unit)
+expect fun TetherQrScannerDialog(
+    onResult: (ByteArray?) -> Unit,
+    onDismiss: () -> Unit,
+    strings: TetherScanStrings,
+)

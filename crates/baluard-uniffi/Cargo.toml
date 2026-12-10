@@ -17,6 +17,7 @@ name = "baluard_uniffi"
 baluard-core = { path = "../baluard-core", default-features = false, features = ["git-sync", "passkey-ceremony", "uri-match", "ctap-client"] }
 baluard-runtime = { path = "../baluard-runtime", default-features = false, features = ["git-sync"] }
 baluard-tether = { path = "../baluard-tether" }
+snow.workspace = true
 uniffi = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros"] }
 serde_json = { workspace = true }

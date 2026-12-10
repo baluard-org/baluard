@@ -328,6 +328,12 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
 
     c_lines.append("expect fun mobileTetherNew(): MobileTether")
     c_lines.append("")
+    c_lines.append(
+        "expect fun mobileTetherResume("
+        "sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, "
+        "extAlg: kotlin.UByte, extKey: kotlin.ByteArray"
+    "): MobileTether")
+    c_lines.append("")
     for cls_name, iface_name in [
         ("MobileCloneJob", "MobileCloneJobInterface"),
         ("MobileDeviceFlow", "MobileDeviceFlowInterface"),
@@ -459,6 +465,17 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "actual fun mobileTetherNew(): MobileTether ="
         " mapUniffiErrors { MobileTether(app.baluard.mobile.uniffi.MobileTether()) }"
     )
+    a_lines.append(
+        "actual fun mobileTetherResume("
+        "sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, "
+        "extAlg: kotlin.UByte, extKey: kotlin.ByteArray"
+    "): MobileTether ="
+        " mapUniffiErrors {"
+        " MobileTether("
+        "app.baluard.mobile.uniffi.MobileTether.resume(sessionStaticB64, pairingIdB64, sessionRidB64, extAlg, extKey)"
+        " )"
+        " }"
+    )
     a_lines.append("")
     for cls_name, iface_name in [
         ("MobileCloneJob", "MobileCloneJobInterface"),
@@ -518,6 +535,7 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
         "",
         "interface IosBaluardFfiBridge {",
         "    fun mobileTetherNew(): MobileTether",
+        "    fun mobileTetherResume(sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, extAlg: kotlin.UByte, extKey: kotlin.ByteArray): MobileTether",
     ]
     for fn in top_funcs:
         susp = "suspend " if fn.is_suspend else ""
@@ -567,6 +585,17 @@ def generate(uniffi_kt: Path, common_out: Path, android_out: Path, ios_out: Path
     i_lines.append(
         "actual fun mobileTetherNew(): MobileTether ="
         " mapIosErrors { MobileTether(IosBaluardBridgeRegistry.requireBridge().mobileTetherNew()) }"
+    )
+    i_lines.append(
+        "actual fun mobileTetherResume("
+        "sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, "
+        "extAlg: kotlin.UByte, extKey: kotlin.ByteArray"
+    "): MobileTether ="
+        " mapIosErrors {"
+        " MobileTether("
+        "IosBaluardBridgeRegistry.requireBridge().mobileTetherResume(sessionStaticB64, pairingIdB64, sessionRidB64, extAlg, extKey)"
+        " )"
+        " }"
     )
     i_lines.append("")
     for cls_name, iface_name in [

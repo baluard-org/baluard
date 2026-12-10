@@ -93,6 +93,10 @@ async function getIdentitySeed() {
   for (const b of bytes) s += String.fromCharCode(b);
   const b64 = btoa(s);
   await chrome.storage.local.set({ [SEED_KEY]: b64 });
+  // A concurrent pairing tab may have won the write; its seed is the
+  // identity now - re-read and adopt the stored value.
+  const again = await chrome.storage.local.get([SEED_KEY]);
+  return again[SEED_KEY] || b64;
   return b64;
 }
 

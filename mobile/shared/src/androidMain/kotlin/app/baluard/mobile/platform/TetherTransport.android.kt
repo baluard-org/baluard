@@ -44,25 +44,35 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
+/** Frames buffered while the ceremony pump is busy. */
+internal const val FRAME_CHANNEL_CAP = 16
+
 actual fun tetherSocket(): TetherSocket = OkHttpTetherSocket()
+
+/** One pooled client for every relay connection. */
+private val relayHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
 /** OkHttp-backed binary relay pipe: frames land on a channel. */
 private class OkHttpTetherSocket : TetherSocket {
-    private val client = OkHttpClient()
+    private val client = relayHttpClient
     private var ws: WebSocket? = null
     private var frames: Channel<ByteArray>? = null
     @Volatile
     private var closed = false
 
     override suspend fun connect(url: String) {
-        val channel = Channel<ByteArray>(Channel.UNLIMITED)
+        val channel = Channel<ByteArray>(FRAME_CHANNEL_CAP)
         frames = channel
         val request = Request.Builder().url(url).build()
         ws = client.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                    if (!closed) channel.trySend(bytes.toByteArray())
+                    // A full channel means the peer is flooding: kill
+                    // the socket rather than buffer unbounded.
+                    if (closed || channel.trySend(bytes.toByteArray()).isFailure) {
+                        webSocket.close(1008, "relay frame flood")
+                    }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -77,12 +87,21 @@ private class OkHttpTetherSocket : TetherSocket {
     }
 
     override suspend fun receive(timeoutMs: Long): ByteArray? {
-        val channel = frames ?: return null
-        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { channel.receive() }
+        val channel = frames ?: throw TetherSocketClosed()
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            try {
+                channel.receive()
+            } catch (e: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+                throw TetherSocketClosed()
+            }
+        }
     }
 
     override suspend fun send(bytes: ByteArray) {
-        ws?.send(okio.ByteString.of(*bytes))
+        val socket = ws ?: throw TetherSocketClosed()
+        if (!socket.send(okio.ByteString.of(*bytes))) {
+            throw TetherSocketClosed()
+        }
     }
 
     override fun close() {
@@ -92,6 +111,7 @@ private class OkHttpTetherSocket : TetherSocket {
         ws = null
     }
 }
+
 
 actual class TetherPrefs actual constructor() {
     private val prefs: android.content.SharedPreferences =
@@ -117,7 +137,11 @@ actual class TetherPrefs actual constructor() {
  * activity-based wrapper only exposes a re-decoded string).
  */
 @Composable
-actual fun TetherQrScannerDialog(onResult: (ByteArray?) -> Unit, onDismiss: () -> Unit) {
+actual fun TetherQrScannerDialog(
+    onResult: (ByteArray?) -> Unit,
+    onDismiss: () -> Unit,
+    strings: TetherScanStrings,
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var granted by remember {
@@ -137,17 +161,30 @@ actual fun TetherQrScannerDialog(onResult: (ByteArray?) -> Unit, onDismiss: () -
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(strings.cancel) }
         },
-        title = { Text("Scan the pairing QR") },
+        title = { Text(strings.title) },
         text = {
             if (!granted) {
-                Text("Camera permission is needed to scan the QR.")
+                androidx.compose.foundation.layout.Column {
+                    Text(strings.permissionNeeded)
+                    TextButton(onClick = {
+                        permissionLauncher.launch(android.Manifest.permission.CAMERA)
+                    }) { Text(strings.retry) }
+                }
             } else {
                 val reader = remember { MultiFormatReader() }
                 val executor = remember { Executors.newSingleThreadExecutor() }
+                // One decode wins; the analyzer stops after it and the
+                // camera unbinds on dispose (B4).
+                val done = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+                val cameraProvider = remember {
+                    mutableStateOf<ProcessCameraProvider?>(null)
+                }
                 DisposableEffect(Unit) {
                     onDispose {
+                        done.set(true)
+                        cameraProvider.value?.unbindAll()
                         reader.reset()
                         executor.shutdown()
                     }
@@ -162,6 +199,7 @@ actual fun TetherQrScannerDialog(onResult: (ByteArray?) -> Unit, onDismiss: () -
                             providerFuture.addListener(
                                 {
                                     val provider = providerFuture.get()
+                                    cameraProvider.value = provider
                                     val preview =
                                         Preview.Builder().build().also {
                                             it.setSurfaceProvider(previewView.surfaceProvider)
@@ -175,9 +213,10 @@ actual fun TetherQrScannerDialog(onResult: (ByteArray?) -> Unit, onDismiss: () -
                                     analysis.setAnalyzer(
                                         executor,
                                         ImageAnalysis.Analyzer { image: ImageProxy ->
-                                            val bytes = decodeQrRaw(reader, image)
+                                            val bytes =
+                                                if (done.get()) null else decodeQrRaw(reader, image)
                                             image.close()
-                                            if (bytes != null) {
+                                            if (bytes != null && done.compareAndSet(false, true)) {
                                                 previewView.post { onResult(bytes) }
                                             }
                                         },
@@ -215,8 +254,10 @@ private fun decodeQrRaw(reader: MultiFormatReader, image: ImageProxy): ByteArray
         if (stride == width) {
             PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false)
         } else {
-            val trimmed = Array(height) { row -> data.copyOfRange(row * stride, row * stride + width) }
-                .reduce { acc, bytes -> acc + bytes }
+            val trimmed = ByteArray(height * width)
+            for (row in 0 until height) {
+                System.arraycopy(data, row * stride, trimmed, row * width, width)
+            }
             PlanarYUVLuminanceSource(trimmed, width, height, 0, 0, width, height, false)
         }
     return try {
@@ -224,10 +265,31 @@ private fun decodeQrRaw(reader: MultiFormatReader, image: ImageProxy): ByteArray
             mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)),
         )
         val bitmap = BinaryBitmap(HybridBinarizer(source))
-        reader.decodeWithState(bitmap).rawBytes
+        qrPayloadBytes(reader.decodeWithState(bitmap))
     } catch (e: Exception) {
         null
     } finally {
         reader.reset()
     }
+}
+
+/**
+ * The QR payload from a decode result. Result.rawBytes is the raw
+ * data-codeword stream (mode nibble, length, ECC pads), not the
+ * payload; the encoded bytes live in the BYTE_SEGMENTS metadata.
+ */
+internal fun qrPayloadBytes(result: com.google.zxing.Result): ByteArray? {
+    @Suppress("UNCHECKED_CAST")
+    val segments =
+        result.resultMetadata?.get(com.google.zxing.ResultMetadataType.BYTE_SEGMENTS)
+            as? List<ByteArray> ?: return null
+    val total = segments.sumOf { it.size }
+    if (total == 0) return null
+    val out = ByteArray(total)
+    var offset = 0
+    for (segment in segments) {
+        segment.copyInto(out, offset)
+        offset += segment.size
+    }
+    return out
 }

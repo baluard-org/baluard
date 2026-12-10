@@ -75,6 +75,7 @@ import app.baluard.mobile.tether.TetherPairingFlow
 import app.baluard.mobile.tether.TetherSasPrompt
 import app.baluard.mobile.tether.TetherStore
 import app.baluard.mobile.platform.TetherQrScannerDialog
+import app.baluard.mobile.platform.TetherScanStrings
 import kotlinx.coroutines.channels.Channel
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.toast.Toast
@@ -1039,6 +1040,7 @@ fun GitBackupScreen(
 private fun PairedBrowsersCard() {
     val scope = rememberCoroutineScope()
     var record by remember { mutableStateOf(TetherStore.record) }
+    LaunchedEffect(Unit) { TetherStore.resumeIfNeeded() }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var sas by remember { mutableStateOf<TetherSasPrompt?>(null) }
@@ -1046,10 +1048,11 @@ private fun PairedBrowsersCard() {
     var sasChannel by remember { mutableStateOf<Channel<Boolean>?>(null) }
 
     fun startPairing(qr: ByteArray) {
+        if (busy) return
+        busy = true
         scope.launch {
             val channel = Channel<Boolean>(Channel.UNLIMITED)
             sasChannel = channel
-            busy = true
             status = null
             val flow = TetherPairingFlow()
             try {
@@ -1131,6 +1134,12 @@ private fun PairedBrowsersCard() {
                     if (bytes != null) startPairing(bytes)
                 },
                 onDismiss = { scanning = false },
+                strings = TetherScanStrings(
+                    title = t("settings.tetherScanTitle"),
+                    cancel = t("settings.tetherScanCancel"),
+                    permissionNeeded = t("settings.tetherScanPermission"),
+                    retry = t("settings.tetherScanRetry"),
+                ),
             )
         }
 

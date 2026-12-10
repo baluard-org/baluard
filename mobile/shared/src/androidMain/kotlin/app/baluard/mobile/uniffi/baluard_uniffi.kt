@@ -1403,6 +1403,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_constructor_mobiletether_new(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_constructor_mobiletether_resume(): Int
+
   external fun ffi_baluard_uniffi_uniffi_contract_version(): Int
 }
 
@@ -2241,6 +2243,15 @@ internal object UniffiLib {
   ): Unit
 
   external fun uniffi_baluard_uniffi_fn_constructor_mobiletether_new(uniffi_out_err: Pointer): Long
+
+  external fun uniffi_baluard_uniffi_fn_constructor_mobiletether_resume(
+    `sessionStaticB64`: RustBuffer.ByValue,
+    `pairingIdB64`: RustBuffer.ByValue,
+    `sessionRidB64`: RustBuffer.ByValue,
+    `extAlg`: Byte,
+    `extKey`: RustBuffer.ByValue,
+    uniffi_out_err: Pointer,
+  ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobiletether_begin(
     `ptr`: Long,
@@ -3287,7 +3298,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_poll() and 0xFFFF) != 38567) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_answer() and 0xFFFF) != 23051) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_answer() and 0xFFFF) != 56520) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_open() and 0xFFFF) != 23014) {
@@ -3297,6 +3308,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_constructor_mobiletether_new() and 0xFFFF) != 30850) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_constructor_mobiletether_resume() and 0xFFFF) != 7843) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
 }
@@ -4938,8 +4952,10 @@ public interface MobileTetherInterface {
   fun `poll`(`nowMs`: kotlin.ULong)
 
   /**
-   * Answers the extension's session msg1 with msg2 (first NK
-   * session after pairing).
+   * Answers one extension session handshake with msg2. Each call
+   * arms a fresh responder from the per-pairing static, so every
+   * Test-connection click and every retried handshake works, and a
+   * junk msg1 cannot wedge later sessions.
    */
   fun `sessionAnswer`(`msg1`: kotlin.ByteArray): kotlin.ByteArray
 
@@ -5211,8 +5227,10 @@ open class MobileTether :
     }
 
   /**
-   * Answers the extension's session msg1 with msg2 (first NK
-   * session after pairing).
+   * Answers one extension session handshake with msg2. Each call
+   * arms a fresh responder from the per-pairing static, so every
+   * Test-connection click and every retried handshake works, and a
+   * junk msg1 cannot wedge later sessions.
    */
   @Throws(TetherException::class)
   override fun `sessionAnswer`(`msg1`: kotlin.ByteArray): kotlin.ByteArray =
@@ -5262,10 +5280,32 @@ open class MobileTether :
       },
     )
 
-  /**
-   * @suppress
-   */
-  companion object
+  companion object {
+    /**
+     * Rebuilds a paired object from the persisted pin (process
+     * restart path): sessions work again, the ceremony does not.
+     */
+    @Throws(TetherException::class)
+    fun `resume`(
+      `sessionStaticB64`: kotlin.String,
+      `pairingIdB64`: kotlin.String,
+      `sessionRidB64`: kotlin.String,
+      `extAlg`: kotlin.UByte,
+      `extKey`: kotlin.ByteArray,
+    ): MobileTether =
+      FfiConverterTypeMobileTether.lift(
+        uniffiRustCallWithError(TetherException) { _status ->
+          UniffiLib.uniffi_baluard_uniffi_fn_constructor_mobiletether_resume(
+            FfiConverterString.lower(`sessionStaticB64`),
+            FfiConverterString.lower(`pairingIdB64`),
+            FfiConverterString.lower(`sessionRidB64`),
+            FfiConverterUByte.lower(`extAlg`),
+            FfiConverterByteArray.lower(`extKey`),
+            _status,
+          )
+        },
+      )
+  }
 }
 
 /**
@@ -11244,6 +11284,12 @@ data class MobileTetherPin(
    */
   var `pairingIdB64`: kotlin.String,
   var `sessionRidB64`: kotlin.String,
+  /**
+   * The phone's per-pairing Noise static, url-safe base64. The
+   * phone persists this privately (app-internal prefs) so sessions
+   * survive a process restart; it never travels anywhere else.
+   */
+  var `sessionStaticB64`: kotlin.String,
 ) {
   companion object
 }
@@ -11258,6 +11304,7 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
       FfiConverterByteArray.read(buf),
       FfiConverterString.read(buf),
       FfiConverterString.read(buf),
+      FfiConverterString.read(buf),
     )
 
   override fun allocationSize(value: MobileTetherPin) =
@@ -11265,7 +11312,8 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
       FfiConverterUByte.allocationSize(value.`extAlg`) +
         FfiConverterByteArray.allocationSize(value.`extKey`) +
         FfiConverterString.allocationSize(value.`pairingIdB64`) +
-        FfiConverterString.allocationSize(value.`sessionRidB64`)
+        FfiConverterString.allocationSize(value.`sessionRidB64`) +
+        FfiConverterString.allocationSize(value.`sessionStaticB64`)
     )
 
   override fun write(
@@ -11276,6 +11324,7 @@ public object FfiConverterTypeMobileTetherPin : FfiConverterRustBuffer<MobileTet
     FfiConverterByteArray.write(value.`extKey`, buf)
     FfiConverterString.write(value.`pairingIdB64`, buf)
     FfiConverterString.write(value.`sessionRidB64`, buf)
+    FfiConverterString.write(value.`sessionStaticB64`, buf)
   }
 }
 

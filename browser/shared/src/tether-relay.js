@@ -26,8 +26,20 @@ export function relayUrlFor(base, ridB64) {
 
 export function validRelayBase(url) {
   try {
-    const u = new URL(String(url || "").trim());
-    return u.protocol === "wss:" && Boolean(u.hostname) && String(url).length <= 128;
+    const text = String(url || "").trim();
+    const u = new URL(text);
+    // Mirror the Rust validate_relay_url: wss only, no userinfo, no
+    // query or fragment (relayUrlFor appends /p/<rid> to the base),
+    // sane port, length cap.
+    return (
+      u.protocol === "wss:" &&
+      Boolean(u.hostname) &&
+      !text.includes("@") &&
+      !u.search &&
+      !u.hash &&
+      (u.port === "" || (Number(u.port) >= 1 && Number(u.port) <= 65535)) &&
+      text.length <= 128
+    );
   } catch {
     return false;
   }

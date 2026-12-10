@@ -58,7 +58,11 @@ const [tetherPingState, setTetherPingState] = createSignal(null); // null | "run
 async function testTetherConnection() {
   const record = tetherPairing();
   if (!record?.pins) return;
-  const relays = parseRelayList(tetherRelaysText());
+  // The relays recorded at pairing win; the text field is only the
+  // fallback (an edited field must not silently move the session).
+  const relays =
+    parseRelayList((record.relays || []).join(",")) ||
+    parseRelayList(tetherRelaysText());
   if (relays.length === 0) {
     setTetherPingState("norelay");
     return;

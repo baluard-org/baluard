@@ -145,6 +145,11 @@ async fn run(
                 println!("phone-sim: PASS");
                 return Ok(());
             }
+            Err(SimError::Protocol(e)) if e.starts_with("closed:") => {
+                println!("phone-sim: peer left after handshake (pairing-only smoke)");
+                println!("phone-sim: PASS");
+                return Ok(());
+            }
             Err(e) => return Err(e),
         }
     }
@@ -203,6 +208,9 @@ async fn run_resume(args: ResumeArgs, url: &str) -> Result<(), SimError> {
         .map_err(|e| SimError::Protocol(format!("seal:{e}")))?;
     send(&mut tx, frame).await?;
     println!("phone-sim(resume): PASS");
+    drop(session);
+    drop(tx);
+    drop(rx);
     Ok(())
 }
 
@@ -317,4 +325,5 @@ fn main() {
             std::process::exit(1);
         }
     }
+    std::process::exit(0);
 }

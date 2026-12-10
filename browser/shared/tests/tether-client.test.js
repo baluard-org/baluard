@@ -208,4 +208,95 @@ describe("pairing controller", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(fakes.call.mock.calls.length).toBe(callCount);
   });
+  it("double confirm is single-flight and shows the holding state (B3)", async () => {
+    const fakes = makeFakes();
+    const { ctl, states } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    ctl.relay.onframe(frame([9, 0, 1]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([9, 0, 2]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([9, 0, 3]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("sas");
+
+    // User confirms before the phone's approval frame arrives.
+    await ctl.confirmSas();
+    expect(ctl.phase).toBe("sas_holding");
+    expect(states.at(-1)[0]).toBe("sas_holding");
+    const confirmCalls = fakes.calls.filter((op) => op === "tether_on_user_confirmed").length;
+    // A second click must not reach wasm again (the old bug killed
+    // the pairing with Err(Phase) here).
+    await ctl.confirmSas();
+    await ctl.confirmSas();
+    expect(fakes.calls.filter((op) => op === "tether_on_user_confirmed").length).toBe(confirmCalls);
+    expect(ctl.phase).toBe("sas_holding");
+  });
+
+  it("polls in every live phase, not just qr/sas/completing (R1)", async () => {
+    const fakes = makeFakes();
+    const { ctl } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    const pollsIn = async () => {
+      const before = fakes.calls.filter((op) => op === "tether_poll").length;
+      await vi.advanceTimersByTimeAsync(400);
+      return fakes.calls.filter((op) => op === "tether_poll").length - before;
+    };
+    expect(await pollsIn()).toBeGreaterThan(0); // qr
+    ctl.relay.onframe(frame([9, 0, 1]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("awaiting_msg3");
+    expect(await pollsIn()).toBeGreaterThan(0); // intermediate phase
+    ctl.relay.onframe(frame([9, 0, 2]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("awaiting_frame1");
+    expect(await pollsIn()).toBeGreaterThan(0); // intermediate phase
+  });
+
+  it("a terminal state wins over late persist and relay close (R2/R9)", async () => {
+    const fakes = makeFakes();
+    fakes.config.ackB64 = b64(new Uint8Array(16).fill(0x66));
+    const persisted = [];
+    const { ctl, states } = makeController(fakes, {
+      persist: async (rec) => {
+        persisted.push(rec);
+        // The relay dies while storage is mid-write.
+        fakes.relay.onclose?.();
+      },
+    });
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    ctl.relay.onframe(frame([9, 0, 1]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([9, 0, 2]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([9, 0, 3]));
+    await vi.advanceTimersByTimeAsync(0);
+    await ctl.confirmSas(); // user confirms first; approval follows
+    ctl.relay.onframe(frame([9, 0, 4])); // approval with ack (userConfirmed set)
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([9, 0, 5])); // session msg2
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("paired");
+    expect(states.filter(([phase]) => phase === "failed").length).toBe(0);
+    expect(states.filter(([phase]) => phase === "paired").length).toBe(1);
+    expect(persisted.length).toBe(1);
+  });
+
+  it("releases the ceremony state with tether_finish on pairing (R4)", async () => {
+    const fakes = makeFakes();
+    fakes.config.ackB64 = b64(new Uint8Array(16).fill(0x66));
+    const { ctl } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    for (const bytes of [[1], [2], [3]]) {
+      ctl.relay.onframe(frame(bytes));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await ctl.confirmSas();
+    ctl.relay.onframe(frame([4])); // approval with ack
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([5])); // session msg2
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("paired");
+    expect(fakes.calls).toContain("tether_finish");
+  });
 });

@@ -218,6 +218,8 @@ interface MobileTetherInterface {
 
 expect fun mobileTetherNew(): MobileTether
 
+expect fun mobileTetherResume(sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, extAlg: kotlin.UByte, extKey: kotlin.ByteArray): MobileTether
+
 expect class MobileCloneJob : MobileCloneJobInterface {
     override fun cancel()
     override suspend fun waitDone()
@@ -489,6 +491,7 @@ data class MobileTetherPin(
     var extKey: kotlin.ByteArray,
     var pairingIdB64: kotlin.String,
     var sessionRidB64: kotlin.String,
+    var sessionStaticB64: kotlin.String,
 )
 
 data class MobileTetherSas(

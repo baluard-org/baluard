@@ -2,17 +2,20 @@ package app.baluard.mobile.tether
 
 import app.baluard.mobile.MobileTether
 import app.baluard.mobile.mobileTetherNew
+import app.baluard.mobile.mobileTetherResume
 import app.baluard.mobile.platform.Clock
-import app.baluard.mobile.platform.TetherPrefs
 import app.baluard.mobile.platform.TetherSocket
+import app.baluard.mobile.platform.TetherSocketClosed
 import app.baluard.mobile.platform.tetherSocket
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** Per-message read budget; the ceremony TTL bounds the whole flow. */
 private const val FRAME_TIMEOUT_MS = 10_000L
 private const val CEREMONY_TTL_MS = 120_000L
-/** The paired session echo loop idles between pings. */
-private const val SESSION_IDLE_MS = 60_000L
+/** How long the phone parks in the session room waiting for a ping. */
+private const val SESSION_IDLE_MS = 30_000L
 
 fun b64(bytes: ByteArray): String = Base64.encode(bytes)
 
@@ -26,13 +29,19 @@ fun relayUrlFor(base: String, ridB64Standard: String): String {
     return "$clean/p/$urlSafe"
 }
 
-/** The committed pairing (the extension's identity + session ids). */
+/**
+ * The committed pairing: the extension's identity, the session ids,
+ * and the phone's per-pairing Noise static (the phone's private
+ * session identity - persisted only in app-internal prefs).
+ */
 data class TetherPairRecord(
     val label: String,
+    val relayBase: String,
     val extAlg: UByte,
     val extKey: ByteArray,
     val pairingIdB64: String,
     val sessionRidB64: String,
+    val sessionStaticB64: String,
 )
 
 /** SAS data the confirmation UI renders. */
@@ -43,17 +52,26 @@ class TetherFailed(reason: String) : Exception(reason)
 /**
  * Phone-side ceremony driver. The protocol runs inside
  * [MobileTether] (Rust); this only shuttles relay frames and renders
- * prompts. The phone speaks positionally: msg1, msg3, frame1,
- * approval, then answers the session handshake. [onSas] returns the
- * user's decision; false denies by silence (never ack), which expires
- * both sides at the TTL.
+ * prompts. The ceremony speaks positionally on the rid room: msg1,
+ * msg3, frame1, approval, ack. After the pin commits the ceremony
+ * socket is done - sessions live on the session-rid room, answered
+ * by [serveSessions]. [onSas] returns the user's decision; false
+ * denies by silence (never ack), which expires both sides at the TTL.
  */
 class TetherPairingFlow(
     private val socket: TetherSocket = tetherSocket(),
     private val now: () -> Long = { Clock.currentTimeMillis() },
+    /**
+     * An already-paired object rebuilt from prefs (process-restart
+     * path): the ceremony is skipped, [serveSessions] works at once.
+     */
+    private val prePaired: Pair<MobileTether, TetherPairRecord>? = null,
 ) {
     private val deadline: Long = now() + CEREMONY_TTL_MS
-    private var sessionFfi: MobileTether? = null
+    private var ffi: MobileTether? = prePaired?.first
+    private var record: TetherPairRecord? = prePaired?.second
+    @Volatile
+    private var closed = false
 
     private fun ensureAlive() {
         if (now() >= deadline) throw TetherFailed("expired")
@@ -65,16 +83,16 @@ class TetherPairingFlow(
     }
 
     /**
-     * Pairs against the scanned QR. Completes once the pin commits
-     * and the first NK session handshake is answered; call
-     * [serveSessions] afterwards to park on the echo loop.
+     * Pairs against the scanned QR. Completes once the pin commits;
+     * the ceremony socket closes and [serveSessions] takes over on
+     * the session-rid room.
      */
     suspend fun pair(
         qrBytes: ByteArray,
         onSas: suspend (TetherSasPrompt) -> Boolean,
     ): TetherPairRecord {
         val ffi = mobileTetherNew()
-        sessionFfi = ffi
+        this.ffi = ffi
         val begin = ffi.begin(qrBytes, now().toULong())
         val relayBase = begin.relays.firstOrNull() ?: throw TetherFailed("no relay")
         socket.connect(relayUrlFor(relayBase, begin.ridB64))
@@ -92,34 +110,57 @@ class TetherPairingFlow(
         val record =
             TetherPairRecord(
                 label = relayBase.removePrefix("wss://").removePrefix("ws://").substringBefore('/'),
+                relayBase = relayBase,
                 extAlg = pin.extAlg,
                 extKey = pin.extKey,
                 pairingIdB64 = pin.pairingIdB64,
                 sessionRidB64 = pin.sessionRidB64,
+                sessionStaticB64 = pin.sessionStaticB64,
             )
-
-        // Session phase: answer the extension's NK initiator. The
-        // extension pings right after msg2, so frames already queued
-        // on the socket are picked up by serveSessions.
-        socket.send(ffi.sessionAnswer(expectFrame()))
+        this.record = record
+        runCatching { socket.close() }
         return record
     }
 
     /**
-     * Echo loop for the established session (the extension's Test
-     * connection meets the phone here). Runs until the socket dies;
-     * the caller owns cancellation via [close].
+     * Parks on the session-rid room and answers the extension's NK
+     * handshakes, echoing sealed pings, until [close]. The relay
+     * drops frames for a room without both peers and idles single
+     * rooms out after ~2 min, so each dead or expired room is
+     * redialled in a loop - the phone is reachable whenever this
+     * coroutine runs.
      */
     suspend fun serveSessions() {
-        val ffi = sessionFfi ?: throw TetherFailed("phase")
-        while (true) {
-            val frame = socket.receive(SESSION_IDLE_MS) ?: continue
-            val plaintext = ffi.sessionOpen(frame)
-            socket.send(ffi.sessionSeal(echoPong(plaintext.decodeToString()).encodeToByteArray()))
+        val ffi = ffi ?: throw TetherFailed("phase")
+        val record = record ?: throw TetherFailed("phase")
+        while (!closed) {
+            val sock = tetherSocket()
+            try {
+                sock.connect(relayUrlFor(record.relayBase, record.sessionRidB64))
+                while (true) {
+                    val msg1 = sock.receive(SESSION_IDLE_MS) ?: continue
+                    sock.send(ffi.sessionAnswer(msg1))
+                    while (true) {
+                        val frame = sock.receive(SESSION_IDLE_MS) ?: break
+                        val plaintext = ffi.sessionOpen(frame)
+                        sock.send(ffi.sessionSeal(echoPong(plaintext.decodeToString()).encodeToByteArray()))
+                    }
+                    break
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: TetherSocketClosed) {
+                // Relay idled the room or the extension closed it.
+            } catch (_: TetherFailed) {
+                // Junk handshake frame: the next dial arms a fresh responder.
+            } finally {
+                runCatching { sock.close() }
+            }
         }
     }
 
     fun close() {
+        closed = true
         runCatching { socket.close() }
     }
 }
@@ -131,18 +172,22 @@ fun echoPong(receivedJson: String): String {
 }
 
 /**
- * Process-wide tether state: the active flow plus the committed
- * record. The session echo lives inside the flow's coroutine, so a
- * paired browser stays reachable while the app is foregrounded. The
- * per-pairing Noise static is the phone's private session identity
- * and lives only in the in-memory flow plus these private prefs.
+ * Process-wide tether state: the serving flow plus the committed
+ * record. Once attached, the store owns the serve loop on its own
+ * scope, so pairing survives leaving the settings screen; the phone
+ * answers Test-connection pings whenever the app process is alive.
+ * [resumeIfNeeded] rebuilds the serving object from prefs after a
+ * process restart.
  */
 object TetherStore {
-    private val prefs = TetherPrefs()
+    private val prefs = app.baluard.mobile.platform.TetherPrefs()
     private const val KEY = "pairedBrowser"
 
     private var flow: TetherPairingFlow? = null
     private var lastRecord: TetherPairRecord? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+    )
 
     val record: TetherPairRecord?
         get() = lastRecord ?: prefs.get(KEY)?.let(::parseRecord)
@@ -150,10 +195,37 @@ object TetherStore {
     val listening: Boolean
         get() = flow != null
 
+    /**
+     * Hands the flow to the store; its serve loop outlives the
+     * screen (a leave-and-return must not strand the extension).
+     */
     fun attach(flow: TetherPairingFlow, record: TetherPairRecord) {
+        detach()
         this.flow = flow
         this.lastRecord = record
         prefs.put(KEY, encodeRecord(record))
+        scope.launch {
+            runCatching { flow.serveSessions() }
+        }
+    }
+
+    /**
+     * Rebuilds serving from the persisted record (process restart).
+     * No-op when already serving or unpaired.
+     */
+    fun resumeIfNeeded() {
+        if (flow != null) return
+        val rec = record ?: return
+        val ffi = runCatching {
+            mobileTetherResume(
+                rec.sessionStaticB64,
+                rec.pairingIdB64,
+                rec.sessionRidB64,
+                rec.extAlg,
+                rec.extKey,
+            )
+        }.getOrNull() ?: return
+        attach(TetherPairingFlow(prePaired = ffi to rec), rec)
     }
 
     fun detach() {
@@ -170,21 +242,26 @@ object TetherStore {
     private fun encodeRecord(r: TetherPairRecord): String =
         listOf(
             r.label,
+            r.relayBase,
             r.extAlg.toString(),
             b64(r.extKey),
             r.pairingIdB64,
             r.sessionRidB64,
+            r.sessionStaticB64,
         ).joinToString("|")
 
     private fun parseRecord(text: String): TetherPairRecord? =
         runCatching {
             val parts = text.split("|")
+            if (parts.size != 7) return null
             TetherPairRecord(
                 label = parts[0],
-                extAlg = parts[1].toUByte(),
-                extKey = unb64(parts[2]),
-                pairingIdB64 = parts[3],
-                sessionRidB64 = parts[4],
+                relayBase = parts[1],
+                extAlg = parts[2].toUByte(),
+                extKey = unb64(parts[3]),
+                pairingIdB64 = parts[4],
+                sessionRidB64 = parts[5],
+                sessionStaticB64 = parts[6],
             )
         }.getOrNull()
 }

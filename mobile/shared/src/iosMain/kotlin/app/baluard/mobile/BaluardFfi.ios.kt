@@ -5,6 +5,7 @@ package app.baluard.mobile
 
 interface IosBaluardFfiBridge {
     fun mobileTetherNew(): MobileTether
+    fun mobileTetherResume(sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, extAlg: kotlin.UByte, extKey: kotlin.ByteArray): MobileTether
     suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean
     suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob
     suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob
@@ -74,6 +75,7 @@ private inline fun <T> mapIosErrors(block: () -> T): T = try {
 }
 
 actual fun mobileTetherNew(): MobileTether = mapIosErrors { MobileTether(IosBaluardBridgeRegistry.requireBridge().mobileTetherNew()) }
+actual fun mobileTetherResume(sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, extAlg: kotlin.UByte, extKey: kotlin.ByteArray): MobileTether = mapIosErrors { MobileTether(IosBaluardBridgeRegistry.requireBridge().mobileTetherResume(sessionStaticB64, pairingIdB64, sessionRidB64, extAlg, extKey) ) }
 
 actual class MobileCloneJob(private val inner: MobileCloneJobInterface, private val onClose: () -> Unit = {}) : MobileCloneJobInterface {
     actual override fun cancel() = mapIosErrors { inner.cancel() }

@@ -43,16 +43,24 @@ export function createPairingController({
     heldApproval: null, // b64 approval awaiting the user's SAS confirm
     ridB64: null,
     frameChain: null,
+    confirmSent: false,
   };
 
+  const TERMINAL = new Set(["paired", "failed", "expired"]);
+
   function setState(phase, data = null) {
+    if (TERMINAL.has(ctx.phase)) return;
     ctx.phase = phase;
     ctx.onState(phase, data);
   }
 
   function fail() {
+    if (TERMINAL.has(ctx.phase)) return;
     cleanup();
-    setState("failed");
+    ctx.phase = "failed";
+    ctx.onState("failed");
+    // Release the ceremony state (hs/transport) inside wasm.
+    ctx.call("tether_finish", {}).catch(() => {});
   }
 
   function cleanup() {
@@ -70,7 +78,7 @@ export function createPairingController({
   }
 
   async function tickPoll() {
-    if (ctx.phase !== "qr" && ctx.phase !== "sas" && ctx.phase !== "completing") {
+    if (TERMINAL.has(ctx.phase) || !ctx.pollTimer) {
       return;
     }
     const t = ctx.now();
@@ -126,7 +134,11 @@ export function createPairingController({
         case "sas":
         case "sas_holding": {
           ctx.phase = "sas_holding";
+          ctx.onState("sas_holding");
           const res = await ctx.call("tether_on_approval", { approval_b64: b64, now_ms: t });
+          if (TERMINAL.has(ctx.phase)) return;
+          // Exactly one of this call or confirmSas sees the released
+          // ack; send on sight (double-send cannot happen).
           if (res.ack_b64) {
             await sendAckAndRunSession(res.ack_b64);
           } else {
@@ -139,11 +151,17 @@ export function createPairingController({
           await ctx.call("tether_confirm_session", { now_ms: ctx.now() });
           const pinsRes = await ctx.call("tether_pins", { now_ms: ctx.now() });
           const pins = pinsRes && pinsRes.pins ? pinsRes.pins : null;
+          cleanup();
+          ctx.phase = "paired";
+          ctx.pollTimer = null;
+          ctx.onState("paired", { pins });
+          // After the terminal state: storage can be slow and the
+          // relay can close mid-await (R2) - nothing below may flip
+          // the UI back.
           if (pins && ctx.persist) {
             await ctx.persist({ pins, relays: ctx.relays, pairedAt: ctx.now() });
           }
-          cleanup();
-          setState("paired", { pins });
+          ctx.call("tether_finish", {}).catch(() => {});
           break;
         }
         default:
@@ -204,13 +222,17 @@ export function createPairingController({
     },
     async confirmSas() {
       if (ctx.phase !== "sas" && ctx.phase !== "sas_holding") return;
+      if (ctx.confirmSent) return;
+      ctx.confirmSent = true;
       try {
         const res = await ctx.call("tether_on_user_confirmed", { now_ms: ctx.now() });
+        if (TERMINAL.has(ctx.phase)) return;
         if (res.ack_b64) {
-          ctx.phase = ctx.heldApproval ? ctx.phase : "sas_holding";
           await sendAckAndRunSession(res.ack_b64);
         } else {
-          ctx.phase = "sas_holding";
+          // Extension confirmed first; the approval rides the phone's
+          // frame. Show the holding state so the buttons disable (B3).
+          setState("sas_holding");
         }
       } catch {
         fail();
