@@ -58,7 +58,7 @@ function makeFakes() {
     if (!impl[op]) throw new Error(`unhandled op ${op}`);
     return impl[op](payload);
   });
-  return { call, relay, sent, calls, config };
+  return { call, relay, sent, calls, config, impl };
 }
 
 function makeController(fakes, { now = () => 1000, onState, persist } = {}) {
@@ -257,12 +257,14 @@ describe("pairing controller", () => {
     const fakes = makeFakes();
     fakes.config.ackB64 = b64(new Uint8Array(16).fill(0x66));
     const persisted = [];
+    // The relay dies while completing is still in flight - the live
+    // onclose handler runs BEFORE cleanup() can null it.
+    fakes.impl.tether_session_recv = () => {
+      fakes.relay.onclose?.();
+      return { ok: true };
+    };
     const { ctl, states } = makeController(fakes, {
-      persist: async (rec) => {
-        persisted.push(rec);
-        // The relay dies while storage is mid-write.
-        fakes.relay.onclose?.();
-      },
+      persist: async (rec) => persisted.push(rec),
     });
     await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
     ctl.relay.onframe(frame([9, 0, 1]));
@@ -271,15 +273,41 @@ describe("pairing controller", () => {
     await vi.advanceTimersByTimeAsync(0);
     ctl.relay.onframe(frame([9, 0, 3]));
     await vi.advanceTimersByTimeAsync(0);
-    await ctl.confirmSas(); // user confirms first; approval follows
-    ctl.relay.onframe(frame([9, 0, 4])); // approval with ack (userConfirmed set)
+    await ctl.confirmSas();
+    ctl.relay.onframe(frame([9, 0, 4])); // approval with ack
     await vi.advanceTimersByTimeAsync(0);
-    ctl.relay.onframe(frame([9, 0, 5])); // session msg2
+    ctl.relay.onframe(frame([9, 0, 5])); // session msg2 -> session_recv fires the close
     await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // The close (not the session) decides the outcome.
+    expect(ctl.phase).toBe("failed");
+    expect(states.filter(([phase]) => phase === "paired").length).toBe(0);
+    expect(persisted.length).toBe(0);
+  });
+
+  it("a persist failure surfaces instead of silently vanishing", async () => {
+    const fakes = makeFakes();
+    fakes.config.ackB64 = b64(new Uint8Array(16).fill(0x66));
+    const boom = async () => {
+      throw new Error("storage gone");
+    };
+    const { ctl, states } = makeController(fakes, { persist: boom });
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    for (const bytes of [[1], [2], [3]]) {
+      ctl.relay.onframe(frame(bytes));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await ctl.confirmSas();
+    ctl.relay.onframe(frame([4]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([5]));
+    await vi.advanceTimersByTimeAsync(0);
+
     expect(ctl.phase).toBe("paired");
-    expect(states.filter(([phase]) => phase === "failed").length).toBe(0);
-    expect(states.filter(([phase]) => phase === "paired").length).toBe(1);
-    expect(persisted.length).toBe(1);
+    const pairedState = states.find(([phase]) => phase === "paired");
+    expect(pairedState[1].persistFailed).toBe(true);
+    expect(fakes.calls).toContain("tether_finish");
   });
 
   it("releases the ceremony state with tether_finish on pairing (R4)", async () => {

@@ -8,7 +8,9 @@ import app.baluard.mobile.platform.TetherSocket
 import app.baluard.mobile.platform.TetherSocketClosed
 import app.baluard.mobile.platform.tetherSocket
 import kotlin.io.encoding.Base64
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Per-message read budget; the ceremony TTL bounds the whole flow. */
@@ -42,7 +44,12 @@ data class TetherPairRecord(
     val pairingIdB64: String,
     val sessionRidB64: String,
     val sessionStaticB64: String,
-)
+) {
+    // The per-pairing static is the phone's private session identity;
+    // never let a stray log line print it.
+    override fun toString(): String =
+        "TetherPairRecord(label=$label, pairingIdB64=$pairingIdB64)"
+}
 
 /** SAS data the confirmation UI renders. */
 data class TetherSasPrompt(val digits: String, val fingerprint: String)
@@ -133,6 +140,9 @@ class TetherPairingFlow(
     suspend fun serveSessions() {
         val ffi = ffi ?: throw TetherFailed("phase")
         val record = record ?: throw TetherFailed("phase")
+        // Exponential backoff so a refusing relay or an offline
+        // network cannot hot-loop on a process-lifetime scope.
+        var backoffMs = 1_000L
         while (!closed) {
             val sock = tetherSocket()
             try {
@@ -140,6 +150,7 @@ class TetherPairingFlow(
                 while (true) {
                     val msg1 = sock.receive(SESSION_IDLE_MS) ?: continue
                     sock.send(ffi.sessionAnswer(msg1))
+                    backoffMs = 1_000L
                     while (true) {
                         val frame = sock.receive(SESSION_IDLE_MS) ?: break
                         val plaintext = ffi.sessionOpen(frame)
@@ -153,9 +164,17 @@ class TetherPairingFlow(
                 // Relay idled the room or the extension closed it.
             } catch (_: TetherFailed) {
                 // Junk handshake frame: the next dial arms a fresh responder.
+            } catch (_: Exception) {
+                // Uniffi faults surface as generated exceptions the
+                // common source set cannot name; any of them means
+                // this handshake failed - the next dial arms a fresh
+                // responder.
             } finally {
                 runCatching { sock.close() }
             }
+            if (closed) break
+            delay(backoffMs + Random.nextLong(1_000))
+            backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
         }
     }
 

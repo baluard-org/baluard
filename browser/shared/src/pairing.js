@@ -97,7 +97,6 @@ async function getIdentitySeed() {
   // identity now - re-read and adopt the stored value.
   const again = await chrome.storage.local.get([SEED_KEY]);
   return again[SEED_KEY] || b64;
-  return b64;
 }
 
 async function getRelays() {
@@ -145,14 +144,10 @@ function render() {
 
 function showStates(ui, phase, data) {
   ui.qrWrap.classList.toggle("hidden", phase !== "qr");
-  ui.actions.classList.toggle(
-    "hidden",
-    !(phase === "sas" || phase === "sas_holding"),
-  );
-  ui.sasBlock.classList.toggle(
-    "hidden",
-    !(phase === "sas" || phase === "sas_holding"),
-  );
+  const sasVisible = phase === "sas" || phase === "sas_holding";
+  const awaitingPhone = Boolean(data && data.awaitingPhone);
+  ui.actions.classList.toggle("hidden", !sasVisible || awaitingPhone);
+  ui.sasBlock.classList.toggle("hidden", !sasVisible);
   switch (phase) {
     case "qr":
       drawQr(ui.canvas, data.qrB64);
@@ -161,10 +156,18 @@ function showStates(ui, phase, data) {
       ui.ttl.classList.remove("hidden");
       break;
     case "sas":
-    case "sas_holding":
       ui.sasBlock.firstChild.textContent = data.digits;
       ui.sasBlock.children[1].textContent = data.fingerprint;
       ui.status.textContent = t("pairingSasPrompt");
+      ui.status.classList.remove("pair-error", "pair-ok");
+      ui.ttl.classList.add("hidden");
+      break;
+    case "sas_holding":
+      // The digits stay on screen from the sas render; this branch
+      // must never touch data (N1: holding fires with no payload).
+      ui.status.textContent = t(
+        awaitingPhone ? "pairingWaitingPhone" : "pairingSasPrompt",
+      );
       ui.status.classList.remove("pair-error", "pair-ok");
       ui.ttl.classList.add("hidden");
       break;
@@ -175,6 +178,7 @@ function showStates(ui, phase, data) {
     case "paired":
       ui.status.textContent = t("pairingSuccess");
       ui.status.classList.add("pair-ok");
+      if (data && data.persistFailed) ui.status.textContent = t("pairingPersistFailed");
       ui.ttl.classList.add("hidden");
       break;
     case "expired":

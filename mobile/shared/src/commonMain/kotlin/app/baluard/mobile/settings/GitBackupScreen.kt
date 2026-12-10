@@ -1060,12 +1060,12 @@ private fun PairedBrowsersCard() {
                     sas = prompt
                     channel.receive()
                 }
+                // The store owns the serve loop on a process scope;
+                // starting a second loop here would fight it for the
+                // two-party relay room (review N2).
                 TetherStore.attach(flow, result)
                 record = result
                 status = t("settings.tetherListening")
-                flow.serveSessions()
-                status = t("settings.tetherEnded")
-                TetherStore.detach()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

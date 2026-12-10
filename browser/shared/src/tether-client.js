@@ -152,15 +152,20 @@ export function createPairingController({
           const pinsRes = await ctx.call("tether_pins", { now_ms: ctx.now() });
           const pins = pinsRes && pinsRes.pins ? pinsRes.pins : null;
           cleanup();
+          // A fault raced us into a terminal state (relay close,
+          // budget burn): it wins over the paired claim.
+          if (TERMINAL.has(ctx.phase)) return;
           ctx.phase = "paired";
           ctx.pollTimer = null;
-          ctx.onState("paired", { pins });
-          // After the terminal state: storage can be slow and the
-          // relay can close mid-await (R2) - nothing below may flip
-          // the UI back.
+          let persistFailed = false;
           if (pins && ctx.persist) {
-            await ctx.persist({ pins, relays: ctx.relays, pairedAt: ctx.now() });
+            try {
+              await ctx.persist({ pins, relays: ctx.relays, pairedAt: ctx.now() });
+            } catch {
+              persistFailed = true;
+            }
           }
+          ctx.onState("paired", { pins, persistFailed });
           ctx.call("tether_finish", {}).catch(() => {});
           break;
         }
@@ -231,8 +236,9 @@ export function createPairingController({
           await sendAckAndRunSession(res.ack_b64);
         } else {
           // Extension confirmed first; the approval rides the phone's
-          // frame. Show the holding state so the buttons disable (B3).
-          setState("sas_holding");
+          // frame. Tag the state so the UI hides the buttons and does
+          // not re-read the SAS digits (B3/N1).
+          setState("sas_holding", { awaitingPhone: true });
         }
       } catch {
         fail();

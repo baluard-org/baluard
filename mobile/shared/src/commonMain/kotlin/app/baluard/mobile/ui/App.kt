@@ -563,6 +563,9 @@ fun App(
         // there; the suspend bridge parks on the shared tokio runtime.
         LifecycleEventEffect(Lifecycle.Event.ON_START) {
             scope.launch {
+                // Paired browsers stay reachable across process
+                // restarts: rebuild serving from prefs if needed.
+                runCatching { app.baluard.mobile.tether.TetherStore.resumeIfNeeded() }
                 runCatching { app.baluard.mobile.platform.CredentialStoreSync.onAppForeground() }
                 // ADR 0102: the entitlement decides sync, so refresh at every
                 // foreground and apply the result to the unlock-tail switch

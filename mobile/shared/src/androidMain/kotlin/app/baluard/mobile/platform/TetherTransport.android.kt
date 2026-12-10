@@ -198,6 +198,7 @@ actual fun TetherQrScannerDialog(
                                 ProcessCameraProvider.getInstance(ctx)
                             providerFuture.addListener(
                                 {
+                                    if (done.get()) return@addListener
                                     val provider = providerFuture.get()
                                     cameraProvider.value = provider
                                     val preview =
