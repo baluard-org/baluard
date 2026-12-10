@@ -954,35 +954,7 @@ impl<'a> SyncHandle<'a> {
             // decision 3). Best-effort: a first-ever enable may have no
             // remote yet.
             let _ = self.0.autosync.pull_now_detailed(device_id.clone()).await;
-            let vault_id =
-                self.0.vault_id_str().await.map_err(|e| {
-                    BaluardError::Vault(baluard_core::error::VaultError::Metadata(e))
-                })?;
-            // settings.enc is root-domain: capture the meta IKM so the
-            // supervisor can re-read the peer map without vault state.
-            let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
-                return Err(BaluardError::Vault(baluard_core::error::VaultError::Locked));
-            };
-            let signing_seed = crate::sync::device_signing_seed(&self.0.vault_path, &auth)?;
-            let node_seed = crate::p2p::P2pManager::derive_node_seed(&signing_seed, &vault_id)
-                .map_err(|e| BaluardError::Vault(baluard_core::error::VaultError::Metadata(e)))?;
-            let current_map =
-                crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path).unwrap_or_default();
-            let peers = crate::p2p::peer_node_ids_from_map(&current_map, &device_id);
-            let ctx = crate::p2p::SupervisorContext {
-                vault_path: self.0.vault_path.clone(),
-                own_device_id: device_id.clone(),
-                dial_device_id: device_id.clone(),
-                devkey_seal: auth.devkey_seal.as_deref().copied(),
-                meta_ikm,
-                cycle_success: self.0.autosync.subscribe_cycle_success(),
-            };
-            let node_id = self
-                .0
-                .p2p
-                .start(&node_seed, self.0.vault_path.clone(), &peers, Some(ctx))
-                .await
-                .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))?;
+            let node_id = self.p2p_start_core(&auth).await?;
             // Publish this device's NodeId into the encrypted map. The
             // nudge carries settings.enc through the signed-commit path;
             // peers learn the new NodeId on their next pull.
@@ -1005,6 +977,67 @@ impl<'a> SyncHandle<'a> {
         Err(BaluardError::Sync(baluard_core::error::SyncError::Git(
             "P2P sync is not enabled in this build".into(),
         )))
+    }
+
+    /// Restart the endpoint after the mobile-background or vault-lock stop.
+    /// Quiet no-op when the feature is disabled (explicit disable cleared
+    /// the flag) or the vault is locked; the next unlock re-arms it.
+    pub async fn p2p_resume(&self) -> Result<crate::p2p::P2pStatus, BaluardError> {
+        #[cfg(feature = "p2p")]
+        {
+            if !self.0.p2p.is_enabled() || self.0.p2p.status().await.running {
+                return Ok(self.0.p2p.status().await);
+            }
+            let (unlocked, auth) = self.snapshot_sync_auth().await;
+            if !unlocked {
+                return Ok(self.0.p2p.status().await);
+            }
+            self.p2p_start_core(&auth).await?;
+            Ok(self.0.p2p.status().await)
+        }
+        #[cfg(not(feature = "p2p"))]
+        Err(BaluardError::Sync(baluard_core::error::SyncError::Git(
+            "P2P sync is not enabled in this build".into(),
+        )))
+    }
+
+    /// Shared enable/resume path: derive the per-vault node seed, rebuild
+    /// the roster from the encrypted map, and start the endpoint.
+    #[cfg(feature = "p2p")]
+    async fn p2p_start_core(&self, auth: &crate::sync::SyncAuth) -> Result<String, BaluardError> {
+        let device_id = auth
+            .device_id
+            .clone()
+            .unwrap_or_else(|| crate::bridge_policy::first_device_id(&self.0.vault_path));
+        let vault_id = self
+            .0
+            .vault_id_str()
+            .await
+            .map_err(|e| BaluardError::Vault(baluard_core::error::VaultError::Metadata(e)))?;
+        // settings.enc is root-domain: capture the meta IKM so the
+        // supervisor can re-read the peer map without vault state.
+        let Some(meta_ikm) = self.unlocked_meta_ikm().await else {
+            return Err(BaluardError::Vault(baluard_core::error::VaultError::Locked));
+        };
+        let signing_seed = crate::sync::device_signing_seed(&self.0.vault_path, auth)?;
+        let node_seed = crate::p2p::P2pManager::derive_node_seed(&signing_seed, &vault_id)
+            .map_err(|e| BaluardError::Vault(baluard_core::error::VaultError::Metadata(e)))?;
+        let current_map =
+            crate::p2p::decrypt_p2p_node_ids(&meta_ikm, &self.0.vault_path).unwrap_or_default();
+        let peers = crate::p2p::peer_node_ids_from_map(&current_map, &device_id);
+        let ctx = crate::p2p::SupervisorContext {
+            vault_path: self.0.vault_path.clone(),
+            own_device_id: device_id.clone(),
+            dial_device_id: device_id,
+            devkey_seal: auth.devkey_seal.as_deref().copied(),
+            meta_ikm,
+            cycle_success: self.0.autosync.subscribe_cycle_success(),
+        };
+        self.0
+            .p2p
+            .start(&node_seed, self.0.vault_path.clone(), &peers, Some(ctx))
+            .await
+            .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))
     }
 
     pub async fn p2p_disable(&self) -> crate::p2p::P2pStatus {

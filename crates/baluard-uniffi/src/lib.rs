@@ -1183,6 +1183,10 @@ impl MobileVault {
     pub async fn sync_on_foreground(&self) {
         let dn = self.device_id().await;
         self.state.autosync.on_foreground(dn).await;
+        // Restart the P2P endpoint torn down by the matching background
+        // stop; a no-op while disabled or locked.
+        #[cfg(feature = "p2p")]
+        let _ = self.state.sync().p2p_resume().await;
     }
 
     /// FLUSH any pending debounce immediately on background (OS suspends the

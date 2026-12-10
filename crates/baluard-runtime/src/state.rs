@@ -990,6 +990,12 @@ impl VaultState {
         self.autosync
             .activate(device_id, devkey_seal, enroll_vk)
             .await;
+        // Re-arm P2P when a lock/background teardown left the enabled
+        // flag set; inert when the user explicitly disabled the feature.
+        #[cfg(feature = "p2p")]
+        if self.p2p.is_enabled() {
+            let _ = self.sync().p2p_resume().await;
+        }
         if self.autosync_lock_generation.load(Ordering::SeqCst) != unlock_generation {
             self.autosync.deactivate().await;
             return false;
@@ -2634,6 +2640,79 @@ mod p2p_enable_tests {
             "re-enabling must not rotate the per-vault NodeId"
         );
         state.sync().p2p_disable().await;
+    }
+
+    /// Mobile background and vault lock stop the endpoint without clearing
+    /// the enabled flag, so a foreground/unlock must re-arm it.
+    #[tokio::test]
+    async fn p2p_resume_restarts_after_background_stop() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let state = unlocked_state(&dir).await;
+        attach_bare_remote(dir.path(), bare.path());
+        {
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let _ = repo.branch("main", &head, true);
+            let mut remote = repo.find_remote("origin").unwrap();
+            remote
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .unwrap();
+        }
+
+        let st = state.sync().p2p_enable().await.unwrap();
+        let node_id = st.node_id.expect("running endpoint reports its NodeId");
+
+        // Simulate the mobile ON_STOP / vault-lock teardown.
+        state.p2p.stop().await;
+        let stopped = state.sync().p2p_status().await;
+        assert!(!stopped.running);
+        assert!(stopped.enabled, "stop must not clear the enabled flag");
+
+        let resumed = state.sync().p2p_resume().await.unwrap();
+        assert!(resumed.running, "resume must restart the endpoint");
+        assert_eq!(
+            resumed.node_id.as_deref(),
+            Some(node_id.as_str()),
+            "resume must not rotate the per-vault NodeId"
+        );
+        state.sync().p2p_disable().await;
+    }
+
+    /// After an explicit disable the enabled flag is cleared and resume
+    /// must stay inert.
+    #[tokio::test]
+    async fn p2p_resume_is_inert_after_disable() {
+        if !baluard_core::keyring_disabled() {
+            eprintln!("skipping: set BALUARD_DISABLE_KEYRING=1 to run hermetically");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        let state = unlocked_state(&dir).await;
+        attach_bare_remote(dir.path(), bare.path());
+        {
+            let repo = git2::Repository::open(dir.path()).unwrap();
+            let head = repo.head().unwrap().peel_to_commit().unwrap();
+            let _ = repo.branch("main", &head, true);
+            let mut remote = repo.find_remote("origin").unwrap();
+            remote
+                .push(&["refs/heads/main:refs/heads/main"], None)
+                .unwrap();
+        }
+
+        state.sync().p2p_enable().await.unwrap();
+        state.sync().p2p_disable().await;
+        let resumed = state.sync().p2p_resume().await.unwrap();
+        assert!(
+            !resumed.running,
+            "resume must not resurrect a disabled endpoint"
+        );
+        assert!(!resumed.enabled);
     }
 }
 
