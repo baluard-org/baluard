@@ -31,6 +31,10 @@ export const DEFAULT_SETTINGS = {
   defaultPasswordManager: true,
   // Backend transport mode: "native" (desktop NMH) or "standalone" (direct Git read-only).
   backendMode: "native",
+  // Phone-pairing rendezvous relays (ADR 0114), max 3, all wss:// and
+  // <=128 chars (the QR encoder rejects anything else). The dedicated
+  // pairing tab embeds these in the QR and dials the first one.
+  tetherRelays: [],
   // Non-secret standalone repository coordinates. Tokens and phrases never live here.
   standaloneConfig: {
     provider: "github",

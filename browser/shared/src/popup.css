@@ -1019,6 +1019,45 @@
           margin-bottom: -8px;
         }
 
+        .settings-tabs {
+          display: flex;
+          gap: 6px;
+          margin: 8px 0 4px;
+        }
+
+        .settings-tab {
+          flex: 1;
+          background: transparent;
+          border: 1px solid var(--color-border);
+          border-radius: 999px;
+          padding: 5px 0;
+          color: var(--color-text-secondary);
+          font: inherit;
+          font-size: 12.5px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: background 0.15s ease, color 0.15s ease;
+
+          &:hover {
+            opacity: 0.85;
+          }
+
+          &.on {
+            background: var(--color-primary);
+            border-color: var(--color-primary);
+            color: var(--color-on-primary, #10230c);
+          }
+        }
+
+        .tether-relays-input {
+          width: 100%;
+          font-size: 12px;
+        }
+
+        .tether-paired-since {
+          margin-top: 4px;
+        }
+
         .back-link {
           display: inline-flex;
           align-items: center;

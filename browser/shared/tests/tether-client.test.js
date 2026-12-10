@@ -1,0 +1,211 @@
+// Behavior tests for the pairing controller: positional frame protocol,
+// held approval until the user confirms, session completion, TTL expiry,
+// and generic failure routing.
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { createPairingController } from "../src/tether-client.js";
+
+function b64(bytes) {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeFakes() {
+  const calls = [];
+  const sent = [];
+  const relay = {
+    connect: vi.fn(async () => {}),
+    send: vi.fn((bytes) => sent.push([...bytes])),
+    close: vi.fn(),
+    onframe: null,
+    onclose: null,
+  };
+  const config = { ackB64: null, failOp: null, approvalHeld: false };
+  const impl = {
+    tether_pairing_begin: () => ({
+      qr_b64: b64(new Uint8Array([0xa1, 0x02])),
+      rid_b64: b64(new Uint8Array(16).fill(0x11)),
+      relays: ["wss://r.example"],
+    }),
+    tether_on_msg1: () => ({ msg2_b64: b64(new Uint8Array([1, 2, 3])) }),
+    tether_on_msg3: () => ({ ok: true }),
+    tether_on_frame1: () => ({ digits: "123456 654321", fingerprint: "aabb" }),
+    tether_on_user_confirmed: () => {
+      config.userConfirmed = true;
+      return { ack_b64: config.approvalHeld ? config.ackB64 : null };
+    },
+    tether_on_approval: () => {
+      config.approvalHeld = true;
+      // The real wasm holds the ack until the extension user confirms.
+      return { ack_b64: config.userConfirmed ? config.ackB64 : null };
+    },
+    tether_session_init: () => ({ session_msg1_b64: b64(new Uint8Array([4, 5])) }),
+    tether_session_recv: () => ({ ok: true }),
+    tether_confirm_session: () => ({ ok: true }),
+    tether_pins: () => ({
+      pins: {
+        state: "final",
+        pairing_id_b64: b64(new Uint8Array(16).fill(0x22)),
+        session_rid_b64: b64(new Uint8Array(16).fill(0x33)),
+        phone_ident_b64: b64(new Uint8Array(32).fill(0x44)),
+        phone_static_b64: b64(new Uint8Array(32).fill(0x55)),
+      },
+    }),
+    tether_poll: () => ({ ok: true }),
+  };
+  const call = vi.fn(async (op, payload) => {
+    calls.push(op);
+    if (op === config.failOp) throw new Error("ceremony fault");
+    if (!impl[op]) throw new Error(`unhandled op ${op}`);
+    return impl[op](payload);
+  });
+  return { call, relay, sent, calls, config };
+}
+
+function makeController(fakes, { now = () => 1000, onState, persist } = {}) {
+  const states = [];
+  const ctl = createPairingController({
+    call: fakes.call,
+    now,
+    onState: (phase, data) => {
+      states.push([phase, data]);
+      onState?.(phase, data);
+    },
+    openRelay: () => fakes.relay,
+    persist: persist ?? (async () => {}),
+  });
+  return { ctl, states };
+}
+
+function frame(bytes) {
+  return new Uint8Array(bytes);
+}
+
+describe("pairing controller", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("fails fast with no relays", async () => {
+    const fakes = makeFakes();
+    const { ctl, states } = makeController(fakes);
+    await ctl.start({ relays: [], identSeedB64: b64(new Uint8Array(32)) });
+    expect(ctl.phase).toBe("failed");
+    expect(states.at(-1)[0]).toBe("failed");
+    expect(fakes.call).not.toHaveBeenCalled();
+  });
+
+  it("drives the happy path through the committed session", async () => {
+    const fakes = makeFakes();
+    fakes.config.ackB64 = b64(new Uint8Array([7, 7]));
+    const persist = vi.fn(async () => {});
+    const { ctl, states } = makeController(fakes, { persist });
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    expect(ctl.phase).toBe("qr");
+
+    ctl.relay.onframe(frame([9, 0, 1]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("awaiting_msg3");
+    expect(fakes.sent[0]).toEqual([1, 2, 3]);
+
+    ctl.relay.onframe(frame([9, 0, 2]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("awaiting_frame1");
+
+    ctl.relay.onframe(frame([9, 0, 3]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("sas");
+    expect(states.at(-1)[1].digits).toBe("123456 654321");
+
+    // Extension confirms before the phone's approval: ack is held.
+    await ctl.confirmSas();
+    expect(ctl.phase).toBe("sas_holding");
+
+    // Phone approval arrives, releasing the held ack and starting the session.
+    ctl.relay.onframe(frame([9, 0, 4]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("completing");
+    // ack + session_msg1 went out over the relay, in order.
+    expect(fakes.sent[1]).toEqual([7, 7]);
+    expect(fakes.sent[2]).toEqual([4, 5]);
+
+    // Phone's session answer completes the pairing and persists the pins.
+    ctl.relay.onframe(frame([9, 0, 5]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("paired");
+    expect(persist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        relays: ["wss://r.example"],
+        pins: expect.objectContaining({ state: "final" }),
+      }),
+    );
+  });
+
+  it("runs the session immediately when the approval arrived before the confirm", async () => {
+    const fakes = makeFakes();
+    fakes.config.ackB64 = b64(new Uint8Array([8, 8]));
+    const { ctl } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    ctl.relay.onframe(frame([1]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([2]));
+    await vi.advanceTimersByTimeAsync(0);
+    ctl.relay.onframe(frame([3]));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Phone user confirms first: the approval lands while the extension
+    // user has not confirmed, so on_approval holds it.
+    ctl.relay.onframe(frame([4]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("sas_holding");
+    expect(fakes.sent.length).toBe(1); // only msg2 so far
+
+    await ctl.confirmSas();
+    expect(ctl.phase).toBe("completing");
+    expect(fakes.sent[1]).toEqual([8, 8]);
+    expect(fakes.sent[2]).toEqual([4, 5]);
+  });
+
+  it("expires via the poll timer without burning attempts past the deadline", async () => {
+    let now = 1000;
+    const fakes = makeFakes();
+    const { ctl } = makeController(fakes, { now: () => now });
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    now = 1000 + 120_000 + 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ctl.phase).toBe("expired");
+    expect(fakes.calls).not.toContain("tether_poll");
+    // The relay socket was closed.
+    expect(fakes.relay.close).toHaveBeenCalled();
+  });
+
+  it("routes any protocol fault into the generic failed state", async () => {
+    const fakes = makeFakes();
+    fakes.config.failOp = "tether_on_msg3";
+    const { ctl } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    ctl.relay.onframe(frame([1]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("awaiting_msg3");
+    ctl.relay.onframe(frame([2, 2]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.phase).toBe("failed");
+    expect(fakes.relay.close).toHaveBeenCalled();
+  });
+
+  it("stops driving frames after a terminal state", async () => {
+    const fakes = makeFakes();
+    const { ctl } = makeController(fakes);
+    await ctl.start({ relays: ["wss://r.example"], identSeedB64: b64(new Uint8Array(32)) });
+    const lateFrame = ctl.relay.onframe;
+    ctl.deny();
+    expect(ctl.phase).toBe("failed");
+    const callCount = fakes.call.mock.calls.length;
+    // A duplicated frame racing the teardown must not reach the ceremony.
+    lateFrame(frame([1]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fakes.call.mock.calls.length).toBe(callCount);
+  });
+});

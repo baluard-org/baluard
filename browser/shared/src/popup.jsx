@@ -1,6 +1,7 @@
 import { render } from "@solidjs/web";
 import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "solid-js";
 import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.js";
+import { parseRelayList } from "./tether-relay.js";
 import { supportsDeviceFlow } from "./git-provider.js";
 import { originOf } from "./url.js";
 import { probePasskeyPageState } from "./passkey-probe.js";
@@ -43,6 +44,13 @@ const [expandedCards, setExpandedCards] = createSignal({});
 const [revealedValues, setRevealedValues] = createSignal({});
 // Settings view + inline autofill preference (chrome.storage.local).
 const [settingsOpen, setSettingsOpen] = createSignal(false);
+// Sync tab holds the connection backend and the phone pairing surface;
+// General holds autofill/security toggles and the diagnostics panel.
+const [settingsTab, setSettingsTab] = createSignal("general");
+// Phone pairing (tether, ADR 0114): the committed pins live in
+// chrome.storage.local under tetherPairing; relays are plain settings.
+const [tetherPairing, setTetherPairing] = createSignal(null);
+const [tetherRelaysText, setTetherRelaysText] = createSignal("");
 const [inlineAutofill, setInlineAutofill] = createSignal(true);
 const [copyTotpEnabled, setCopyTotpEnabled] = createSignal(true);
 const [defaultMgrEnabled, setDefaultMgrEnabled] = createSignal(false);
@@ -301,6 +309,7 @@ function updateSettingsOpen(open) {
   markUserUiInteraction();
   setSettingsOpen(open);
   savePopupUiState({ settingsOpen: open });
+  if (!open) setSettingsTab("general");
 }
 
 // First-run flag: persisted in chrome.storage.local. Onboarded users skip the
@@ -884,6 +893,7 @@ async function loadSettings() {
   setPasskeysEnabled(Boolean(s.enablePasskeys));
   setDefaultMgrEnabled(Boolean(s.defaultPasswordManager));
   setBackendMode(s.backendMode === "standalone" ? "standalone" : "native");
+  setTetherRelaysText((s.tetherRelays || []).join(", "));
   if (s.standaloneConfig) {
     setSaProvider(s.standaloneConfig.provider || "github");
     setSaRepo(s.standaloneConfig.repo || "");
@@ -899,6 +909,10 @@ async function loadSettings() {
     !flags.passkeysWorldUnsupported &&
       typeof chrome.scripting?.registerContentScripts === "function"
   );
+  const tether = await Promise.resolve(
+    chrome.storage.local.get(["tetherPairing"])
+  ).catch(() => ({}));
+  setTetherPairing(tether.tetherPairing || null);
 }
 
 async function boot() {
@@ -1444,6 +1458,73 @@ async function toggleDefaultMgr() {
   setDefaultMgrEnabled(Boolean(next.defaultPasswordManager));
 }
 
+async function saveTetherRelays(raw) {
+  setTetherRelaysText(raw);
+  const relays = parseRelayList(raw);
+  const next = await updateSettings({ tetherRelays: relays });
+  setTetherRelaysText((next.tetherRelays || []).join(", "));
+}
+
+function openPairingTab() {
+  chrome.tabs.create({ url: chrome.runtime.getURL("pairing.html") });
+  window.close();
+}
+
+async function removeTetherPairing() {
+  await new Promise((resolve) =>
+    chrome.storage.local.remove(["tetherPairing"], () => resolve()),
+  );
+  setTetherPairing(null);
+}
+
+function PhonePairSection() {
+  const paired = tetherPairing();
+  return (
+    <div class="settings-section">
+      <div class="settings-section-title">{t("settingsSectionPhone")}</div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <div class="setting-name">{t("phonePairTitle")}</div>
+          <div class="state-desc">{t("phonePairDesc")}</div>
+          <Show when={paired}>
+            <div class="state-desc tether-paired-since">
+              {t("phonePairPaired", { date: new Date(paired.pairedAt || 0).toLocaleString() })}
+              {" · "}
+              {t("phonePairId", { id: (paired.pins?.pairing_id_b64 || "").slice(0, 8) })}
+            </div>
+          </Show>
+        </div>
+      </div>
+      <label class="setting-row stacked">
+        <div class="setting-text">
+          <div class="setting-name">{t("relayUrlsTitle")}</div>
+          <div class="state-desc">{t("relayUrlsDesc")}</div>
+        </div>
+        <input
+          class="setting-select tether-relays-input"
+          type="text"
+          spellcheck={false}
+          autocomplete="off"
+          placeholder="wss://relay.example.com"
+          value={tetherRelaysText()}
+          onChange={(e) => void saveTetherRelays(e.currentTarget.value)}
+          aria-label={t("relayUrlsTitle")}
+        />
+      </label>
+      <div class="advanced-action-row">
+        <button type="button" class="btn-secondary btn-sm" onClick={openPairingTab}>
+          {t("phonePairBtn")}
+        </button>
+        <Show when={paired}>
+          <button type="button" class="btn-secondary btn-sm" onClick={() => void removeTetherPairing()}>
+            {t("phoneRemovePairing")}
+          </button>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   // Reads all three gates so boot-order and toggle flips re-probe.
   createEffect(
@@ -1541,6 +1622,28 @@ function App() {
           </button>
         </div>
 
+        <div class="settings-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class={`settings-tab ${settingsTab() === "general" ? "on" : ""}`}
+            aria-selected={settingsTab() === "general"}
+            onClick={() => setSettingsTab("general")}
+          >
+            {t("settingsTabGeneral")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class={`settings-tab ${settingsTab() === "sync" ? "on" : ""}`}
+            aria-selected={settingsTab() === "sync"}
+            onClick={() => setSettingsTab("sync")}
+          >
+            {t("settingsTabSync")}
+          </button>
+        </div>
+
+        <Show when={settingsTab() === "sync"}>
         <div class="settings-section">
           <div class="settings-section-title">{t("settingsSectionConnection")}</div>
           <label class="setting-row stacked">
@@ -1560,6 +1663,11 @@ function App() {
           </label>
         </div>
 
+        <PhonePairSection />
+
+        </Show>
+
+        <Show when={settingsTab() === "general"}>
         <div class="settings-section">
           <div class="settings-section-title">{t("settingsSectionAutofill")}</div>
           <label class="setting-row">
@@ -1717,6 +1825,8 @@ function App() {
             </div>
           </div>
         </details>
+
+        </Show>
 
         <button class="btn-secondary" onClick={() => updateSettingsOpen(false)}>{t("back")}</button>
       </Show>

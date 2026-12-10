@@ -73,6 +73,7 @@ function extensionPackPlugin() {
           resolve(__dirname, "src/inline.js"),
           resolve(__dirname, "src/passkey-page.js"),
           resolve(__dirname, "src/passkey-bridge.js"),
+          resolve(__dirname, "src/pairing.js"),
         ],
         outdir: outDir,
         bundle: true,
@@ -99,10 +100,14 @@ function extensionPackPlugin() {
         copyFileSync(wasmSrc, resolve(outDir, "baluard_browser_wasm.wasm"));
       }
       writeFileSync(resolve(outDir, "manifest.json"), mergeManifest());
-      // Copy popup.html into outDir (vite emits assets/ for JS).
+      // Copy popup.html + pairing.html into outDir (vite emits assets/).
       copyFileSync(
         resolve(__dirname, "popup.html"),
         resolve(outDir, "popup.html")
+      );
+      copyFileSync(
+        resolve(__dirname, "pairing.html"),
+        resolve(outDir, "pairing.html")
       );
       // icons: the lock GLYPH only (assets/baluard-lock-only.svg), sized
       // like competitors' toolbar icons (glyph fills ~88% of the canvas).

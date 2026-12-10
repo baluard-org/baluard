@@ -43,6 +43,24 @@ export async function loadWasmCore({ wasmBytes = null, wasmUrl = "" } = {}) {
     },
     __wbindgen_placeholder__: {
       __wbindgen_describe: () => {},
+      // externref drop glue: our raw RPC surface never hands out
+      // externrefs, so a no-op is safe.
+      __wbindgen_object_drop_ref: () => {},
+      // getrandom 0.4's wasm_js backend (via the crypto stack's
+      // transitive dep) binds globalThis.crypto.getRandomValues. The
+      // hash suffix is wasm-bindgen-version specific; a wasm-bindgen
+      // bump that changes it breaks instantiation loudly in tests.
+      // Catch convention: 0 = ok, 1 = exception handed to exn_store.
+      __wbg_getRandomValues_8b6f1f663e6f188d: (ptr, len) => {
+        if (!memory) return 1;
+        try {
+          crypto.getRandomValues(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0));
+          return 0;
+        } catch (e) {
+          exports?.__wbindgen_exn_store?.(e);
+          return 1;
+        }
+      },
     },
   };
   let instance;

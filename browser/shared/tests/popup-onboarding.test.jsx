@@ -141,10 +141,17 @@ describe("popup welcome paths and settings structure", () => {
     document.querySelector('[aria-label="Settings"]')?.click();
     await flush();
 
-    const sectionTitles = [...document.querySelectorAll(".settings-section-title")].map(
+    // Settings now opens on the General tab; Connection and the phone
+    // pairing surface live behind the Sync tab.
+    const tabNames = [...document.querySelectorAll(".settings-tab")].map((el) =>
+      el.textContent.trim()
+    );
+    expect(tabNames).toEqual(["General", "Sync"]);
+
+    const generalTitles = [...document.querySelectorAll(".settings-section-title")].map(
       (el) => el.textContent.trim()
     );
-    expect(sectionTitles).toEqual(["Connection", "Autofill and passkeys", "Security"]);
+    expect(generalTitles).toEqual(["Autofill and passkeys", "Security"]);
 
     const advPanel = document.querySelector(".advanced-panel");
     expect(advPanel).toBeTruthy();
@@ -161,5 +168,25 @@ describe("popup welcome paths and settings structure", () => {
     await flush();
 
     expect(document.querySelectorAll(".choice-card").length).toBe(2);
+  });
+
+  it("Sync tab groups the connection backend and the phone pairing surface", async () => {
+    document.querySelector('[aria-label="Settings"]')?.click();
+    await flush();
+
+    [...document.querySelectorAll(".settings-tab")]
+      .find((el) => el.textContent.trim() === "Sync")
+      .click();
+    await flush();
+
+    const sectionTitles = [...document.querySelectorAll(".settings-section-title")].map(
+      (el) => el.textContent.trim()
+    );
+    expect(sectionTitles).toEqual(["Connection", "Phone"]);
+
+    const pairBtn = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent.trim() === "Pair a phone"
+    );
+    expect(pairBtn).toBeTruthy();
   });
 });

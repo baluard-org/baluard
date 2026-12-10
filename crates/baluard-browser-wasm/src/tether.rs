@@ -37,9 +37,29 @@ fn b64_decode(value: &serde_json::Value, field: &str) -> Result<Vec<u8>, String>
 }
 
 fn random16() -> Result<[u8; 16], String> {
-    let mut buf = [0u8; 16];
-    getrandom::fill(&mut buf).map_err(|e| format!("rng: {e}"))?;
-    Ok(buf)
+    // Same transport as fill_random: the loader backs bw_random_fill with
+    // Web Crypto. Using getrandom's wasm_js backend here would drag
+    // wasm-bindgen glue imports into the raw cdylib, breaking the
+    // minimal-import posture (ADR 0118).
+    #[cfg(target_arch = "wasm32")]
+    {
+        #[link(wasm_import_module = "env")]
+        unsafe extern "C" {
+            fn bw_random_fill(ptr: *mut u8, len: usize) -> i32;
+        }
+        let mut buf = [0u8; 16];
+        let rc = unsafe { bw_random_fill(buf.as_mut_ptr(), buf.len()) };
+        if rc != 0 {
+            return Err("rng fill failed".to_string());
+        }
+        Ok(buf)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut buf = [0u8; 16];
+        getrandom::fill(&mut buf).map_err(|e| format!("rng: {e}"))?;
+        Ok(buf)
+    }
 }
 
 fn now_of(req: &serde_json::Value) -> Result<u64, String> {
@@ -64,6 +84,8 @@ fn pins_json(pins: &ExtensionPins, now_ms: u64) -> serde_json::Value {
         "state": state,
         "pairing_id_b64": b64_encode(pins.pairing_id.expose()),
         "session_rid_b64": b64_encode(pins.session_rid.expose()),
+        "phone_ident_b64": b64_encode(&pins.phone_ident),
+        "phone_static_b64": b64_encode(&pins.phone_static),
     })
 }
 
@@ -126,6 +148,7 @@ pub(crate) fn handle_tether_op(op: &str, req: &serde_json::Value) -> Result<Stri
             });
             Ok(json!({
                 "qr_b64": b64_encode(&qr.encode().map_err(|e| format!("qr:{e}"))?),
+                "rid_b64": b64_encode(&qr.rid),
                 "relays": relays,
             })
             .to_string())
@@ -383,7 +406,7 @@ mod tests {
 
     #[test]
     fn session_ops_seal_and_open_both_directions() {
-        let (pin, phone) = pair_via_ops(2_000);
+        let (pin, _phone) = pair_via_ops(2_000);
         let now = 2_100;
 
         let init = call("tether_session_init", json!({ "now_ms": now })).unwrap();
