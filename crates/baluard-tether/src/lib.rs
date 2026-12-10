@@ -35,6 +35,31 @@ pub(crate) fn random16() -> [u8; 16] {
     bytes
 }
 
+// On wasm32 every random draw in this crate and in snow routes through
+// the custom backend below, which lands on the `bw_random_fill` env
+// import the extension loader backs with Web Crypto. No wasm-bindgen
+// runtime is linked (ADR 0118's raw-cdylib posture).
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn bw_random_fill(ptr: *mut u8, len: usize) -> i32;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wasm_random_fill(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    let rc = unsafe { bw_random_fill(buf.as_mut_ptr(), buf.len()) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(getrandom::Error::from(
+            core::num::NonZeroU32::new(getrandom::Error::CUSTOM_START).unwrap(),
+        ))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+getrandom::register_custom_getrandom!(wasm_random_fill);
+
 /// The X25519 public half of a Noise static, matching snow's clamping.
 pub fn x25519_public(secret: &[u8; 32]) -> [u8; 32] {
     x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*secret)).to_bytes()

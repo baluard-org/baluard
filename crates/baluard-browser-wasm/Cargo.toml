@@ -14,6 +14,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 aes-gcm.workspace = true
+baluard-tether = { path = "../baluard-tether" }
+snow.workspace = true
 argon2.workspace = true
 base64.workspace = true
 bip39.workspace = true

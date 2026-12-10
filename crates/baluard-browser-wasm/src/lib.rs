@@ -1,5 +1,6 @@
 pub mod access;
 pub mod crypto;
+pub mod tether;
 pub mod totp;
 pub mod uri_match;
 
@@ -744,10 +745,16 @@ pub fn handle_op(op: &str, req_json: &str) -> Result<String, String> {
         }
         "wipe" => {
             access::clear_pending_access();
+            tether::reset();
             if let Ok(mut guard) = SESSION.lock() {
                 *guard = None;
             }
             Ok("{\"wiped\":true}".to_string())
+        }
+        op if op.starts_with("tether_") => {
+            let req: serde_json::Value =
+                serde_json::from_str(req_json).map_err(|e| e.to_string())?;
+            tether::handle_tether_op(op, &req)
         }
         _ => Err(format!("unknown op: {op}")),
     }
