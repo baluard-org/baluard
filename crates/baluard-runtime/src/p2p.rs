@@ -166,8 +166,6 @@ impl P2pManager {
         self.enabled.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Push fresh sync-side material; the supervisor picks it up on the
-    /// next dial pass. None disarms (disable).
     /// Arm or disarm the supervisor material. Arming is refused unless an
     /// endpoint is live: storing session key material into a stopped
     /// manager would break the zeroize-on-lock invariant (a lock's stop
