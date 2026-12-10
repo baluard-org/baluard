@@ -80,7 +80,7 @@ class TetherPairingFlow(
     private val deadline: Long = now() + CEREMONY_TTL_MS
     private var ffi: MobileTether? = prePaired?.first
     private var record: TetherPairRecord? = prePaired?.second
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var closed = false
 
     private fun ensureAlive() {
@@ -243,9 +243,9 @@ object TetherStore {
     var unreachable by androidx.compose.runtime.mutableStateOf(false)
         private set
 
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var flow: TetherPairingFlow? = null
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var serveJob: kotlinx.coroutines.Job? = null
     private var lastRecord: TetherPairRecord? = null
     private val scope = kotlinx.coroutines.CoroutineScope(

@@ -881,11 +881,57 @@ build-macos:
 	setsid bash -c 'bash -ic "bash /tmp/leg-macos-inner.sh > /tmp/leg-macos.log 2>&1 </dev/null; echo \$? > /tmp/leg-macos.rc"' </dev/null >/dev/null 2>&1 &
 	echo "macos leg launched: poll /tmp/leg-macos.rc (tail /tmp/leg-macos.log)"
 
+build-ios:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [[ -f /tmp/leg-ios.log && ! -f /tmp/leg-ios.rc ]]; then
+	  echo "ios leg looks already running: log exists with no rc; delete /tmp/leg-ios.log to force a relaunch"
+	  exit 1
+	fi
+	cat > /tmp/leg-ios-inner.sh <<'INNER'
+	set -euo pipefail
+	unset BALUARD_CHROME_CLIENT_ID BALUARD_CHROME_CLIENT_SECRET BALUARD_CHROME_REFRESH_TOKEN BALUARD_AMO_JWT_KEY BALUARD_AMO_JWT_SECRET
+	sec() { grep -m1 "^\(export \)\?$1=" ~/.secrets | cut -d= -f2- | sed -E "s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"; }
+	cd "$(git rev-parse --show-toplevel)"
+	# The Mac archive and the ASC upload both bake the version in; drift here is unrecoverable after upload.
+	ws_ver="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+	ios_ver="$(grep -m1 'MARKETING_VERSION' mobile/iosApp/Baluard.xcodeproj/project.pbxproj | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+	[[ "$ws_ver" == "$ios_ver" ]] || { echo "MARKETING_VERSION ($ios_ver) != workspace version ($ws_ver); bump the pbxproj first"; exit 1; }
+	[[ -z "$(git status --porcelain)" ]] || { echo "working tree dirty; commit and push first"; exit 1; }
+	[[ -z "$(git log origin/main..HEAD)" ]] || { echo "unpushed commits; push first"; exit 1; }
+	keychain_pass="$(sec BALUARD_MACOS_KEYCHAIN_PASS)"
+	[[ -n "$keychain_pass" ]] || { echo "BALUARD_MACOS_KEYCHAIN_PASS missing or empty in ~/.secrets"; exit 1; }
+	ssh attd-zenx.local 'set -e; cd /Users/esteban/Dev/Baluard/baluard && git pull --ff-only >/dev/null && git rev-parse --short HEAD'
+	# A masked archive failure exports the stale xcarchive (hit for
+	# real: 0.17.3 ipa exported while 0.18.0 failed to build), so the
+	# gates grep the logs, never trust the pipe.
+	ssh attd-zenx.local "set -e
+	security unlock-keychain -p '$keychain_pass' \$HOME/Library/Keychains/baluard-build.keychain-db
+	cd /Users/esteban/Dev/Baluard/baluard
+	rm -rf build/ios-export build/Baluard.xcarchive
+	xcodebuild -project mobile/iosApp/Baluard.xcodeproj -scheme Baluard -configuration Release -destination 'generic/platform=iOS' -archivePath build/Baluard.xcarchive -allowProvisioningUpdates -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_785T7JSXTB.p8 -authenticationKeyID 785T7JSXTB -authenticationKeyIssuerID 2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c OTHER_CODE_SIGN_FLAGS='--keychain=\$HOME/Library/Keychains/baluard-build.keychain-db' archive > /tmp/baluard-archive.log 2>&1
+	grep -q 'BUILD SUCCEEDED' /tmp/baluard-archive.log
+	xcodebuild -exportArchive -archivePath build/Baluard.xcarchive -exportOptionsPlist mobile/iosApp/ExportOptions.plist -exportPath build/ios-export -allowProvisioningUpdates -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_785T7JSXTB.p8 -authenticationKeyID 785T7JSXTB -authenticationKeyIssuerID 2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c > /tmp/baluard-export.log 2>&1
+	grep -q 'EXPORT SUCCEEDED' /tmp/baluard-export.log
+	ipa_ver="\$(unzip -p build/ios-export/Baluard.ipa Payload/Baluard.app/Info.plist > /tmp/baluard-pl.out && plutil -p /tmp/baluard-pl.out | awk '/ShortVersionString/{print \$3}' | tr -d '\"')"
+	[[ "\$ipa_ver" == "$ws_ver" ]] || { echo "exported ipa is version \$ipa_ver, want $ws_ver"; exit 1; }
+	ls -la build/ios-export/Baluard.ipa"
+	scp -q attd-zenx.local:/Users/esteban/Dev/Baluard/baluard/build/ios-export/Baluard.ipa /tmp/baluard-ios-leg.ipa
+	ASC_TIMEOUT=300 asc --bypass-keychain builds upload --app 6844615233 --ipa /tmp/baluard-ios-leg.ipa
+	asc --bypass-keychain builds update --app 6844615233 --latest --uses-non-exempt-encryption=false
+	rm -f /tmp/baluard-ios-leg.ipa
+	echo "ios build uploaded; ASC processes it for a few minutes."
+	echo "Post-leg steps (version create/attach, whatsNew, review submit): pylos runbooks/release-ios.md"
+	INNER
+	rm -f /tmp/leg-ios.rc
+	setsid bash -c 'bash -ic "bash /tmp/leg-ios-inner.sh > /tmp/leg-ios.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios.rc"' </dev/null >/dev/null 2>&1 &
+	echo "ios leg launched: poll /tmp/leg-ios.rc (tail /tmp/leg-ios.log)"
+
 legs-status:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	FAILED=0
-	for leg in linux windows android macos; do
+	for leg in linux windows android macos ios; do
 	  rc="/tmp/leg-$leg.rc"; logf="/tmp/leg-$leg.log"
 	  if [[ -f "$rc" ]]; then
 	    echo "$leg: rc=$(cat "$rc")"
