@@ -74,7 +74,7 @@ export default function SyncTab() {
   });
   const [p2pBusy, setP2pBusy] = createSignal(false);
   const [p2pPeer, setP2pPeer] = createSignal("");
-const [syncTab, setSyncTab] = createSignal("git");
+const [syncTab, setSyncTab] = createSignal("general");
 const [relayAddr, setRelayAddr] = createSignal(null);
 const [relayTrustProxy, setRelayTrustProxy] = createSignal(false);
   const [migConfirm, setMigConfirm] = createSignal(false);
@@ -948,6 +948,7 @@ const [customError, setCustomError] = createSignal(null);
         active={syncTab()}
         onChange={setSyncTab}
         tabs={[
+          { id: "general", label: t("sync.tabGeneral") },
           { id: "git", label: t("sync.tabGit") },
           { id: "p2p", label: t("sync.tabP2p") },
         ]}
@@ -1506,12 +1507,56 @@ const [customError, setCustomError] = createSignal(null);
             <P2pPanel />
           </Show>
 
+          <Show when={syncTab() === "general"}>
+          {/* ── Sync mode overview: which method is currently enabled ── */}
+          <div class="space-y-2" data-testid="sync-mode-card">
+            <div class="text-xs font-bold text-[var(--color-text)]">{t("sync.modeTitle")}</div>
+            <button
+              data-testid="sync-mode-git-row"
+              onClick={() => setSyncTab("git")}
+              class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border border-[var(--color-border)] hover:border-[var(--color-text)] transition-all cursor-pointer text-left"
+            >
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-[var(--color-text)]">{t("sync.modeGitLabel")}</div>
+                <div class="text-[10px] text-[var(--color-muted)] mt-0.5 truncate">
+                  <Show when={topState() === "C" || topState() === "D"} fallback={t("sync.modeGitOff")}>
+                    {(() => {
+                      const parts = [];
+                      const info = getConnectedProviderInfo();
+                      if (info?.key) parts.push(providerLabel(info.key));
+                      const owner = repoOwnerName(syncStatus()?.remote_url);
+                      if (owner) parts.push(owner);
+                      return parts.join(" \u00B7 ") || t("settings.enabled");
+                    })()}
+                  </Show>
+                </div>
+              </div>
+              <span class={`shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full ${topState() === "C" || topState() === "D" ? "bg-[var(--color-success)]/15 text-[var(--color-success)]" : "text-[var(--color-muted)] border border-[var(--color-border)]"}`}>
+                {topState() === "C" || topState() === "D" ? t("settings.enabled") : t("settings.disabled")}
+              </span>
+            </button>
+            <button
+              data-testid="sync-mode-p2p-row"
+              onClick={() => setSyncTab("p2p")}
+              class="w-full flex items-center justify-between gap-2 p-3 rounded-xl border border-[var(--color-border)] hover:border-[var(--color-text)] transition-all cursor-pointer text-left"
+            >
+              <div class="min-w-0">
+                <div class="text-xs font-bold text-[var(--color-text)]">{t("sync.p2pTitle")}</div>
+                <div class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("sync.p2pHint")}</div>
+              </div>
+              <span class={`shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full ${p2pStatus().enabled ? "bg-[var(--color-success)]/15 text-[var(--color-success)]" : "text-[var(--color-muted)] border border-[var(--color-border)]"}`}>
+                {p2pStatus().enabled ? t("settings.enabled") : t("settings.disabled")}
+              </span>
+            </button>
+          </div>
+
           {/* ── Site icons backfill ── */}
           <IconBackfillSection />
 
           {/* ── Attachment storage (off-main line compaction) ── */}
           <MsgBoardNotice />
           <AttachmentsSection />
+          </Show>
 
           {/* ── Error ── */}
           <Show when={error()}>

@@ -560,7 +560,11 @@
   },
   "sync": {
     "title": "Sincronização do Cofre",
+    "tabGeneral": "Geral",
     "tabGit": "Git",
+    "modeTitle": "Modo de sincronização",
+    "modeGitLabel": "Sincronização Git",
+    "modeGitOff": "Não configurado",
     "tabP2p": "P2P",
     "description": "Conecte uma conta online (GitHub, GitLab, Bitbucket ou Codeberg) para manter seu cofre salvo e sincronizado entre seus dispositivos.",
     "statusActive": "Sincronizado",
