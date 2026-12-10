@@ -208,7 +208,9 @@ object TetherStore {
     private val prefs = app.baluard.mobile.platform.TetherPrefs()
     private const val KEY = "pairedBrowser"
 
+    @Volatile
     private var flow: TetherPairingFlow? = null
+    @Volatile
     private var serveJob: kotlinx.coroutines.Job? = null
     private var lastRecord: TetherPairRecord? = null
     private val scope = kotlinx.coroutines.CoroutineScope(
@@ -233,9 +235,13 @@ object TetherStore {
         serveJob = scope.launch {
             try {
                 flow.serveSessions()
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
                 // A dead loop must not pin [flow]: clearing it lets
-                // the next ON_START resume re-arm serving.
+                // the next ON_START resume re-arm serving. Throwable,
+                // not Exception: an Error escaping into an uncaught
+                // handler would kill the whole app process.
             } finally {
                 if (this@TetherStore.flow === flow) {
                     this@TetherStore.flow = null
