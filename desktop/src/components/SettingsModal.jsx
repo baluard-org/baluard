@@ -1430,16 +1430,6 @@ export default function SettingsModal() {
                       <Show when={relayAddr()}>
                         <code class="text-[10px] font-mono text-[var(--color-text)] mt-1 select-all">{relayAddr()}</code>
                       </Show>
-                      <label class="flex items-center gap-1.5 mt-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          class="cursor-pointer"
-                          checked={relayTrustProxy()}
-                          disabled={!!relayAddr()}
-                          onClick={() => setRelayTrustProxy(!relayTrustProxy())}
-                        />
-                        <span class="text-[10px] text-[var(--color-muted)]">{t("settings.relayHostTrustProxy")}</span>
-                      </label>
                     </div>
                     <button
                       data-testid="relay-host-toggle"
@@ -1447,6 +1437,20 @@ export default function SettingsModal() {
                       class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer ${relayAddr() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)] hover:text-[var(--color-text)]"}`}
                     >
                       {relayAddr() ? t("settings.enabled") : t("settings.disabled")}
+                    </button>
+                  </div>
+                  {/* Relay sub-setting: proxy awareness, locked while the relay runs */}
+                  <div class="flex items-center justify-between pl-4 border-l border-[var(--color-border)]">
+                    <div class="flex flex-col flex-1 pr-4">
+                      <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.relayHostTrustProxy")}</span>
+                    </div>
+                    <button
+                      data-testid="relay-trust-proxy-toggle"
+                      disabled={!!relayAddr()}
+                      onClick={() => setRelayTrustProxy(!relayTrustProxy())}
+                      class={`px-4 py-2 rounded-xl border text-xs font-bold transition-all ${relayTrustProxy() ? "btn-active-green" : "bg-transparent text-[var(--color-muted)] border-[var(--color-border)]"} ${relayAddr() ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                    >
+                      {relayTrustProxy() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
                   <div class="flex items-center justify-between">
