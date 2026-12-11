@@ -975,13 +975,13 @@ build-ios-linux:
 	if [[ ! -f "$fw" || -n "$stale_kt" ]]; then
 	  VMKEY="$HOME/.local/share/baluard-smoke/mac-guest-key"
 	  [[ -r "$VMKEY" ]] || fail "macOS VM ssh key missing at $VMKEY"
-	  vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | grep -oE '[0-9]+')"
+	  vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | sed -E 's/.*::([0-9]+)-.*/\1/')"
 	  if [[ -z "$vm_ssh_port" ]]; then
 	    echo "ios-linux: macOS VM down; booting (first ssh can take ~4 min)..."
 	    (cd "$HOME/vms" && setsid "$HOME/.local/bin/quickemu-vnc" --vm macos-sequoia.conf --display none </dev/null >/dev/null 2>&1 &)
 	    for _ in $(seq 1 60); do
 	      sleep 10
-	      vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | grep -oE '[0-9]+')"
+	      vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | sed -E 's/.*::([0-9]+)-.*/\1/')"
 	      [[ -n "$vm_ssh_port" ]] && break
 	    done
 	  fi
