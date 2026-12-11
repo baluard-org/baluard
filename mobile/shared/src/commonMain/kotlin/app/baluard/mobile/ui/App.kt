@@ -1101,7 +1101,7 @@ fun App(
                                     }
                                     nav is Nav.People || nav is Nav.Collections || nav is Nav.Groups ||
                                         nav is Nav.Space || nav is Nav.Activity || nav is Nav.Contacts ||
-                                        nav is Nav.Outboxes || nav is Nav.GitBackup || nav is Nav.Diagnostics -> {
+                                        nav is Nav.Outboxes || nav is Nav.GitBackup || nav is Nav.P2pSettings || nav is Nav.Diagnostics -> {
                                         nav = Nav.Settings
                                     }
                                     nav != Nav.List -> nav = Nav.List

@@ -476,6 +476,9 @@ class VaultRepository {
      * remove-from-device guard: removal requires idle + zero pending. */
     suspend fun syncStatus(vault: MobileVault): MobileSyncStatus = vault.syncStatus()
 
+    /** Configured Git remote URL for the vault, if any. */
+    suspend fun gitRemoteUrl(vault: MobileVault): String = vault.gitRemoteUrl()
+
     /** Entries with a TOTP seed (hub Authenticator card). */
     suspend fun listTotp(vault: MobileVault): List<MobileCipherMeta> = vault.listTotpCiphers()
 

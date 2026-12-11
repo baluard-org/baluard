@@ -80,6 +80,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -138,6 +139,8 @@ import app.baluard.mobile.platform.setSecureFlag
 import app.baluard.mobile.platform.clipboardClearLabel
 import app.baluard.mobile.platform.clipboardClearPresets
 import app.baluard.mobile.sync.SyncCoordinator
+import app.baluard.mobile.sync.formatGitRemoteDetail
+import app.baluard.mobile.sync.parseP2pRunning
 import app.baluard.mobile.sync.syncOutcomeToast
 import app.baluard.mobile.sync.SyncPhase
 import app.baluard.mobile.sync.runSyncCycle
@@ -433,31 +436,42 @@ fun SettingsScreen(
                 }
                 }
             }
-            SectionCard(title = t("settings.onlineBackupTitle")) {
-                BaluardOutlinedButton(
-                    text = t("settings.subGit"),
-                    onClick = onOpenGitBackup,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    t("settings.gitBackupDesc"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp),
-                )
-                Spacer(Modifier.height(10.dp))
-                BaluardOutlinedButton(
-                    text = t("settings.subP2p"),
-                    onClick = onOpenP2pSettings,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    t("settings.p2pHint"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp),
-                )
+            var gitRemoteUrl by remember(vaultPath) { mutableStateOf<String?>(null) }
+            var p2pRunning by remember(vaultPath) { mutableStateOf(false) }
+            LaunchedEffect(vault) {
+                runCatching { viewModel.refresh(vault, coordinator) }
             }
+            LaunchedEffect(vault, status.active) {
+                gitRemoteUrl = if (status.active) {
+                    runCatching { repo.gitRemoteUrl(vault) }.getOrNull()
+                } else {
+                    null
+                }
+                p2pRunning = parseP2pRunning(runCatching { repo.p2pStatus(vault) }.getOrNull())
+            }
+
+            Text(
+                text = t("sync.modeTitle"),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            SyncModeCard(
+                title = t("sync.modeGitLabel"),
+                detail = if (status.active) {
+                    formatGitRemoteDetail(gitRemoteUrl) ?: t("settings.enabled")
+                } else {
+                    t("sync.modeGitOff")
+                },
+                enabled = status.active,
+                onClick = onOpenGitBackup,
+            )
+            SyncModeCard(
+                title = t("settings.p2pTitle"),
+                detail = t("settings.p2pHint"),
+                enabled = p2pRunning,
+                onClick = onOpenP2pSettings,
+            )
             UpgradeSheet(shown = showSyncUpgrade, onDismiss = { showSyncUpgrade = false })
 
                     }
@@ -3055,5 +3069,60 @@ private fun pickAvatar(
             }
         }
         setBusy(false)
+    }
+}
+
+@Composable
+private fun SyncModeCard(
+    title: String,
+    detail: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    BaluardCard(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        animateSize = false,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        if (enabled) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = if (enabled) t("settings.enabled") else t("settings.disabled"),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
