@@ -986,14 +986,15 @@ build-ios-linux:
 	    done
 	  fi
 	  [[ -n "$vm_ssh_port" ]] || fail "macOS VM did not expose an ssh port"
-	  VMSSH="ssh -i $VMKEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p $vm_ssh_port smoketests@localhost"
+	  VMSSH="ssh -i $VMKEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -p $vm_ssh_port smoketests@localhost"
+	  # qemu hostfwd accepts TCP before the guest sshd answers, so ssh can hang forever on the banner; every probe gets a hard timeout.
 	  for _ in $(seq 1 60); do
-	    $VMSSH 'echo up' >/dev/null 2>&1 && break
+	    timeout 15 $VMSSH 'echo up' >/dev/null 2>&1 && break
 	    sleep 10
 	  done
-	  $VMSSH 'echo up' >/dev/null 2>&1 || fail "macOS VM ssh unreachable after boot wait"
-	  $VMSSH 'test -d ~/jdk/Contents/Home' || fail "JDK missing on the macOS VM (expected ~/jdk); install once"
-	  $VMSSH 'test -d /Applications/Xcode.app' || fail "Xcode missing on the macOS VM; install once"
+	  timeout 15 $VMSSH 'echo up' >/dev/null 2>&1 || fail "macOS VM ssh unreachable after boot wait"
+	  timeout 15 $VMSSH 'test -d ~/jdk/Contents/Home' || fail "JDK missing on the macOS VM (expected ~/jdk); install once"
+	  timeout 15 $VMSSH 'test -d /Applications/Xcode.app' || fail "Xcode missing on the macOS VM; install once"
 	  if [[ -f "$fw" ]]; then
 	    echo "ios-linux: Kotlin newer than the linked framework ($stale_kt); relinking on the macOS VM"
 	  else
