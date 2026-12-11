@@ -1,9 +1,11 @@
 package app.baluard.mobile.passkeys
 
+import app.baluard.mobile.R
 import app.baluard.mobile.i18n.t
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.credentials.provider.BeginGetCredentialResponse
@@ -48,6 +50,7 @@ object UnlockReturnLeg {
                         pendingIntent = entryPendingIntent(context, pk.credentialId),
                         beginGetPublicKeyCredentialOption = option,
                     )
+                        .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
                         .setAutoSelectAllowed(false)
                         .build()
                 }
