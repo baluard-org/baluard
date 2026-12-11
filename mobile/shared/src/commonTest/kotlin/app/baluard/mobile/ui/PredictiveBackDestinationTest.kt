@@ -106,6 +106,10 @@ class PredictiveBackDestinationTest {
             ProviderFlowViewModel.Stage.Repos(repos),
             providerStageBackDestination(ProviderFlowViewModel.Stage.Enroll, busy = false, repos = repos),
         )
+        assertEquals(
+            ProviderFlowViewModel.Stage.PickProvider,
+            providerStageBackDestination(ProviderFlowViewModel.Stage.Enroll, busy = false, repos = emptyList()),
+        )
         assertTrue(providerStageDepth(ProviderFlowViewModel.Stage.Enroll) > providerStageDepth(ProviderFlowViewModel.Stage.Repos(repos)))
     }
 }

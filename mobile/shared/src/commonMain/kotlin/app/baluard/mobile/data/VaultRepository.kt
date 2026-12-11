@@ -25,6 +25,7 @@ import app.baluard.mobile.MobileProvider
 import app.baluard.mobile.MobileProviderConfig
 import app.baluard.mobile.MobileRepo
 import app.baluard.mobile.cloneVaultStart as uniffiCloneVaultStart
+import app.baluard.mobile.cloneVaultStartCustom as uniffiCloneVaultStartCustom
 import app.baluard.mobile.connectPat as uniffiConnectPat
 import app.baluard.mobile.deriveKekForVault as uniffiDeriveKekForVault
 import app.baluard.mobile.enrollDeviceWithPhrase as uniffiEnrollDeviceWithPhrase
@@ -1297,6 +1298,13 @@ class VaultRepository {
         cloneUrl: String,
         localPath: String,
     ): MobileCloneJob = uniffiCloneVaultStart(provider, cloneUrl, localPath)
+
+    /** Clone a custom Git remote to [localPath] with optional request-time credentials. */
+    suspend fun cloneVaultStartCustom(
+        cloneUrl: String,
+        localPath: String,
+        credentialsJson: String?,
+    ): MobileCloneJob = uniffiCloneVaultStartCustom(cloneUrl, localPath, credentialsJson)
 
     /**
      * Enroll this device into an existing vault clone with the 24-word

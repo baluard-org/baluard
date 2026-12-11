@@ -69,6 +69,7 @@ import app.baluard.mobile.i18n.t
 import app.baluard.mobile.monetization.Entitlements
 import app.baluard.mobile.onboarding.ProviderFlowViewModel
 import app.baluard.mobile.onboarding.RepoPickerScreen
+import app.baluard.mobile.onboarding.slugFromGitUrl
 import app.baluard.mobile.platform.AppPaths
 import app.baluard.mobile.platform.VaultRegistry
 import app.baluard.mobile.ui.components.ConflictResolutionPanel
@@ -187,7 +188,11 @@ internal fun providerStageBackDestination(
         ProviderFlowViewModel.Stage.WebAuth,
         is ProviderFlowViewModel.Stage.Repos,
         -> ProviderFlowViewModel.Stage.PickProvider
-        ProviderFlowViewModel.Stage.Enroll -> ProviderFlowViewModel.Stage.Repos(repos)
+        ProviderFlowViewModel.Stage.Enroll -> if (repos.isEmpty()) {
+            ProviderFlowViewModel.Stage.PickProvider
+        } else {
+            ProviderFlowViewModel.Stage.Repos(repos)
+        }
         else -> null
     }
 }
@@ -1195,6 +1200,12 @@ fun App(
                                     vm = flowVm,
                                     onDeviceCodeStarted = { },
                                     onPatConnected = { },
+                                    targetPathForCustom = { url ->
+                                        AppPaths.nextVaultPath(
+                                            "custom",
+                                            slugFromGitUrl(url),
+                                        ).also { pendingVaultPath = it }
+                                    },
                                     onCancelled = {
                                         // Same fast-path restore as the create
                                         // cancel: the current vault is still

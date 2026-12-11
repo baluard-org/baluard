@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,13 +47,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import app.baluard.mobile.MobileProvider
 import app.baluard.mobile.i18n.t
 import app.baluard.mobile.ui.components.BaluardAmbientBackground
 import app.baluard.mobile.ui.components.BaluardCard
+import app.baluard.mobile.ui.components.BaluardDivider
 import app.baluard.mobile.ui.components.BaluardLogoBadge
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
@@ -66,6 +73,7 @@ fun ProviderConnectScreen(
     vm: ProviderFlowViewModel,
     onDeviceCodeStarted: () -> Unit,
     onPatConnected: () -> Unit,
+    targetPathForCustom: (String) -> String = { "" },
     onCancelled: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -75,6 +83,60 @@ fun ProviderConnectScreen(
     var token by remember { mutableStateOf("") }
     var showPat by rememberSaveable { mutableStateOf(false) }
     var showOtherAuth by rememberSaveable { mutableStateOf(false) }
+    var customProbeBusy by remember { mutableStateOf(false) }
+
+    fun validateCustomUrlOrShowError(url: String): Boolean = when (validateCustomHttpsUrl(url)) {
+        CustomUrlValidation.VALID -> true
+        CustomUrlValidation.EMPTY -> false
+        CustomUrlValidation.EMBEDDED_CREDENTIALS -> {
+            vm.customProbeMsg = t("provider.customErrorEmbeddedCreds")
+            false
+        }
+        CustomUrlValidation.UNSUPPORTED_SCHEME -> {
+            vm.customProbeMsg = t("provider.customErrorScheme")
+            false
+        }
+    }
+
+    suspend fun runCustomProbe() {
+        val url = vm.customUrl.trim()
+        if (!validateCustomUrlOrShowError(url)) return
+        customProbeBusy = true
+        vm.customProbeOk = false
+        vm.customProbeMsg = null
+        vm.customTrustJson = null
+        vm.customChangedJson = null
+        try {
+            val creds = buildCustomCredentialsJson(url, vm.customUsername, vm.customToken)
+            val res = vm.probeCustom(url, creds)
+            val obj = Json.parseToJsonElement(res) as? JsonObject
+            val ok = obj?.get("ok")?.jsonPrimitive?.content == "true"
+            if (ok) {
+                vm.customProbeOk = true
+                vm.customProbeMsg = t("provider.customProbeOk")
+            } else {
+                val kind = obj?.get("kind")?.jsonPrimitive?.content ?: "unreachable"
+                val detail = obj?.get("detail")?.jsonPrimitive?.content ?: ""
+                when (kind) {
+                    "host-untrusted" -> {
+                        vm.customTrustJson = detail
+                        vm.customProbeMsg = t("provider.customTrustAsk")
+                    }
+                    "host-changed" -> {
+                        vm.customChangedJson = detail
+                        vm.customProbeMsg = t("provider.customChangedTitle")
+                    }
+                    else -> vm.customProbeMsg = detail.ifEmpty { kind }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            vm.customProbeMsg = (e.message ?: "").removePrefix("detail=").ifBlank { t("provider.errorConnection") }
+        } finally {
+            customProbeBusy = false
+        }
+    }
 
     BaluardAmbientBackground {
         Column(
@@ -245,10 +307,182 @@ fun ProviderConnectScreen(
                     Spacer(Modifier.height(8.dp))
                     BaluardOutlinedButton(
                         text = t("common.back"),
-                        onClick = onCancelled,
+                        onClick = {
+                            vm.clearCustomSecrets()
+                            onCancelled()
+                        },
                     )
+
+                    Spacer(Modifier.height(12.dp))
+                    BaluardDivider()
+                    Spacer(Modifier.height(4.dp))
+
+                    TextButton(
+                        onClick = { vm.customShow = !vm.customShow },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(t("provider.customToggle"))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (vm.customShow) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    AnimatedVisibility(visible = vm.customShow) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = t("provider.customHint"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            BaluardTextField(
+                                value = vm.customUrl,
+                                onValueChange = {
+                                    vm.customUrl = it
+                                    vm.customProbeOk = false
+                                    vm.customProbeMsg = null
+                                    vm.customTrustJson = null
+                                    vm.customChangedJson = null
+                                },
+                                label = t("provider.customUrlLabel"),
+                                placeholder = t("provider.customUrlPlaceholder"),
+                                singleLine = true,
+                                enabled = !customProbeBusy,
+                            )
+                            BaluardTextField(
+                                value = vm.customUsername,
+                                onValueChange = {
+                                    vm.customUsername = it
+                                    vm.customProbeOk = false
+                                    vm.customProbeMsg = null
+                                },
+                                label = t("provider.customUsernameLabel"),
+                                placeholder = t("provider.customUsernamePlaceholder"),
+                                singleLine = true,
+                                enabled = !customProbeBusy,
+                            )
+                            BaluardTextField(
+                                value = vm.customToken,
+                                onValueChange = {
+                                    vm.customToken = it
+                                    vm.customProbeOk = false
+                                    vm.customProbeMsg = null
+                                },
+                                label = t("provider.customTokenLabel"),
+                                placeholder = t("provider.customTokenPlaceholder"),
+                                isPassword = true,
+                                singleLine = true,
+                                enabled = !customProbeBusy,
+                            )
+
+                            vm.customProbeMsg?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (vm.customProbeOk) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.error
+                                    },
+                                )
+                            }
+
+                            vm.customTrustJson?.let { trustJson ->
+                                HostKeyNoticeCard(
+                                    detailJson = trustJson,
+                                    isChanged = false,
+                                    busy = customProbeBusy,
+                                    onTrust = { attemptId ->
+                                        scope.launch {
+                                            customProbeBusy = true
+                                            try {
+                                                vm.trustCustomHostKey(attemptId)
+                                                runCustomProbe()
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                vm.customProbeMsg = (e.message ?: "").removePrefix("detail=")
+                                                customProbeBusy = false
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+
+                            vm.customChangedJson?.let { changedJson ->
+                                HostKeyNoticeCard(
+                                    detailJson = changedJson,
+                                    isChanged = true,
+                                    busy = customProbeBusy,
+                                    onTrust = null,
+                                )
+                            }
+
+                            BaluardOutlinedButton(
+                                text = t("provider.customProbe"),
+                                onClick = { scope.launch { runCustomProbe() } },
+                                enabled = !customProbeBusy && vm.customUrl.isNotBlank(),
+                            )
+                            BaluardPrimaryButton(
+                                text = t("provider.customClone"),
+                                onClick = {
+                                    val url = vm.customUrl.trim()
+                                    if (!validateCustomUrlOrShowError(url)) return@BaluardPrimaryButton
+                                    val creds = buildCustomCredentialsJson(url, vm.customUsername, vm.customToken)
+                                    val target = targetPathForCustom(url)
+                                    vm.cloneCustom(url, target, creds)
+                                },
+                                enabled = !customProbeBusy && vm.customUrl.isNotBlank(),
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HostKeyNoticeCard(
+    detailJson: String,
+    isChanged: Boolean,
+    busy: Boolean,
+    onTrust: ((String) -> Unit)?,
+) {
+    val obj = runCatching { Json.parseToJsonElement(detailJson) as? JsonObject }.getOrNull()
+    val inner = obj?.get("host_key_untrusted") as? JsonObject
+    val fp = inner?.get("fingerprint")?.jsonPrimitive?.content
+        ?: obj?.get("fingerprint")?.jsonPrimitive?.content
+    val attemptId = inner?.get("attempt_id")?.jsonPrimitive?.content
+        ?: obj?.get("attempt_id")?.jsonPrimitive?.content
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!fp.isNullOrBlank()) {
+            SelectionContainer {
+                Text(
+                    text = fp,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isChanged) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        }
+        if (isChanged) {
+            Text(
+                text = t("provider.customChangedDesc"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (onTrust != null && !attemptId.isNullOrBlank()) {
+            BaluardOutlinedButton(
+                text = t("provider.customTrustConfirm"),
+                onClick = { onTrust(attemptId) },
+                enabled = !busy,
+            )
         }
     }
 }

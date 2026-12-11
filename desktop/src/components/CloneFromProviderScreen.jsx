@@ -5,9 +5,12 @@ import { toastError, toastSuccess } from "../context/toastSignal.js";
 import { useI18n } from "../i18n/index.jsx";
 import {
   discardOrphanVault,
+  hostFromGitUrl,
   parseCloneClash,
   registerLocalVault,
+  slugFromGitUrl,
   startClone,
+  validateCustomGitUrl,
 } from "../lib/cloneFlow.js";
 import { daemon } from "../lib/daemon.js";
 import { providerLabel as providerLabelT } from "../lib/providers.js";
@@ -84,6 +87,15 @@ export default function CloneFromProviderScreen(props) {
   const [clashPath, setClashPath] = createSignal(null);
   const [clashError, setClashError] = createSignal(null);
   const [clashBusy, setClashBusy] = createSignal(false);
+  const [showCustom, setShowCustom] = createSignal(false);
+  const [customUrl, setCustomUrl] = createSignal("");
+  const [customUsername, setCustomUsername] = createSignal("");
+  const [customToken, setCustomToken] = createSignal("");
+  const [customBusy, setCustomBusy] = createSignal(null); // null | "probe" | "trust"
+  const [customProbeOk, setCustomProbeOk] = createSignal(false);
+  const [customTrust, setCustomTrust] = createSignal(null);
+  const [customChanged, setCustomChanged] = createSignal(null);
+  const [customError, setCustomError] = createSignal(null);
   let dialogRef;
   let passwordRef;
   let phraseRef;
@@ -92,7 +104,11 @@ export default function CloneFromProviderScreen(props) {
     t,
     onUpdate: (info) => setAuthInfo(info),
   });
-  onCleanup(() => conn.dispose());
+  onCleanup(() => {
+    conn.dispose();
+    setCustomToken("");
+    setCustomUsername("");
+  });
 
   // 2FA warning banner: dismissible, shown once per provider.
   const dismissed = () => {
@@ -113,7 +129,123 @@ export default function CloneFromProviderScreen(props) {
   }
 
   function back() {
+    setCustomToken("");
+    setCustomUsername("");
     props?.onCancel?.();
+  }
+
+  function customCredentialsPayload() {
+    const token = customToken().trim();
+    const username = customUsername().trim();
+    if (!token && !username) return null;
+    const payload = { host: hostFromGitUrl(customUrl()) };
+    if (username) payload.username = username;
+    if (token) payload.token = token;
+    return payload;
+  }
+
+  function parseHostKeyMarker(detail) {
+    try {
+      const m = JSON.parse(detail || "{}").host_key_untrusted;
+      if (!m) return null;
+      return {
+        key_type: m.key_type,
+        fingerprint: m.fingerprint,
+        attempt_id: m.attempt_id,
+        known_other_type: m.known_other_type === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function probeCustom() {
+    const url = customUrl().trim();
+    const urlErr = validateCustomGitUrl(url);
+    if (urlErr === "empty") return;
+    if (urlErr === "embedded-credentials") {
+      setCustomError(t("clone.customErrorEmbeddedCreds"));
+      return;
+    }
+    if (urlErr === "unsupported-scheme") {
+      setCustomError(t("clone.customErrorScheme"));
+      return;
+    }
+    setCustomBusy("probe");
+    setCustomProbeOk(false);
+    setCustomTrust(null);
+    setCustomChanged(null);
+    setCustomError(null);
+    try {
+      const creds = customCredentialsPayload();
+      const raw = await daemon(
+        "git.git_probe",
+        JSON.stringify({ url, ...(creds ? { credentials: creds } : {}) }),
+      );
+      const res = JSON.parse(raw);
+      if (res.ok) {
+        setCustomProbeOk(true);
+      } else if (res.kind === "host-untrusted" || res.kind === "host-changed") {
+        const info = parseHostKeyMarker(res.detail);
+        if (info) {
+          if (res.kind === "host-changed") setCustomChanged(info);
+          else setCustomTrust(info);
+        } else {
+          setCustomError(res.detail || res.kind || "connection failed");
+        }
+      } else {
+        setCustomError(res.detail || res.kind || "connection failed");
+      }
+    } catch (e) {
+      setCustomError(sanitizeError(e, t));
+    } finally {
+      setCustomBusy(null);
+    }
+  }
+
+  async function trustCustomHostKey() {
+    const info = customTrust();
+    if (!info?.attempt_id) return;
+    setCustomBusy("trust");
+    setCustomError(null);
+    try {
+      await daemon(
+        "git.git_hostkey_trust",
+        JSON.stringify({ attempt_id: info.attempt_id }),
+      );
+      setCustomTrust(null);
+      await probeCustom();
+    } catch (e) {
+      setCustomError(sanitizeError(e, t));
+      setCustomBusy(null);
+    }
+  }
+
+  async function startCustomClone() {
+    const url = customUrl().trim();
+    const urlErr = validateCustomGitUrl(url);
+    if (urlErr === "empty") return;
+    if (urlErr === "embedded-credentials") {
+      setCustomError(t("clone.customErrorEmbeddedCreds"));
+      return;
+    }
+    if (urlErr === "unsupported-scheme") {
+      setCustomError(t("clone.customErrorScheme"));
+      return;
+    }
+    const slug = slugFromGitUrl(url);
+    const creds = customCredentialsPayload();
+    setProvider("custom");
+    setCustomError(null);
+    await pickRepo(
+      {
+        name: slug,
+        vault_slug: slug,
+        clone_url: url,
+        provider: "custom",
+      },
+      creds,
+    );
   }
 
   // Step 1 -> 2: user picked a provider. Start auth if needed, then list repos.
@@ -157,7 +289,7 @@ export default function CloneFromProviderScreen(props) {
   }
 
   // Step 3 -> 4: user picked a repo. Clone it.
-  async function pickRepo(repo) {
+  async function pickRepo(repo, credentials = null) {
     setChosenRepo(repo);
     setStep("cloning");
     setError(null);
@@ -166,12 +298,15 @@ export default function CloneFromProviderScreen(props) {
       await startClone(
         {
           clone_url: repo.clone_url,
-          provider: provider(),
+          provider: repo.provider ?? provider(),
           slug: repo.vault_slug || repo.name,
           display_name: repo.name,
+          ...(credentials ? { credentials } : {}),
         },
         { onProgress: (p) => setProgress(p), t },
       );
+      setCustomToken("");
+      setCustomUsername("");
       toastSuccess(t("clone.cloned"));
       setStep("unlock");
     } catch (e) {
@@ -197,7 +332,7 @@ export default function CloneFromProviderScreen(props) {
       } else {
         setError(sanitizeError(e, t));
       }
-      setStep("repos");
+      setStep(provider() === "custom" ? "pick" : "repos");
     }
   }
 
@@ -415,7 +550,7 @@ export default function CloneFromProviderScreen(props) {
         <Show when={step() !== "cloning" && step() !== "unlock"}>
           {/* 2FA warning banner (shown once per provider, dismissible) */}
           <Show
-            when={provider() && !warnHidden()[provider()] && step() === "pick"}
+            when={provider() && provider() !== "custom" && !warnHidden()[provider()] && step() === "pick"}
           >
             <div class="clone-screen__warn mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
               <div class="flex items-start gap-2">
@@ -467,6 +602,141 @@ export default function CloneFromProviderScreen(props) {
                   </button>
                 )}
               </For>
+            </div>
+
+            <div class="mt-4 pt-3 border-t border-[var(--color-border)]">
+              <button
+                type="button"
+                onClick={() => setShowCustom(!showCustom())}
+                aria-expanded={showCustom()}
+                class="clone-screen__custom-toggle w-full flex items-center justify-between text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer py-1.5"
+              >
+                <span>{t("clone.customToggle")}</span>
+                <span class="text-[10px] opacity-70">{showCustom() ? "−" : "+"}</span>
+              </button>
+
+              <Show when={showCustom()}>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void startCustomClone();
+                  }}
+                  class="clone-screen__custom-form mt-3 space-y-3 p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)]/60"
+                >
+                  <p class="text-xs text-[var(--color-muted)] leading-relaxed">
+                    {t("clone.customHint")}
+                  </p>
+                  <div>
+                    <label class="block text-xs font-medium text-[var(--color-text)] mb-1">
+                      {t("clone.customUrlLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={customUrl()}
+                      onInput={(e) => {
+                        setCustomUrl(e.target.value);
+                        setCustomProbeOk(false);
+                        setCustomTrust(null);
+                        setCustomChanged(null);
+                        setCustomError(null);
+                      }}
+                      placeholder={t("clone.customUrlPlaceholder")}
+                      autocomplete="off"
+                      spellcheck={false}
+                      class="w-full px-3 py-2 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-[var(--color-text)] mb-1">
+                      {t("clone.customUsernameLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={customUsername()}
+                      onInput={(e) => {
+                        setCustomUsername(e.target.value);
+                        setCustomProbeOk(false);
+                        setCustomError(null);
+                      }}
+                      placeholder={t("clone.customUsernamePlaceholder")}
+                      autocomplete="off"
+                      spellcheck={false}
+                      class="w-full px-3 py-2 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-[var(--color-text)] mb-1">
+                      {t("clone.customTokenLabel")}
+                    </label>
+                    <input
+                      type="password"
+                      value={customToken()}
+                      onInput={(e) => {
+                        setCustomToken(e.target.value);
+                        setCustomProbeOk(false);
+                        setCustomError(null);
+                      }}
+                      placeholder={t("clone.customTokenPlaceholder")}
+                      autocomplete="off"
+                      class="w-full px-3 py-2 rounded-lg bg-[var(--color-bg)] border border-[var(--color-border)] text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
+                    />
+                  </div>
+
+                  <Show when={customError()}>
+                    <div class="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-400">
+                      {customError()}
+                    </div>
+                  </Show>
+                  <Show when={customProbeOk()}>
+                    <div class="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400">
+                      {t("clone.customProbeOk")}
+                    </div>
+                  </Show>
+                  <Show when={customTrust()}>
+                    {(info) => (
+                      <div class="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 space-y-2">
+                        <div>{t("clone.customTrustAsk")}</div>
+                        <div class="font-mono text-[11px] break-all">{info().fingerprint}</div>
+                        <button
+                          type="button"
+                          onClick={() => void trustCustomHostKey()}
+                          disabled={customBusy() !== null}
+                          class="clone-screen__custom-trust px-3 py-1.5 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-text)] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {t("clone.customTrustConfirm")}
+                        </button>
+                      </div>
+                    )}
+                  </Show>
+                  <Show when={customChanged()}>
+                    {(info) => (
+                      <div class="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-300 space-y-1">
+                        <div class="font-semibold">{t("clone.customChangedTitle")}</div>
+                        <div class="font-mono text-[11px] break-all">{info().fingerprint}</div>
+                        <div>{t("clone.customChangedDesc")}</div>
+                      </div>
+                    )}
+                  </Show>
+
+                  <div class="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void probeCustom()}
+                      disabled={!customUrl().trim() || customBusy() !== null}
+                      class="clone-screen__custom-probe px-3 py-2.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] hover:border-[var(--color-primary)] text-xs font-medium text-[var(--color-text)] cursor-pointer disabled:opacity-50"
+                    >
+                      {t("clone.customProbe")}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!customUrl().trim() || customBusy() !== null}
+                      class="clone-screen__custom-clone flex-1 py-2.5 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] text-sm font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {t("clone.customClone")}
+                    </button>
+                  </div>
+                </form>
+              </Show>
             </div>
           </Show>
 
@@ -715,16 +985,18 @@ export default function CloneFromProviderScreen(props) {
                   >
                     {t("clone.clashUseExisting")}
                   </Button>
-                  <Button
-                    onClick={clashDiscardFolder}
-                    disabled={clashBusy()}
-                    variant="danger"
-                    class="w-full py-2.5"
-                  >
-                    {clashBusy()
-                      ? t("vault.vaultSwitcher.working")
-                      : t("clone.clashReimport")}
-                  </Button>
+                  <Show when={provider() !== "custom"}>
+                    <Button
+                      onClick={clashDiscardFolder}
+                      disabled={clashBusy()}
+                      variant="danger"
+                      class="w-full py-2.5"
+                    >
+                      {clashBusy()
+                        ? t("vault.vaultSwitcher.working")
+                        : t("clone.clashReimport")}
+                    </Button>
+                  </Show>
                   <Button onClick={clashExitToStart} class="w-full py-2.5">
                     {t("common.cancel")}
                   </Button>
@@ -735,16 +1007,18 @@ export default function CloneFromProviderScreen(props) {
                 <Button onClick={clashOpenExisting} class="w-full py-2.5">
                   {t("clone.clashOpenExisting")}
                 </Button>
-                <Button
-                  onClick={clashDiscardFolder}
-                  disabled={clashBusy()}
-                  variant="danger"
-                  class="w-full py-2.5"
-                >
-                  {clashBusy()
-                    ? t("vault.vaultSwitcher.working")
-                    : t("clone.clashReimport")}
-                </Button>
+                <Show when={provider() !== "custom"}>
+                  <Button
+                    onClick={clashDiscardFolder}
+                    disabled={clashBusy()}
+                    variant="danger"
+                    class="w-full py-2.5"
+                  >
+                    {clashBusy()
+                      ? t("vault.vaultSwitcher.working")
+                      : t("clone.clashReimport")}
+                  </Button>
+                </Show>
                 {/* Deliberate asymmetry: an orphan copy is a dead end, so
                     Cancel exits the wizard; a registered vault can still be
                     opened, so Cancel returns to the repo list. */}

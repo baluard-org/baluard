@@ -62,6 +62,22 @@ class ProviderFlowViewModel(
     var remoteCode: String? by mutableStateOf(null)
         private set
 
+    // Hoisted so a failed custom clone returns to the expanded form instead of
+    // wiping typed URL/username on Stage.Cloning -> Stage.PickProvider recomposition.
+    var customShow: Boolean by mutableStateOf(false)
+    var customUrl: String by mutableStateOf("")
+    var customUsername: String by mutableStateOf("")
+    var customToken: String by mutableStateOf("")
+    var customProbeOk: Boolean by mutableStateOf(false)
+    var customProbeMsg: String? by mutableStateOf(null)
+    var customTrustJson: String? by mutableStateOf(null)
+    var customChangedJson: String? by mutableStateOf(null)
+
+    fun clearCustomSecrets() {
+        customToken = ""
+        customUsername = ""
+    }
+
     /** RFC 8628 poll interval; grows on SlowDown. */
     private var pollIntervalMs: Long = 5_000
 
@@ -226,7 +242,7 @@ class ProviderFlowViewModel(
     /** From the enroll screen back to the repo picker (repos still cached). */
     fun backToRepos() {
         error = null
-        stage = Stage.Repos(repos)
+        stage = if (repos.isEmpty()) Stage.PickProvider else Stage.Repos(repos)
     }
 
     /** Load the repo list and advance to the picker. False = [error] is set.
@@ -296,12 +312,47 @@ class ProviderFlowViewModel(
         }
     }
 
+    /** Clone a custom Git remote to [localPath]; on success advance to enrollment. */
+    fun cloneCustom(
+        cloneUrl: String,
+        localPath: String,
+        credentialsJson: String?,
+        onCloned: () -> Unit = {},
+    ) {
+        if (busy) return
+        busy = true
+        error = null
+        repos = emptyList()
+        stage = Stage.Cloning
+        cloneCoroutineJob = vmScope.launch {
+            try {
+                cloneJob = repo.cloneVaultStartCustom(cloneUrl, localPath, credentialsJson)
+                cloneJob?.waitDone()
+                clearCustomSecrets()
+                stage = Stage.Enroll
+                onCloned()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                fail("cloneCustom", e, t("provider.errorClone"))
+                stage = Stage.PickProvider
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    suspend fun probeCustom(url: String, credentialsJson: String?): String =
+        repo.gitProbe(url, credentialsJson)
+
+    suspend fun trustCustomHostKey(attemptId: String): String =
+        repo.gitHostkeyTrust(attemptId)
+
     fun cancelClone() {
         cloneCoroutineJob?.cancel()
         cloneCoroutineJob = null
         cloneJob?.cancel()
         cloneJob = null
-        stage = Stage.Repos(repos)
+        stage = if (repos.isEmpty()) Stage.PickProvider else Stage.Repos(repos)
         busy = false
     }
 

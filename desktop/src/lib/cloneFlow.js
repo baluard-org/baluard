@@ -12,17 +12,65 @@ const DEADLINE_MS = 10 * 60 * 1000; // 10 minutes
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Validate a custom remote Git URL: allow https://, http://, ssh://, or
+// SCP-style git@host:path; reject file://, ext::, and embedded user:pass@.
+export function validateCustomGitUrl(url) {
+	const raw = String(url ?? "").trim();
+	if (!raw) return "empty";
+	if (/^[a-zA-Z][\w+.-]*:\/\/[^/@]+:[^/@]*@/.test(raw)) {
+		return "embedded-credentials";
+	}
+	if (/^(https?|ssh):\/\//i.test(raw)) return null;
+	if (!raw.includes("://") && /^[^@\s]+@[^:\s]+:[^\s]+$/.test(raw)) return null;
+	return "unsupported-scheme";
+}
+
+// Derive a valid lowercase vault slug from a remote Git URL.
+export function slugFromGitUrl(url) {
+	const cleaned = String(url ?? "")
+		.trim()
+		.split(/[?#]/)[0]
+		.replace(/\/+$/, "");
+	const afterColon = cleaned.includes("://")
+		? cleaned
+		: cleaned.split(":").pop() ?? "";
+	const leaf = afterColon.split("/").filter(Boolean).pop() ?? "";
+	const stem = leaf.replace(/\.git$/i, "");
+	const slug = stem
+		.toLowerCase()
+		.replace(/[^a-z0-9-]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	return slug || "vault";
+}
+
+// Extract the bare lowercase host from an HTTPS, SSH, or SCP-style Git URL.
+export function hostFromGitUrl(url) {
+	let h = String(url ?? "").trim();
+	h = h.replace(/^[a-zA-Z][\w+.-]*:\/\//, "");
+	h = h.replace(/^[^@/]+@/, "");
+	h = h.split("/")[0];
+	if (h.startsWith("[")) {
+		const end = h.indexOf("]");
+		h = end > 0 ? h.slice(1, end) : h.slice(1);
+	} else {
+		h = h.split(":")[0];
+	}
+	return h.toLowerCase();
+}
+
 // Clone a remote vault. Resolves { slug, path, objects, bytes } on success.
 export async function startClone(
-	{ clone_url, provider, slug, display_name },
+	{ clone_url, provider, slug, display_name, credentials },
 	{ onProgress, t } = {},
 ) {
-	const startPayload = JSON.stringify({
+	const payload = {
 		clone_url,
 		provider,
 		slug,
 		display_name,
-	});
+	};
+	if (credentials) payload.credentials = credentials;
+	const startPayload = JSON.stringify(payload);
 	const startResp = JSON.parse(await daemon("vault.clone_start", startPayload));
 	const jobId = startResp.job_id;
 	if (!jobId) throw new Error("daemon returned no job_id");
