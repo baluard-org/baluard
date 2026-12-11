@@ -928,11 +928,11 @@ build-ios:
 	setsid bash -c 'bash -ic "bash /tmp/leg-ios-inner.sh > /tmp/leg-ios.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios.rc"' </dev/null >/dev/null 2>&1 &
 	echo "ios leg launched: poll /tmp/leg-ios.rc (tail /tmp/leg-ios.log)"
 
-# Linux-only iOS store leg (linux-ios-toolkit pipeline; no Mac except the
-# Kotlin framework link). Env: IOS_LEG_UPLOAD=0 skips the ASC upload for
-# verification runs. Relaunch after a failed run: rm -f /tmp/leg-ios-linux.{log,rc}
-# then a bare `just build-ios-linux` with NO redirect (the redirect creates
-# the log the guard refuses on).
+# Linux-only iOS store leg (linux-ios-toolkit pipeline; no Mac - the Kotlin
+# framework links on the local macOS VM). Env: IOS_LEG_UPLOAD=0 skips the ASC
+# upload for verification runs. Relaunch after a failed run:
+# rm -f /tmp/leg-ios-linux.{log,rc} then a bare `just build-ios-linux` with NO
+# redirect (the redirect creates the log the guard refuses on).
 build-ios-linux:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -968,11 +968,41 @@ build-ios-linux:
 	command -v rcodesign >/dev/null || fail "rcodesign not on PATH"
 	command -v xtool >/dev/null || fail "xtool not on PATH"
 	command -v zip >/dev/null || fail "zip not on PATH"
+	# Kotlin framework link runs on the local macOS VM (quickemu Sequoia, Xcode 16.4) - no physical Mac.
+	# androidMain is excluded from the staleness check: it is not linked into the iOS framework, and its committed uniffi bindings regenerate after every FFI change regardless.
 	fw="mobile/shared/build/xcode-frameworks/Release/iphoneos27.2/BaluardShared.framework/BaluardShared"
-	[[ -f "$fw" ]] || fail "Kotlin framework missing; relink on the Mac and rsync into mobile/shared/build/xcode-frameworks/Release/iphoneos27.2/"
-	stale_kt="$(find mobile/shared/src/commonMain mobile/shared/src/iosMain -name '*.kt' -newer "$fw" -print -quit)"
-	# androidMain is excluded: it is not linked into the iOS framework, and its committed uniffi bindings regenerate after every FFI change regardless.
-	[[ -z "$stale_kt" ]] || fail "Kotlin newer than the linked framework ($stale_kt); relink on the Mac (ssh attd-zenx.local 'cd /Users/esteban/Dev/Baluard/baluard/mobile && ./gradlew :shared:linkReleaseFrameworkIosArm64') and rsync the framework over"
+	stale_kt="$(find mobile/shared/src/commonMain mobile/shared/src/iosMain -name '*.kt' -newer "$fw" -print -quit 2>/dev/null || true)"
+	if [[ ! -f "$fw" || -n "$stale_kt" ]]; then
+	  VMKEY="$HOME/.local/share/baluard-smoke/mac-guest-key"
+	  [[ -r "$VMKEY" ]] || fail "macOS VM ssh key missing at $VMKEY"
+	  vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | grep -oE '[0-9]+')"
+	  if [[ -z "$vm_ssh_port" ]]; then
+	    echo "ios-linux: macOS VM down; booting (first ssh can take ~4 min)..."
+	    (cd "$HOME/vms" && setsid "$HOME/.local/bin/quickemu-vnc" --vm macos-sequoia.conf --display none </dev/null >/dev/null 2>&1 &)
+	    for _ in $(seq 1 60); do
+	      sleep 10
+	      vm_ssh_port="$(pgrep -af 'macos-sequoia/disk.qcow2' | grep -oE 'hostfwd=tcp::[0-9]+-:22' | head -1 | grep -oE '[0-9]+')"
+	      [[ -n "$vm_ssh_port" ]] && break
+	    done
+	  fi
+	  [[ -n "$vm_ssh_port" ]] || fail "macOS VM did not expose an ssh port"
+	  VMSSH="ssh -i $VMKEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p $vm_ssh_port smoketests@localhost"
+	  for _ in $(seq 1 60); do
+	    $VMSSH 'echo up' >/dev/null 2>&1 && break
+	    sleep 10
+	  done
+	  $VMSSH 'echo up' >/dev/null 2>&1 || fail "macOS VM ssh unreachable after boot wait"
+	  $VMSSH 'test -d ~/jdk/Contents/Home' || fail "JDK missing on the macOS VM (expected ~/jdk); install once"
+	  $VMSSH 'test -d /Applications/Xcode.app' || fail "Xcode missing on the macOS VM; install once"
+	  if [[ -f "$fw" ]]; then
+	    echo "ios-linux: Kotlin newer than the linked framework ($stale_kt); relinking on the macOS VM"
+	  else
+	    echo "ios-linux: Kotlin framework missing; linking on the macOS VM"
+	  fi
+	  rsync -a --delete -e "ssh -i $VMKEY -o IdentitiesOnly=yes -p $vm_ssh_port" mobile/ smoketests@localhost:baluard-mobile/ --exclude shared/build --exclude androidApp/build --exclude iosApp/xtool --exclude iosApp/Frameworks --exclude .gradle --exclude build
+	  $VMSSH 'export JAVA_HOME=$HOME/jdk/Contents/Home; cd ~/baluard-mobile && ./gradlew :shared:linkReleaseFrameworkIosArm64 --no-daemon'
+	  rsync -a --delete -e "ssh -i $VMKEY -o IdentitiesOnly=yes -p $vm_ssh_port" smoketests@localhost:baluard-mobile/shared/build/bin/iosArm64/releaseFramework/BaluardShared.framework mobile/shared/build/xcode-frameworks/Release/iphoneos27.2/
+	fi
 	[[ -r "$ASC_KEY_PATH" ]] || fail "ASC key unreadable at $ASC_KEY_PATH"
 	# 1. Rust staticlib cross-compile.
 	cat > /tmp/clang-ios-wrapper.sh <<'CC'
