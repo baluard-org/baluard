@@ -179,6 +179,7 @@ const [customError, setCustomError] = createSignal(null);
   async function loadState() {
     setLoading(true);
     setError(null);
+    setP2pStatus({ enabled: false, running: false, node_id: null, peers: [] });
     try {
       const [statusRaw, providersRaw, remoteRaw, p2pRaw, relayRaw] = await Promise.all([
         daemon("sync.status_json"),
@@ -620,14 +621,14 @@ const [customError, setCustomError] = createSignal(null);
 
   async function toggleP2p() {
     setP2pBusy(true);
-    setCustomError(null);
+    setError(null);
     try {
       const route = p2pStatus().running ? "sync.p2p.disable" : "sync.p2p.enable";
       const res = JSON.parse(await daemon(route));
       setP2pStatus(res);
       toastSuccess(res.running ? t("sync.p2pEnabledToast") : t("sync.p2pDisabledToast"));
     } catch (e) {
-      setCustomError(sanitizeError(e, t));
+      setError(sanitizeError(e, t));
     } finally {
       setP2pBusy(false);
     }
@@ -637,14 +638,14 @@ const [customError, setCustomError] = createSignal(null);
     const peer = p2pPeer().trim();
     if (!peer) return;
     setP2pBusy(true);
-    setCustomError(null);
+    setError(null);
     try {
       await daemon("sync.p2p.sync", peer);
       toastSuccess(t("sync.p2pSyncedToast"));
       setP2pPeer("");
       await loadState();
     } catch (e) {
-      setCustomError(sanitizeError(e, t));
+      setError(sanitizeError(e, t));
     } finally {
       setP2pBusy(false);
     }
@@ -891,7 +892,7 @@ const [customError, setCustomError] = createSignal(null);
               value={p2pPeer()}
               onInput={(e) => setP2pPeer(e.target.value)}
               placeholder={t("sync.p2pPeerPlaceholder")}
-              class="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs font-mono text-[var(--color-text)]"
+              class="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-card)] px-3 py-1.5 text-xs font-mono text-[var(--color-text)] outline-none focus:border-[var(--color-primary)]"
             />
             <Button
               variant="secondary"
@@ -969,12 +970,13 @@ const [customError, setCustomError] = createSignal(null);
           {t("gitWhat.link")}
         </ExternalLink>
       </div>
+      </Show>
+
       {/* Unavailable */}
       <Show when={topState() === "unavailable"}>
-        <div class="text-center py-8">
+        <div class="text-center py-8" data-testid="sync-unavailable-banner">
           <p class="text-sm text-[var(--color-muted)]">{t("settings.syncNotAvailable")}</p>
         </div>
-      </Show>
       </Show>
 
       <Show when={topState() !== "unavailable"}>
@@ -1009,7 +1011,7 @@ const [customError, setCustomError] = createSignal(null);
                             if (subState() !== "idle") return;
                             connectProvider(key);
                           }}
-                          class={`flex items-center gap-3 p-4 rounded-xl border transition-all cursor-pointer ${style.bg} ${style.border} hover:opacity-80`}
+                          class={`flex items-center gap-3 p-4 rounded-xl border transition-all cursor-pointer ${style.bg} ${style.border} hover:bg-gray-700`}
                         >
                           <span class={`text-sm font-bold ${style.text}`}>{providerLabel(key)}</span>
                           <span class="text-[10px] text-gray-400 ml-auto">
@@ -1462,7 +1464,7 @@ const [customError, setCustomError] = createSignal(null);
 
               <button
                 onClick={() => setShowDisconnectModal(true)}
-                class="w-full py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs font-bold text-red-400 hover:bg-red-500/20 hover:border-red-500/50 transition-all cursor-pointer shadow-sm"
+                class="w-full py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs font-bold text-[var(--color-danger-strong)] hover:bg-red-500/20 hover:border-red-500/50 transition-all cursor-pointer shadow-sm"
               >
                 {t("sync.disconnect")}
               </button>
@@ -1492,7 +1494,7 @@ const [customError, setCustomError] = createSignal(null);
                 </button>
                 <button
                   onClick={() => setShowDisconnectModal(true)}
-                  class="py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold hover:bg-red-500/20 hover:border-red-500/50 cursor-pointer transition-all shadow-sm"
+                  class="py-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-[var(--color-danger-strong)] text-xs font-bold hover:bg-red-500/20 hover:border-red-500/50 cursor-pointer transition-all shadow-sm"
                 >
                   {t("sync.removeRemote")}
                 </button>
@@ -1522,8 +1524,8 @@ const [customError, setCustomError] = createSignal(null);
                   <Show when={topState() === "C" || topState() === "D"} fallback={t("sync.modeGitOff")}>
                     {(() => {
                       const parts = [];
-                      const info = getConnectedProviderInfo();
-                      if (info?.key) parts.push(providerLabel(info.key));
+                      const prov = syncStatus()?.provider;
+                      if (prov) parts.push(providerLabel(prov));
                       const owner = repoOwnerName(syncStatus()?.remote_url);
                       if (owner) parts.push(owner);
                       return parts.join(" \u00B7 ") || t("settings.enabled");
@@ -1544,8 +1546,8 @@ const [customError, setCustomError] = createSignal(null);
                 <div class="text-xs font-bold text-[var(--color-text)]">{t("sync.p2pTitle")}</div>
                 <div class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("sync.p2pHint")}</div>
               </div>
-              <span class={`shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full ${p2pStatus().enabled ? "bg-[var(--color-success)]/15 text-[var(--color-success)]" : "text-[var(--color-muted)] border border-[var(--color-border)]"}`}>
-                {p2pStatus().enabled ? t("settings.enabled") : t("settings.disabled")}
+              <span class={`shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full ${p2pStatus().running ? "bg-[var(--color-success)]/15 text-[var(--color-success)]" : "text-[var(--color-muted)] border border-[var(--color-border)]"}`}>
+                {p2pStatus().running ? t("settings.enabled") : t("settings.disabled")}
               </span>
             </button>
           </div>
@@ -1560,9 +1562,9 @@ const [customError, setCustomError] = createSignal(null);
 
           {/* ── Error ── */}
           <Show when={error()}>
-            <div class="p-3 rounded-xl bg-red-950/20 border border-red-900/30 flex items-start gap-2">
-              <IconAlert class="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <p class="text-[10px] text-red-300 leading-relaxed">{error()}</p>
+            <div data-testid="sync-error-banner" class="p-3 rounded-xl bg-[var(--color-sidebar)] border border-[var(--color-danger)] flex items-start gap-2">
+              <IconAlert class="w-4 h-4 text-[var(--color-danger-strong)] shrink-0 mt-0.5" />
+              <p class="text-[10px] text-[var(--color-danger-strong)] leading-relaxed">{error()}</p>
             </div>
             <button
               onClick={() => { setError(null); setSubState("idle"); }}

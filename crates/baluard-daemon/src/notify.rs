@@ -12,7 +12,14 @@ pub fn notify_ready() -> bool {
     let Some(spec) = std::env::var_os("NOTIFY_SOCKET") else {
         return false;
     };
-    notify_ready_at(&std::path::PathBuf::from(spec))
+    let ok = notify_ready_at(&std::path::PathBuf::from(&spec));
+    if !ok {
+        log::warn!(
+            "sd_notify delivery failed for NOTIFY_SOCKET={}",
+            spec.to_string_lossy()
+        );
+    }
+    ok
 }
 
 /// Core sender taking the socket path directly. A leading '@' names a
@@ -21,18 +28,28 @@ pub fn notify_ready() -> bool {
 fn notify_ready_at(socket: &std::path::Path) -> bool {
     use std::os::unix::net::UnixDatagram;
 
-    let addr = socket.as_os_str().to_owned();
-    let dgram = if addr.as_encoded_bytes().starts_with(b"@") {
-        let mut bytes = addr.as_encoded_bytes().to_vec();
-        bytes[0] = 0;
-        let abstract_path = unsafe {
-            // SAFETY: systemd writes the abstract address as UTF-8; only the
-            // leading byte changed from '@' to NUL.
-            std::path::PathBuf::from(std::ffi::OsString::from_encoded_bytes_unchecked(bytes))
-        };
-        UnixDatagram::unbound().and_then(|d| d.connect(abstract_path).map(|_| d))
+    let bytes = socket.as_os_str().as_encoded_bytes();
+    let dgram = if let Some(abstract_name) = bytes.strip_prefix(b"@") {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::SocketAddr;
+            SocketAddr::from_abstract_name(abstract_name).and_then(|addr| {
+                let d = UnixDatagram::unbound()?;
+                d.connect_addr(&addr)?;
+                Ok(d)
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = abstract_name;
+            return false;
+        }
     } else {
-        UnixDatagram::unbound().and_then(|d| d.connect(socket).map(|_| d))
+        UnixDatagram::unbound().and_then(|d| {
+            d.connect(socket)?;
+            Ok(d)
+        })
     };
     let Ok(dgram) = dgram else {
         return false;
@@ -68,22 +85,24 @@ mod tests {
         assert!(!notify_ready_at(&nowhere));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn abstract_address_form_connects() {
+        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::SocketAddr;
+
         // Abstract sockets need no filesystem node; use a likely-unique name.
-        let name = std::path::PathBuf::from(format!(
-            "@baluard-notify-test-{}-{}",
+        let suffix = format!(
+            "baluard-notify-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
-        let mut bytes = name.as_os_str().as_encoded_bytes().to_vec();
-        bytes[0] = 0;
-        // SAFETY: same abstract-address construction as notify_ready_at.
-        let server_addr = unsafe { std::ffi::OsString::from_encoded_bytes_unchecked(bytes) };
-        let server = UnixDatagram::bind(std::path::Path::new(&server_addr)).unwrap();
+        );
+        let name = std::path::PathBuf::from(format!("@{suffix}"));
+        let addr = SocketAddr::from_abstract_name(suffix.as_bytes()).unwrap();
+        let server = UnixDatagram::bind_addr(&addr).unwrap();
         assert!(notify_ready_at(&name));
         let mut buf = [0u8; 16];
         let n = server.recv(&mut buf).unwrap();
