@@ -81,25 +81,37 @@ fun CreateVaultScreen(
     var vaultName by rememberSaveable { mutableStateOf("Personal") }
     var creating by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    var phraseShown by rememberSaveable { mutableStateOf(false) }
+    var step by rememberSaveable { mutableStateOf(CreateVaultStep.Form) }
 
-    LaunchedEffect(creating, phraseShown) {
-        onCanCancelChange(!creating && !phraseShown)
+    LaunchedEffect(creating, step) {
+        onCanCancelChange(!creating && step == CreateVaultStep.Form)
     }
 
-    if (phraseShown) {
-        // The words-once rule keeps the phrase phase non-cancellable.
-        BackPressHandler(enabled = true, onBack = {})
-        RecoveryPhraseScreen(
-            words = vm.recoveryWords,
-            onAcknowledged = {
-                if (vm.recoveryWords.isEmpty()) {
-                    Toast.error(t("recovery.lostWords"))
-                }
-                onCreated()
-            },
-        )
-        return
+    when (step) {
+        CreateVaultStep.RecoveryPhrase -> {
+            // The words-once rule keeps the phrase phase non-cancellable.
+            BackPressHandler(enabled = true, onBack = {})
+            RecoveryPhraseScreen(
+                words = vm.recoveryWords,
+                onAcknowledged = {
+                    if (vm.recoveryWords.isEmpty()) {
+                        Toast.error(t("recovery.lostWords"))
+                    }
+                    step = CreateVaultStep.SyncIntro
+                },
+            )
+            return
+        }
+
+        CreateVaultStep.SyncIntro -> {
+            // Back completes onboarding into the vault rather than returning
+            // to the words-once recovery phrase screen.
+            BackPressHandler(enabled = true, onBack = onCreated)
+            SyncSetupIntroScreen(onContinue = onCreated)
+            return
+        }
+
+        CreateVaultStep.Form -> Unit
     }
 
     BaluardAmbientBackground {
@@ -219,7 +231,7 @@ fun CreateVaultScreen(
                             val ok = vm.create(vaultPath, vaultName, password, deviceName, family = false)
                             creating = false
                             if (ok) {
-                                phraseShown = true
+                                step = CreateVaultStep.RecoveryPhrase
                             } else {
                                 error = vm.error
                             }
@@ -240,6 +252,12 @@ fun CreateVaultScreen(
             }
         }
     }
+}
+
+private enum class CreateVaultStep {
+    Form,
+    RecoveryPhrase,
+    SyncIntro,
 }
 
 private const val MIN_PASSWORD_LEN = 8

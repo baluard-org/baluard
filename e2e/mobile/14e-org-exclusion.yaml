@@ -82,6 +82,8 @@ appLaunchDelay: 3000
 # Kit-at-birth adds a final confirmation dialog after Continue.
 - tapOn:
     id: "e2e/recovery/finalConfirm"
+- tapOn:
+    id: "e2e/syncIntro/continue"
 - extendedWaitUntil:
     visible:
       id: "e2e/list/search"

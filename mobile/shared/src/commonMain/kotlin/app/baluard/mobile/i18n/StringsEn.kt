@@ -107,6 +107,19 @@ internal val EN: Map<String, String> = mapOf(
     "onboarding.errorCreateFailed" to
         "Vault creation failed. If a vault already exists at this location, open it instead.",
 
+    // post-creation optional sync intro
+    "onboarding.syncIntroTitle" to "Sync your vault (optional)",
+    "onboarding.syncIntroBody" to
+        "Your vault is ready on this device. Sync is optional, and you can set it up anytime in Settings > Sync.",
+    "onboarding.syncIntroGitTitle" to "Git sync",
+    "onboarding.syncIntroGitDesc" to
+        "Back up and sync an encrypted copy using GitHub, GitLab, Bitbucket, Codeberg, or a custom Git remote.",
+    "onboarding.syncIntroP2pTitle" to "P2P sync",
+    "onboarding.syncIntroP2pDesc" to
+        "Sync directly between your devices on the same network without an online account.",
+    "onboarding.syncIntroRoute" to "Where to find it: Settings > Sync",
+    "onboarding.syncIntroContinue" to "Take me to my vault",
+
     // recovery phrase
     "recovery.title" to "Write down your recovery phrase",
     "recovery.subtitle" to

@@ -95,6 +95,20 @@ internal val PT: Map<String, String> = mapOf(
     "onboarding.errorMinLength" to "A senha deve ter pelo menos 8 caracteres",
     "onboarding.errorMismatch" to "As senhas não coincidem",
     "onboarding.errorCreateFailed" to "Não foi possível criar o cofre. Verifique se o nome é válido e tente novamente.",
+
+    // post-creation optional sync intro
+    "onboarding.syncIntroTitle" to "Sincronize seu cofre (opcional)",
+    "onboarding.syncIntroBody" to
+        "Seu cofre está pronto neste dispositivo. A sincronização é opcional e você pode configurá-la a qualquer momento em Configurações > Sincronização.",
+    "onboarding.syncIntroGitTitle" to "Sincronização Git",
+    "onboarding.syncIntroGitDesc" to
+        "Faça backup e sincronize uma cópia criptografada com GitHub, GitLab, Bitbucket, Codeberg ou um repositório Git personalizado.",
+    "onboarding.syncIntroP2pTitle" to "Sincronização P2P",
+    "onboarding.syncIntroP2pDesc" to
+        "Sincronize diretamente entre seus dispositivos na mesma rede sem conta online.",
+    "onboarding.syncIntroRoute" to "Onde encontrar: Configurações > Sincronização",
+    "onboarding.syncIntroContinue" to "Ir para o meu cofre",
+
     "recovery.title" to "Sua frase de recuperação",
     "recovery.subtitle" to "Guarde estas palavras em um local seguro",
     "recovery.warning" to "Essas palavras são a única forma de recuperar seu cofre. Guarde-as em um lugar seguro. Nunca neste dispositivo nem na nuvem.",

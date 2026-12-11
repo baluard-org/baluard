@@ -45,5 +45,7 @@ name: 01-create-vault
 # Kit-at-birth adds a final confirmation dialog after Continue.
 - tapOn:
     id: "e2e/recovery/finalConfirm"
+- tapOn:
+    id: "e2e/syncIntro/continue"
 - assertVisible:
     id: "e2e/list/search"

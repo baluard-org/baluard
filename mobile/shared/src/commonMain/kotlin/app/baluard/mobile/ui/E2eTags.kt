@@ -27,6 +27,9 @@ object E2eTags {
     const val RECOVERY_CONTINUE = "e2e/recovery/continue"
     const val RECOVERY_FINAL_CONFIRM = "e2e/recovery/finalConfirm"
 
+    // Post-recovery sync options intro.
+    const val SYNC_INTRO_CONTINUE = "e2e/syncIntro/continue"
+
     // Unlock.
     const val UNLOCK_PASSWORD = "e2e/unlock/password"
     const val UNLOCK_SUBMIT = "e2e/unlock/submit"

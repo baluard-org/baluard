@@ -104,6 +104,19 @@ internal val FR: Map<String, String> = mapOf(
     "onboarding.errorMismatch" to "Les mots de passe ne correspondent pas",
     "onboarding.errorCreateFailed" to "Impossible de créer le coffre. Réessayez.",
 
+    // post-creation optional sync intro
+    "onboarding.syncIntroTitle" to "Synchroniser votre coffre (facultatif)",
+    "onboarding.syncIntroBody" to
+        "Votre coffre est prêt sur cet appareil. La synchronisation est facultative et vous pouvez la configurer à tout moment dans Paramètres > Synchronisation.",
+    "onboarding.syncIntroGitTitle" to "Synchronisation Git",
+    "onboarding.syncIntroGitDesc" to
+        "Sauvegardez et synchronisez une copie chiffrée avec GitHub, GitLab, Bitbucket, Codeberg ou un dépôt Git personnalisé.",
+    "onboarding.syncIntroP2pTitle" to "Synchronisation P2P",
+    "onboarding.syncIntroP2pDesc" to
+        "Synchronisez directement entre vos appareils sur le même réseau sans compte en ligne.",
+    "onboarding.syncIntroRoute" to "Où la trouver : Paramètres > Synchronisation",
+    "onboarding.syncIntroContinue" to "Accéder à mon coffre",
+
     // recovery phrase
     "recovery.title" to "Phrase de récupération",
     "recovery.subtitle" to "Ces 24 mots sont votre filet de sécurité. Si vous perdez votre appareil ou oubliez votre mot de passe, ils constituent l'unique moyen de rouvrir votre coffre.",

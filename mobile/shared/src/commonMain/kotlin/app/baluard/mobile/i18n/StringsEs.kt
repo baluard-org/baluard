@@ -107,6 +107,19 @@ internal val ES: Map<String, String> = mapOf(
     "onboarding.errorCreateFailed" to
         "No se pudo crear la bóveda. Si ya existe una bóveda en esta ubicación, ábrela.",
 
+    // post-creation optional sync intro
+    "onboarding.syncIntroTitle" to "Sincroniza tu bóveda (opcional)",
+    "onboarding.syncIntroBody" to
+        "Tu bóveda está lista en este dispositivo. La sincronización es opcional y puedes configurarla cuando quieras en Ajustes > Sincronización.",
+    "onboarding.syncIntroGitTitle" to "Sincronización Git",
+    "onboarding.syncIntroGitDesc" to
+        "Haz copia de seguridad y sincroniza una copia cifrada con GitHub, GitLab, Bitbucket, Codeberg o un remoto Git personalizado.",
+    "onboarding.syncIntroP2pTitle" to "Sincronización P2P",
+    "onboarding.syncIntroP2pDesc" to
+        "Sincroniza directamente entre tus dispositivos en la misma red sin cuenta en línea.",
+    "onboarding.syncIntroRoute" to "Dónde encontrarla: Ajustes > Sincronización",
+    "onboarding.syncIntroContinue" to "Llévame a mi bóveda",
+
     // recovery phrase
     "recovery.title" to "Escribe tu frase de recuperación",
     "recovery.subtitle" to
