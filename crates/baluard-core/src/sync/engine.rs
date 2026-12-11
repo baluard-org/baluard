@@ -10086,19 +10086,6 @@ impl SyncEngine {
         if bootstrap_key.is_some() {
             return Ok(());
         }
-        // BL0001: enrollment proofs are only valid on the admission commit
-        // (bootstrap_key.is_some()). Refuse non-deletion writes on regular
-        // commits so forged or corrupted proofs never land in verified history.
-        if path.starts_with("meta/enrollments/")
-            && path.ends_with(".proof")
-            && delta.status() != git2::Delta::Deleted
-        {
-            return Err(SyncError::PolicyViolation {
-                device: signer.to_string(),
-                path,
-            }
-            .into());
-        }
         // ADR 0120: KEK-MAC enrollment approval artifacts may only be
         // authored or deleted by an Admin (Owner) device.
         if path.starts_with("meta/enrollments/")
@@ -14998,6 +14985,319 @@ mod tests {
             err,
             BaluardError::Sync(SyncError::InvalidCommitSignature)
         ));
+    }
+
+    /// Well-formed enrollment proof signed with the key derived from the
+    /// given Root Key bytes (what write_enrollment_proof produces).
+    fn signed_enrollment_proof(
+        device_id: uuid::Uuid,
+        device_signing_vk: &ed25519_dalek::VerifyingKey,
+        root_key: &[u8; 64],
+        epoch: u64,
+    ) -> crate::device_manager::EnrollmentProof {
+        let device = crate::vault::manifest::DeviceEntry {
+            device_id,
+            name: String::new(),
+            encryption_public_key: hex::encode([0u8; 32]),
+            signing_public_key: hex::encode(device_signing_vk.as_bytes()),
+            enrolled_at: 1,
+            enrolled_by: None,
+            last_seen_epoch: 0,
+            hybrid_encryption_public_key: None,
+            hybrid_signing_public_key: None,
+            extra: Default::default(),
+        };
+        let seed = crate::crypto::hkdf_derive::derive_enrollment_proof_seed(root_key).unwrap();
+        let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        use ed25519_dalek::Signer;
+        let sig = sk.sign(&serde_json::to_vec(&device).unwrap());
+        crate::device_manager::EnrollmentProof {
+            version: 1,
+            epoch,
+            device,
+            signature: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
+        }
+    }
+
+    /// Sweep-shaped history: a rostered device re-adds its own enrollment
+    /// proof in a plain commit after its admission landed. This is the
+    /// production shape that wedged fresh clones of pre-3915d7c5 vaults
+    /// (2026-12-11 iPad report).
+    fn poison_history(
+    ) -> (tempfile::TempDir, uuid::Uuid, ed25519_dalek::SigningKey, [u8; 64]) {
+        let key_d = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_d = uuid::Uuid::new_v4();
+        let root_key = [7u8; 64];
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id_d, &key_d);
+        std::fs::write(dir.path().join("a.enc"), b"\xAA").unwrap();
+        let engine = SyncEngine::new(dir.path(), &id_d.to_string(), None);
+        let repo = engine.init_repo().unwrap();
+        engine.commit_all(&repo, "enroll device").unwrap();
+
+        let vk = ed25519_dalek::VerifyingKey::from(&key_d);
+        let proof = signed_enrollment_proof(id_d, &vk, &root_key, 0);
+        let proof_dir = dir.path().join("meta/enrollments");
+        std::fs::create_dir_all(&proof_dir).unwrap();
+        std::fs::write(
+            proof_dir.join(format!("{}.proof", id_d)),
+            serde_json::to_string(&proof).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("b.enc"), b"\xBB").unwrap();
+        engine.commit_all(&repo, "vault update").unwrap();
+        (dir, id_d, key_d, root_key)
+    }
+
+    /// A proof for an already-rostered device is inert state: the
+    /// admission fallback skips rostered devices and trust lives in the
+    /// roster key. A rostered device's regular commit carrying its own
+    /// proof must therefore verify and clone (regression lock for the
+    /// BL0001 removal).
+    #[test]
+    fn clone_accepts_rostered_device_proof_in_regular_commit() {
+        let (dir, _id_d, _key_d, _root) = poison_history();
+        let repo = SyncEngine::new(dir.path(), "verify-only", None)
+            .open_repo()
+            .unwrap();
+        SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None)
+            .expect("sweep-shaped proof commit by a rostered device must verify");
+
+        let target = tempfile::tempdir().unwrap();
+        SyncEngine::clone_unchecked(
+            &format!("file://{}", dir.path().display()),
+            target.path(),
+        )
+        .expect("fresh clone must accept rostered-device proof history");
+    }
+
+    /// Phrase enrollment re-walks the whole history in RootAllowHistorical
+    /// mode (device_manager enroll), so the same sweep shape must pass
+    /// there too. The fallback never fires on this history (all signers
+    /// are rostered), which is the point: the proof delta must pass the
+    /// walk on its own.
+    #[test]
+    fn enroll_verify_accepts_rostered_device_proof_in_root_mode() {
+        let (dir, _id_d, _key_d, root_key) = poison_history();
+        let repo = SyncEngine::new(dir.path(), "verify-only", None)
+            .open_repo()
+            .unwrap();
+        let vk = EnrollVerifyKey::from_root_key(&root_key, 0).unwrap();
+        SyncEngine::verify_fetched_history(&repo, ProofMode::RootAllowHistorical, Some(&vk))
+            .expect("RootAllowHistorical re-verification must accept the same history");
+    }
+
+    /// Walk-side lock for the rule that carries non-admin protection: a
+    /// malicious peer can bypass staging with a raw signed commit, so the
+    /// verify walk itself must refuse a non-admin device's proof write via
+    /// the meta/** Admin row (no meta/enrollments row exists in the
+    /// policy table).
+    #[test]
+    fn verify_walk_refuses_non_admin_proof_write() {
+        let key_owner = crate::crypto::signature::generate_ed25519_keypair().0;
+        let key_editor = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_owner = uuid::Uuid::new_v4();
+        let id_editor = uuid::Uuid::new_v4();
+        let member_owner = uuid::Uuid::new_v4();
+        let member_editor = uuid::Uuid::new_v4();
+
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id_owner, &key_owner);
+        enroll_device(dir.path(), &id_editor, &key_editor);
+        std::fs::remove_file(dir.path().join("meta/device-privkey.json")).unwrap();
+
+        let mf = |id: uuid::Uuid, name: &str, role: &str| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "display_name": name,
+                "role": role,
+                "trust": "self",
+            })
+        };
+        std::fs::create_dir_all(dir.path().join("meta/members")).unwrap();
+        std::fs::write(
+            dir.path().join(format!("meta/members/{member_owner}.json")),
+            mf(member_owner, "Owner", "owner").to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!("meta/members/{member_editor}.json")),
+            mf(member_editor, "Editor", "editor").to_string(),
+        )
+        .unwrap();
+        for (m, d) in [(member_owner, id_owner), (member_editor, id_editor)] {
+            let p = dir.path().join(format!("meta/members/{m}/devices"));
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(
+                p.join(format!("{d}.json")),
+                serde_json::json!({
+                    "device_id": d.to_string(),
+                    "member_id": m.to_string(),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.path().join("meta/epoch.json"), b"{\"epoch\":1}").unwrap();
+        std::fs::create_dir_all(dir.path().join("ciphers")).unwrap();
+        std::fs::write(dir.path().join("ciphers/seed.enc"), b"\x01").unwrap();
+
+        let engine_owner =
+            SyncEngine::new(dir.path(), &id_owner.to_string(), None).with_signing_key(key_owner);
+        let repo = engine_owner.init_repo().unwrap();
+        engine_owner.commit_all(&repo, "family genesis").unwrap();
+
+        // Raw signed commit bypassing staging: editor adds its own proof.
+        let vk_e = ed25519_dalek::VerifyingKey::from(&key_editor);
+        let proof = signed_enrollment_proof(id_editor, &vk_e, &[9u8; 64], 0);
+        let proof_rel = format!("meta/enrollments/{id_editor}.proof");
+        let proof_path = dir.path().join(&proof_rel);
+        std::fs::create_dir_all(proof_path.parent().unwrap()).unwrap();
+        std::fs::write(&proof_path, serde_json::to_string(&proof).unwrap()).unwrap();
+        let engine_editor =
+            SyncEngine::new(dir.path(), &id_editor.to_string(), None).with_signing_key(key_editor);
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new(&proof_rel)).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("editor", "e@b.local").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let editor_oid = engine_editor
+            .create_signed_commit(&repo, &sig, "editor proof", &tree, &[&parent])
+            .unwrap();
+        let main_ref = format!("refs/heads/{}", SyncEngine::resolve_default_branch(&repo));
+        repo.reference(&main_ref, editor_oid, true, "advance").unwrap();
+        repo.set_head(&main_ref).unwrap();
+
+        let err = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None)
+            .expect_err("walk must refuse a non-admin proof write");
+        assert!(
+            matches!(err, BaluardError::Sync(SyncError::PolicyViolation { .. })),
+            "expected PolicyViolation from the Admin row: {err}"
+        );
+    }
+
+    /// The protection BL0001 used to (redundantly) provide stays on the
+    /// policy table: a non-admin member device writing a proof is refused
+    /// by the meta/** Admin rule.
+    #[test]
+    fn non_admin_member_cannot_write_enrollment_proof() {
+        let key_owner = crate::crypto::signature::generate_ed25519_keypair().0;
+        let key_editor = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id_owner = uuid::Uuid::new_v4();
+        let id_editor = uuid::Uuid::new_v4();
+        let member_owner = uuid::Uuid::new_v4();
+        let member_editor = uuid::Uuid::new_v4();
+
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id_owner, &key_owner);
+        enroll_device(dir.path(), &id_editor, &key_editor);
+        // enroll_device's last write leaves one shared privkey file; per
+        // engine signing keys replace it.
+        std::fs::remove_file(dir.path().join("meta/device-privkey.json")).unwrap();
+
+        let mf = |id: uuid::Uuid, name: &str, role: &str| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "display_name": name,
+                "role": role,
+                "trust": "self",
+            })
+        };
+        std::fs::create_dir_all(dir.path().join("meta/members")).unwrap();
+        std::fs::write(
+            dir.path().join(format!("meta/members/{member_owner}.json")),
+            mf(member_owner, "Owner", "owner").to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!("meta/members/{member_editor}.json")),
+            mf(member_editor, "Editor", "editor").to_string(),
+        )
+        .unwrap();
+        for (m, d) in [(member_owner, id_owner), (member_editor, id_editor)] {
+            let p = dir.path().join(format!("meta/members/{m}/devices"));
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(
+                p.join(format!("{d}.json")),
+                serde_json::json!({
+                    "device_id": d.to_string(),
+                    "member_id": m.to_string(),
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.path().join("meta/epoch.json"), b"{\"epoch\":1}").unwrap();
+        std::fs::create_dir_all(dir.path().join("ciphers")).unwrap();
+        std::fs::write(dir.path().join("ciphers/seed.enc"), b"\x01").unwrap();
+
+        let engine_owner =
+            SyncEngine::new(dir.path(), &id_owner.to_string(), None).with_signing_key(key_owner);
+        let repo = engine_owner.init_repo().unwrap();
+        engine_owner.commit_all(&repo, "family genesis").unwrap();
+
+        let vk_e = ed25519_dalek::VerifyingKey::from(&key_editor);
+        let proof = signed_enrollment_proof(id_editor, &vk_e, &[9u8; 64], 0);
+        let proof_dir = dir.path().join("meta/enrollments");
+        std::fs::create_dir_all(&proof_dir).unwrap();
+        std::fs::write(
+            proof_dir.join(format!("{}.proof", id_editor)),
+            serde_json::to_string(&proof).unwrap(),
+        )
+        .unwrap();
+        let engine_editor =
+            SyncEngine::new(dir.path(), &id_editor.to_string(), None).with_signing_key(key_editor);
+        // Staging reverts non-admitted paths instead of failing: the proof
+        // must never enter the commit.
+        let oid = engine_editor
+            .commit_all(&repo, "editor sweep")
+            .expect("revert semantics: commit succeeds without the proof");
+        let tree = repo.find_commit(oid).unwrap().tree().unwrap();
+        assert!(
+            tree.get_path(std::path::Path::new(&format!(
+                "meta/enrollments/{id_editor}.proof"
+            )))
+            .is_err(),
+            "non-admin proof write must never land in the commit"
+        );
+        assert!(
+            !engine_editor.status(&repo).unwrap().is_dirty(),
+            "reverted proof must leave a clean worktree"
+        );
+    }
+
+    /// A signed-but-unknown commit on top of proof-carrying history must
+    /// stay refused: the admission fallback scans the tree, finds D's
+    /// stale proof, skips it (D is rostered), and admits nothing.
+    #[test]
+    fn stale_rostered_proof_grants_no_admission() {
+        let (dir, _id_d, _key_d, _root) = poison_history();
+        let key_x = crate::crypto::signature::generate_ed25519_keypair().0;
+        let engine_x = SyncEngine::new(dir.path(), "stranger", None).with_signing_key(key_x);
+        let repo = engine_x.open_repo().unwrap();
+        std::fs::write(dir.path().join("c.enc"), b"\xCC").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(std::path::Path::new("c.enc")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("stranger", "s@b.local").unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let stranger_oid = engine_x
+            .create_signed_commit(&repo, &sig, "unknown signer", &tree, &[&parent])
+            .unwrap();
+        let main_ref = format!("refs/heads/{}", SyncEngine::resolve_default_branch(&repo));
+        repo.reference(&main_ref, stranger_oid, true, "advance").unwrap();
+        repo.set_head(&main_ref).unwrap();
+
+        let err = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None)
+            .expect_err("unknown-signer commit must stay refused");
+        assert!(
+            matches!(err, BaluardError::Sync(SyncError::InvalidCommitSignature)),
+            "stale proof must not be mistaken for an admission: {err}"
+        );
     }
 
     /// Deleting meta/devices.json from the WORKTREE cannot downgrade an
