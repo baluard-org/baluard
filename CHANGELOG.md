@@ -4,6 +4,12 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.18.1 - 2026-12-10
+
+- Desktop and mobile: add custom Git remote clone onboarding, Settings sync-mode overview cards (Git and P2P), and an onboarding sync overview explaining optional Git and P2P sync.
+- Desktop and daemon: fix `sd_notify` readiness, P2P wire error handling, runtime P2P handler wiring, light-theme contrast on sync pickers, and Sync General / Relay UI polish.
+- Mobile (Android): show the Baluard launcher icon in the post-unlock passkey chooser modal.
+
 ## 0.18.0 - 2026-12-10
 
 - Mobile and desktop: peer-to-peer sync is here. Your devices find each other automatically and sync directly over the network without touching your git provider first. Peers show in the sync settings with their last-seen time, the endpoint survives backgrounding and app restarts, and the desktop tray reports the P2P status at a glance. Connections are peer-authenticated end to end, and only encrypted node IDs are ever published to your vault's git history. Part of Baluard Supporter.
