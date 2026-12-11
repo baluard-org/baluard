@@ -919,8 +919,7 @@ build-ios:
 	[[ "\$ipa_ver" == "$ws_ver" ]] || { echo "exported ipa is version \$ipa_ver, want $ws_ver"; exit 1; }
 	ls -la build/ios-export/Baluard.ipa"
 	scp -q attd-zenx.local:/Users/esteban/Dev/Baluard/baluard/build/ios-export/Baluard.ipa /tmp/baluard-ios-leg.ipa
-	ASC_TIMEOUT=300 asc --bypass-keychain builds upload --app 6844615233 --ipa /tmp/baluard-ios-leg.ipa
-	asc --bypass-keychain builds update --app 6844615233 --latest --uses-non-exempt-encryption=false
+	ASC_TIMEOUT=300 asc builds upload --app 6844615233 --ipa /tmp/baluard-ios-leg.ipa
 	rm -f /tmp/baluard-ios-leg.ipa
 	echo "ios build uploaded; ASC processes it for a few minutes."
 	echo "Post-leg steps (version create/attach, whatsNew, review submit): pylos runbooks/release-ios.md"
@@ -929,11 +928,154 @@ build-ios:
 	setsid bash -c 'bash -ic "bash /tmp/leg-ios-inner.sh > /tmp/leg-ios.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios.rc"' </dev/null >/dev/null 2>&1 &
 	echo "ios leg launched: poll /tmp/leg-ios.rc (tail /tmp/leg-ios.log)"
 
+# Linux-only iOS store leg (linux-ios-toolkit pipeline; no Mac except the
+# Kotlin framework link). Env: IOS_LEG_UPLOAD=0 skips the ASC upload for
+# verification runs. Relaunch after a failed run: rm -f /tmp/leg-ios-linux.{log,rc}
+# then a bare `just build-ios-linux` with NO redirect (the redirect creates
+# the log the guard refuses on).
+build-ios-linux:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [[ -f /tmp/leg-ios-linux.log && ! -f /tmp/leg-ios-linux.rc ]]; then
+	  echo "ios-linux leg looks already running: log exists with no rc; rm -f /tmp/leg-ios-linux.log to force a relaunch"
+	  exit 1
+	fi
+	cat > /tmp/leg-ios-linux-inner.sh <<'INNER'
+	set -euo pipefail
+	unset BALUARD_CHROME_CLIENT_ID BALUARD_CHROME_CLIENT_SECRET BALUARD_CHROME_REFRESH_TOKEN BALUARD_AMO_JWT_KEY BALUARD_AMO_JWT_SECRET
+	cd "$(git rev-parse --show-toplevel)"
+	fail() { echo "ios-linux: $*" >&2; exit 1; }
+	# Version drift is unrecoverable after upload (same gate as the Mac leg).
+	ws_ver="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
+	ios_ver="$(grep -m1 'MARKETING_VERSION' mobile/iosApp/Baluard.xcodeproj/project.pbxproj | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+	[[ "$ws_ver" == "$ios_ver" ]] || fail "MARKETING_VERSION ($ios_ver) != workspace version ($ws_ver); bump the pbxproj first"
+	build_num="$(grep -m1 'CURRENT_PROJECT_VERSION' mobile/iosApp/Baluard.xcodeproj/project.pbxproj | grep -oE '[0-9]+')"
+	[[ -n "$build_num" ]] || fail "no CURRENT_PROJECT_VERSION in the pbxproj"
+	[[ -z "$(git status --porcelain)" ]] || fail "working tree dirty; commit and push first"
+	[[ -z "$(git log origin/main..HEAD)" ]] || fail "unpushed commits; push first"
+	# Machine-local toolchain guards.
+	TOOLKIT="$HOME/Dev/Contrib/linux-ios-toolkit"
+	PY="$HOME/.venvs/ios-ship/bin/python"
+	export ASC_KEY_ID=785T7JSXTB
+	export ASC_ISSUER_ID=2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c
+	export ASC_KEY_PATH="$HOME/Dev/Sign-Keys-Certs/asc-key/AuthKey_785T7JSXTB.p8"
+	SDK="$HOME/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
+	[[ -f "$TOOLKIT/tools/asc.py" ]] || fail "linux-ios-toolkit checkout missing at $TOOLKIT"
+	grep -q 'autofill-credential-provider' "$TOOLKIT/tools/asc.py" || fail "asc.py lost the entitlements patch (autofill key not in COPY_ENTITLEMENT_KEYS); re-apply or pin the checkout"
+	[[ -x "$PY" ]] || fail "python env missing at $PY (cryptography venv for asc.py)"
+	[[ -x "$HOME/Apps/swift/usr/bin/clang" ]] || fail "swift toolchain layout flattened (need usr/bin/clang; rebuild the usr/ layout)"
+	[[ -f "mobile/iosApp/actool" ]] && grep -q 'print-asset-tag-combinations' mobile/iosApp/actool || fail "mobile/iosApp/actool dispatcher missing (must answer --print-asset-tag-combinations, exec the toolkit actool)"
+	command -v rcodesign >/dev/null || fail "rcodesign not on PATH"
+	command -v xtool >/dev/null || fail "xtool not on PATH"
+	command -v zip >/dev/null || fail "zip not on PATH"
+	fw="mobile/shared/build/xcode-frameworks/Release/iphoneos27.2/BaluardShared.framework/BaluardShared"
+	[[ -f "$fw" ]] || fail "Kotlin framework missing; relink on the Mac and rsync into mobile/shared/build/xcode-frameworks/Release/iphoneos27.2/"
+	stale_kt="$(find mobile/shared/src/commonMain mobile/shared/src/iosMain -name '*.kt' -newer "$fw" -print -quit)"
+	# androidMain is excluded: it is not linked into the iOS framework, and its committed uniffi bindings regenerate after every FFI change regardless.
+	[[ -z "$stale_kt" ]] || fail "Kotlin newer than the linked framework ($stale_kt); relink on the Mac (ssh attd-zenx.local 'cd /Users/esteban/Dev/Baluard/baluard/mobile && ./gradlew :shared:linkReleaseFrameworkIosArm64') and rsync the framework over"
+	[[ -r "$ASC_KEY_PATH" ]] || fail "ASC key unreadable at $ASC_KEY_PATH"
+	# 1. Rust staticlib cross-compile.
+	cat > /tmp/clang-ios-wrapper.sh <<'CC'
+	exec "$HOME/Apps/swift/usr/bin/clang" -target arm64-apple-ios17.0 -isysroot "$HOME/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" "$@"
+	CC
+	chmod +x /tmp/clang-ios-wrapper.sh
+	export PATH="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH"
+	export SDKROOT="$SDK"
+	export CC_aarch64_apple_ios=/tmp/clang-ios-wrapper.sh
+	export AR_aarch64_apple_ios="$HOME/Apps/swift/usr/bin/llvm-ar"
+	export RANLIB_aarch64_apple_ios="$HOME/Apps/swift/usr/bin/llvm-ranlib"
+	export RUSTC="$(rustup which rustc)"
+	cargo rustc -p baluard-uniffi --release --crate-type staticlib --no-default-features --target aarch64-apple-ios
+	# 2. Regenerate Swift bindings + header/modulemap; committed Kotlin bindings must not drift.
+	(cd mobile && ./scripts/regen-bindings.sh --swift >/dev/null)
+	[[ -z "$(git status --porcelain)" ]] || { git status --porcelain; fail "regenerated bindings drifted; commit them before running the leg"; }
+	# 3. Assemble the xcframework slice (header/modulemap come from Generated, not cargo output).
+	fwdir=mobile/iosApp/Frameworks/BaluardCore.xcframework/ios-arm64
+	cp target/aarch64-apple-ios/release/libbaluard_uniffi.a "$fwdir/libbaluard_uniffi.a"
+	cp mobile/iosApp/BaluardCore/Generated/BaluardCoreFFI.h "$fwdir/Headers/BaluardCoreFFI.h"
+	cp mobile/iosApp/BaluardCore/Generated/module.modulemap "$fwdir/Headers/module.modulemap"
+	# 4. xtool build (the toolkit actool compiles the classic multi-size icon set).
+	(cd mobile/iosApp && PATH="$HOME/Apps/swift/bin:$PATH" xtool dev build --configuration release >/dev/null)
+	$PY -c "import sys; sys.path.insert(0, '$TOOLKIT/tools'); import car_check; p = car_check.check_car(open('mobile/iosApp/xtool/Baluard.app/Assets.car','rb').read()); print('car_check:', p or 'PASSES'); sys.exit(1 if p else 0)"
+	# 5. Stamp, provision, fill team prefix, sign inside-out. No timestamp:
+	# Apple's TSA is unreachable from this host and store builds do not need one.
+	DARWIN_SDK="$HOME/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" XCODE_VERSION=27.2 XCODE_BUILD=27B52 \
+	  $PY "$TOOLKIT/tools/asc.py" stamp mobile/iosApp/xtool/Baluard.app "$build_num"
+	APP_GROUPS=group.app.baluard.mobile ASC_ENTITLEMENTS_PATH=mobile/iosApp/Baluard/Baluard.entitlements ASC_EXPORT_OPTIONS=mobile/iosApp/ExportOptions.plist \
+	  $PY "$TOOLKIT/tools/asc.py" identity mobile/iosApp/xtool/Baluard.app mobile/iosApp/xtool/ship-signing
+	$PY "$TOOLKIT/tools/fill-team-prefix.py" --team CHA7PJT9X2 mobile/iosApp/xtool/Baluard.app
+	SIGN="--pem-file mobile/iosApp/xtool/ship-signing/key.pem --certificate-der-file mobile/iosApp/xtool/ship-signing/cert.der --team-name CHA7PJT9X2 --timestamp-url none"
+	rcodesign sign $SIGN --entitlements-xml-file mobile/iosApp/xtool/ship-signing/BaluardAutoFill-entitlements.plist mobile/iosApp/xtool/Baluard.app/PlugIns/BaluardAutoFill.appex
+	rcodesign sign $SIGN --entitlements-xml-file mobile/iosApp/xtool/ship-signing/entitlements.plist mobile/iosApp/xtool/Baluard.app
+	# 6. Package and validate offline (the validator is App Store ITMS-equivalent).
+	ipa=/tmp/baluard-ios-linux-leg.ipa
+	rm -f "$ipa"; rm -rf /tmp/ipa-stage-linux
+	mkdir -p /tmp/ipa-stage-linux/Payload
+	cp -a mobile/iosApp/xtool/Baluard.app /tmp/ipa-stage-linux/Payload/
+	(cd /tmp/ipa-stage-linux && zip -qry "$ipa" Payload)
+	DARWIN_SDK="$HOME/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" \
+	  $PY "$TOOLKIT/tools/asc.py" validate "$ipa"
+	ipa_ver="$( $PY -c "import zipfile, plistlib; z = zipfile.ZipFile('$ipa'); n = next(n for n in z.namelist() if n.count('/') == 2 and n.endswith('.app/Info.plist')); print(plistlib.loads(z.read(n))['CFBundleShortVersionString'])" )"
+	[[ "$ipa_ver" == "$ws_ver" ]] || fail "packaged ipa is version $ipa_ver, want $ws_ver"
+	if [[ "${IOS_LEG_UPLOAD:-1}" == "1" ]]; then
+	  # Chunked upload with retry backoff: this box's DNS flaps between
+	  # upstream resolvers and asc.py's bare urlopen dies on the first blip.
+	  cat > /tmp/upload-retry.py <<'UP'
+	import importlib.util, sys, time, zipfile, plistlib, hashlib, urllib.request, urllib.error
+	from pathlib import Path
+	spec = importlib.util.spec_from_file_location('asc', sys.argv[1])
+	asc = importlib.util.module_from_spec(spec); spec.loader.exec_module(asc)
+	def resilient(fn, tries=6, delay=5, what=''):
+	    last = None
+	    for i in range(tries):
+	        try: return fn()
+	        except (urllib.error.URLError, OSError) as e:
+	            last = e; print(f'retry {i+1}/{tries} {what}: {e}', flush=True); time.sleep(delay * (i + 1))
+	    sys.exit(f'{what}: failed after {tries} tries: {last}')
+	ipa = Path(sys.argv[2]); data = ipa.read_bytes()
+	with zipfile.ZipFile(ipa) as z:
+	    info_name = next(n for n in z.namelist() if n.count('/') == 2 and n.endswith('.app/Info.plist'))
+	    info = plistlib.loads(z.read(info_name))
+	upload_id = resilient(lambda: asc.call('POST', '/v1/buildUploads', {'data': {'type': 'buildUploads', 'attributes': {'cfBundleShortVersionString': info['CFBundleShortVersionString'], 'cfBundleVersion': info['CFBundleVersion'], 'platform': 'IOS'}, 'relationships': {'app': asc.rel('apps', '6844615233')}}}))['data']['id']
+	print('uploadId', upload_id, flush=True)
+	file = resilient(lambda: asc.call('POST', '/v1/buildUploadFiles', {'data': {'type': 'buildUploadFiles', 'attributes': {'assetType': 'ASSET', 'fileName': ipa.name, 'fileSize': len(data), 'uti': 'com.apple.ipa'}, 'relationships': {'buildUpload': asc.rel('buildUploads', upload_id)}}}))['data']
+	ops = file['attributes']['uploadOperations']
+	for idx, op in enumerate(ops):
+	    part = data[op['offset']:op['offset'] + op['length']]
+	    headers = {h['name']: h['value'] for h in op.get('requestHeaders') or []}
+	    def put():
+	        req = urllib.request.Request(op['url'], data=part, method=op['method'], headers=headers)
+	        with urllib.request.urlopen(req, timeout=600) as resp: return resp.status
+	    print(f'part {idx+1}/{len(ops)} -> ' + str(resilient(put, what=f'part {idx+1}/{len(ops)}')), flush=True)
+	resilient(lambda: asc.call('PATCH', f'/v1/buildUploadFiles/{file["id"]}', {'data': {'type': 'buildUploadFiles', 'id': file['id'], 'attributes': {'uploaded': True, 'sourceFileChecksums': {'file': {'hash': hashlib.md5(data).hexdigest(), 'algorithm': 'MD5'}}}}}), what='checksum patch')
+	state = {}
+	for _ in range(120):
+	    try: state = asc.call('GET', f'/v1/buildUploads/{upload_id}')['data']['attributes']['state']
+	    except SystemExit: time.sleep(10); continue
+	    if state.get('state') in ('COMPLETE', 'FAILED'): break
+	    time.sleep(15)
+	print(f'buildUpload {upload_id}: {state.get("state")}', flush=True)
+	for kind in ('errors', 'warnings', 'infos'):
+	    for item in state.get(kind) or []: print(f'  {kind[:-1]} {item.get("code")}: {item.get("description")}', flush=True)
+	sys.exit(0 if state.get('state') == 'COMPLETE' else 1)
+	UP
+	  ASC_KEY_ID=785T7JSXTB ASC_ISSUER_ID=2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c ASC_KEY_PATH="$ASC_KEY_PATH" \
+	    "$PY" /tmp/upload-retry.py "$TOOLKIT/tools/asc.py" "$ipa"
+	  echo "ios-linux build uploaded; ASC processes it for a few minutes."
+	else
+	  echo "IOS_LEG_UPLOAD=0: skipping upload; ipa at $ipa"
+	fi
+	echo "Post-leg steps (version create/attach, whatsNew, review submit): pylos runbooks/release-ios-linux.md"
+	INNER
+	rm -f /tmp/leg-ios-linux.rc
+	setsid bash -c 'bash -ic "bash /tmp/leg-ios-linux-inner.sh > /tmp/leg-ios-linux.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios-linux.rc"' </dev/null >/dev/null 2>&1 &
+	echo "ios-linux leg launched: poll /tmp/leg-ios-linux.rc (tail /tmp/leg-ios-linux.log)"
+
 legs-status:
 	#!/usr/bin/env bash
 	set -euo pipefail
 	FAILED=0
-	for leg in linux windows android macos ios; do
+	for leg in linux windows android macos ios ios-linux; do
 	  rc="/tmp/leg-$leg.rc"; logf="/tmp/leg-$leg.log"
 	  if [[ -f "$rc" ]]; then
 	    echo "$leg: rc=$(cat "$rc")"
