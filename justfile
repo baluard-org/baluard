@@ -993,7 +993,7 @@ build-ios-linux:
 	fwdir=mobile/iosApp/Frameworks/BaluardCore.xcframework/ios-arm64
 	cp target/aarch64-apple-ios/release/libbaluard_uniffi.a "$fwdir/libbaluard_uniffi.a"
 	cp mobile/iosApp/BaluardCore/Generated/BaluardCoreFFI.h "$fwdir/Headers/BaluardCoreFFI.h"
-	cp mobile/iosApp/BaluardCore/Generated/module.modulemap "$fwdir/Headers/module.modulemap"
+	cp mobile/iosApp/BaluardCore/Generated/BaluardCoreFFI.modulemap "$fwdir/Headers/module.modulemap"
 	# 4. xtool build (the toolkit actool compiles the classic multi-size icon set).
 	(cd mobile/iosApp && PATH="$HOME/Apps/swift/bin:$PATH" xtool dev build --configuration release >/dev/null)
 	$PY -c "import sys; sys.path.insert(0, '$TOOLKIT/tools'); import car_check; p = car_check.check_car(open('mobile/iosApp/xtool/Baluard.app/Assets.car','rb').read()); print('car_check:', p or 'PASSES'); sys.exit(1 if p else 0)"
