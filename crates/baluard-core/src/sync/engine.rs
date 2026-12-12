@@ -6235,9 +6235,15 @@ impl SyncEngine {
                         let o_h = o.hybrid_encryption_public_key.as_ref();
                         let t_h = t.hybrid_encryption_public_key.as_ref();
                         c.hybrid_encryption_public_key = match (b_h, o_h, t_h) {
-                            (Some(_), None, _) | (Some(_), _, None) => return None,
-                            (None, Some(oh), None) => Some(oh.clone()),
-                            (None, None, Some(th)) => Some(th.clone()),
+                            // PQ-1 monotonic merge: a hybrid key never
+                            // legitimately vanishes, so a strip loses to any
+                            // side that still holds the key (BL0017: without
+                            // this the owning device itself can be locked
+                            // out by an unhealed strip of its own key).
+                            (None, None, None) => None,
+                            (_, Some(oh), None) => Some(oh.clone()),
+                            (_, None, Some(th)) => Some(th.clone()),
+                            (Some(bh), None, None) => Some(bh.clone()),
                             (None, Some(oh), Some(th)) => {
                                 if oh == th {
                                     Some(oh.clone())
@@ -6254,16 +6260,16 @@ impl SyncEngine {
                                     return None;
                                 }
                             }
-                            (None, None, None) => None,
                         };
                         // PQ-2 signing key: same ancestor-aware monotonic rules.
                         let b_k = in_base.and_then(|b| b.hybrid_signing_public_key.as_ref());
                         let o_k = o.hybrid_signing_public_key.as_ref();
                         let t_k = t.hybrid_signing_public_key.as_ref();
                         c.hybrid_signing_public_key = match (b_k, o_k, t_k) {
-                            (Some(_), None, _) | (Some(_), _, None) => return None,
-                            (None, Some(ok), None) => Some(ok.clone()),
-                            (None, None, Some(tk)) => Some(tk.clone()),
+                            (None, None, None) => None,
+                            (_, Some(ok), None) => Some(ok.clone()),
+                            (_, None, Some(tk)) => Some(tk.clone()),
+                            (Some(bk), None, None) => Some(bk.clone()),
                             (None, Some(ok), Some(tk)) => {
                                 if ok == tk {
                                     Some(ok.clone())
@@ -6280,7 +6286,6 @@ impl SyncEngine {
                                     return None;
                                 }
                             }
-                            (None, None, None) => None,
                         };
                         c
                     } else {
@@ -10965,6 +10970,24 @@ impl SyncEngine {
             }
         }
 
+        // BL0017: the LOCAL head tree is not evidence (0.14.0 tolerance
+        // stays), but a key it still holds marks the strip as self-healing:
+        // this device republishes the key on its next push.
+        let local_devs: std::collections::HashSet<uuid::Uuid> = match repo
+            .head()
+            .ok()
+            .and_then(|head| head.peel_to_commit().ok())
+        {
+            Some(local_commit) => {
+                let local_tree = local_commit
+                    .tree()
+                    .map_err(|e| SyncError::Git(format!("walk local head: {e}")))?;
+                let (devs, _, _, _) = Self::pq_valid_hybrid_keys_in_tree(repo, &local_tree)?;
+                devs
+            }
+            None => Default::default(),
+        };
+
         for &oid in ordered {
             if has_child.contains(&oid) {
                 continue;
@@ -10979,10 +11002,18 @@ impl SyncEngine {
                 Self::pq_valid_hybrid_keys_in_tree(repo, &tree)?;
             // Devices: only a PRESENT keyless row is a strip; an absent
             // row is offboarding (the old per-commit loop never saw it).
+            // A strip the LOCAL head still carries the key for is
+            // self-healing: this device republishes it on its next push
+            // (BL0017), so it must not refuse (BL0011-DEBUG probes were
+            // removed with that change).
             let stripped_dev = ratchet
                 .hybrid_devices
                 .iter()
-                .find(|d| head_devs_keyless.contains(d) && dev_evidence.contains(d));
+                .find(|d| {
+                    head_devs_keyless.contains(d)
+                        && dev_evidence.contains(d)
+                        && !local_devs.contains(d)
+                });
             // Members: only a LIVE keyless file is a strip; a removed,
             // reset or absent file is legitimate offboarding.
             let stripped_member = ratchet
@@ -10990,9 +11021,6 @@ impl SyncEngine {
                 .iter()
                 .find(|m| head_members_keyless_live.contains(m) && member_evidence.contains(m));
             if let Some(dev_id) = stripped_dev {
-                if std::env::var("BL0011_DEBUG").is_ok() {
-                    eprintln!("BL0011-DEV-REFUSE head={oid} dev={dev_id}");
-                }
                 Self::record_refusal(
                     &self.vault_path,
                     &oid.to_string()[..12],
@@ -11001,9 +11029,6 @@ impl SyncEngine {
                 ratchet.ensure_device_not_downgraded(dev_id, None)?;
             }
             if let Some(member_id) = stripped_member {
-                if std::env::var("BL0011_DEBUG").is_ok() {
-                    eprintln!("BL0011-MEM-REFUSE head={oid} member={member_id}");
-                }
                 Self::record_refusal(
                     &self.vault_path,
                     &oid.to_string()[..12],
@@ -12088,6 +12113,97 @@ mod tests {
         let err = engine
             .check_pq_ratchet_pull(&repo, &[strip, benign])
             .expect_err("strip still present at the head must refuse");
+        assert!(
+            err.to_string().to_lowercase().contains("downgrade"),
+            "expected downgrade refusal, got: {err}"
+        );
+    }
+
+
+    #[test]
+    fn pq_ratchet_pull_tolerates_own_key_strip_local_head_heals() {
+        // BL0017: a tip-level strip of a ratcheted device's key must not
+        // deadlock the owning device. When the LOCAL head tree still
+        // carries a valid key, the strip is self-healing (this device
+        // republishes on push) and the pull proceeds; without the key in
+        // the local head the refusal stands.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let full: serde_json::Value =
+            serde_json::from_str(&reg.to_deterministic_json().unwrap()).unwrap();
+        let mut stripped = full.clone();
+        for entry in stripped
+            .get_mut("devices")
+            .and_then(|d| d.as_object_mut())
+            .expect("devices map")
+            .values_mut()
+        {
+            entry
+                .as_object_mut()
+                .expect("device entry")
+                .remove("hybrid_encryption_public_key");
+        }
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let base = commit_tree(&repo, &full, &[]);
+        let local_tip = commit_tree(&repo, &full, &[base]);
+        let strip = commit_tree(&repo, &stripped, &[base]);
+        let benign = commit_tree(&repo, &stripped, &[strip]);
+
+        // Local head holds the key: the strip is self-healing, pull clean.
+        repo.branch("main", &repo.find_commit(local_tip).unwrap(), false)
+            .unwrap();
+        repo.set_head("refs/heads/main").unwrap();
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        engine
+            .check_pq_ratchet_pull(&repo, &[strip, benign])
+            .expect("own key still in the local head must not refuse");
+
+        // Local head stripped too (e.g. cloned post-strip): refuse.
+        let local_stripped = commit_tree(&repo, &stripped, &[base]);
+        repo.branch("stripped-main", &repo.find_commit(local_stripped).unwrap(), false)
+            .unwrap();
+        repo.set_head("refs/heads/stripped-main").unwrap();
+        let err = engine
+            .check_pq_ratchet_pull(&repo, &[strip, benign])
+            .expect_err("keyless local head must still refuse");
         assert!(
             err.to_string().to_lowercase().contains("downgrade"),
             "expected downgrade refusal, got: {err}"
@@ -20927,6 +21043,80 @@ mod tests {
         let renamed = merged.devices.get(&id_renamed).unwrap();
         assert_eq!(renamed.name, "Laptop");
         assert_eq!(renamed.last_seen_epoch, 9);
+    }
+
+
+    #[test]
+    fn g7_merge_device_registries_adopts_surviving_hybrid_keys() {
+        // BL0017: a hybrid key stripped from one side loses to any side
+        // that still holds it; only keys absent everywhere stay absent.
+        use crate::devices::DeviceRegistry;
+        use crate::vault::manifest::DeviceEntry;
+
+        let id = uuid::Uuid::new_v4();
+        let entry = |id: uuid::Uuid, name: &str, epoch: u64, hyb: Option<&str>| DeviceEntry {
+            device_id: id,
+            name: name.to_string(),
+            encryption_public_key: format!("enc-{id}"),
+            signing_public_key: format!("sig-{id}"),
+            enrolled_at: 100,
+            enrolled_by: None,
+            last_seen_epoch: epoch,
+            hybrid_encryption_public_key: hyb.map(|s| s.to_string()),
+            hybrid_signing_public_key: None,
+            extra: Default::default(),
+        };
+        let reg_with = |hyb: Option<&str>| {
+            let mut r = DeviceRegistry::default();
+            r.devices.insert(id, entry(id, "D", 1, hyb));
+            r
+        };
+
+        // Ours keeps the key while theirs stripped: keep ours.
+        let merged = SyncEngine::merge_device_registries(
+            Some(&reg_with(Some("k1"))),
+            &reg_with(Some("k1")),
+            &reg_with(None),
+        )
+        .expect("ours-surviving merge must succeed");
+        assert_eq!(
+            merged.devices[&id].hybrid_encryption_public_key.as_deref(),
+            Some("k1")
+        );
+
+        // Ours stripped while theirs has a new key: adopt theirs.
+        let merged = SyncEngine::merge_device_registries(
+            Some(&reg_with(Some("k1"))),
+            &reg_with(None),
+            &reg_with(Some("k2")),
+        )
+        .expect("theirs-surviving merge must succeed");
+        assert_eq!(
+            merged.devices[&id].hybrid_encryption_public_key.as_deref(),
+            Some("k2")
+        );
+
+        // Both sides stripped after base: resurrect from base.
+        let merged = SyncEngine::merge_device_registries(
+            Some(&reg_with(Some("k1"))),
+            &reg_with(None),
+            &reg_with(None),
+        )
+        .expect("base-resurrecting merge must succeed");
+        assert_eq!(
+            merged.devices[&id].hybrid_encryption_public_key.as_deref(),
+            Some("k1")
+        );
+
+        // Two different live keys with no base: genuine conflict.
+        assert!(
+            SyncEngine::merge_device_registries(
+                None,
+                &reg_with(Some("k1")),
+                &reg_with(Some("k2")),
+            )
+            .is_none()
+        );
     }
 
     #[test]
