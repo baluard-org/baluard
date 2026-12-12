@@ -197,12 +197,22 @@ if [[ $DO_REGEN_BINDINGS -eq 1 ]]; then
 fi
 
 # ── Step 1c: auto-regenerate bindings if the Rust API drifted past the commit ─
-BINDING="$MOBILE_DIR/shared/src/commonMain/kotlin/xyz/actitud/baluard/baluard_uniffi.kt"
+BINDING="$MOBILE_DIR/shared/src/androidMain/kotlin/app/baluard/mobile/uniffi/baluard_uniffi.kt"
 LIB_RS="$REPO_ROOT/crates/baluard-uniffi/src/lib.rs"
 UNIFFI_TOML="$REPO_ROOT/crates/baluard-uniffi/src/uniffi.toml"
-if [[ ! -f "$BINDING" ]] || [[ "$LIB_RS" -nt "$BINDING" ]] || [[ "$UNIFFI_TOML" -nt "$BINDING" ]]; then
-  echo "==> Rust API newer than (or missing) committed binding -> regenerating..."
-  "$SCRIPT_DIR/regen-bindings.sh"
+# Auto-regen is Darwin-only: the pinned uniffi-bindgen emits a different
+# Kotlin layout on Linux (indented block bodies, no column-0 facade),
+# which silently breaks the committed KMP bridge parse (2026-12-12
+# incident). Linux developers must run regen-bindings.sh deliberately.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  if [[ ! -f "$BINDING" ]] || [[ "$LIB_RS" -nt "$BINDING" ]] || [[ "$UNIFFI_TOML" -nt "$BINDING" ]]; then
+    echo "==> Rust API newer than (or missing) committed binding -> regenerating..."
+    "$SCRIPT_DIR/regen-bindings.sh"
+    echo
+  fi
+elif [[ "$LIB_RS" -nt "$BINDING" ]] || [[ "$UNIFFI_TOML" -nt "$BINDING" ]]; then
+  echo "==> [warn] Rust API looks newer than the committed binding; skipping auto-regen on Linux."
+  echo "    Run mobile/scripts/regen-bindings.sh deliberately if you changed the API."
   echo
 fi
 
