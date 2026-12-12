@@ -30,13 +30,7 @@ impl BitbucketProvider {
     }
 
     pub fn with_config(config: ProviderConfig) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent(format!("Baluard/{}", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = super::types::provider_http_client();
         Self { http, config }
     }
 
@@ -489,7 +483,11 @@ impl ForgeProvider for BitbucketProvider {
                 let page_repos: Vec<(serde_json::Value, Option<(Option<String>, Option<String>)>)> = {
                     let mut tasks = tokio::task::JoinSet::new();
                     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
-                    for r in arr {
+                    // Probes race, but the caller-facing order must stay the
+                    // API's listing order, so carry the index through the
+                    // JoinSet and re-sort after join (completion order is
+                    // scheduler-dependent).
+                    for (probe_idx, r) in arr.into_iter().enumerate() {
                         let http = self.http.clone();
                         let api_base = api_base.clone();
                         let token_clone = token.clone();
@@ -500,17 +498,21 @@ impl ForgeProvider for BitbucketProvider {
                                 let marker =
                                     Self::read_marker(&http, &api_base, &token_clone, &full_name)
                                         .await;
-                                (r, marker)
+                                (probe_idx, r, marker)
                             });
                         }
                     }
                     let mut results = Vec::new();
                     while let Some(res) = tasks.join_next().await {
-                        if let Ok((r, marker)) = res {
-                            results.push((r, marker));
+                        if let Ok((probe_idx, r, marker)) = res {
+                            results.push((probe_idx, r, marker));
                         }
                     }
+                    results.sort_by_key(|(probe_idx, _, _)| *probe_idx);
                     results
+                        .into_iter()
+                        .map(|(_, r, marker)| (r, marker))
+                        .collect()
                 };
 
                 for (r, marker) in page_repos {
