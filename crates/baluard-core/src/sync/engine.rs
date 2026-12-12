@@ -8345,9 +8345,13 @@ impl SyncEngine {
                 &mut roster_cache,
                 &mut tree_cache,
             )?;
-            self.check_pq_ratchet_in_commit(repo, &commit)?;
         }
 
+
+        // BL0011: the PQ ratchet refusal evaluates the incoming set's net
+        // result at its heads, never per historical commit - healed strips
+        // inside the range must not brick the pull.
+        self.check_pq_ratchet_pull(repo, &ordered)?;
         Ok(ordered.len())
     }
 
@@ -10782,115 +10786,41 @@ impl SyncEngine {
         new_reg.devices.contains_key(&signer_id)
     }
 
-    /// True when any parent commit's roster carries a valid hybrid key for
-    /// the device: evidence the key reached remote history, so a tree
-    /// without it is a strip. A key that was only ever published locally
-    /// (own roster bump ahead of a blocked push, approve_join, intro) has
-    /// no parent evidence, which is what lets a fresh PQ upgrade merge
-    /// instead of deadlocking (the 0.14.0 phone deadlock).
-    fn hybrid_key_in_commit_parents(
+    /// Hybrid-key presence in a tree: device ids with a valid registry
+    /// key, member ids with a valid live-file key, member ids whose live
+    /// file exists WITHOUT a valid key, and device ids whose registry row
+    /// exists WITHOUT a valid key. Absent rows and files are legitimate
+    /// offboarding, never strips (parity with the old per-commit loops,
+    /// which only saw rows present in the incoming tree).
+    fn pq_valid_hybrid_keys_in_tree(
         repo: &Repository,
-        commit: &git2::Commit<'_>,
-        dev_id: &uuid::Uuid,
-    ) -> Result<bool, BaluardError> {
-        for i in 0..commit.parent_count() {
-            let parent = commit
-                .parent(i)
-                .map_err(|e| SyncError::Git(format!("parent {i}: {e}")))?;
-            let parent_tree = parent
-                .tree()
-                .map_err(|e| SyncError::Git(format!("parent tree: {e}")))?;
-            if let Some(bytes) = Self::tree_blob_bytes(repo, &parent_tree, "meta/devices.json")?
-                && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
-                && let Some(entry) = reg.devices.get(dev_id)
-                && let Some(h) = entry.hybrid_encryption_public_key.as_deref()
-                && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Member variant of [`Self::hybrid_key_in_commit_parents`], reading the
-    /// same member file path from each parent's members tree.
-    fn member_hybrid_key_in_commit_parents(
-        repo: &Repository,
-        commit: &git2::Commit<'_>,
-        member_file: &str,
-    ) -> Result<bool, BaluardError> {
-        let path = format!("{}/{member_file}", crate::vault::members::MEMBERS_DIR);
-        for i in 0..commit.parent_count() {
-            let parent = commit
-                .parent(i)
-                .map_err(|e| SyncError::Git(format!("parent {i}: {e}")))?;
-            let parent_tree = parent
-                .tree()
-                .map_err(|e| SyncError::Git(format!("parent tree: {e}")))?;
-            if let Some(bytes) = Self::tree_blob_bytes(repo, &parent_tree, &path)?
-                && let Ok(member) =
-                    serde_json::from_slice::<crate::vault::members::MemberFile>(&bytes)
-                && let Some(h) = member.identity_hybrid_wrap_pubkey.as_deref()
-                && crate::vault::pq_ratchet::decode_hybrid_pubkey_hex(h).is_some()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn check_pq_ratchet_in_commit(
-        &self,
-        repo: &Repository,
-        commit: &git2::Commit<'_>,
-    ) -> Result<(), BaluardError> {
-        // No empty-state early return: the observation pass below must run
-        // on fresh clones too, or a cloned vault never starts the grace
-        // clock from roster history (review F4). Hybrid-device records
-        // themselves are only written by the pull-path observation of
-        // remote trees and by the publishing flows, never here. The
-        // downgrade checks are no-ops on empty state, so running them is
-        // free.
-        let mut ratchet =
-            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
-        let tree = commit
-            .tree()
-            .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
-        let mut ratchet_dirty = false;
-        if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
+        tree: &git2::Tree<'_>,
+    ) -> Result<
+        (
+            std::collections::HashSet<uuid::Uuid>,
+            std::collections::HashSet<uuid::Uuid>,
+            std::collections::HashSet<uuid::Uuid>,
+            std::collections::HashSet<uuid::Uuid>,
+        ),
+        BaluardError,
+    > {
+        let mut devs = std::collections::HashSet::new();
+        let mut members = std::collections::HashSet::new();
+        let mut members_keyless_live = std::collections::HashSet::new();
+        let mut devs_keyless = std::collections::HashSet::new();
+        if let Some(bytes) = Self::tree_blob_bytes(repo, tree, "meta/devices.json")?
             && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
         {
             for (dev_id, entry) in &reg.devices {
-                let h = entry
+                if entry
                     .hybrid_encryption_public_key
                     .as_deref()
-                    .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
-                if h.is_none()
-                    && ratchet.is_device_ratcheted(dev_id)
-                    && !Self::hybrid_key_in_commit_parents(repo, commit, dev_id)?
-                {
-                    // The key never reached remote history (own roster
-                    // bump still waiting on a blocked push, approve_join,
-                    // intro), so an incoming tree without it is not a
-                    // strip and must not deadlock pulls. The merge
-                    // restores it once the cycle heals.
-                    continue;
-                }
-                ratchet.ensure_device_not_downgraded(dev_id, h.as_deref())?;
-                // PQ-2: the first roster observation of any ML-DSA signing
-                // key starts the 90-day Ed25519-only grace clock, sticky.
-                if entry
-                    .hybrid_signing_public_key
-                    .as_deref()
-                    .map(crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex)
+                    .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
                     .is_some()
                 {
-                    ratchet_dirty |= ratchet.observe_pq_signing(
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs(),
-                    );
+                    devs.insert(*dev_id);
+                } else {
+                    devs_keyless.insert(*dev_id);
                 }
             }
         }
@@ -10903,8 +10833,7 @@ impl SyncEngine {
                 let Some(entry) = members_tree.get(i) else {
                     continue;
                 };
-                let Ok(name) = entry.name() else { continue };
-                if !name.ends_with(".json") || entry.kind() != Some(git2::ObjectType::Blob) {
+                if entry.kind() != Some(git2::ObjectType::Blob) {
                     continue;
                 }
                 let Ok(blob) = repo.find_blob(entry.id()) else {
@@ -10915,21 +10844,173 @@ impl SyncEngine {
                 else {
                     continue;
                 };
-                if member.removed.is_none() && member.reset.is_none() {
-                    let h = member
-                        .identity_hybrid_wrap_pubkey
-                        .as_deref()
-                        .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex);
-                    if h.is_none()
-                        && ratchet.is_member_ratcheted(&member.id)
-                        && !Self::member_hybrid_key_in_commit_parents(repo, commit, name)?
-                    {
-                        continue;
-                    }
-                    ratchet.ensure_member_not_downgraded(&member.id, h.as_deref())?;
+                if member.removed.is_some() || member.reset.is_some() {
+                    continue;
+                }
+                if member
+                    .identity_hybrid_wrap_pubkey
+                    .as_deref()
+                    .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                    .is_some()
+                {
+                    members.insert(member.id);
+                } else {
+                    members_keyless_live.insert(member.id);
                 }
             }
         }
+        Ok((devs, members, members_keyless_live, devs_keyless))
+    }
+
+    /// Pull-time PQ ratchet check over the whole incoming commit set
+    /// (BL0011). The old per-commit refusal bricked ratcheted devices on
+    /// historical strips that later commits had already healed: four
+    /// healed devices.json strips (2026-12-03..12-06 in the live vault)
+    /// made every pull die with "post-quantum downgrade" at the first
+    /// strip commit. Refusal evaluates the set's heads (commits with no
+    /// child in the set) against remote-side evidence only: ratcheted AND
+    /// the head tree lacks a valid hybrid key AND a valid key appears in
+    /// some incoming tree or boundary-parent tree (a set member's parent
+    /// outside the set). Local HEAD is deliberately not evidence: an
+    /// unpublished local bump must stay tolerated (the 0.14.0 deadlock).
+    /// The per-commit pass keeps only the PQ-2 grace-clock observation.
+    fn check_pq_ratchet_pull(
+        &self,
+        repo: &Repository,
+        ordered: &[git2::Oid],
+    ) -> Result<(), BaluardError> {
+        if ordered.is_empty() {
+            return Ok(());
+        }
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&self.vault_path)?;
+        let set: std::collections::HashSet<git2::Oid> = ordered.iter().copied().collect();
+        let mut ratchet_dirty = false;
+
+        let mut dev_evidence: std::collections::HashSet<uuid::Uuid> = Default::default();
+        let mut member_evidence: std::collections::HashSet<uuid::Uuid> = Default::default();
+
+        // Boundary parents: parents of set members that are not in the
+        // set (the merge-base side). Their trees count as evidence.
+        let mut boundary: std::collections::HashSet<git2::Oid> = Default::default();
+        for &oid in ordered {
+            if let Ok(c) = repo.find_commit(oid) {
+                for i in 0..c.parent_count() {
+                    if let Ok(pid) = c.parent_id(i)
+                        && !set.contains(&pid)
+                    {
+                        boundary.insert(pid);
+                    }
+                }
+            }
+        }
+
+        // Incoming commits: evidence plus the PQ-2 grace-clock observation
+        // (sticky; wall-clock based, as before).
+        for &oid in ordered {
+            let commit = repo
+                .find_commit(oid)
+                .map_err(|e| SyncError::Git(format!("walk commit: {e}")))?;
+            let tree = commit
+                .tree()
+                .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+            let (devs, members, _, _) = Self::pq_valid_hybrid_keys_in_tree(repo, &tree)?;
+            dev_evidence.extend(devs);
+            member_evidence.extend(members);
+            if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
+                && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
+            {
+                for entry in reg.devices.values() {
+                    if entry
+                        .hybrid_signing_public_key
+                        .as_deref()
+                        .map(crate::vault::pq_ratchet::decode_pq_signing_pubkey_hex)
+                        .is_some()
+                    {
+                        ratchet_dirty |= ratchet.observe_pq_signing(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs(),
+                        );
+                    }
+                }
+            }
+        }
+        for &oid in &boundary {
+            let commit = repo
+                .find_commit(oid)
+                .map_err(|e| SyncError::Git(format!("walk boundary: {e}")))?;
+            let tree = commit
+                .tree()
+                .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+            let (devs, members, _, _) = Self::pq_valid_hybrid_keys_in_tree(repo, &tree)?;
+            dev_evidence.extend(devs);
+            member_evidence.extend(members);
+        }
+
+        // Heads: commits in the set with no child in the set.
+        let mut has_child = std::collections::HashSet::new();
+        for &oid in ordered {
+            if let Ok(c) = repo.find_commit(oid) {
+                for i in 0..c.parent_count() {
+                    if let Ok(pid) = c.parent_id(i)
+                        && set.contains(&pid)
+                    {
+                        has_child.insert(pid);
+                    }
+                }
+            }
+        }
+
+        for &oid in ordered {
+            if has_child.contains(&oid) {
+                continue;
+            }
+            let commit = repo
+                .find_commit(oid)
+                .map_err(|e| SyncError::Git(format!("walk head: {e}")))?;
+            let tree = commit
+                .tree()
+                .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+            let (_head_devs, _head_members, head_members_keyless_live, head_devs_keyless) =
+                Self::pq_valid_hybrid_keys_in_tree(repo, &tree)?;
+            // Devices: only a PRESENT keyless row is a strip; an absent
+            // row is offboarding (the old per-commit loop never saw it).
+            let stripped_dev = ratchet
+                .hybrid_devices
+                .iter()
+                .find(|d| head_devs_keyless.contains(d) && dev_evidence.contains(d));
+            // Members: only a LIVE keyless file is a strip; a removed,
+            // reset or absent file is legitimate offboarding.
+            let stripped_member = ratchet
+                .hybrid_members
+                .iter()
+                .find(|m| head_members_keyless_live.contains(m) && member_evidence.contains(m));
+            if let Some(dev_id) = stripped_dev {
+                if std::env::var("BL0011_DEBUG").is_ok() {
+                    eprintln!("BL0011-DEV-REFUSE head={oid} dev={dev_id}");
+                }
+                Self::record_refusal(
+                    &self.vault_path,
+                    &oid.to_string()[..12],
+                    "post-quantum downgrade refused (BL0011)",
+                );
+                ratchet.ensure_device_not_downgraded(dev_id, None)?;
+            }
+            if let Some(member_id) = stripped_member {
+                if std::env::var("BL0011_DEBUG").is_ok() {
+                    eprintln!("BL0011-MEM-REFUSE head={oid} member={member_id}");
+                }
+                Self::record_refusal(
+                    &self.vault_path,
+                    &oid.to_string()[..12],
+                    "post-quantum downgrade refused (BL0011)",
+                );
+                ratchet.ensure_member_not_downgraded(member_id, None)?;
+            }
+        }
+
         if ratchet_dirty {
             let _ = ratchet.save(&self.vault_path);
         }
@@ -11605,11 +11686,10 @@ mod tests {
             &[],
         );
         let strip_id = commit_tree(&repo, &stripped, &[parent_id]);
-        let commit = repo.find_commit(strip_id).unwrap();
 
         let engine = SyncEngine::new(&vault, "other-device", None);
         let err = engine
-            .check_pq_ratchet_in_commit(&repo, &commit)
+            .check_pq_ratchet_pull(&repo, &[strip_id])
             .expect_err("strip must be refused");
         let msg = err.to_string();
         assert!(
@@ -11671,11 +11751,9 @@ mod tests {
         let commit_id = repo
             .commit(Some("HEAD"), &sig, &sig, "strip", &tree, &[])
             .unwrap();
-        let commit = repo.find_commit(commit_id).unwrap();
-
         let engine = SyncEngine::new(&vault, "other-device", None);
         engine
-            .check_pq_ratchet_in_commit(&repo, &commit)
+            .check_pq_ratchet_pull(&repo, &[commit_id])
             .expect("a key with no remote history must not refuse pulls");
     }
 
@@ -11743,11 +11821,10 @@ mod tests {
         let side_a = commit_tree(&repo, &full, &[base]);
         let side_b = commit_tree(&repo, &stripped, &[base]);
         let merge = commit_tree(&repo, &stripped, &[side_a, side_b]);
-        let commit = repo.find_commit(merge).unwrap();
 
         let engine = SyncEngine::new(&vault, "other-device", None);
         let err = engine
-            .check_pq_ratchet_in_commit(&repo, &commit)
+            .check_pq_ratchet_pull(&repo, &[merge])
             .expect_err("merge-side strip must be refused");
         assert!(err.to_string().to_lowercase().contains("downgrade"));
     }
@@ -11808,19 +11885,219 @@ mod tests {
         };
         let parent_id = commit_tree(&repo, &member_json, &[]);
         let strip_id = commit_tree(&repo, &member_stripped, &[parent_id]);
-        let commit = repo.find_commit(strip_id).unwrap();
         let engine = SyncEngine::new(&vault, "other-device", None);
         let err = engine
-            .check_pq_ratchet_in_commit(&repo, &commit)
+            .check_pq_ratchet_pull(&repo, &[strip_id])
             .expect_err("member strip must be refused");
         assert!(err.to_string().to_lowercase().contains("downgrade"));
 
         // The never-published shape: no parents, so no evidence, no refusal.
         let root_id = commit_tree(&repo, &member_stripped, &[]);
-        let commit = repo.find_commit(root_id).unwrap();
         engine
-            .check_pq_ratchet_in_commit(&repo, &commit)
+            .check_pq_ratchet_pull(&repo, &[root_id])
             .expect("unpublished member key must not refuse");
+    }
+
+    #[test]
+    fn pq_ratchet_healed_history_pulls_clean() {
+        // BL0011 regression: a strip healed by a later commit in the same
+        // pull range must not refuse. Only the heads matter.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let full: serde_json::Value =
+            serde_json::from_str(&reg.to_deterministic_json().unwrap()).unwrap();
+        let mut stripped = full.clone();
+        for entry in stripped
+            .get_mut("devices")
+            .and_then(|d| d.as_object_mut())
+            .expect("devices map")
+            .values_mut()
+        {
+            entry
+                .as_object_mut()
+                .expect("device entry")
+                .remove("hybrid_encryption_public_key");
+        }
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let base = commit_tree(&repo, &full, &[]);
+        let strip = commit_tree(&repo, &stripped, &[base]);
+        let healed = commit_tree(&repo, &full, &[strip]);
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        engine
+            .check_pq_ratchet_pull(&repo, &[strip, healed])
+            .expect("healed strip inside the range must not refuse");
+        engine
+            .check_pq_ratchet_pull(&repo, &[healed])
+            .expect("pulling straight to the healed tip must not refuse");
+    }
+
+    #[test]
+    fn pq_ratchet_refuses_strip_then_benign() {
+        // A strip still present at the head refuses even when the strip
+        // commit is buried mid-range: the head lacks the key while the
+        // boundary parent carried it. Kills a naive parent-of-head
+        // tolerance.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let full: serde_json::Value =
+            serde_json::from_str(&reg.to_deterministic_json().unwrap()).unwrap();
+        let mut stripped = full.clone();
+        for entry in stripped
+            .get_mut("devices")
+            .and_then(|d| d.as_object_mut())
+            .expect("devices map")
+            .values_mut()
+        {
+            entry
+                .as_object_mut()
+                .expect("device entry")
+                .remove("hybrid_encryption_public_key");
+        }
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let base = commit_tree(&repo, &full, &[]);
+        let strip = commit_tree(&repo, &stripped, &[base]);
+        let benign = commit_tree(&repo, &stripped, &[strip]);
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        let err = engine
+            .check_pq_ratchet_pull(&repo, &[strip, benign])
+            .expect_err("strip still present at the head must refuse");
+        assert!(
+            err.to_string().to_lowercase().contains("downgrade"),
+            "expected downgrade refusal, got: {err}"
+        );
+    }
+
+    #[test]
+    fn pq_ratchet_pull_observes_pq_signing_clock() {
+        // The observation pass runs even when refusal does not: a fresh
+        // ratchet starts the 90-day Ed25519-only grace clock from roster
+        // history (review F4).
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let mut full: serde_json::Value =
+            serde_json::from_str(&reg.to_deterministic_json().unwrap()).unwrap();
+        // enroll_with_hybrid_id has no signing-key slot; inject the ML-DSA
+        // key directly so the observation pass sees it.
+        full["devices"][dev_id.to_string()]["hybrid_signing_public_key"] =
+            serde_json::Value::String("05".repeat(1952));
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let blob = repo.blob(&serde_json::to_vec(&full).unwrap()).unwrap();
+        let mut meta_tb = repo.treebuilder(None).unwrap();
+        meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+        let meta_id = meta_tb.write().unwrap();
+        let mut root_tb = repo.treebuilder(None).unwrap();
+        root_tb.insert("meta", meta_id, 0o040000).unwrap();
+        let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+        let sig = git2::Signature::now("t", "t@example.org").unwrap();
+        let commit_id = repo
+            .commit(Some("HEAD"), &sig, &sig, "vault update", &tree, &[])
+            .unwrap();
+
+        let before =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        assert!(before.pq_sig_started_at.is_none());
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        engine
+            .check_pq_ratchet_pull(&repo, &[commit_id])
+            .expect("observation-only pull must not refuse");
+        let after =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        assert!(
+            after.pq_sig_started_at.is_some(),
+            "grace clock must start from roster history"
+        );
     }
 
     #[test]
