@@ -4643,7 +4643,9 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = { uniffiObj.`transportProtocol`() }
+      val makeCall = { ->
+        uniffiObj.`transportProtocol`()
+      }
       val writeReturn = { value: MobileTransportProtocol ->
         uniffiOutReturn.setValue(FfiConverterTypeMobileTransportProtocol.lower(value))
       }
@@ -4658,7 +4660,9 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = { uniffiObj.`supportsExtendedApdu`() }
+      val makeCall = { ->
+        uniffiObj.`supportsExtendedApdu`()
+      }
       val writeReturn = { value: kotlin.Boolean -> uniffiOutReturn.setValue(FfiConverterBoolean.lower(value)) }
       uniffiTraitInterfaceCallWithError(
         uniffiCallStatus,
@@ -4677,9 +4681,10 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = {  uniffiObj.`transceive`(
-        FfiConverterByteArray.lift(`request`),
-      )
+      val makeCall = { ->
+        uniffiObj.`transceive`(
+          FfiConverterByteArray.lift(`request`),
+        )
       }
       val writeReturn = { value: kotlin.ByteArray -> uniffiOutReturn.setValue(FfiConverterByteArray.lower(value)) }
       uniffiTraitInterfaceCallWithError(
@@ -4699,9 +4704,10 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = {  uniffiObj.`write`(
-        FfiConverterByteArray.lift(`report`),
-      )
+      val makeCall = { ->
+        uniffiObj.`write`(
+          FfiConverterByteArray.lift(`report`),
+        )
       }
       val writeReturn = { _: Unit -> Unit }
       uniffiTraitInterfaceCallWithError(
@@ -4720,7 +4726,9 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = { uniffiObj.`read`() }
+      val makeCall = { ->
+        uniffiObj.`read`()
+      }
       val writeReturn = { value: kotlin.ByteArray -> uniffiOutReturn.setValue(FfiConverterByteArray.lower(value)) }
       uniffiTraitInterfaceCallWithError(
         uniffiCallStatus,
@@ -4738,7 +4746,9 @@ internal object uniffiCallbackInterfaceMobileHardwareTransport {
       uniffiCallStatus: UniffiRustCallStatus,
     ) {
       val uniffiObj = FfiConverterTypeMobileHardwareTransport.handleMap.get(uniffiHandle)
-      val makeCall = { uniffiObj.`shutdown`() }
+      val makeCall = { ->
+        uniffiObj.`shutdown`()
+      }
       val writeReturn = { _: Unit -> Unit }
       uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
     }
@@ -5024,7 +5034,9 @@ open class MobileTether :
     this(
       UniffiWithHandle,
       uniffiRustCall { _status ->
-        UniffiLib.uniffi_baluard_uniffi_fn_constructor_mobiletether_new(_status)
+        UniffiLib.uniffi_baluard_uniffi_fn_constructor_mobiletether_new(
+          _status,
+        )
       },
     )
 
@@ -11656,6 +11668,7 @@ sealed class BaluardException : kotlin.Exception() {
  */
 public object FfiConverterTypeBaluardError : FfiConverterRustBuffer<BaluardException> {
   override fun read(buf: ByteBuffer): BaluardException =
+
     when (buf.getInt()) {
       1 -> {
         BaluardException.Network(
@@ -11726,69 +11739,91 @@ public object FfiConverterTypeBaluardError : FfiConverterRustBuffer<BaluardExcep
 
   override fun allocationSize(value: BaluardException): ULong =
     when (value) {
-      is BaluardException.Network -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.Network -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.Provider -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.Provider -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.WrongPassword -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL
-      )
+      is BaluardException.WrongPassword -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL
+        )
+      }
 
-      is BaluardException.DeviceUnpaired -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.DeviceUnpaired -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.NotFound -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.NotFound -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.Crypto -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.Crypto -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.Vault -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.Vault -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.SecurityKey -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.SecurityKey -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.SecurityKeyRequired -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL
-      )
+      is BaluardException.SecurityKeyRequired -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL
+        )
+      }
 
-      is BaluardException.Creation -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.Creation -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
 
-      is BaluardException.InvalidInput -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`detail`)
-      )
+      is BaluardException.InvalidInput -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`detail`)
+        )
+      }
     }
 
   override fun write(
@@ -11972,6 +12007,7 @@ sealed class TetherException : kotlin.Exception() {
  */
 public object FfiConverterTypeTetherError : FfiConverterRustBuffer<TetherException> {
   override fun read(buf: ByteBuffer): TetherException =
+
     when (buf.getInt()) {
       1 -> {
         TetherException.Failed(
@@ -11986,11 +12022,13 @@ public object FfiConverterTypeTetherError : FfiConverterRustBuffer<TetherExcepti
 
   override fun allocationSize(value: TetherException): ULong =
     when (value) {
-      is TetherException.Failed -> (
-        // Add the size for the Int that specifies the variant plus the size needed for all fields
-        4UL +
-          FfiConverterString.allocationSize(value.`reason`)
-      )
+      is TetherException.Failed -> {
+        (
+          // Add the size for the Int that specifies the variant plus the size needed for all fields
+          4UL +
+            FfiConverterString.allocationSize(value.`reason`)
+        )
+      }
     }
 
   override fun write(
@@ -12227,7 +12265,9 @@ public object FfiConverterSequenceTypeMobileRepo : FfiConverterRustBuffer<List<M
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `backgroundFetch`(`path`: kotlin.String): kotlin.Boolean =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_background_fetch(FfiConverterString.lower(`path`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_background_fetch(
+      FfiConverterString.lower(`path`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_i8(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_i8(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_i8(future) },
@@ -12421,7 +12461,10 @@ suspend fun `enrollDeviceWithPhrase`(
 fun `generatePassphrase`(`config`: PassphraseConfig): kotlin.String =
   FfiConverterString.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_passphrase(FfiConverterTypePassphraseConfig.lower(`config`), _status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_passphrase(
+        FfiConverterTypePassphraseConfig.lower(`config`),
+        _status,
+      )
     },
   )
 
@@ -12433,7 +12476,10 @@ fun `generatePassphrase`(`config`: PassphraseConfig): kotlin.String =
 fun `generatePassword`(`config`: PasswordConfig): kotlin.String =
   FfiConverterString.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_password(FfiConverterTypePasswordConfig.lower(`config`), _status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_password(
+        FfiConverterTypePasswordConfig.lower(`config`),
+        _status,
+      )
     },
   )
 
@@ -12445,7 +12491,9 @@ fun `generatePassword`(`config`: PasswordConfig): kotlin.String =
 fun `generateRecoveryPhrase`(): MobileRecoveryPhrase =
   FfiConverterTypeMobileRecoveryPhrase.lift(
     uniffiRustCallWithError(BaluardException) { _status ->
-      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(_status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_generate_recovery_phrase(
+        _status,
+      )
     },
   )
 
@@ -12459,7 +12507,9 @@ fun `generateRecoveryPhrase`(): MobileRecoveryPhrase =
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `gitHostkeyTrust`(`attemptId`: kotlin.String): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_git_hostkey_trust(FfiConverterString.lower(`attemptId`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_git_hostkey_trust(
+      FfiConverterString.lower(`attemptId`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
@@ -12500,14 +12550,19 @@ suspend fun `gitProbe`(
  */
 fun `initDataDir`(`dataDir`: kotlin.String) =
   uniffiRustCall { _status ->
-    UniffiLib.uniffi_baluard_uniffi_fn_func_init_data_dir(FfiConverterString.lower(`dataDir`), _status)
+    UniffiLib.uniffi_baluard_uniffi_fn_func_init_data_dir(
+      FfiConverterString.lower(`dataDir`),
+      _status,
+    )
   }
 
 @Throws(BaluardException::class)
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `listVaultRepos`(`provider`: MobileProvider): List<MobileRepo> =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_list_vault_repos(FfiConverterTypeMobileProvider.lower(`provider`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_list_vault_repos(
+      FfiConverterTypeMobileProvider.lower(`provider`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
@@ -12523,7 +12578,9 @@ suspend fun `listVaultRepos`(`provider`: MobileProvider): List<MobileRepo> =
 fun `mobileVersion`(): kotlin.UInt =
   FfiConverterUInt.lift(
     uniffiRustCall { _status ->
-      UniffiLib.uniffi_baluard_uniffi_fn_func_mobile_version(_status)
+      UniffiLib.uniffi_baluard_uniffi_fn_func_mobile_version(
+        _status,
+      )
     },
   )
 
@@ -12566,7 +12623,9 @@ suspend fun `openSharedGuest`(
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `openVault`(`path`: kotlin.String): MobileVault =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_open_vault(FfiConverterString.lower(`path`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_open_vault(
+      FfiConverterString.lower(`path`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
@@ -12580,7 +12639,9 @@ suspend fun `openVault`(`path`: kotlin.String): MobileVault =
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `providerDisconnect`(`provider`: MobileProvider) =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_provider_disconnect(FfiConverterTypeMobileProvider.lower(`provider`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_provider_disconnect(
+      FfiConverterTypeMobileProvider.lower(`provider`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
@@ -12657,7 +12718,10 @@ fun `recoverySheetBytes`(
 @Throws(BaluardException::class)
 fun `setTokenEncryptionKey`(`key`: kotlin.ByteArray) =
   uniffiRustCallWithError(BaluardException) { _status ->
-    UniffiLib.uniffi_baluard_uniffi_fn_func_set_token_encryption_key(FfiConverterByteArray.lower(`key`), _status)
+    UniffiLib.uniffi_baluard_uniffi_fn_func_set_token_encryption_key(
+      FfiConverterByteArray.lower(`key`),
+      _status,
+    )
   }
 
 @Throws(BaluardException::class)
@@ -12713,7 +12777,9 @@ suspend fun `webOauthStart`(
 @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
 suspend fun `webOauthStatus`(`provider`: MobileProvider): kotlin.String =
   uniffiRustCallAsync(
-    UniffiLib.uniffi_baluard_uniffi_fn_func_web_oauth_status(FfiConverterTypeMobileProvider.lower(`provider`)),
+    UniffiLib.uniffi_baluard_uniffi_fn_func_web_oauth_status(
+      FfiConverterTypeMobileProvider.lower(`provider`),
+    ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
     { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
     { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
