@@ -34,9 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -156,7 +153,6 @@ fun ConflictResolutionPanel(
                     Spacer(Modifier.height(16.dp))
                     TextButton(
                         onClick = { showFiles = !showFiles },
-                        modifier = Modifier.semantics { role = Role.Button },
                     ) {
                         Icon(
                             imageVector = if (showFiles) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
@@ -246,13 +242,6 @@ fun ConflictResolutionPanel(
                             strokeWidth = 3.dp,
                         )
                     }
-                } else if (conflict.reason == "unknown") {
-                    // A structural failure (timeout, repo error) — offering
-                    // a destructive pick here would be dishonest. Retry
-                    // re-runs the FFI fetch; the next sync re-runs the cycle.
-                    TextButton(onClick = onRetry) {
-                        Text(t("conflict.retry"))
-                    }
                 } else {
                     // The unpicked side is overwritten everywhere — say it
                     // before the user commits to a button.
@@ -277,6 +266,15 @@ fun ConflictResolutionPanel(
                             text = t("conflict.keepBoth"),
                             onClick = { onVerdict(ConflictVerdict.KEEP_BOTH) },
                         )
+                    }
+                    if (conflict.reason == "unknown") {
+                        // The details fetch failed, but raw-blob verdicts
+                        // never decrypt: the pick stays safe. Retry re-runs
+                        // the fetch for fresher details.
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onRetry) {
+                            Text(t("conflict.retry"))
+                        }
                     }
                 }
             }
@@ -304,6 +302,12 @@ private fun pickBody(c: PendingConflictDto): String = when (c.reason) {
     "unreadable" ->
         if (c.name.isNullOrBlank()) t("conflict.unreadableBodyNoName")
         else t("conflict.unreadableBody", c.name)
+    "meta_dispute" -> {
+        val label = c.files.firstOrNull { it.kind == "vault_file" }
+            ?.let { friendlyVaultFileLabel(it.path) }
+        if (label.isNullOrBlank()) t("conflict.bodyNoName")
+        else t("conflict.body", label)
+    }
     "unknown" -> t("conflict.unknownBody")
     else ->
         if (c.name.isNullOrBlank()) t("conflict.bodyNoName")

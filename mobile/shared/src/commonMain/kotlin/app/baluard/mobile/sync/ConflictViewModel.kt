@@ -32,12 +32,19 @@ class ConflictViewModel {
     var error by mutableStateOf<String?>(null)
         private set
 
+    private var lastKey: String? = null
+
     /** Poll the head pending conflict. Cheap local FFI call. */
     suspend fun refresh(vault: MobileVaultInterface) {
         if (resolving) return
         val dto = parsePendingConflict(
             runCatching { vault.getPendingConflictDetails() }.getOrElse { return },
         )
+        // A stale "could not apply" hint must not haunt the next head
+        // conflict; keep it while the same conflict is on screen.
+        val key = dto?.cipherId
+        if (key != lastKey) error = null
+        lastKey = key
         current = dto?.takeIf { it.pending && !it.autoMerged }
         queued = dto?.count ?: 0
     }

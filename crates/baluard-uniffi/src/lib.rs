@@ -1405,7 +1405,7 @@ impl MobileVault {
                                 .map(|f| {
                                     serde_json::json!({
                                         "path": f,
-                                        "kind": if f.starts_with("ciphers/") {
+                                        "kind": if baluard_runtime::domains::sync::is_cipher_path(f) {
                                             "entry"
                                         } else {
                                             "vault_file"

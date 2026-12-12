@@ -838,8 +838,6 @@ internal val EN: Map<String, String> = mapOf(
     "conflict.keepRemote" to "Keep the other device's version",
     "conflict.keepBoth" to "Keep both as separate entries",
     "conflict.moreQueued" to "{0} more waiting",
-    "conflict.crossEpochTitle" to "Can't compare two versions",
-    "conflict.crossEpochBody" to "This device can't open one version of \"{0}\" yet, so it can't combine them. Pick the one to keep. The other one is replaced.",
     "conflict.bodyNoName" to "An entry was edited on two devices before they could sync. Pick the version to keep. The other one is replaced.",
     "conflict.unnamedEntry" to "Unnamed entry",
     "conflict.deleteModifyTitle" to "Deleted on one device, edited on another",

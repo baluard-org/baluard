@@ -611,8 +611,6 @@ internal val ES: Map<String, String> = mapOf(
     "conflict.keepRemote" to "Conservar la versión del otro dispositivo",
     "conflict.keepBoth" to "Conservar ambas como entradas separadas",
     "conflict.moreQueued" to "{0} más en espera",
-    "conflict.crossEpochTitle" to "No se pueden comparar las dos versiones",
-    "conflict.crossEpochBody" to "Este dispositivo aún no puede abrir una versión de \"{0}\", así que no puede combinarlas. Elige la que quieres conservar. La otra se reemplaza.",
     "conflict.bodyNoName" to "Una entrada se editó en dos dispositivos antes de sincronizarse. Elige la versión que quieres conservar. La otra se reemplaza.",
     "conflict.unnamedEntry" to "Entrada sin nombre",
     "conflict.deleteModifyTitle" to "Eliminada en un dispositivo, editada en otro",

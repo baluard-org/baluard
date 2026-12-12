@@ -803,12 +803,7 @@ internal val PT: Map<String, String> = mapOf(
     "conflict.keepRemote" to "Manter versão remota",
     "conflict.keepBoth" to "Manter ambas (cria uma cópia)",
     "conflict.moreQueued" to "Mais {0} aguardando",
-    "conflict.crossEpochTitle" to "Não é possível comparar as duas versões",
-    "conflict.crossEpochBody" to
-        "Uma cópia de \"{0}\" está bloqueada com chaves mais antigas. Mantenha uma " +
-        "versão agora e abra-a mais tarde no dispositivo que possui essas chaves.",
     "conflict.bodyNoName" to "Uma entrada foi editada em dois dispositivos antes de sincronizar. Escolha a versão que deseja manter. A outra é substituída.",
-    "conflict.crossEpochBody" to "Este dispositivo ainda não consegue abrir uma versão de \"{0}\", então não pode combiná-las. Escolha a que deseja manter. A outra é substituída.",
     "conflict.unnamedEntry" to "Entrada sem nome",
     "conflict.deleteModifyTitle" to "Excluída em um dispositivo, editada em outro",
     "conflict.deleteModifyBody" to "\"{0}\" foi excluído em um dispositivo e alterado no outro. Mantenha a versão alterada ou deixe a exclusão acontecer.",

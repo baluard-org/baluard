@@ -5715,7 +5715,8 @@ impl SyncEngine {
                 .peel_to_tree()
                 .map_err(|e| SyncError::Git(format!("head tree: {e}")))?,
             // Unborn HEAD: nothing to restore to.
-            Err(_) => return Ok(false),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => return Ok(false),
+            Err(e) => return Err(SyncError::Git(format!("head: {e}")).into()),
         };
         let mut restore: Vec<std::path::PathBuf> = Vec::new();
         for conflict in index
@@ -5756,12 +5757,17 @@ impl SyncEngine {
                 }
             }
         }
-        if restore.is_empty() && repo.state() == git2::RepositoryState::Clean {
-            return Ok(false);
+        if restore.is_empty() {
+            // Merge state with an index already equal to HEAD (crash after
+            // the merge ref update, before cleanup): clear the state files
+            // and stop. A pathless force checkout here would check out the
+            // whole tree and revert unstaged worktree edits.
+            let _ = repo.cleanup_state();
+            return Ok(true);
         }
-        let _ = repo.cleanup_state();
         let mut co = git2::build::CheckoutBuilder::new();
         co.force().update_index(true);
+        co.disable_pathspec_match(true);
         for path in &restore {
             co.path(path);
         }
@@ -7538,6 +7544,15 @@ impl SyncEngine {
             .map(|c| c.id())
             .map_err(|e| SyncError::Git(format!("finalize_conflicts: read HEAD: {e}")))?;
         if head_oid != pending.local_oid {
+            // Already-finalized shape: the first finalize landed the merge
+            // commit (both pending tips are ancestors of HEAD) but its push
+            // or caller failed. Drain instead of refusing — a hard refuse
+            // here wedges every later retry behind the escape-hatch panel.
+            // git2 0.26 exposes descendant-of, not is-ancestor.
+            let d = |tip: git2::Oid| repo.graph_descendant_of(head_oid, tip);
+            if d(pending.local_oid).unwrap_or(false) && d(pending.remote_oid).unwrap_or(false) {
+                return Ok(0);
+            }
             return Err(SyncError::Git(format!(
                 "finalize_conflicts: HEAD ({}) is not the pending local tip ({}) — \
                  already finalized or moved; refusing double-resolve",
@@ -16781,13 +16796,15 @@ mod tests {
             "finalize_conflicts must write a 2-parent merge commit"
         );
 
-        // Double-finalize guard (review #3): a second call with the same
-        // pending must be rejected because HEAD has moved off local_oid.
+        // Double-finalize (review #3): a second call with the same pending
+        // must drain as already-done (HEAD absorbed both tips) and must not
+        // write a second merge commit.
+        let head_id = repo_b2.head().unwrap().peel_to_commit().unwrap().id();
         let second = engine_b2.finalize_conflicts(&repo_b2, &paused[0], &resolved);
-        assert!(
-            second.is_err(),
-            "double-finalize must be rejected by the HEAD guard"
-        );
+        assert!(second.is_ok(), "double-finalize must drain: {second:?}");
+        let head_second = repo_b2.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head_second.id(), head_id, "no second merge commit");
+        assert_eq!(head_second.parent_count(), 2);
     }
 
     /// Phase 2a seam: the backward-compat `run_sync_cycle` delegates to

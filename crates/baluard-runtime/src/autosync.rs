@@ -933,7 +933,7 @@ impl AutoSyncHandle {
     /// as the shared body of the focus trigger. Respects the cycle_lock so it
     /// can't race a debounce push. No-op if inactive or a cycle is in flight.
     pub async fn pull_only_detailed(&self, device_id: String) -> (PullReport, Option<String>) {
-        let (generation, devkey_seal, enroll_vk, discard_stale) = {
+        let (generation, devkey_seal, enroll_vk, _discard_stale) = {
             let g = self.inner.lock().await;
             if !g.active {
                 return (PullReport::Idle, None);
@@ -965,6 +965,18 @@ impl AutoSyncHandle {
         let lock_guard = match Arc::clone(&self.cycle_lock).try_lock_owned() {
             Ok(g) => g,
             Err(_) => return (PullReport::Busy, None),
+        };
+        // Re-read with the cycle lock held: a cycle ending in this window
+        // can pause a pending set the stale-merge recovery must not wipe.
+        let discard_stale = {
+            let g = self.inner.lock().await;
+            if !g.active || g.generation != generation {
+                return (PullReport::Idle, None);
+            }
+            if g.state == AutoSyncState::NeedsDecision {
+                return (PullReport::Paused, None);
+            }
+            g.pending_conflicts.is_empty()
         };
         let outcome = tokio::time::timeout(
             SYNC_OP_TIMEOUT,
@@ -1113,7 +1125,7 @@ impl AutoSyncHandle {
         let rewrite_pending;
         let ack_ctx;
         let queued;
-        let (devkey_seal, enroll_vk, discard_stale) = {
+        let (devkey_seal, enroll_vk, _discard_stale) = {
             let mut g = self.inner.lock().await;
             if !g.active || g.generation != generation {
                 return PullReport::Idle;
@@ -1158,6 +1170,19 @@ impl AutoSyncHandle {
                 }
                 return PullReport::Busy;
             }
+        };
+
+        // Re-read with the cycle lock held: a cycle ending in this window
+        // can pause a pending set the stale-merge recovery must not wipe.
+        let discard_stale = {
+            let g = self.inner.lock().await;
+            if !g.active || g.generation != generation {
+                return PullReport::Idle;
+            }
+            if g.state == AutoSyncState::NeedsDecision {
+                return PullReport::Paused;
+            }
+            g.pending_conflicts.is_empty()
         };
 
         let mut synced = false;

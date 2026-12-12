@@ -8,6 +8,22 @@ use baluard_core::error::BaluardError;
 /// Per-file conflict blob triples read in Phase 1: (path, base, local, remote).
 type ConflictBlobSet = Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>)>;
 
+/// A pending path is an entry blob only when it parses as a real UUID
+/// filename; junk under ciphers/ is vault-managed, not an entry. One test
+/// for the merge loop, the verdict reader and the DTO kind label so the
+/// three never disagree on the same file.
+pub fn is_cipher_path(path: &str) -> bool {
+    path.strip_prefix("ciphers/")
+        .and_then(|s| s.strip_suffix(".enc"))
+        .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+}
+
+/// Meta files the remote tip always wins without a decision: the activity
+/// log and per-device keywraps are canonical there.
+fn allowlisted_meta(path: &str) -> bool {
+    path == "meta/activity.enc" || path.starts_with("meta/keywrap/")
+}
+
 #[derive(Clone, Copy)]
 pub struct SyncHandle<'a>(pub(crate) &'a VaultState);
 
@@ -215,7 +231,7 @@ impl<'a> SyncHandle<'a> {
             };
             let mut summary = serde_json::json!({
                 "path": file_path,
-                "kind": if file_path.starts_with("ciphers/") {
+                "kind": if is_cipher_path(&file_path) {
                     "entry"
                 } else {
                     "vault_file"
@@ -235,16 +251,32 @@ impl<'a> SyncHandle<'a> {
                 .and_then(|s| s.strip_suffix(".enc"))
                 .and_then(|s| uuid::Uuid::parse_str(s).ok());
             let Some(cipher_id) = cipher_id else {
-                // Vault-managed meta paths resolve to the remote tip no
-                // matter the verdict (never push stale-epoch meta), so they
-                // never need a user decision — a settings-only set drains
-                // here without a panel, and in a mixed set the panel asks
-                // only about entries.
-                match remote_bytes {
-                    Some(bytes) => resolved.push((file_path, bytes)),
-                    // Remote deleted it while we modified it: resolve as a
-                    // deletion so write_tree sees no unmerged entry.
-                    None => deleted.push(file_path),
+                // Allowlisted meta (activity log, per-device keywraps) is
+                // canonical on the remote tip; it never needs a decision.
+                // Any other vault-managed file (members, integrity,
+                // revocations, settings) is a dispute: the verdict still
+                // forces these to the remote tip, but the user sees and
+                // approves the replacement — a meta dispute never drains
+                // silently.
+                if allowlisted_meta(&file_path) {
+                    match remote_bytes {
+                        Some(bytes) => resolved.push((file_path, bytes)),
+                        // Remote deleted it while we modified it: resolve as
+                        // a deletion so write_tree sees no unmerged entry.
+                        None => deleted.push(file_path),
+                    }
+                } else if decision.is_none() {
+                    // Rank 0: any entry decision outranks the meta dispute;
+                    // a meta-only set renders the dispute panel.
+                    decision = Some((0, serde_json::json!({
+                        "pending": true,
+                        "reason": "meta_dispute",
+                        "cross_epoch": true,
+                        "unreachable_side": "meta",
+                        "detail": format!("vault-managed file {file_path} changed on both sides"),
+                        "count": count,
+                        "file_count": file_count,
+                    })));
                 }
                 push_summary(summary);
                 continue;
@@ -718,7 +750,7 @@ impl<'a> SyncHandle<'a> {
                     Vec::with_capacity(pending_clone.files.len());
                 let mut deleted: Vec<String> = Vec::new();
                 for f in &pending_clone.files {
-                    let read_oid = if f.starts_with("ciphers/") {
+                    let read_oid = if is_cipher_path(f) {
                         src_oid
                     } else {
                         pending_clone.remote_oid

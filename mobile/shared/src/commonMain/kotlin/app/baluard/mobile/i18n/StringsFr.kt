@@ -829,8 +829,6 @@ internal val FR: Map<String, String> = mapOf(
     "conflict.keepRemote" to "Conserver la version de l'autre appareil",
     "conflict.keepBoth" to "Conserver les deux versions séparément",
     "conflict.moreQueued" to "{0} de plus en attente",
-    "conflict.crossEpochTitle" to "Impossible de comparer les deux versions",
-    "conflict.crossEpochBody" to "Cet appareil ne peut pas encore ouvrir une version de « {0} » et ne peut donc pas les fusionner. Choisissez celle à conserver. L'autre est remplacée.",
     "conflict.bodyNoName" to "Une entrée a été modifiée sur deux appareils avant la synchronisation. Choisissez la version à conserver. L'autre est remplacée.",
     "conflict.unnamedEntry" to "Entrée sans nom",
     "conflict.deleteModifyTitle" to "Supprimée sur un appareil, modifiée sur l'autre",
