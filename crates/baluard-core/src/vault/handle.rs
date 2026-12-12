@@ -2631,9 +2631,12 @@ impl VaultHandle {
             }
         }
 
-        // Fallback for single keywrap file
+        // Fallback for single keywrap file: a key-less clone cannot prove
+        // ownership of this candidate, so return the id for pre-unlock
+        // open logic but never persist a foreign identity into
+        // meta/device-id (BL0007). The remote-enroll approval writes the
+        // real id after it seals this device's own privkey.
         if candidates.len() == 1 {
-            let _ = crate::vault::device_privkey::write_device_id(path, candidates[0]);
             return Ok(candidates[0]);
         }
 
@@ -5632,6 +5635,53 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn single_keywrap_adoption_does_not_persist_foreign_id() {
+        // BL0007: a key-less copy of a single-device vault must open via
+        // the single-keywrap fallback WITHOUT writing the founder's
+        // device id into meta/device-id. Persisting a foreign identity
+        // let key-less clones claim another device's identity.
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("owner");
+        let password = "owner-pass-1".to_string();
+        let (handle, _secrets) =
+            crate::vault::creation::VaultCreator::new(&dir, &password, "Founder")
+                .execute()
+                .unwrap();
+        drop(handle);
+
+        let clone_dir = root.path().join("clone");
+        fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
+            std::fs::create_dir_all(dst).unwrap();
+            for entry in std::fs::read_dir(src).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name == "device-id" || name == "device-privkey.json" || name == "pq-ratchet.json"
+                {
+                    continue;
+                }
+                let target = dst.join(&name);
+                if entry.path().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        copy_tree(&dir.join("meta"), &clone_dir.join("meta"));
+
+        let clone = VaultHandle::open(&clone_dir).unwrap();
+        let _ = clone;
+        assert!(
+            !clone_dir.join("meta/device-id").exists(),
+            "single-keywrap adoption must not persist a foreign device id"
+        );
+        assert!(
+            crate::vault::device_privkey::read_device_id(&clone_dir).is_none(),
+            "no recorded identity may exist in the key-less clone"
+        );
+    }
+
+
     fn kit_recovered_device_publishes_and_peers_accept() {
         // Git-initialized vault (create_test_vault skips git; the sync
         // flow under test needs a repo).
