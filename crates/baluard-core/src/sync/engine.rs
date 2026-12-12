@@ -185,6 +185,16 @@ pub struct RemoteMigrateReport {
 
 type BoardCompaction = (Oid, Vec<(String, git2::Oid)>, u64);
 
+/// Per-tree id sets: devices with a valid key, members with a valid
+/// live-file key, member ids whose live file lacks a key, device ids
+/// whose registry row lacks a key.
+type PqTreeKeySets = (
+    std::collections::HashSet<uuid::Uuid>,
+    std::collections::HashSet<uuid::Uuid>,
+    std::collections::HashSet<uuid::Uuid>,
+    std::collections::HashSet<uuid::Uuid>,
+);
+
 impl SyncEngine {
     /// The signing key this engine will sign commits with, if loaded.
     // Unused until the commit-signing caller lands.
@@ -10795,15 +10805,7 @@ impl SyncEngine {
     fn pq_valid_hybrid_keys_in_tree(
         repo: &Repository,
         tree: &git2::Tree<'_>,
-    ) -> Result<
-        (
-            std::collections::HashSet<uuid::Uuid>,
-            std::collections::HashSet<uuid::Uuid>,
-            std::collections::HashSet<uuid::Uuid>,
-            std::collections::HashSet<uuid::Uuid>,
-        ),
-        BaluardError,
-    > {
+    ) -> Result<PqTreeKeySets, BaluardError> {
         let mut devs = std::collections::HashSet::new();
         let mut members = std::collections::HashSet::new();
         let mut members_keyless_live = std::collections::HashSet::new();
@@ -10920,7 +10922,7 @@ impl SyncEngine {
             if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
                 && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
             {
-                for (dev_id, entry) in &reg.devices {
+                for entry in reg.devices.values() {
                     if entry
                         .hybrid_signing_public_key
                         .as_deref()
@@ -10933,32 +10935,6 @@ impl SyncEngine {
                                 .unwrap_or_default()
                                 .as_secs(),
                         );
-                    }
-                    // BL0016: pin the hybrid key identity of ratcheted
-                    // devices. A different key under the same device id
-                    // has no sanctioned writer, so refuse the pull.
-                    if let Some(h) = entry
-                        .hybrid_encryption_public_key
-                        .as_deref()
-                        .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
-                        && ratchet.is_device_ratcheted(dev_id)
-                    {
-                        match ratchet.pin_device_key(dev_id, &h) {
-                            crate::vault::pq_ratchet::DeviceKeyPin::Pinned => {
-                                ratchet_dirty = true;
-                            }
-                            crate::vault::pq_ratchet::DeviceKeyPin::Matched => {}
-                            crate::vault::pq_ratchet::DeviceKeyPin::Mismatched => {
-                                Self::record_refusal(
-                                    &self.vault_path,
-                                    &oid.to_string()[..12],
-                                    "hybrid key changed under a pinned device id (BL0016)",
-                                );
-                                return Err(
-                                    crate::error::CryptoError::HybridDowngradeRefused.into()
-                                );
-                            }
-                        }
                     }
                 }
             }
@@ -11034,6 +11010,53 @@ impl SyncEngine {
                     "post-quantum downgrade refused (BL0011)",
                 );
                 ratchet.ensure_member_not_downgraded(member_id, None)?;
+            }
+
+            // BL0016 (review fix): pins evaluate at heads only, so a
+            // side-branch commit never pins a key that never lands. A
+            // hybrid-only swap under a pinned id has no sanctioned
+            // writer; both-halves change matches the hardware-seal
+            // rotation shape and re-pins.
+            if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
+                && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
+            {
+                for (dev_id, entry) in &reg.devices {
+                    if let Some(h) = entry
+                        .hybrid_encryption_public_key
+                        .as_deref()
+                        .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                        && ratchet.is_device_ratcheted(dev_id)
+                    {
+                        match ratchet.check_device_pins(dev_id, &h, &entry.signing_public_key) {
+                            crate::vault::pq_ratchet::DeviceKeyPin::Matched => {}
+                            crate::vault::pq_ratchet::DeviceKeyPin::Pinned => {
+                                ratchet_dirty = true;
+                            }
+                            crate::vault::pq_ratchet::DeviceKeyPin::RePinned => {
+                                ratchet_dirty = true;
+                                // Audit: rotation-shaped re-pins are
+                                // forgeable by whoever holds the old
+                                // signing key, so leave a trail.
+                                Self::record_refusal(
+                                    &self.vault_path,
+                                    &oid.to_string()[..12],
+                                    "device key rotation re-pinned (BL0016 audit)",
+                                );
+                            }
+                            crate::vault::pq_ratchet::DeviceKeyPin::Mismatched => {
+                                Self::record_refusal(
+                                    &self.vault_path,
+                                    &oid.to_string()[..12],
+                                    "hybrid key changed under a pinned device id without a signing-key rotation (BL0016)",
+                                );
+                                return Err(VaultError::Corrupt(
+                                    "hybrid key changed under a pinned device id; the device's signing key did not rotate (BL0016)".into(),
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -12127,7 +12150,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn pq_ratchet_pins_device_key_identity() {
         // BL0016: the first sighting pins a ratcheted device's hybrid
         // key; the same key keeps pulling; a different valid key under
@@ -12151,6 +12173,13 @@ mod tests {
         let mut swapped = full.clone();
         swapped["devices"][dev_id.to_string()]["hybrid_encryption_public_key"] =
             serde_json::Value::String(hex::encode([0x07u8; 1216]));
+        // Rotation shape (hardware-seal rotate_and_seal): both halves
+        // change under the same device id. Sanctioned, so it re-pins.
+        let mut rotated = full.clone();
+        rotated["devices"][dev_id.to_string()]["hybrid_encryption_public_key"] =
+            serde_json::Value::String(hex::encode([0x07u8; 1216]));
+        rotated["devices"][dev_id.to_string()]["signing_public_key"] =
+            serde_json::Value::String(hex::encode([0x09u8; 32]));
 
         let mut ratchet =
             crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
@@ -12181,6 +12210,7 @@ mod tests {
         };
         let c1 = commit_tree(&repo, &full, &[]);
         let c2 = commit_tree(&repo, &swapped, &[c1]);
+        let c3 = commit_tree(&repo, &rotated, &[c2]);
 
         let engine = SyncEngine::new(&vault, "other-device", None);
         engine
@@ -12188,18 +12218,30 @@ mod tests {
             .expect("first sighting pins the key");
         let err = engine
             .check_pq_ratchet_pull(&repo, &[c2])
-            .expect_err("a swapped hybrid key under the same device id must refuse");
+            .expect_err("a hybrid-only swap under the same device id must refuse");
         assert!(
-            err.to_string().to_lowercase().contains("downgrade"),
-            "expected downgrade refusal, got: {err}"
+            err.to_string().to_lowercase().contains("pinned"),
+            "expected pin mismatch refusal, got: {err}"
         );
         // The pin stays on the original key: the original key still pulls.
         engine
             .check_pq_ratchet_pull(&repo, &[c1])
             .expect("the pinned key keeps pulling");
+        // The rotation shape re-pins instead of refusing. (Known limit:
+        // rotation-shaped swaps are forgeable by the signing key holder,
+        // which is device compromise — out of the pin's scope. They are
+        // audited, and the residual hybrid-only swap case stays refused.)
+        engine
+            .check_pq_ratchet_pull(&repo, &[c3])
+            .expect("a both-halves rotation re-pins instead of refusing");
+        // The rotation carried c2 in its ancestry without refusing.
+        engine
+            .check_pq_ratchet_pull(&repo, &[c3])
+            .expect("rotation pull is repeatable");
     }
 
 
+    #[test]
     fn validate_git_url_rejects_userinfo_and_control_chars() {
         // Secrets ride the credential fields, never the URL.
         assert!(validate_git_url("https://user:pass@git.example.com/repo.git").is_err());

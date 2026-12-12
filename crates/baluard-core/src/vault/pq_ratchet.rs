@@ -49,25 +49,48 @@ pub struct PqRatchetState {
     /// PQ-published devices must sign dual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pq_sig_started_at: Option<u64>,
-    /// sha256 hex of each ratcheted device's first-seen hybrid key
-    /// (BL0016). No sanctioned writer swaps a device's hybrid key in
-    /// place (enroll refuses re-enroll; rotate-key rotates the root
-    /// key, not device keys), so a pin mismatch is tampering.
+    /// Key-identity pins for ratcheted devices (BL0016, review fix:
+    /// renamed from key_pins; the old HashMap shape degrades into the
+    /// extra map on files written by intermediate builds). The first
+    /// sighting of a ratcheted device's key halves pins them. The only
+    /// sanctioned in-place key change is the hardware-seal rotation
+    /// (rotate_and_seal), which swaps BOTH halves under the same device
+    /// id and commits with the old signing key — that shape re-pins. A
+    /// hybrid-only change with the signing key unchanged has no
+    /// sanctioned writer and is tampering.
     #[serde(default)]
-    pub key_pins: std::collections::HashMap<Uuid, String>,
+    pub device_key_pins: std::collections::BTreeMap<Uuid, DeviceKeyPinEntry>,
     /// Forward-compat preservation of future ratchet fields.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Outcome of checking a ratcheted device's hybrid key against its pin.
+/// Pinned key-half identities of one ratcheted device (sha256 hex).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct DeviceKeyPinEntry {
+    pub hybrid_sha256: String,
+    pub signing_sha256: String,
+}
+
+/// Outcome of checking a ratcheted device's key halves against its pin.
 pub enum DeviceKeyPin {
     /// No pin existed; the key is now pinned (caller must persist).
     Pinned,
     /// The key matches the pin.
     Matched,
-    /// The key differs from the pin: tampering under a pinned id.
+    /// Both key halves changed: the hardware-seal rotation shape,
+    /// sanctioned because the commit rides the old signing key.
+    RePinned,
+    /// The hybrid key changed while the signing key stayed put: no
+    /// sanctioned writer does that; tampering under a pinned id.
     Mismatched,
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hex::encode(hasher.finalize())
 }
 
 fn default_ratchet_version() -> u32 {
@@ -84,7 +107,7 @@ impl Default for PqRatchetState {
             hybrid_members: BTreeSet::new(),
             min_pq_sig_generation: None,
             hybrid_started_at: None,
-            key_pins: Default::default(),
+            device_key_pins: Default::default(),
             pq_sig_started_at: None,
             extra: serde_json::Map::new(),
         }
@@ -172,23 +195,40 @@ impl PqRatchetState {
         self.hybrid_devices.contains(device_id)
     }
 
-    /// Record or verify a ratcheted device's hybrid-key pin. Returns
-    /// Mismatched when the key differs from the pinned one (tampering;
-    /// there is no sanctioned in-place key swap for an existing device
-    /// id). First sighting pins silently, so vaults upgraded after keys
-    /// were already in history do not refuse their own rosters.
-    pub fn pin_device_key(&mut self, device_id: &Uuid, hybrid_pub: &[u8]) -> DeviceKeyPin {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(hybrid_pub);
-        let hash = hex::encode(hasher.finalize());
-        match self.key_pins.get(device_id) {
-            Some(pinned) if pinned == &hash => DeviceKeyPin::Matched,
-            Some(_) => DeviceKeyPin::Mismatched,
+    /// Check a ratcheted device's key halves against its pin. First
+    /// sighting pins silently, so vaults upgraded after keys were
+    /// already in history do not refuse their own rosters. A hybrid
+    /// change whose signing half also changed matches the rotation
+    /// shape and re-pins; a hybrid-only change is tampering.
+    pub fn check_device_pins(
+        &mut self,
+        device_id: &Uuid,
+        hybrid_pub: &[u8],
+        signing_pub_hex: &str,
+    ) -> DeviceKeyPin {
+        match self.device_key_pins.get(device_id) {
             None => {
-                self.key_pins.insert(*device_id, hash);
+                self.device_key_pins.insert(
+                    *device_id,
+                    DeviceKeyPinEntry {
+                        hybrid_sha256: sha256_hex(hybrid_pub),
+                        signing_sha256: sha256_hex(signing_pub_hex.as_bytes()),
+                    },
+                );
                 DeviceKeyPin::Pinned
             }
+            Some(pin) if pin.hybrid_sha256 == sha256_hex(hybrid_pub) => DeviceKeyPin::Matched,
+            Some(pin) if pin.signing_sha256 != sha256_hex(signing_pub_hex.as_bytes()) => {
+                self.device_key_pins.insert(
+                    *device_id,
+                    DeviceKeyPinEntry {
+                        hybrid_sha256: sha256_hex(hybrid_pub),
+                        signing_sha256: sha256_hex(signing_pub_hex.as_bytes()),
+                    },
+                );
+                DeviceKeyPin::RePinned
+            }
+            Some(_) => DeviceKeyPin::Mismatched,
         }
     }
 

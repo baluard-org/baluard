@@ -5635,7 +5635,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn single_keywrap_adoption_does_not_persist_foreign_id() {
         // BL0007: a key-less copy of a single-device vault must open via
         // the single-keywrap fallback WITHOUT writing the founder's
@@ -5682,6 +5681,7 @@ mod tests {
     }
 
 
+    #[test]
     fn kit_recovered_device_publishes_and_peers_accept() {
         // Git-initialized vault (create_test_vault skips git; the sync
         // flow under test needs a repo).
