@@ -8,7 +8,7 @@
 //!
 //! Fresh devices bootstrap by accepting the current state as ground truth.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::BaluardError;
@@ -33,8 +33,9 @@ pub struct Checkpoint {
 /// Per-device sequence manifest persisted to `meta/integrity.json`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct IntegrityManifest {
-    /// Map: object_id → Checkpoint.
-    pub checkpoints: HashMap<String, Checkpoint>,
+    /// Map: object_id → Checkpoint. BTreeMap: deterministic JSON so two
+    /// devices writing the same manifest never fight git over line order.
+    pub checkpoints: BTreeMap<String, Checkpoint>,
     /// Device ID that last wrote this manifest.
     pub last_writer: String,
 }
@@ -45,7 +46,7 @@ impl IntegrityManifest {
         let path = vault_path.join(MANIFEST_PATH);
         if !path.exists() {
             return Ok(Self {
-                checkpoints: HashMap::new(),
+                checkpoints: BTreeMap::new(),
                 last_writer: String::new(),
             });
         }
@@ -251,7 +252,7 @@ mod tests {
         );
 
         let mut manifest = IntegrityManifest {
-            checkpoints: HashMap::new(),
+            checkpoints: BTreeMap::new(),
             last_writer: "device-A".into(),
         };
         manifest
@@ -269,7 +270,7 @@ mod tests {
         let verifying_bytes = signing.verifying_key().to_bytes();
 
         let mut manifest = IntegrityManifest {
-            checkpoints: HashMap::new(),
+            checkpoints: BTreeMap::new(),
             last_writer: "device-A".into(),
         };
         manifest
@@ -291,7 +292,7 @@ mod tests {
         let (signing, _) = test_keys();
 
         let mut manifest = IntegrityManifest {
-            checkpoints: HashMap::new(),
+            checkpoints: BTreeMap::new(),
             last_writer: "device-A".into(),
         };
         manifest
@@ -318,7 +319,7 @@ mod tests {
         let (signing, _) = test_keys();
 
         let mut manifest = IntegrityManifest {
-            checkpoints: HashMap::new(),
+            checkpoints: BTreeMap::new(),
             last_writer: "device-A".into(),
         };
         manifest

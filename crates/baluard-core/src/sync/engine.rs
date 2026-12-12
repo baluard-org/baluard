@@ -150,6 +150,25 @@ pub enum ProofMode {
     RootAllowHistorical,
 }
 
+/// BL0019: per-commit integrity context threaded into `check_delta_path`.
+/// `carry_old` is the last committed manifest when the immediate parent
+/// tree deleted it (deletion commits skip the delta; the re-add must
+/// floor-check against this). `merge` carries both parents' manifest
+/// bytes and tree ids for the merge-artifact tolerance.
+/// (our manifest bytes, their manifest bytes, our tree id, their tree id)
+type IntegrityParents = (Option<Vec<u8>>, Option<Vec<u8>>, git2::Oid, git2::Oid);
+
+struct IntegrityWalkCtx {
+    carry_old: Option<Vec<u8>>,
+    merge: Option<IntegrityParents>,
+}
+
+impl IntegrityWalkCtx {
+    fn none() -> Self {
+        IntegrityWalkCtx { carry_old: None, merge: None }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RosterPolicy {
     AllowGenesis,
@@ -6146,6 +6165,7 @@ impl SyncEngine {
                     .map_err(|e| SyncError::Git(format!("find remote for meta resolve: {e}")))?
                     .tree()
                     .map_err(|e| SyncError::Git(format!("remote tree: {e}")))?;
+                let mut integrity_conflicted = false;
                 let mut cipher_conflicts: Vec<String> = Vec::new();
                 for path in &conflicts {
                     let is_cipher = path.starts_with("ciphers/")
@@ -6156,6 +6176,13 @@ impl SyncEngine {
                             .is_some();
                     if path == "meta/devices.json" {
                         // Union-resolved above when present.
+                        continue;
+                    }
+                    if path == "meta/integrity.json" {
+                        // BL0019: engine-owned. Resolved in the index for a
+                        // fall-through merge; deferred to the resolution
+                        // commit when ciphers pause the pull.
+                        integrity_conflicted = true;
                         continue;
                     }
                     let allowlisted =
@@ -6200,6 +6227,39 @@ impl SyncEngine {
                 index
                     .write()
                     .map_err(|e| SyncError::Git(format!("index write: {e}")))?;
+                if integrity_conflicted && cipher_conflicts.is_empty() {
+                    // Fall-through merge: the index is fully stage-0 apart
+                    // from the manifest itself.
+                    let integrity_ok = self.resolve_integrity_conflict_in_index(
+                        repo,
+                        &mut index,
+                        local_oid,
+                        remote_oid,
+                    )?;
+                    index
+                        .write()
+                        .map_err(|e| SyncError::Git(format!("index write: {e}")))?;
+                    if !integrity_ok {
+                        let _ = repo.cleanup_state();
+                        let target = repo
+                            .find_commit(local_oid)
+                            .map_err(|e| SyncError::Git(format!("rollback: {e}")))?;
+                        if let Err(re) =
+                            repo.reset(target.as_object(), git2::ResetType::Hard, None)
+                        {
+                            return Err(SyncError::Git(format!(
+                                "integrity rollback: {re}"
+                            ))
+                            .into());
+                        }
+                        self.transition_state(SyncState::Idle)?;
+                        return Err(SyncError::Git(
+                            "meta/integrity.json conflict could not be auto-merged; resolve it on a desktop client"
+                                .to_string(),
+                        )
+                        .into());
+                    }
+                }
                 Ok(cipher_conflicts)
                 })();
                 let cipher_conflicts = match meta_res {
@@ -7304,22 +7364,63 @@ impl SyncEngine {
             }
         }
 
+        // BL0019: the manifest is engine-owned at resolution time —
+        // caller bytes and deletions for it are ignored and it is rebuilt
+        // from the sides the final staged tree actually carries.
+        let integrity_caller = resolved_files
+            .iter()
+            .find(|(p, _)| p == "meta/integrity.json")
+            .map(|(_, b)| b.clone());
+        let resolved_files: Vec<(String, Vec<u8>)> = resolved_files
+            .iter()
+            .filter(|(p, _)| p != "meta/integrity.json")
+            .cloned()
+            .collect();
+        let deleted_files: Vec<String> = deleted_files
+            .iter()
+            .filter(|p| p.as_str() != "meta/integrity.json")
+            .cloned()
+            .collect();
+
         // Stage ONLY the explicitly resolved and deleted paths; never use
         // add_all(["*"]), which sweeps untracked/dirty worktree files.
         let mut index = repo
             .index()
             .map_err(|e| SyncError::Git(format!("index: {e}")))?;
-        for (path, _) in resolved_files {
+        for (path, _) in &resolved_files {
             let rel = Path::new(path);
             let _ = index.conflict_remove(rel);
             index
                 .add_path(rel)
                 .map_err(|e| SyncError::Git(format!("stage resolved '{path}': {e}")))?;
         }
-        for path in deleted_files {
+        for path in &deleted_files {
             let rel = Path::new(path);
             let _ = index.conflict_remove(rel);
             let _ = index.remove_path(rel);
+        }
+        // BL0019: rebuild the manifest from the sides the staged tree
+        // carries; a resolution can never regress or drop it. Without a
+        // manifest conflict, caller bytes (if any) keep the old behavior.
+        let integrity_resolved = self.resolve_integrity_conflict_in_index(
+            repo,
+            &mut index,
+            local_oid,
+            remote_oid,
+        )?;
+        if !integrity_resolved
+            && let Some(bytes) = integrity_caller
+        {
+            crate::vault::write_vault_file(
+                &self.vault_path.join("meta/integrity.json"),
+                &bytes,
+            )
+            .map_err(|e| SyncError::Git(format!("write manifest: {e}")))?;
+            let rel = Path::new("meta/integrity.json");
+            let _ = index.conflict_remove(rel);
+            index
+                .add_path(rel)
+                .map_err(|e| SyncError::Git(format!("stage manifest: {e}")))?;
         }
 
         let tree_id = index
@@ -8569,6 +8670,21 @@ impl SyncEngine {
         // result at its heads, never per historical commit - healed strips
         // inside the range must not brick the pull.
         self.check_pq_ratchet_pull(repo, &ordered)?;
+        // BL0019: deletion commits are tolerated transiently; the batch
+        // heads must re-add the manifest.
+        let mut has_child: std::collections::HashSet<git2::Oid> = Default::default();
+        for &oid in &ordered {
+            if let Ok(c) = repo.find_commit(oid) {
+                for i in 0..c.parent_count() {
+                    if let Ok(pid) = c.parent_id(i) {
+                        has_child.insert(pid);
+                    }
+                }
+            }
+        }
+        let tips: Vec<git2::Oid> =
+            ordered.iter().copied().filter(|o| !has_child.contains(o)).collect();
+        Self::enforce_manifest_not_dropped(repo, &tips)?;
         Ok(ordered.len())
     }
 
@@ -8729,6 +8845,9 @@ impl SyncEngine {
                 &mut tree_cache,
             )?;
         }
+
+        // BL0019: the clone walk's head must carry the manifest.
+        Self::enforce_manifest_not_dropped(repo, &[head.id()])?;
         Ok(())
     }
 
@@ -10062,6 +10181,54 @@ impl SyncEngine {
         let tree = commit
             .tree()
             .map_err(|e| SyncError::Git(format!("walk tree: {e}")))?;
+        // BL0019: integrity context — carry-forward across deletion
+        // commits, parents' manifests for the merge tolerance.
+        let integrity_ctx = {
+            let tree_manifest = |c: &git2::Commit| -> Option<Vec<u8>> {
+                let t = c.tree().ok()?;
+                let e = t.get_path(Path::new("meta/integrity.json")).ok()?;
+                repo.find_blob(e.id()).ok().map(|b| b.content().to_vec())
+            };
+            if commit.parent_count() == 2 {
+                let pair = commit.parent(0).ok().zip(commit.parent(1).ok());
+                pair.map(|(a, b)| IntegrityWalkCtx {
+                    carry_old: None,
+                    merge: Some((
+                        tree_manifest(&a),
+                        tree_manifest(&b),
+                        a.tree().map(|t| t.id()).unwrap_or(git2::Oid::ZERO_SHA1),
+                        b.tree().map(|t| t.id()).unwrap_or(git2::Oid::ZERO_SHA1),
+                    )),
+                })
+            } else {
+                let carry = if commit.parent_count() == 1 {
+                    let parent = commit
+                        .parent(0)
+                        .map_err(|e| SyncError::Git(format!("walk parent: {e}")))?;
+                    if tree_manifest(&parent).is_some() {
+                        None
+                    } else {
+                        // Deleted in the immediate parent: walk first
+                        // parents (capped) for the last committed manifest.
+                        let mut cur = Some(parent);
+                        let mut found = None;
+                        for _ in 0..50 {
+                            let Some(c) = cur else { break };
+                            if let Some(m) = tree_manifest(&c) {
+                                found = Some(m);
+                                break;
+                            }
+                            cur = c.parent(0).ok();
+                        }
+                        found
+                    }
+                } else {
+                    None
+                };
+                Some(IntegrityWalkCtx { carry_old: carry, merge: None })
+            }
+        }
+        .unwrap_or_else(IntegrityWalkCtx::none);
         if commit.parent_count() <= 1 {
             // Regular commit: the first-parent diff is the author's edit
             // (root commits diff against the empty tree). NEVER applied to
@@ -10099,6 +10266,7 @@ impl SyncEngine {
                     role,
                     &scope,
                     &tree,
+                    &integrity_ctx,
                     bootstrap_key,
                 )?;
             }
@@ -10184,6 +10352,37 @@ impl SyncEngine {
                         verified_devices_conflict = true;
                         continue;
                     }
+                    if ps == "meta/integrity.json" {
+                        // BL0019: the manifest is self-authenticating and
+                        // role-irrelevant — an honest side-picking (or
+                        // advancing) resolution passes without the meta
+                        // admin row, exactly as the residue check judges it.
+                        let actual = tree
+                            .get_path(std::path::Path::new("meta/integrity.json"))
+                            .ok()
+                            .and_then(|e| repo.find_blob(e.id()).ok())
+                            .map(|b| b.content().to_vec());
+                        let parent_blob = |t: &git2::Tree| -> Option<Vec<u8>> {
+                            t.get_path(std::path::Path::new("meta/integrity.json"))
+                                .ok()
+                                .and_then(|e| repo.find_blob(e.id()).ok())
+                                .map(|b| b.content().to_vec())
+                        };
+                        if let Some(actual) = actual {
+                            Self::integrity_merge_ok(
+                                repo,
+                                &actual,
+                                parent_blob(&p1_tree).as_deref(),
+                                parent_blob(&p2_tree).as_deref(),
+                                p1_tree.id(),
+                                p2_tree.id(),
+                                &tree,
+                                roster,
+                                signer,
+                            )?;
+                            continue;
+                        }
+                    }
                     crate::sync::policy::authorize_scoped(
                         signer,
                         member_id,
@@ -10232,6 +10431,7 @@ impl SyncEngine {
                     role,
                     &scope,
                     &tree,
+                    &integrity_ctx,
                     bootstrap_key,
                 )?;
             }
@@ -10296,6 +10496,7 @@ impl SyncEngine {
         role: crate::sync::policy::CommitRole,
         scope: &crate::sync::policy::CollectionScope,
         new_tree: &git2::Tree,
+        integrity: &IntegrityWalkCtx,
         bootstrap_key: Option<[u8; 32]>,
     ) -> Result<(), BaluardError> {
         let Some(path) = delta.new_file().path().or_else(|| delta.old_file().path()) else {
@@ -10389,9 +10590,34 @@ impl SyncEngine {
                 }
                 repo.find_blob(oid).ok().map(|b| b.content().to_vec())
             };
+            // BL0019: a deletion commit itself carries no manifest delta.
+            // The walks refuse a tip without a manifest, and later commits
+            // floor-check against the carried-forward manifest.
+            let Some(new) = blob_bytes(delta.new_file().id()) else {
+                return Ok(());
+            };
+            let mut old = blob_bytes(delta.old_file().id());
+            if old.is_none() {
+                old.clone_from(&integrity.carry_old);
+            }
+            if old.is_none()
+                && let Some((p1, p2, t1, t2)) = &integrity.merge
+            {
+                return Self::integrity_merge_ok(
+                    repo,
+                    &new,
+                    p1.as_deref(),
+                    p2.as_deref(),
+                    *t1,
+                    *t2,
+                    new_tree,
+                    roster,
+                    signer,
+                );
+            }
             return Self::integrity_delta_ok(
-                blob_bytes(delta.old_file().id()).as_deref(),
-                blob_bytes(delta.new_file().id()).as_deref(),
+                old.as_deref(),
+                Some(&new),
                 roster,
                 signer,
                 &|id| !Self::tree_object_exists(repo, new_tree, id),
@@ -10545,6 +10771,303 @@ impl SyncEngine {
         // An unparseable OLD manifest: the new one is fully verified
         // above on its own merits; keep going.
         Ok(())
+    }
+
+    /// BL0019: merge-commit manifest check for the no-surviving-base shape
+    /// (a conflicted manifest is stripped from the expected merge, so the
+    /// floor has no old side). Every entry must verify against the roster
+    /// AND be explainable: byte-equal to one parent's entry with the merged
+    /// tree carrying that parent's blob (the resolution picked that side),
+    /// or a genuine advance (seq >= both parents). An invented or
+    /// regressed entry with mismatched data refuses.
+    #[allow(clippy::too_many_arguments)]
+    fn integrity_merge_ok(
+        repo: &Repository,
+        new: &[u8],
+        p1: Option<&[u8]>,
+        p2: Option<&[u8]>,
+        t1: git2::Oid,
+        t2: git2::Oid,
+        merged: &git2::Tree,
+        roster: &DeviceRoster,
+        signer: &str,
+    ) -> Result<(), BaluardError> {
+        let deny = || {
+            SyncError::PolicyViolation {
+                device: signer.to_string(),
+                path: "meta/integrity.json".to_string(),
+            }
+            .into()
+        };
+        let manifest: crate::integrity::IntegrityManifest =
+            serde_json::from_slice(new).map_err(|_| deny())?;
+        let parse = |b: Option<&[u8]>| -> Option<crate::integrity::IntegrityManifest> {
+            b.and_then(|b| serde_json::from_slice(b).ok())
+        };
+        let m1 = parse(p1);
+        let m2 = parse(p2);
+        let tree_blob = |t: git2::Oid, id: &str| -> Option<git2::Oid> {
+            let tree = repo.find_tree(t).ok()?;
+            for seg in [format!("ciphers/{id}.enc"), format!("trash/{id}.enc")] {
+                if let Ok(e) = tree.get_path(Path::new(&seg)) {
+                    return Some(e.id());
+                }
+            }
+            None
+        };
+        let merged_blob = |id: &str| -> Option<git2::Oid> {
+            for seg in [format!("ciphers/{id}.enc"), format!("trash/{id}.enc")] {
+                if let Ok(e) = merged.get_path(Path::new(&seg)) {
+                    return Some(e.id());
+                }
+            }
+            None
+        };
+        for (key, cp) in &manifest.checkpoints {
+            // verify_checkpoint signs cp.object_id, not the map key; a
+            // signed entry must not hide under another key.
+            if key != &cp.object_id {
+                return Err(deny());
+            }
+            let Some(vk) = roster.get(&cp.device_id) else {
+                return Err(deny());
+            };
+            manifest
+                .verify_checkpoint(key, &vk.ed25519_vk)
+                .map_err(|_| deny())?;
+            let e1 = m1.as_ref().and_then(|m| m.checkpoints.get(key));
+            let e2 = m2.as_ref().and_then(|m| m.checkpoints.get(key));
+            let side_match = |e: Option<&crate::integrity::Checkpoint>,
+                              t: git2::Oid|
+             -> bool {
+                match e {
+                    Some(pe) => {
+                        pe.seq == cp.seq
+                            && pe.device_id == cp.device_id
+                            && pe.signature == cp.signature
+                            && merged_blob(key).is_some()
+                            && merged_blob(key) == tree_blob(t, key)
+                    }
+                    None => false,
+                }
+            };
+            if side_match(e1, t1) || side_match(e2, t2) {
+                continue;
+            }
+            match [e1, e2].into_iter().flatten().map(|c| c.seq).max() {
+                Some(max) if cp.seq >= max => continue,
+                // Object unknown to both parents: a genuine addition.
+                None => continue,
+                _ => return Err(deny()),
+            }
+        }
+        Ok(())
+    }
+
+    /// BL0019: a manifest deletion is tolerated only as a transient shape.
+    /// Every batch head must carry a manifest when its lineage ever had
+    /// one (legacy vaults without manifests stay exempt).
+    fn enforce_manifest_not_dropped(
+        repo: &Repository,
+        tips: &[git2::Oid],
+    ) -> Result<(), BaluardError> {
+        let tree_has_manifest = |oid: git2::Oid| -> Option<bool> {
+            let c = repo.find_commit(oid).ok()?;
+            let t = c.tree().ok()?;
+            Some(t.get_path(Path::new("meta/integrity.json")).is_ok())
+        };
+        for tip in tips {
+            if tree_has_manifest(*tip).unwrap_or(true) {
+                continue;
+            }
+            let mut cur = repo
+                .find_commit(*tip)
+                .ok()
+                .and_then(|c| c.parent(0).ok())
+                .map(|c| c.id());
+            let mut lineage_has = false;
+            for _ in 0..50 {
+                let Some(oid) = cur else { break };
+                if tree_has_manifest(oid).unwrap_or(false) {
+                    lineage_has = true;
+                    break;
+                }
+                cur = repo
+                    .find_commit(oid)
+                    .ok()
+                    .and_then(|c| c.parent(0).ok())
+                    .map(|c| c.id());
+            }
+            if lineage_has {
+                return Err(SyncError::Git(
+                    "meta/integrity.json was deleted and not re-added; sync refused".into(),
+                )
+                .into())
+            }
+        }
+        Ok(())
+    }
+
+    /// BL0019: resolve a conflicted `meta/integrity.json` in the index by
+    /// adopting, per object, the checkpoint of the side whose blob the
+    /// final staged tree actually carries (fall back to the other side's
+    /// verified entry). The manifest is engine-owned at resolution time:
+    /// neither wholesale side ever wins, so checkpoint seqs cannot regress
+    /// behind the merged content. Returns false when there is no integrity
+    /// conflict to resolve.
+    fn resolve_integrity_conflict_in_index(
+        &self,
+        repo: &Repository,
+        index: &mut git2::Index,
+        local_oid: Oid,
+        remote_oid: Oid,
+    ) -> Result<bool, BaluardError> {
+        const PATH: &str = "meta/integrity.json";
+        let mut ours = None;
+        let mut theirs = None;
+        if let Ok(mut iter) = index.conflicts() {
+            while let Some(Ok(entry)) = iter.next() {
+                let path = entry
+                    .our
+                    .as_ref()
+                    .or(entry.their.as_ref())
+                    .or(entry.ancestor.as_ref())
+                    .map(|e| String::from_utf8_lossy(&e.path).to_string())
+                    .unwrap_or_default();
+                if path == PATH {
+                    ours = entry.our.as_ref().map(|e| e.id);
+                    theirs = entry.their.as_ref().map(|e| e.id);
+                    break;
+                }
+            }
+        }
+        let (Some(ours_id), Some(theirs_id)) = (ours, theirs) else {
+            return Ok(false);
+        };
+        let parse = |id: git2::Oid| -> Option<crate::integrity::IntegrityManifest> {
+            let blob = repo.find_blob(id).ok()?;
+            serde_json::from_slice(blob.content()).ok()
+        };
+        let (Some(m_ours), Some(m_theirs)) = (parse(ours_id), parse(theirs_id)) else {
+            return Ok(false);
+        };
+        let local_commit = repo
+            .find_commit(local_oid)
+            .map_err(|e| SyncError::Git(format!("find local: {e}")))?;
+        let mut cache: std::collections::HashMap<git2::Oid, Option<DeviceRoster>> =
+            Default::default();
+        let roster = match Self::roster_for_commit(repo, &local_commit, &mut cache)? {
+            Some(r) => r,
+            None => return Ok(false),
+        };
+        let tree_blob = |t: &git2::Tree, id: &str| -> Option<git2::Oid> {
+            for seg in [format!("ciphers/{id}.enc"), format!("trash/{id}.enc")] {
+                if let Ok(e) = t.get_path(Path::new(&seg)) {
+                    return Some(e.id());
+                }
+            }
+            None
+        };
+        let index_blob = |id: &str| -> Option<git2::Oid> {
+            for seg in [format!("ciphers/{id}.enc"), format!("trash/{id}.enc")] {
+                // Stage 0: the helper runs once the other conflicts are
+                // already resolved and staged.
+                if let Some(e) = index.get_path(Path::new(&seg), 0) {
+                    return Some(e.id);
+                }
+            }
+            None
+        };
+        let our_tree = local_commit.tree().ok();
+        let their_tree = repo
+            .find_commit(remote_oid)
+            .map_err(|e| SyncError::Git(format!("find remote: {e}")))?
+            .tree()
+            .ok();
+        let mut out = std::collections::BTreeMap::new();
+        let mut keys: std::collections::BTreeSet<String> = Default::default();
+        keys.extend(m_ours.checkpoints.keys().cloned());
+        keys.extend(m_theirs.checkpoints.keys().cloned());
+        let ver = |cp: &crate::integrity::Checkpoint| -> bool {
+            match roster.get(&cp.device_id) {
+                Some(vk) => {
+                    let mut tmp = crate::integrity::IntegrityManifest {
+                        checkpoints: Default::default(),
+                        last_writer: String::new(),
+                    };
+                    tmp.checkpoints
+                        .insert(cp.object_id.clone(), cp.clone());
+                    tmp.verify_checkpoint(&cp.object_id, &vk.ed25519_vk).is_ok()
+                }
+                None => false,
+            }
+        };
+        let deny = || -> BaluardError {
+            SyncError::Git(
+                "meta/integrity.json conflict could not be auto-merged; resolve it on a desktop client"
+                    .to_string(),
+            )
+            .into()
+        };
+        for key in &keys {
+            // The index blob names the content the merge commit will carry;
+            // the checkpoint must describe THAT side.
+            let idx = index_blob(key);
+            let our_entry = m_ours.checkpoints.get(key);
+            let their_entry = m_theirs.checkpoints.get(key);
+            let mut adopted = None;
+            if idx.is_some() {
+                if let Some(ours_e) = our_entry
+                    && our_tree
+                        .as_ref()
+                        .is_some_and(|t| tree_blob(t, key) == idx)
+                    && ver(ours_e)
+                {
+                    adopted = Some(ours_e.clone());
+                }
+                if adopted.is_none()
+                    && let Some(theirs_e) = their_entry
+                    && their_tree
+                        .as_ref()
+                        .is_some_and(|t| tree_blob(t, key) == idx)
+                    && ver(theirs_e)
+                {
+                    adopted = Some(theirs_e.clone());
+                }
+            }
+            // Index content matches neither side (text-merged or
+            // remote-only meta): keep a verified entry, ours preferred.
+            if adopted.is_none() {
+                if let Some(ours_e) = our_entry.filter(|e| ver(e)) {
+                    adopted = Some(ours_e.clone());
+                } else if let Some(theirs_e) = their_entry.filter(|e| ver(e)) {
+                    adopted = Some(theirs_e.clone());
+                }
+            }
+            match adopted {
+                Some(cp) => {
+                    if cp.object_id != *key {
+                        return Err(deny());
+                    }
+                    out.insert(key.clone(), cp);
+                }
+                None => return Err(deny()),
+            }
+        }
+        let manifest = crate::integrity::IntegrityManifest {
+            checkpoints: out,
+            last_writer: self.device_id.to_string(),
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| SyncError::Git(format!("serialize manifest: {e}")))?;
+        crate::vault::write_vault_file(&self.vault_path.join(PATH), &bytes)
+            .map_err(|e| SyncError::Git(format!("write manifest: {e}")))?;
+        let rel = Path::new(PATH);
+        let _ = index.conflict_remove(rel);
+        index
+            .add_path(rel)
+            .map_err(|e| SyncError::Git(format!("stage manifest: {e}")))?;
+        Ok(true)
     }
 
     /// P5/S3: the collection write scope in force at `tree` — the
@@ -14167,6 +14690,223 @@ mod tests {
             .find_tree(oid)
             .map_err(|e| SyncError::Git(format!("find tree: {e}")));
         Ok(tree?)
+    }
+
+    // ---- BL0019: forced-remote merges, manifest deletion, re-add ----
+
+    /// Hand-built tree over a base: optional cipher blob under ciphers/,
+    /// optional/removed meta/integrity.json, root-level extras.
+    fn bl0019_tree<'r>(
+        repo: &'r Repository,
+        base: &git2::Tree<'_>,
+        cipher: Option<(&str, &[u8])>,
+        manifest: Option<&[u8]>,
+        drop_manifest: bool,
+        extra: &[(&str, &[u8])],
+    ) -> Result<git2::Tree<'r>, BaluardError> {
+        let meta_entry = base.get_path(Path::new("meta")).ok();
+        let mut meta_tb = match meta_entry {
+            Some(e) => {
+                let t = e.to_object(repo).unwrap().peel_to_tree().unwrap();
+                repo.treebuilder(Some(&t)).unwrap()
+            }
+            None => repo.treebuilder(None).unwrap(),
+        };
+        if drop_manifest {
+            let _ = meta_tb.remove("integrity.json");
+        } else if let Some(m) = manifest {
+            let blob = repo.blob(m).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            meta_tb
+                .insert("integrity.json", blob, 0o100644)
+                .map_err(|e| SyncError::Git(format!("insert manifest: {e}")))?;
+        }
+        let meta_oid = meta_tb.write().map_err(|e| SyncError::Git(format!("tb: {e}")))?;
+        let mut root_tb = repo
+            .treebuilder(Some(base))
+            .map_err(|e| SyncError::Git(format!("tb: {e}")))?;
+        root_tb
+            .insert("meta", meta_oid, 0o040000)
+            .map_err(|e| SyncError::Git(format!("insert meta: {e}")))?;
+        if let Some((id, content)) = cipher {
+            let ciphers_tree = base
+                .get_path(Path::new("ciphers"))
+                .ok()
+                .and_then(|e| e.to_object(repo).ok())
+                .map(|o| o.peel_to_tree().unwrap());
+            let mut ctb = repo.treebuilder(ciphers_tree.as_ref()).unwrap();
+            let blob = repo.blob(content).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            ctb.insert(format!("{id}.enc"), blob, 0o100644).unwrap();
+            let ciphers_oid = ctb.write().unwrap();
+            root_tb.insert("ciphers", ciphers_oid, 0o040000).unwrap();
+        }
+        for (name, content) in extra {
+            let blob = repo.blob(content).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            root_tb.insert(name, blob, 0o100644).unwrap();
+        }
+        let oid = root_tb.write().map_err(|e| SyncError::Git(format!("tb: {e}")))?;
+        repo.find_tree(oid).map_err(|e| SyncError::Git(format!("tree: {e}")).into())
+    }
+
+    fn bl0019_manifest_bytes(
+        key: &ed25519_dalek::SigningKey,
+        device: &str,
+        entries: &[(String, u64)],
+    ) -> Vec<u8> {
+        let mut m = crate::integrity::IntegrityManifest {
+            checkpoints: Default::default(),
+            last_writer: device.to_string(),
+        };
+        for (id, seq) in entries {
+            m.record(id, *seq, device, key).unwrap();
+        }
+        serde_json::to_vec(&m).unwrap()
+    }
+
+    /// The live BL0019 shape: two lines, a merge that adopts the remote
+    /// line's manifest and cipher bytes wholesale (forced-remote meta
+    /// resolution), then a commit deleting the manifest, then a re-add.
+    /// Every verifier must accept the whole chain (self-heal).
+    #[test]
+    fn bl0019_forced_remote_merge_delete_readd_self_heals() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        let engine = SyncEngine::new(dir.path(), &id.to_string(), None);
+        let repo = engine.init_repo().unwrap();
+        std::fs::write(dir.path().join("a.enc"), b"base").unwrap();
+        engine.commit_all(&repo, "base").unwrap();
+        let c0 = repo.head().unwrap().peel_to_commit().unwrap();
+        let device = id.to_string();
+        let obj = "9167b74e-8c68-4c31-992d-117a264d2e37";
+        let blob_a = b"content-seq3";
+        let blob_b = b"content-seq4-localside";
+        let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
+        let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
+
+        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[]).unwrap();
+        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[("other.enc", b"x")]).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
+        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
+        let m_tree = bl0019_tree(&repo, &b1_tree, None, Some(&m3), false, &[]).unwrap();
+        let a1c = repo.find_commit(a1).unwrap();
+        let b1c = repo.find_commit(b1).unwrap();
+        let merge = engine.create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c]).unwrap();
+        let mc = repo.find_commit(merge).unwrap();
+        let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
+        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let dc = repo.find_commit(del).unwrap();
+        let r_tree = bl0019_tree(&repo, &d_tree, None, Some(&m3), false, &[]).unwrap();
+        let readd = engine.create_signed_commit(&repo, &sig, "re-add manifest", &r_tree, &[&dc]).unwrap();
+
+        let verified = engine.verify_commit_signatures(&repo, &[a1, b1, merge, del, readd]);
+        assert!(
+            verified.is_ok(),
+            "delete+re-add chain must self-heal: {verified:?}"
+        );
+
+        repo.reset(repo.find_commit(readd).unwrap().as_object(), git2::ResetType::Hard, None)
+            .unwrap();
+        let walked = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None);
+        assert!(walked.is_ok(), "clone walk must self-heal: {walked:?}");
+    }
+
+    /// A re-add that regresses a checkpoint below the last committed
+    /// manifest must still refuse (carry-forward floor).
+    #[test]
+    fn bl0019_readd_seq_regression_refused() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        let engine = SyncEngine::new(dir.path(), &id.to_string(), None);
+        let repo = engine.init_repo().unwrap();
+        std::fs::write(dir.path().join("a.enc"), b"base").unwrap();
+        engine.commit_all(&repo, "base").unwrap();
+        let c0 = repo.head().unwrap().peel_to_commit().unwrap();
+        let device = id.to_string();
+        let obj = "9167b74e-8c68-4c31-992d-117a264d2e37";
+        let blob_a = b"content-seq3";
+        let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
+        let m2 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 2)]);
+        let m_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[]).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let m = engine.create_signed_commit(&repo, &sig, "seed seq3", &m_tree, &[&c0]).unwrap();
+        let mc = repo.find_commit(m).unwrap();
+        let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
+        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let dc = repo.find_commit(del).unwrap();
+        let r_tree = bl0019_tree(&repo, &d_tree, None, Some(&m2), false, &[]).unwrap();
+        let readd = engine.create_signed_commit(&repo, &sig, "re-add lower seq", &r_tree, &[&dc]).unwrap();
+        let verified = engine.verify_commit_signatures(&repo, &[m, del, readd]);
+        assert!(
+            matches!(&verified, Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))),
+            "carry-forward floor must refuse a regressed re-add: {verified:?}"
+        );
+    }
+
+    /// A batch whose tip lacks the manifest must refuse: the deletion is
+    /// tolerated only as a transient shape with a re-adding descendant.
+    #[test]
+    fn bl0019_tip_deletion_refused() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        let engine = SyncEngine::new(dir.path(), &id.to_string(), None);
+        let repo = engine.init_repo().unwrap();
+        std::fs::write(dir.path().join("a.enc"), b"base").unwrap();
+        engine.commit_all(&repo, "base").unwrap();
+        let c0 = repo.head().unwrap().peel_to_commit().unwrap();
+        let device = id.to_string();
+        let obj = "9167b74e-8c68-4c31-992d-117a264d2e37";
+        let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
+        let m_tree = bl0019_tree(&repo, &c0.tree().unwrap(), None, Some(&m3), false, &[]).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let m = engine.create_signed_commit(&repo, &sig, "seed manifest", &m_tree, &[&c0]).unwrap();
+        let mc = repo.find_commit(m).unwrap();
+        let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
+        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let verified = engine.verify_commit_signatures(&repo, &[m, del]);
+        assert!(verified.is_err(), "tip deletion must refuse: {verified:?}");
+    }
+
+    /// A merge whose manifest entry matches NO parent (invented lower seq,
+    /// content from neither side) must refuse.
+    #[test]
+    fn bl0019_merge_invented_lower_entry_refused() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id = uuid::Uuid::new_v4();
+        let (dir, _) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        let engine = SyncEngine::new(dir.path(), &id.to_string(), None);
+        let repo = engine.init_repo().unwrap();
+        std::fs::write(dir.path().join("a.enc"), b"base").unwrap();
+        engine.commit_all(&repo, "base").unwrap();
+        let c0 = repo.head().unwrap().peel_to_commit().unwrap();
+        let device = id.to_string();
+        let obj = "9167b74e-8c68-4c31-992d-117a264d2e37";
+        let blob_a = b"content-seq3";
+        let blob_b = b"content-seq4-localside";
+        let blob_c = b"content-invented";
+        let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
+        let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
+        let m2 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 2)]);
+        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[]).unwrap();
+        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[]).unwrap();
+        let sig = git2::Signature::now("t", "t@example.com").unwrap();
+        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
+        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
+        let m_tree = bl0019_tree(&repo, &b1_tree, Some((obj, blob_c)), Some(&m2), false, &[]).unwrap();
+        let a1c = repo.find_commit(a1).unwrap();
+        let b1c = repo.find_commit(b1).unwrap();
+        let merge = engine.create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c]).unwrap();
+        let verified = engine.verify_commit_signatures(&repo, &[a1, b1, merge]);
+        assert!(
+            matches!(&verified, Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))),
+            "invented lower-seq merge entry must refuse: {verified:?}"
+        );
     }
 
     /// Fixture: enrolled repo with divergent lines from a shared base

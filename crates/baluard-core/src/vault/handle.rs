@@ -3526,7 +3526,7 @@ mod tests {
             signature: String::new(),
         };
         let mut manifest = crate::integrity::IntegrityManifest {
-            checkpoints: HashMap::from([
+            checkpoints: std::collections::BTreeMap::from([
                 (live.to_string(), checkpoint(live)),
                 (trashed.to_string(), checkpoint(trashed)),
                 (ghost.to_string(), checkpoint(ghost)),
@@ -3588,7 +3588,7 @@ mod tests {
             signature: String::new(),
         };
         let mut manifest = crate::integrity::IntegrityManifest {
-            checkpoints: HashMap::from([(shared.to_string(), checkpoint)]),
+            checkpoints: std::collections::BTreeMap::from([(shared.to_string(), checkpoint)]),
             last_writer: "d".into(),
         };
 
