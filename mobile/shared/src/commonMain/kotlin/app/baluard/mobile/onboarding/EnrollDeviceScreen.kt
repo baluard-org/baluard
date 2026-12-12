@@ -196,8 +196,6 @@ fun EnrollDeviceScreen(
                                 enrolling = false
                                 if (ok) {
                                     password = ""
-                                } else {
-                                    error = t("deviceApproval.failed")
                                 }
                             }
                         },

@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import app.baluard.mobile.BaluardException
 import app.baluard.mobile.MobileCloneJob
 import app.baluard.mobile.MobileDeviceFlow
 import app.baluard.mobile.MobileDeviceFlowStatus
@@ -386,7 +387,10 @@ class ProviderFlowViewModel(
         masterPassword: String,
         deviceName: String,
     ): Boolean {
-        if (busy) return false
+        if (busy) {
+            error = "Another request is still in progress"
+            return false
+        }
         busy = true
         error = null
         remoteVault?.let { prev ->
@@ -401,7 +405,11 @@ class ProviderFlowViewModel(
             true
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            fail("remoteEnroll", e, "Enrollment request failed")
+            if (e is BaluardException.WrongPassword) {
+                error = t("login.wrongPassword")
+            } else {
+                fail("remoteEnroll", e, "Enrollment request failed")
+            }
             false
         } finally {
             busy = false
