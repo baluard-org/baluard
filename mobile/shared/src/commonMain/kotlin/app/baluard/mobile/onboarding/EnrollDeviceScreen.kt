@@ -165,6 +165,11 @@ fun EnrollDeviceScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                    Text(
+                        text = t("deviceApproval.syncHint"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(Modifier.height(12.dp))
                     BaluardOutlinedButton(
                         text = t("common.cancel"),

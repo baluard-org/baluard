@@ -1295,6 +1295,9 @@ internal val ES: Map<String, String> = mapOf(
     "deviceApproval.requestInProgress" to "Ya hay una solicitud en curso.",
     "deviceApproval.requestButton" to "Aprobar desde otro dispositivo (sin 24 palabras)",
     "deviceApproval.waitingHint" to "Ingresa este código y tu contraseña maestra en un dispositivo ya registrado:",
+"deviceApproval.syncHint" to "Sincroniza el otro dispositivo para ver la solicitud de aprobación.",
+    "deviceApproval.expiresIn" to "Vence en {0} s",
+    "deviceApproval.refreshFailed" to "No se pudo consultar las solicitudes.",
     "deviceApproval.denied" to "El registro del dispositivo fue rechazado.",
     "deviceApproval.expired" to "La solicitud de registro expiró.",
 

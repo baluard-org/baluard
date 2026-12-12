@@ -1282,6 +1282,9 @@ internal val FR: Map<String, String> = mapOf(
     "deviceApproval.requestInProgress" to "Une autre demande est déjà en cours.",
     "deviceApproval.requestButton" to "Approuver depuis un autre appareil (sans 24 mots)",
     "deviceApproval.waitingHint" to "Saisissez ce code et votre mot de passe maître sur un appareil déjà enrôlé :",
+"deviceApproval.syncHint" to "Synchronisez l’autre appareil pour voir la demande d’approbation.",
+    "deviceApproval.expiresIn" to "Expire dans {0} s",
+    "deviceApproval.refreshFailed" to "Impossible de consulter les demandes.",
     "deviceApproval.denied" to "L'enrôlement de l'appareil a été refusé.",
     "deviceApproval.expired" to "La demande d'enrôlement a expiré.",
 

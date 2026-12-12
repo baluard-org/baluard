@@ -101,6 +101,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.baluard.mobile.platform.Clock
 
 import kotlinx.coroutines.launch
 import app.baluard.mobile.ui.components.cipherTypeTheme
@@ -1535,8 +1538,20 @@ private fun ApprovalRequestsCard(
     var password by remember(vault) { mutableStateOf("") }
     var busy by remember(vault) { mutableStateOf(false) }
 
+    var fetchError by remember(vault) { mutableStateOf<String?>(null) }
+    var expiresAtMs by remember(vault) { mutableStateOf(0L) }
+    var tick by remember(vault) { mutableIntStateOf(0) }
+
     suspend fun refresh() {
-        runCatching { fetch() }.onSuccess { state = it }
+        runCatching { fetch() }
+            .onSuccess {
+                state = it
+                fetchError = null
+                expiresAtMs =
+                    if (it.requests.isEmpty()) 0L
+                    else Clock.currentTimeMillis() + it.requests.first().expiresInSecs * 1000L
+            }
+            .onFailure { err -> fetchError = err.message ?: t("deviceApproval.refreshFailed") }
     }
 
     LaunchedEffect(vault, revision) {
@@ -1544,6 +1559,30 @@ private fun ApprovalRequestsCard(
             refresh()
             kotlinx.coroutines.delay(30_000L)
         }
+    }
+
+    // Refresh on app foreground: a pending request can arrive while the
+    // screen is backgrounded, and the 30 s poll alone would miss it.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        scope.launch { refresh() }
+    }
+
+    if (expiresAtMs > 0L) {
+        LaunchedEffect(vault, expiresAtMs) {
+            while (Clock.currentTimeMillis() < expiresAtMs) {
+                tick++
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
+
+    fetchError?.let { msg ->
+        Text(
+            text = msg,
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
     }
 
     if (!state.canApprove || state.requests.isEmpty()) return
@@ -1568,6 +1607,19 @@ private fun ApprovalRequestsCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        val remaining = if (expiresAtMs > 0L) {
+            // reading tick re-evaluates the countdown every second
+            val _ticked = tick
+            (expiresAtMs - Clock.currentTimeMillis()) / 1000
+        } else 0
+        if (remaining > 0) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = t("deviceApproval.expiresIn", remaining),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         BaluardTextField(
             value = code,
