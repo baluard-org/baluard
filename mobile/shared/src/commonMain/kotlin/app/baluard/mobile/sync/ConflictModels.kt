@@ -28,11 +28,28 @@ data class PendingConflictDto(
     @SerialName("push_pending") val pushPending: Boolean = false,
     @SerialName("cross_epoch") val crossEpoch: Boolean = false,
     @SerialName("unreachable_side") val unreachableSide: String? = null,
+    /** Why the user must decide: field_conflict | delete_modify | newer_app | unreadable | unknown. */
+    val reason: String? = null,
     val count: Int = 0,
     @SerialName("cipher_id") val cipherId: String? = null,
     val name: String? = null,
     @SerialName("cipher_type") val cipherType: String? = null,
     val fields: List<ConflictFieldDto> = emptyList(),
+    val files: List<ConflictFileDto> = emptyList(),
+)
+
+/** One conflicting file. Side flags are against the common ancestor. */
+@Serializable
+data class ConflictFileDto(
+    val path: String,
+    /** "entry" (a user item) or "vault_file" (vault-managed). */
+    val kind: String = "entry",
+    /** Decrypted entry name when known; null for vault-managed files. */
+    val name: String? = null,
+    @SerialName("local_changed") val localChanged: Boolean = false,
+    @SerialName("remote_changed") val remoteChanged: Boolean = false,
+    @SerialName("local_deleted") val localDeleted: Boolean = false,
+    @SerialName("remote_deleted") val remoteDeleted: Boolean = false,
 )
 
 /** One conflicting field. Label only; `sensitive` marks masked values. */

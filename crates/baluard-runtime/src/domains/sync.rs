@@ -96,13 +96,6 @@ impl<'a> SyncHandle<'a> {
         self.0.autosync.set_auto_enabled(allowed).await;
     }
 
-/// Vault-managed meta files safe to auto-resolve to the remote tip:
-/// append-only or per-device files where the remote side is canonical.
-/// Everything else under meta/ is a dispute for the panel.
-fn allowlisted_meta(path: &str) -> bool {
-    path == "meta/activity.enc" || path.starts_with("meta/keywrap/")
-}
-
     /// Phase 2b-2: decrypt the head pending conflict's base/local/remote
     /// versions, run `merge_ciphers`, and either auto-resolve (Merged) or
     /// return a masked conflict for the UI. Returns a JSON body shaped for
@@ -199,72 +192,110 @@ fn allowlisted_meta(path: &str) -> bool {
 
         let mut resolved: Vec<(String, Vec<u8>)> = Vec::new();
         let mut deleted: Vec<String> = Vec::new();
-        // The first genuine decision becomes the DTO payload. Raw-blob
-        // verdicts resolve the whole pending set from one side, so any
-        // further decisions ride along with the user's pick.
-        let mut decision_json: Option<String> = None;
+        // The DTO payload: the highest-priority decision wins (entry field
+        // conflicts beat delete/modify beat schema/decrypt blockers), so a
+        // meta path can never mask a real entry conflict. Raw-blob verdicts
+        // resolve the whole pending set from one side, so any further
+        // decisions ride along with the user's pick.
+        let mut decision: Option<(u8, serde_json::Value)> = None;
+        // Per-file summary for the panel's advanced diff view: what is
+        // incoming vs local, no git concepts.
+        let mut file_summaries: Vec<serde_json::Value> = Vec::new();
 
+        // One row per pending file for the panel's advanced view. Flags are
+        // against the merge base: what THIS device changed vs what is
+        // incoming from the other device, no git concepts. When all three
+        // sides decrypt, "changed" means the decrypted entry differs —
+        // envelope bytes alone would flag re-encryptions (rotation, merge)
+        // as user edits. Vault-managed paths always follow the remote tip,
+        // so they never block the decision.
         for (file_path, base_bytes, local_bytes, remote_bytes) in per_file {
+            let summary_name = |json: &mut serde_json::Value, name: &str| {
+                json["name"] = name.into();
+            };
+            let mut summary = serde_json::json!({
+                "path": file_path,
+                "kind": if file_path.starts_with("ciphers/") {
+                    "entry"
+                } else {
+                    "vault_file"
+                },
+                "local_changed": local_bytes != base_bytes,
+                "remote_changed": remote_bytes != base_bytes,
+                // A side only "deleted" when the file existed in the base;
+                // base-absent means it was added on the other side.
+                "local_deleted": base_bytes.is_some() && local_bytes.is_none(),
+                "remote_deleted": base_bytes.is_some() && remote_bytes.is_none(),
+            });
+
+            let mut push_summary = |s: serde_json::Value| file_summaries.push(s);
+
             let cipher_id = file_path
                 .strip_prefix("ciphers/")
                 .and_then(|s| s.strip_suffix(".enc"))
                 .and_then(|s| uuid::Uuid::parse_str(s).ok());
             let Some(cipher_id) = cipher_id else {
-                // Vault-managed meta paths: allowlisted files resolve to the
-                // remote tip (canonical for the activity log and per-device
-                // keywraps). Anything else (devices.json, settings,
-                // members, integrity) is a dispute the user settles via the
-                // panel: surface a decision DTO instead of erroring — an
-                // Err here is swallowed by the mobile caller and wedges the
-                // vault with no panel and no recourse. The verdict applies
-                // to the whole set; non-cipher paths are forced to the
-                // remote tip at verdict time (never push stale-epoch meta).
-                if Self::allowlisted_meta(&file_path) {
-                    match remote_bytes {
-                        Some(bytes) => resolved.push((file_path, bytes)),
-                        // Remote deleted it while we modified it: resolve as
-                        // a deletion so write_tree sees no unmerged entry.
-                        None => deleted.push(file_path),
-                    }
-                } else {
-                    decision_json.get_or_insert_with(|| {
-                        serde_json::json!({
-                            "pending": true,
-                            "cross_epoch": true,
-                            "unreachable_side": "meta",
-                            "detail": format!("vault-managed file {file_path} changed on both sides"),
-                            "count": count,
-                            "file_count": file_count,
-                        })
-                        .to_string()
-                    });
+                // Vault-managed meta paths resolve to the remote tip no
+                // matter the verdict (never push stale-epoch meta), so they
+                // never need a user decision — a settings-only set drains
+                // here without a panel, and in a mixed set the panel asks
+                // only about entries.
+                match remote_bytes {
+                    Some(bytes) => resolved.push((file_path, bytes)),
+                    // Remote deleted it while we modified it: resolve as a
+                    // deletion so write_tree sees no unmerged entry.
+                    None => deleted.push(file_path),
                 }
+                push_summary(summary);
                 continue;
             };
 
-            let (Some(base_bytes), Some(local_bytes), Some(remote_bytes)) =
-                (base_bytes, local_bytes, remote_bytes)
-            else {
-                decision_json.get_or_insert_with(|| {
-                    serde_json::json!({
+            let all_some = (base_bytes.is_some(), local_bytes.is_some(), remote_bytes.is_some());
+            if all_some != (true, true, true) {
+                // Delete/modify: the surviving side's decrypted name names
+                // the entry (local preferred, then remote, then base).
+                let name = [&local_bytes, &remote_bytes, &base_bytes]
+                    .iter()
+                    .find_map(|b| {
+                        b.as_ref().and_then(|bytes| {
+                            handle
+                                .ciphers()
+                                .decrypt_cipher_bytes(cipher_id, bytes)
+                                .ok()
+                                .map(|c| c.name.clone())
+                        })
+                    });
+                if let Some(n) = &name {
+                    summary_name(&mut summary, n);
+                }
+                summary["local_changed"] = local_bytes.is_some().into();
+                summary["remote_changed"] = remote_bytes.is_some().into();
+                decision = match decision {
+                    Some((p, j)) if p >= 3 => Some((p, j)),
+                    _ => Some((3, serde_json::json!({
                         "pending": true,
-                        "cross_epoch": true,
+                        "reason": "delete_modify",
                         "delete_modify": true,
-                        "detail": "One side deleted this entry while the other side modified it.",
+                        "cross_epoch": true,
+                        "name": name,
                         "count": count,
                         "file_count": file_count,
                         "cipher_id": cipher_id.to_string(),
-                    })
-                    .to_string()
-                });
+                    }))),
+                };
+                push_summary(summary);
                 continue;
+            }
+            let (Some(base_bytes), Some(local_bytes), Some(remote_bytes)) =
+                (base_bytes, local_bytes, remote_bytes)
+            else {
+                unreachable!("guarded above");
             };
 
             // A side written by a newer app (item schema this build cannot
             // model) must not go through the typed merge: merge and keep_both
             // re-encrypt typed and would strip the newer fields into a merge
-            // commit. Same restriction as cross_epoch: only the raw-blob
-            // verdicts (keep_local / keep_remote) are offered.
+            // commit. Only the raw-blob verdicts are safe.
             let schema_blocked = [&base_bytes, &local_bytes, &remote_bytes]
                 .into_iter()
                 .any(|bytes| {
@@ -273,23 +304,37 @@ fn allowlisted_meta(path: &str) -> bool {
                     )
                 });
             if schema_blocked {
-                decision_json.get_or_insert_with(|| {
-                    serde_json::json!({
+                let name = handle
+                    .ciphers()
+                    .decrypt_cipher_bytes(cipher_id, &local_bytes)
+                    .or_else(|_| handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes))
+                    .map(|c| c.name.clone())
+                    .ok();
+                if let Some(n) = &name {
+                    summary_name(&mut summary, n);
+                }
+                decision = match decision {
+                    Some((p, j)) if p >= 2 => Some((p, j)),
+                    _ => Some((2, serde_json::json!({
                         "pending": true,
+                        "reason": "newer_app",
                         "newer_schema": true,
                         // keep_both would re-encrypt typed and strip the
                         // newer fields; hide the button like cross_epoch.
                         "cross_epoch": true,
+                        "name": name,
                         "count": count,
                         "file_count": file_count,
                         "cipher_id": cipher_id.to_string(),
-                    })
-                    .to_string()
-                });
+                    }))),
+                };
+                push_summary(summary);
                 continue;
             }
 
             let mut decrypted: [Option<_>; 3] = [None, None, None];
+            let mut decrypt_err: Option<String> = None;
+            let mut unreachable_side: Option<&str> = None;
             for (idx, bytes) in [&base_bytes, &local_bytes, &remote_bytes]
                 .into_iter()
                 .enumerate()
@@ -297,27 +342,46 @@ fn allowlisted_meta(path: &str) -> bool {
                 match handle.ciphers().decrypt_cipher_bytes(cipher_id, bytes) {
                     Ok(c) => decrypted[idx] = Some(c),
                     Err(e) => {
-                        let which = ["base", "local", "remote"][idx];
-                        let detail = format!("{e}");
-                        decision_json.get_or_insert_with(|| {
-                            serde_json::json!({
-                                "pending": true,
-                                "cross_epoch": true,
-                                "unreachable_side": which,
-                                "detail": detail,
-                                "count": count,
-                                "file_count": file_count,
-                                "cipher_id": cipher_id.to_string(),
-                            })
-                            .to_string()
-                        });
+                        unreachable_side = Some(["base", "local", "remote"][idx]);
+                        decrypt_err = Some(format!("{e}"));
                         break;
                     }
                 }
             }
+            // Name whatever side decrypted — the entry is not anonymous.
+            let side_names: Vec<String> = decrypted
+                .iter()
+                .flatten()
+                .map(|c| c.name.clone())
+                .collect();
+            if let Some(n) = side_names.first() {
+                summary_name(&mut summary, n);
+            }
             let [Some(base_cipher), Some(local_cipher), Some(remote_cipher)] = decrypted else {
+                decision = match decision {
+                    Some((p, j)) if p >= 1 => Some((p, j)),
+                    _ => Some((1, serde_json::json!({
+                        "pending": true,
+                        "reason": "unreadable",
+                        "cross_epoch": true,
+                        "unreachable_side": unreachable_side,
+                        "detail": decrypt_err,
+                        "name": side_names.first(),
+                        "count": count,
+                        "file_count": file_count,
+                        "cipher_id": cipher_id.to_string(),
+                    }))),
+                };
+                push_summary(summary);
                 continue;
             };
+
+            // "Changed" on plaintext, not envelope bytes: re-encryption
+            // (rotation, merge commit) alone must not read as an edit.
+            let val = |c: &baluard_core::types::Cipher| serde_json::to_value(c).unwrap_or_default();
+            summary["local_changed"] = (val(&local_cipher) != val(&base_cipher)).into();
+            summary["remote_changed"] = (val(&remote_cipher) != val(&base_cipher)).into();
+            summary_name(&mut summary, &local_cipher.name);
 
             let base_input = CipherInput::from_cipher(&base_cipher);
             let local_input = CipherInput::from_cipher(&local_cipher);
@@ -340,9 +404,11 @@ fn allowlisted_meta(path: &str) -> bool {
                 }
                 MergeResult::Conflict(info) => {
                     let masked = mask_conflict(&local_cipher, &info);
-                    decision_json.get_or_insert_with(move || {
-                        serde_json::json!({
+                    decision = match decision {
+                        Some((p, j)) if p >= 4 => Some((p, j)),
+                        _ => Some((4, serde_json::json!({
                             "pending": true,
+                            "reason": "field_conflict",
                             "cross_epoch": false,
                             "count": count,
                             "file_count": file_count,
@@ -350,16 +416,17 @@ fn allowlisted_meta(path: &str) -> bool {
                             "name": masked.name,
                             "cipher_type": masked.cipher_type,
                             "fields": masked.fields,
-                        })
-                        .to_string()
-                    });
+                        }))),
+                    };
                 }
             }
+            push_summary(summary);
         }
         drop(guard);
 
-        if let Some(dto) = decision_json {
-            return Ok(dto);
+        if let Some((_, dto)) = &mut decision {
+            dto["files"] = serde_json::Value::Array(file_summaries);
+            return Ok(dto.to_string());
         }
 
         // Phase 3 (blocking pool): write merge commit + push.
@@ -399,6 +466,7 @@ fn allowlisted_meta(path: &str) -> bool {
             "auto_merged": true,
             "push_pending": push_failed,
             "file_count": file_count,
+            "files": file_summaries,
         })
         .to_string())
     }

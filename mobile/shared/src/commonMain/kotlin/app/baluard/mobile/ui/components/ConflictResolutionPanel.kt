@@ -1,6 +1,8 @@
 package app.baluard.mobile.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,14 +18,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +62,13 @@ fun ConflictResolutionPanel(
     resolving: Boolean,
     error: String?,
     onVerdict: (ConflictVerdict) -> Unit,
+    onRetry: () -> Unit = {},
 ) {
+    // Expanded state survives rotation and resets per head conflict.
+    var showFiles by rememberSaveable(conflict.cipherId, conflict.count) {
+        mutableStateOf(false)
+    }
+
     // Scrim + centered card. No dismiss control: the decision gates sync.
     Box(
         modifier = Modifier
@@ -67,16 +86,14 @@ fun ConflictResolutionPanel(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Default.Warning,
+                        imageVector = Icons.Default.Info,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp),
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = t(
-                            if (conflict.crossEpoch) "conflict.crossEpochTitle" else "conflict.title",
-                        ),
+                        text = t(pickTitle(conflict)),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -84,15 +101,22 @@ fun ConflictResolutionPanel(
 
                 Spacer(Modifier.height(12.dp))
 
+                val text = pickBody(conflict)
                 Text(
-                    text = if (conflict.crossEpoch) {
-                        t("conflict.crossEpochBody", conflict.name ?: "")
-                    } else {
-                        t("conflict.body", conflict.name ?: "")
-                    },
+                    text = text,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                val entryCount = conflict.files.count { it.kind == "entry" }
+                if (entryCount > 1) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = t("conflict.appliesTo", entryCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
                 if (!conflict.crossEpoch && conflict.fields.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
@@ -120,6 +144,63 @@ fun ConflictResolutionPanel(
                             if (field.sensitive) {
                                 Text(
                                     text = t("conflict.sensitiveField"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (conflict.files.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
+                    TextButton(
+                        onClick = { showFiles = !showFiles },
+                        modifier = Modifier.semantics { role = Role.Button },
+                    ) {
+                        Icon(
+                            imageVector = if (showFiles) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = t(if (showFiles) "conflict.detailsHide" else "conflict.detailsShow"),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    AnimatedVisibility(visible = showFiles) {
+                        Column {
+                            conflict.files.take(10).forEach { f ->
+                                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Text(
+                                        text = when {
+                                            f.kind == "vault_file" -> friendlyVaultFileLabel(f.path)
+                                            else -> f.name ?: t("conflict.unnamedEntry")
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    val sides = when {
+                                        f.localDeleted -> t("conflict.deletedLocal")
+                                        f.remoteDeleted -> t("conflict.deletedRemote")
+                                        f.localChanged && f.remoteChanged -> t("conflict.sideBoth")
+                                        f.remoteChanged -> t("conflict.sideRemote")
+                                        f.localChanged -> t("conflict.sideLocal")
+                                        else -> null
+                                    }
+                                    if (sides != null) {
+                                        Text(
+                                            text = sides,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                            if (conflict.files.size > 10) {
+                                Text(
+                                    text = t("conflict.moreFiles", conflict.files.size - 10),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -165,33 +246,31 @@ fun ConflictResolutionPanel(
                             strokeWidth = 3.dp,
                         )
                     }
-                } else {
-                    // A meta dispute (vault-managed files) resolves those
-                    // files to the remote tip no matter the verdict, and
-                    // keep_local on a rotated-epoch meta set would be the
-                    // wrong default: make keep_remote the primary pick.
-                    val metaDispute = conflict.unreachableSide == "meta"
-                    if (metaDispute) {
-                        BaluardPrimaryButton(
-                            text = t("conflict.keepRemote"),
-                            onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        BaluardOutlinedButton(
-                            text = t("conflict.keepLocal"),
-                            onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
-                        )
-                    } else {
-                        BaluardPrimaryButton(
-                            text = t("conflict.keepLocal"),
-                            onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        BaluardOutlinedButton(
-                            text = t("conflict.keepRemote"),
-                            onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
-                        )
+                } else if (conflict.reason == "unknown") {
+                    // A structural failure (timeout, repo error) — offering
+                    // a destructive pick here would be dishonest. Retry
+                    // re-runs the FFI fetch; the next sync re-runs the cycle.
+                    TextButton(onClick = onRetry) {
+                        Text(t("conflict.retry"))
                     }
+                } else {
+                    // The unpicked side is overwritten everywhere — say it
+                    // before the user commits to a button.
+                    Text(
+                        text = t("conflict.replacedWarning"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    BaluardPrimaryButton(
+                        text = t("conflict.keepLocal"),
+                        onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    BaluardOutlinedButton(
+                        text = t("conflict.keepRemote"),
+                        onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
+                    )
                     if (!conflict.crossEpoch) {
                         Spacer(Modifier.height(8.dp))
                         BaluardOutlinedButton(
@@ -203,4 +282,38 @@ fun ConflictResolutionPanel(
             }
         }
     }
+}
+
+/** Title by decision reason, friendly first. */
+private fun pickTitle(c: PendingConflictDto): String = when (c.reason) {
+    "delete_modify" -> "conflict.deleteModifyTitle"
+    "newer_app" -> "conflict.newerAppTitle"
+    "unreadable" -> "conflict.unreadableTitle"
+    "unknown" -> "conflict.unknownTitle"
+    else -> "conflict.title"
+}
+
+/** Body by decision reason; names stay out of quotes when unknown. */
+private fun pickBody(c: PendingConflictDto): String = when (c.reason) {
+    "delete_modify" ->
+        if (c.name.isNullOrBlank()) t("conflict.deleteModifyBodyNoName")
+        else t("conflict.deleteModifyBody", c.name)
+    "newer_app" ->
+        if (c.name.isNullOrBlank()) t("conflict.newerAppBodyNoName")
+        else t("conflict.newerAppBody", c.name)
+    "unreadable" ->
+        if (c.name.isNullOrBlank()) t("conflict.unreadableBodyNoName")
+        else t("conflict.unreadableBody", c.name)
+    "unknown" -> t("conflict.unknownBody")
+    else ->
+        if (c.name.isNullOrBlank()) t("conflict.bodyNoName")
+        else t("conflict.body", c.name)
+}
+
+/** Friendly label for vault-managed paths; unknown paths stay generic. */
+private fun friendlyVaultFileLabel(path: String): String = when {
+    path == "meta/activity.enc" -> t("conflict.metaActivity")
+    path.startsWith("meta/keywrap/") -> t("conflict.metaKeywrap")
+    path == "meta/devices.json" -> t("conflict.metaDevices")
+    else -> t("conflict.metaOther")
 }

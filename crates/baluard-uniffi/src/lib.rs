@@ -1385,18 +1385,44 @@ impl MobileVault {
                     // detail (uuids stripped) and answer a generic raw-blob
                     // DTO; the verdict path reads blobs straight from the
                     // recorded oids and does not depend on the failed step.
-                    let detail = baluard_runtime::diagnostics::strip_uuids(&format!("{e}"));
+                    let detail = baluard_runtime::diagnostics::strip_uuids(&e.to_string());
                     self.state
                         .autosync
                         .record_raw_error(format!("conflict details failed: {detail}"))
                         .await;
                     let count = self.state.autosync.pending_conflict_count().await;
+                    // Best-effort file rows from the pending state itself
+                    // (no blob reads): the panel's advanced view still shows
+                    // WHAT is stuck; side flags stay absent (unknown).
+                    let files: Vec<serde_json::Value> = self
+                        .state
+                        .autosync
+                        .peek_pending_conflict()
+                        .await
+                        .map(|p| {
+                            p.files
+                                .iter()
+                                .map(|f| {
+                                    serde_json::json!({
+                                        "path": f,
+                                        "kind": if f.starts_with("ciphers/") {
+                                            "entry"
+                                        } else {
+                                            "vault_file"
+                                        },
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     Ok(serde_json::json!({
                         "pending": true,
+                        "reason": "unknown",
                         "cross_epoch": true,
                         "unreachable_side": "unknown",
                         "detail": detail,
                         "count": count,
+                        "files": files,
                     })
                     .to_string())
                 }

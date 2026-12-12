@@ -1271,6 +1271,9 @@ fun App(
                         }
                     }
                 },
+                onRetry = {
+                    scope.launch { auth.vault()?.let { conflictVm.refresh(it) } }
+                },
             )
         }
             // Passkey fulfillment overlay: renders over the hub (or over the
