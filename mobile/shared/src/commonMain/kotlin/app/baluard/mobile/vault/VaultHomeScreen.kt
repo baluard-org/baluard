@@ -101,6 +101,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import app.baluard.mobile.platform.Clock
@@ -1585,8 +1591,14 @@ private fun ApprovalRequestsCard(
         )
     }
 
-    if (!state.canApprove || state.requests.isEmpty()) return
-
+    // Subtle entry: fade + short rise so a new approval request reads as
+    // arriving, not popping in.
+    AnimatedVisibility(
+        visible = state.canApprove && state.requests.isNotEmpty(),
+        enter = fadeIn(tween(260, easing = EaseOutCubic)) +
+            slideInVertically(tween(260, easing = EaseOutCubic)) { it / 12 },
+        exit = fadeOut(tween(180)),
+    ) {
     SectionCard(
         title = t(titleKey, state.requests.size),
         modifier = Modifier.padding(horizontal = 16.dp),
@@ -1721,6 +1733,7 @@ private fun ApprovalRequestsCard(
                 }
             }
         }
+    }
     }
     Spacer(Modifier.height(14.dp))
 }
