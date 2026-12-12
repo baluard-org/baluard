@@ -1598,31 +1598,46 @@ pub fn assert_safe_segment(value: &str, what: &str) -> Result<(), ProviderError>
     }
 }
 
-/// One HTTP client for all provider REST and OAuth calls. TLS runs on a
+/// One HTTP client for all provider REST and OAuth calls. Mobile gets a
 /// hand-built rustls config over webpki bundled Mozilla roots: native-tls
 /// finds no CA store on Android/iOS and reqwest 0.13's rustls default
 /// (rustls-platform-verifier) needs Android JNI plumbing the APK does not
 /// carry. Same root cause as the octocrab client, which solved it the
 /// same way via hyper-rustls webpki roots (see workspace Cargo.toml).
+/// Desktop keeps the reqwest default backend so the OS trust store
+/// applies — private CAs and TLS-intercepting proxies on self-hosted
+/// instances keep working (review fix: webpki-only was desktop-wide).
 pub fn provider_http_client() -> reqwest::Client {
-    let builder = reqwest::Client::builder()
-        .user_agent(format!("Baluard/{}", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        // P8c-2 review: reqwest defaults to NO timeout — a hung forge
-        // connection would wedge the caller (sync, seat strikes) forever.
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(30));
-    let built = match provider_rustls_config() {
-        // tls_backend_preconfigured downcasts to rustls::ClientConfig, so
-        // this must stay the same rustls version reqwest links.
-        Some(config) => builder.tls_backend_preconfigured(config).build(),
-        None => builder.build(),
+    // The fallback never drops the policy/timeouts/user agent: every
+    // arm builds from the same settings, only TLS varies.
+    let builder = || {
+        reqwest::Client::builder()
+            .user_agent(format!("Baluard/{}", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            // P8c-2 review: reqwest defaults to NO timeout — a hung forge
+            // connection would wedge the caller (sync, seat strikes) forever.
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
     };
-    built.unwrap_or_else(|_| reqwest::Client::new())
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let built = match provider_rustls_config() {
+            // tls_backend_preconfigured downcasts to rustls::ClientConfig,
+            // so this must stay the same rustls version reqwest links.
+            Some(config) => builder().tls_backend_preconfigured(config).build(),
+            None => builder().build(),
+        };
+        built.unwrap_or_else(|_| reqwest::Client::new())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        builder().build().unwrap_or_else(|_| reqwest::Client::new())
+    }
 }
 
-/// rustls config over bundled webpki roots; None falls back to the
-/// default backend rather than failing the constructor.
+/// rustls config over bundled webpki roots (mobile only); None falls
+/// back to the default backend rather than failing the constructor.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn provider_rustls_config() -> Option<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

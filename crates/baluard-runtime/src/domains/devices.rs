@@ -808,6 +808,7 @@ impl<'a> DevicesHandle<'a> {
             return Err("Only vault owners can approve enrollment requests".into());
         }
         let current_epoch = unlocked.sgk().map_err(|e| e.to_string())?.epoch();
+        let pre_pull_epoch = current_epoch;
         let root_key_bytes =
             zeroize::Zeroizing::new(*unlocked.root().map_err(|e| e.to_string())?.as_bytes());
         drop(guard);
@@ -849,6 +850,14 @@ impl<'a> DevicesHandle<'a> {
                     baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path)
                         .map_err(|e| e.to_string())?
                         .current_epoch();
+                // Review fix (BL0015): a pull that rotated the epoch also
+                // rotated the root key, while root_key_bytes and the SGK
+                // above were captured pre-pull. Approving with the stale
+                // key would land the new device a dead keywrap under the
+                // new epoch. Abort and let the user unlock again.
+                if current_epoch != pre_pull_epoch {
+                    return Err("The vault changed while you were approving (keys rotated). Unlock again and retry.".into());
+                }
 
                 let reqs = engine
                     .read_enroll_requests(&repo, "origin")
