@@ -93,7 +93,7 @@ fun EnrollDeviceScreen(
                     }
                 }
             }.onFailure {
-                error = t("deviceApproval.failed")
+                error = t("deviceApproval.requestFailed")
                 return@LaunchedEffect
             }
         }

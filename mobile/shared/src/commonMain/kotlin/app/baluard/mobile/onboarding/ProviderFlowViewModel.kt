@@ -388,7 +388,7 @@ class ProviderFlowViewModel(
         deviceName: String,
     ): Boolean {
         if (busy) {
-            error = "Another request is still in progress"
+            error = t("deviceApproval.requestInProgress")
             return false
         }
         busy = true

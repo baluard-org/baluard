@@ -1287,6 +1287,8 @@ internal val EN: Map<String, String> = mapOf(
     "deviceApproval.hint" to "A new device is requesting full permanent access until removed. Enter its 8-character code and your master password.",
     "deviceApproval.approved" to "Device enrolled.",
     "deviceApproval.failed" to "Could not approve device.",
+    "deviceApproval.requestFailed" to "Could not send the request.",
+    "deviceApproval.requestInProgress" to "Another request is still in progress.",
     "deviceApproval.requestButton" to "Approve from another device (no 24 words)",
     "deviceApproval.waitingHint" to "Enter this code and your master password on an already-enrolled device:",
     "deviceApproval.denied" to "Device enrollment was denied.",

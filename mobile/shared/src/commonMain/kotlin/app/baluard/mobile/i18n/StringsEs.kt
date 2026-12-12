@@ -1291,6 +1291,8 @@ internal val ES: Map<String, String> = mapOf(
     "deviceApproval.hint" to "Un nuevo dispositivo solicita acceso completo permanente hasta que sea eliminado. Ingresa su código de 8 caracteres y tu contraseña maestra.",
     "deviceApproval.approved" to "Dispositivo registrado.",
     "deviceApproval.failed" to "No se pudo aprobar el dispositivo.",
+    "deviceApproval.requestFailed" to "No se pudo enviar la solicitud.",
+    "deviceApproval.requestInProgress" to "Ya hay una solicitud en curso.",
     "deviceApproval.requestButton" to "Aprobar desde otro dispositivo (sin 24 palabras)",
     "deviceApproval.waitingHint" to "Ingresa este código y tu contraseña maestra en un dispositivo ya registrado:",
     "deviceApproval.denied" to "El registro del dispositivo fue rechazado.",

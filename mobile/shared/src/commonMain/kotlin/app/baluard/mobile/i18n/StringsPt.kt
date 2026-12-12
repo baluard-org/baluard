@@ -1255,6 +1255,8 @@ internal val PT: Map<String, String> = mapOf(
     "deviceApproval.hint" to "Um novo dispositivo está solicitando acesso permanente completo até ser removido. Digite o código de 8 caracteres e sua senha mestra.",
     "deviceApproval.approved" to "Dispositivo cadastrado.",
     "deviceApproval.failed" to "Não foi possível aprovar o dispositivo.",
+    "deviceApproval.requestFailed" to "Não foi possível enviar a solicitação.",
+    "deviceApproval.requestInProgress" to "Já existe uma solicitação em andamento.",
     "deviceApproval.requestButton" to "Aprovar em outro dispositivo (sem 24 palavras)",
     "deviceApproval.waitingHint" to "Digite este código e sua senha mestra em um dispositivo já cadastrado:",
     "deviceApproval.denied" to "O cadastro do dispositivo foi negado.",

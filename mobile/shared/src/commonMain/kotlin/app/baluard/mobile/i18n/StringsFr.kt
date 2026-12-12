@@ -1278,6 +1278,8 @@ internal val FR: Map<String, String> = mapOf(
     "deviceApproval.hint" to "Un nouvel appareil demande un accès permanent complet jusqu'à sa suppression. Saisissez son code à 8 caractères et votre mot de passe maître.",
     "deviceApproval.approved" to "Appareil enrôlé.",
     "deviceApproval.failed" to "Impossible d'approuver l'appareil.",
+    "deviceApproval.requestFailed" to "Impossible d'envoyer la demande.",
+    "deviceApproval.requestInProgress" to "Une autre demande est déjà en cours.",
     "deviceApproval.requestButton" to "Approuver depuis un autre appareil (sans 24 mots)",
     "deviceApproval.waitingHint" to "Saisissez ce code et votre mot de passe maître sur un appareil déjà enrôlé :",
     "deviceApproval.denied" to "L'enrôlement de l'appareil a été refusé.",
