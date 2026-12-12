@@ -166,15 +166,32 @@ fun ConflictResolutionPanel(
                         )
                     }
                 } else {
-                    BaluardPrimaryButton(
-                        text = t("conflict.keepLocal"),
-                        onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    BaluardOutlinedButton(
-                        text = t("conflict.keepRemote"),
-                        onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
-                    )
+                    // A meta dispute (vault-managed files) resolves those
+                    // files to the remote tip no matter the verdict, and
+                    // keep_local on a rotated-epoch meta set would be the
+                    // wrong default: make keep_remote the primary pick.
+                    val metaDispute = conflict.unreachableSide == "meta"
+                    if (metaDispute) {
+                        BaluardPrimaryButton(
+                            text = t("conflict.keepRemote"),
+                            onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        BaluardOutlinedButton(
+                            text = t("conflict.keepLocal"),
+                            onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
+                        )
+                    } else {
+                        BaluardPrimaryButton(
+                            text = t("conflict.keepLocal"),
+                            onClick = { onVerdict(ConflictVerdict.KEEP_LOCAL) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        BaluardOutlinedButton(
+                            text = t("conflict.keepRemote"),
+                            onClick = { onVerdict(ConflictVerdict.KEEP_REMOTE) },
+                        )
+                    }
                     if (!conflict.crossEpoch) {
                         Spacer(Modifier.height(8.dp))
                         BaluardOutlinedButton(

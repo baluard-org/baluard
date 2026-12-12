@@ -96,6 +96,13 @@ impl<'a> SyncHandle<'a> {
         self.0.autosync.set_auto_enabled(allowed).await;
     }
 
+/// Vault-managed meta files safe to auto-resolve to the remote tip:
+/// append-only or per-device files where the remote side is canonical.
+/// Everything else under meta/ is a dispute for the panel.
+fn allowlisted_meta(path: &str) -> bool {
+    path == "meta/activity.enc" || path.starts_with("meta/keywrap/")
+}
+
     /// Phase 2b-2: decrypt the head pending conflict's base/local/remote
     /// versions, run `merge_ciphers`, and either auto-resolve (Merged) or
     /// return a masked conflict for the UI. Returns a JSON body shaped for
@@ -205,27 +212,32 @@ impl<'a> SyncHandle<'a> {
             let Some(cipher_id) = cipher_id else {
                 // Vault-managed meta paths: allowlisted files resolve to the
                 // remote tip (canonical for the activity log and per-device
-                // keywraps). devices.json and anything else is a registry /
-                // policy dispute that must stay visible, never silently take
-                // a side.
-                if file_path == "meta/devices.json" {
-                    return Err(
-                        "meta/devices.json conflict could not be auto-merged; resolve it on a desktop client"
-                            .to_string(),
-                    );
-                }
-                let allowlisted =
-                    file_path == "meta/activity.enc" || file_path.starts_with("meta/keywrap/");
-                if !allowlisted {
-                    return Err(format!(
-                        "conflict in {file_path} needs a desktop client to resolve"
-                    ));
-                }
-                match remote_bytes {
-                    Some(bytes) => resolved.push((file_path, bytes)),
-                    // Remote deleted it while we modified it: resolve as a
-                    // deletion so write_tree sees no unmerged entry.
-                    None => deleted.push(file_path),
+                // keywraps). Anything else (devices.json, settings,
+                // members, integrity) is a dispute the user settles via the
+                // panel: surface a decision DTO instead of erroring — an
+                // Err here is swallowed by the mobile caller and wedges the
+                // vault with no panel and no recourse. The verdict applies
+                // to the whole set; non-cipher paths are forced to the
+                // remote tip at verdict time (never push stale-epoch meta).
+                if Self::allowlisted_meta(&file_path) {
+                    match remote_bytes {
+                        Some(bytes) => resolved.push((file_path, bytes)),
+                        // Remote deleted it while we modified it: resolve as
+                        // a deletion so write_tree sees no unmerged entry.
+                        None => deleted.push(file_path),
+                    }
+                } else {
+                    decision_json.get_or_insert_with(|| {
+                        serde_json::json!({
+                            "pending": true,
+                            "cross_epoch": true,
+                            "unreachable_side": "meta",
+                            "detail": format!("vault-managed file {file_path} changed on both sides"),
+                            "count": count,
+                            "file_count": file_count,
+                        })
+                        .to_string()
+                    });
                 }
                 continue;
             };
@@ -265,6 +277,9 @@ impl<'a> SyncHandle<'a> {
                     serde_json::json!({
                         "pending": true,
                         "newer_schema": true,
+                        // keep_both would re-encrypt typed and strip the
+                        // newer fields; hide the button like cross_epoch.
+                        "cross_epoch": true,
                         "count": count,
                         "file_count": file_count,
                         "cipher_id": cipher_id.to_string(),
@@ -627,11 +642,20 @@ impl<'a> SyncHandle<'a> {
                 };
                 // Read each conflicting file's bytes from the chosen side; absent
                 // paths in a delete/modify conflict resolve as deletions.
+                // Non-cipher vault-managed paths always read from the REMOTE
+                // tip regardless of the verdict: keep_local on a rotated
+                // epoch/integrity file would push stale-epoch meta into a
+                // rotated vault (the panel's keep_local only speaks ciphers).
                 let mut resolved: Vec<(String, Vec<u8>)> =
                     Vec::with_capacity(pending_clone.files.len());
                 let mut deleted: Vec<String> = Vec::new();
                 for f in &pending_clone.files {
-                    match SyncEngine::try_read_blob_from_commit(&repo, src_oid, f) {
+                    let read_oid = if f.starts_with("ciphers/") {
+                        src_oid
+                    } else {
+                        pending_clone.remote_oid
+                    };
+                    match SyncEngine::try_read_blob_from_commit(&repo, read_oid, f) {
                         Ok(Some(bytes)) => resolved.push((f.clone(), bytes)),
                         Ok(None) => deleted.push(f.clone()),
                         Err(e) => return (false, Some(format!("read {f}: {e}"))),

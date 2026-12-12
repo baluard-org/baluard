@@ -6095,6 +6095,11 @@ impl SyncEngine {
             // file.
             let devices_conflict = conflicts.iter().any(|p| p == "meta/devices.json");
             if devices_conflict {
+                // Union runs even alongside other conflicts (F3): the
+                // registry is plaintext and both sides must converge. The
+                // remaining conflicts are classified below either way —
+                // making this an either/or left cipher stages unmerged in
+                // the index and failed write_tree.
                 let unioned = match self.union_merge_devices_conflict(repo, &mut index) {
                     Ok(u) => u,
                     Err(e) => {
@@ -6103,8 +6108,8 @@ impl SyncEngine {
                     }
                 };
                 if unioned {
-                    // Resolved in the index; fall through to the normal
-                    // merge-commit path below.
+                    // Resolved in the index; the remaining conflicts are
+                    // classified below.
                 } else {
                     // A registry dispute (missing side blobs or differing
                     // hybrid keys under one device id) must refuse, never
@@ -6123,15 +6128,12 @@ impl SyncEngine {
                     )
                     .into());
                 }
-            } else {
-                // BL0018: vault-managed meta files (activity log, per-device
-                // keywraps) never need a user decision - the remote tip is
-                // canonical for them. Stage the remote side and keep only
-                // cipher files in the paused conflict, which is all the
-                // runtime field-merge can speak. devices.json stays
-                // excluded: the union merge above already resolves it, and
-                // a leftover devices.json conflict is a genuine registry
-                // dispute (differing hybrid keys) that must refuse.
+            }
+            // Vault-managed meta files (activity log, per-device keywraps)
+            // never need a user decision - the remote tip is canonical for
+            // them. Stage the remote side and keep only cipher files in the
+            // paused conflict, which is all the runtime field-merge can
+            // speak. devices.json was union-resolved above when present.
                 let meta_res = (|| -> Result<Vec<String>, BaluardError> {
                 let remote_tree = repo
                     .find_commit(remote_oid)
@@ -6146,6 +6148,10 @@ impl SyncEngine {
                             .and_then(|s| s.strip_suffix(".enc"))
                             .and_then(|s| uuid::Uuid::parse_str(s).ok())
                             .is_some();
+                    if path == "meta/devices.json" {
+                        // Union-resolved above when present.
+                        continue;
+                    }
                     let allowlisted =
                         path == "meta/activity.enc" || path.starts_with("meta/keywrap/");
                     if is_cipher || !allowlisted {
@@ -6229,9 +6235,8 @@ impl SyncEngine {
                         remote_oid,
                     });
                 }
-                // Every conflict was meta: the index holds only stage-0
-                // entries now, so fall through to the merge-commit path.
-            }
+            // Every conflict was meta: the index holds only stage-0
+            // entries now, so fall through to the merge-commit path.
         }
 
         // Create merge commit. Any failure after repo.merge() must leave
@@ -21533,6 +21538,66 @@ mod tests {
 
         // The recovered repo accepts a normal cycle again.
         eng_b.commit_all(&repo_b, "post-recovery commit").unwrap();
+    }
+
+    #[test]
+    fn g12_devices_union_coexists_with_cipher_conflict() {
+        // BL0018: a devices.json conflict must union even alongside a
+        // cipher conflict; the union used to skip the classifier and
+        // leave cipher stages unmerged for write_tree to trip over.
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        let cipher = "ciphers/d1c0bba2-0000-4000-8000-000000000004.enc".to_string();
+        std::fs::write(dir_a.path().join(&cipher), b"base").unwrap();
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        // Both sides edit the cipher AND the registry (a last_seen_epoch
+        // bump on each side keeps the registry files divergent).
+        std::fs::write(dir_a.path().join(&cipher), b"a-modified").unwrap();
+        eng_a.commit_all(&repo_a, "a changes").unwrap();
+        std::fs::write(dir_b.path().join(&cipher), b"b-modified").unwrap();
+        eng_b.commit_all(&repo_b, "b changes").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        let files = match pull_res {
+            PullResult::Conflict { files, .. } => files,
+            other => panic!("expected conflict, got {other:?}"),
+        };
+        assert_eq!(
+            files,
+            vec![cipher],
+            "devices.json must union away; only the cipher pauses"
+        );
+        // The union wrote its result: devices.json is stage-0, not conflicted.
+        let status = repo_b
+            .status_file(std::path::Path::new("meta/devices.json"))
+            .unwrap();
+        assert_ne!(
+            status,
+            git2::Status::CONFLICTED,
+            "devices.json must not stay conflicted"
+        );
     }
 
     #[test]

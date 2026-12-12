@@ -1376,7 +1376,31 @@ impl MobileVault {
             let body = serde_json::json!({ "pending": false, "count": 0 });
             Ok(body.to_string())
         } else {
-            Ok(self.state.sync().conflict_decrypt_and_merge().await?)
+            match self.state.sync().conflict_decrypt_and_merge().await {
+                Ok(body) => Ok(body),
+                Err(e) => {
+                    // Escape hatch: a structural error must never wedge the
+                    // vault invisibly — the mobile caller swallows this
+                    // error and no panel would ever render. Record the raw
+                    // detail (uuids stripped) and answer a generic raw-blob
+                    // DTO; the verdict path reads blobs straight from the
+                    // recorded oids and does not depend on the failed step.
+                    let detail = baluard_runtime::diagnostics::strip_uuids(&format!("{e}"));
+                    self.state
+                        .autosync
+                        .record_raw_error(format!("conflict details failed: {detail}"))
+                        .await;
+                    let count = self.state.autosync.pending_conflict_count().await;
+                    Ok(serde_json::json!({
+                        "pending": true,
+                        "cross_epoch": true,
+                        "unreachable_side": "unknown",
+                        "detail": detail,
+                        "count": count,
+                    })
+                    .to_string())
+                }
+            }
         }
     }
 

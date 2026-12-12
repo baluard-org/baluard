@@ -503,6 +503,15 @@ impl AutoSyncHandle {
         self.inner.lock().await.pending_conflicts.len()
     }
 
+    /// Record a raw, unclassified error line — diagnostics print it as-is.
+    /// For errors the FFI layer would otherwise swallow (conflict detail
+    /// fetches while NeedsDecision gates every cycle); never routed through
+    /// record_failure, which collapses detail to a single class word.
+    pub async fn record_raw_error(&self, msg: String) {
+        let mut g = self.inner.lock().await;
+        g.last_error = Some((msg, now_secs() as i64));
+    }
+
     /// Phase 2b: clone the head pending conflict (for the `sync.conflict` route
     /// to surface masked details to the UI). None if no conflict is pending.
     /// Does NOT consume — the conflict stays until `note_resolved`.

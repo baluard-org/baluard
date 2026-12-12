@@ -143,10 +143,41 @@ pub struct DiagnosticsSnapshot {
     pub last_error: Option<String>,
     #[serde(rename = "lastErrorAt")]
     pub last_error_at: Option<i64>,
+    /// One-line summary of the pending conflict (file classes only, no
+    /// entry UUIDs) while the vault waits for a resolution decision.
+    #[serde(rename = "pendingConflictLine")]
+    pub pending_conflict_line: Option<String>,
     /// Ready-to-copy diagnostic report (English, fixed labels, redacted
     /// by construction).
     #[serde(rename = "report")]
     pub report: String,
+}
+
+/// Collapse uuid-shaped spans to `<id>` so raw error text can reach the
+/// diagnostic report without leaking entry identifiers.
+pub fn strip_uuids(s: &str) -> String {
+    const HEX: fn(char) -> bool = |c: char| c.is_ascii_hexdigit();
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        // A uuid is 36 bytes: hex(-hex)x4 with dashes at 8/13/18/23.
+        let is_uuid = b.len() - i >= 36
+            && b[i + 8] == b'-'
+            && b[i + 13] == b'-'
+            && b[i + 18] == b'-'
+            && b[i + 23] == b'-'
+            && (0..36).all(|k| k == 8 || k == 13 || k == 18 || k == 23 || HEX(b[i + k..][0] as char));
+        if is_uuid {
+            out.push_str("<id>");
+            i += 36;
+        } else {
+            let ch = s[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 /// Verdict classifier over plain fields so the priority rules are unit
@@ -354,6 +385,10 @@ fn report_text(s: &DiagnosticsSnapshot, now: i64) -> String {
     if let Some((c, t)) = s.head_ciphers.zip(s.head_trash) {
         r.push_str(&format!("head tree: {c} ciphers, {t} trash\n"));
     }
+    if let Some(line) = &s.pending_conflict_line {
+        r.push_str(line);
+        r.push('\n');
+    }
     if let Some((msg, at)) = s.last_error.as_ref().zip(s.last_error_at) {
         r.push_str(&format!("last cycle error: {msg} ({})\n", fmt_ago(at, now)));
     }
@@ -444,6 +479,7 @@ pub async fn snapshot(state: &VaultState) -> Result<DiagnosticsSnapshot, String>
         kit_signer_file: state.vault_path.join("meta/recovery-signer.key").exists(),
         last_error: last_err.as_ref().map(|(m, _)| m.clone()),
         last_error_at: last_err.as_ref().map(|(_, t)| *t),
+        pending_conflict_line: None,
         report: String::new(),
     };
 
@@ -527,6 +563,33 @@ pub async fn snapshot(state: &VaultState) -> Result<DiagnosticsSnapshot, String>
     // mid-merge and both devices can legitimately differ until it resolves.
     if s.autosync.state == crate::autosync::AutoSyncState::NeedsDecision {
         s.verdict = "needs_decision".into();
+        // Surface what the resolution flow waits on: file classes (no entry
+        // UUIDs) and tips, so a wedged vault is debuggable from the report.
+        if let Some(pending) = state.autosync.peek_pending_conflict().await {
+            let ciphers = pending
+                .files
+                .iter()
+                .filter(|f| f.starts_with("ciphers/"))
+                .count();
+            let meta: Vec<&str> = pending
+                .files
+                .iter()
+                .filter(|f| !f.starts_with("ciphers/"))
+                .map(|f| f.as_str())
+                .collect();
+            s.pending_conflict_line = Some(format!(
+                "pending conflict: {} files ({} ciphers; meta: {}), local={:.8} remote={:.8}",
+                pending.files.len(),
+                ciphers,
+                if meta.is_empty() {
+                    "-".to_string()
+                } else {
+                    meta.join(", ")
+                },
+                pending.local_oid.to_string(),
+                pending.remote_oid.to_string(),
+            ));
+        }
         let now = chrono::Utc::now().timestamp();
         s.report = report_text(&s, now);
         return Ok(s);
@@ -1112,7 +1175,8 @@ mod tests {
             kit_signer_file: false,
             last_error: Some("pull failed: authentication required".into()),
             last_error_at: Some(1_700_009_000),
-            report: String::new(),
+            pending_conflict_line: None,
+        report: String::new(),
         };
         let text = report_text(&s, 1_700_010_000);
         // Safe by construction: hashes, ids, counts, sanitized subjects.
