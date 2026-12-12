@@ -1636,6 +1636,10 @@ private fun ApprovalRequestsCard(
                             busy = false
                         }
                     },
+                    // weight keeps this beside the weighted Approve button;
+                    // the component's internal fillMaxWidth would otherwise
+                    // take the whole row and collapse Approve to zero width.
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -1660,6 +1664,7 @@ private fun ApprovalRequestsCard(
                                 busy = false
                             }
                         },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
