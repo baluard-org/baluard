@@ -4,6 +4,10 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.18.2 - 2026-12-11
+
+- Desktop, CLI, and mobile: fix fresh clones and phrase enrollment failing with `policy violation: device ... may not write meta/enrollments/<id>.proof` on vaults whose history carries an already-enrolled device's enrollment proof inside a regular commit. Existing clones kept syncing; only new devices joining such a vault were blocked.
+
 ## 0.18.1 - 2026-12-10
 
 - Desktop and mobile: add custom Git remote clone onboarding, Settings sync-mode overview cards (Git and P2P), and an onboarding sync overview explaining optional Git and P2P sync.
