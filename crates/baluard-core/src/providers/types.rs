@@ -1448,6 +1448,9 @@ pub(crate) mod http_mock {
         pub base_url: String,
         requests: Arc<Mutex<Vec<(String, String, String)>>>,
         responses: Arc<Mutex<VecDeque<(u16, String)>>>,
+        /// Path-matched scripting: concurrent probes must each get their
+        /// own canned response, which a FIFO queue cannot guarantee.
+        matched: Arc<Mutex<std::collections::HashMap<String, (u16, String)>>>,
     }
 
     impl MockApi {
@@ -1458,11 +1461,16 @@ pub(crate) mod http_mock {
             let port = listener.local_addr().unwrap().port();
             let requests = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
             let responses = Arc::new(Mutex::new(VecDeque::<(u16, String)>::new()));
-            let (reqs, resps) = (requests.clone(), responses.clone());
+            let matched = Arc::new(Mutex::new(std::collections::HashMap::<
+                String,
+                (u16, String),
+            >::new()));
+            let (reqs, resps, match_rules) = (requests.clone(), responses.clone(), matched.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
-                    let (reqs, resps) = (reqs.clone(), resps.clone());
+                    let (reqs, resps, match_rules) =
+                        (reqs.clone(), resps.clone(), match_rules.clone());
                     std::thread::spawn(move || {
                         let mut buf = [0u8; 8192];
                         let mut raw = Vec::new();
@@ -1500,11 +1508,14 @@ pub(crate) mod http_mock {
                             .nth(1)
                             .unwrap_or_default()
                             .to_string();
-                        reqs.lock().unwrap().push((method, path, body));
-                        let (status, body) = resps
+                        reqs.lock().unwrap().push((method, path.clone(), body));
+                        let (status, body) = match_rules
                             .lock()
                             .unwrap()
-                            .pop_front()
+                            .iter()
+                            .find(|(needle, _)| path.contains(needle.as_str()))
+                            .map(|(_, v)| v.clone())
+                            .or_else(|| resps.lock().unwrap().pop_front())
                             .unwrap_or((500, "mock: no scripted response".into()));
                         let reason = match status {
                             200 => "OK",
@@ -1526,7 +1537,18 @@ pub(crate) mod http_mock {
                 base_url: format!("http://127.0.0.1:{port}"),
                 requests,
                 responses,
+                matched,
             }
+        }
+
+        /// Script the response for any request whose path contains
+        /// `path_contains`. Takes precedence over the FIFO queue; use it
+        /// when several requests race (concurrent probes).
+        pub fn push_for(&self, path_contains: &str, status: u16, body: &str) {
+            self.matched
+                .lock()
+                .unwrap()
+                .insert(path_contains.to_string(), (status, body.to_string()));
         }
 
         /// Script the next response.

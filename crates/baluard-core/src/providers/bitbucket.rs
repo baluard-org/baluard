@@ -1001,8 +1001,14 @@ mod tests {
                 {"slug":"other-repo","full_name":"ws-one/other-repo","is_private":true,"links":{"clone":[{"name":"https","href":"https://alice@bitbucket.org/ws-one/other-repo.git"}]}}
             ]}"#,
         );
-        api.push(200, r#"{"slug":"personal","vault_id":"v-123"}"#);
-        api.push(404, "not found");
+        // Marker probes race (JoinSet); pin each canned response to its
+        // repo path so dispatch order cannot swap them.
+        api.push_for(
+            "/repositories/ws-one/vault-repo",
+            200,
+            r#"{"slug":"personal","vault_id":"v-123"}"#,
+        );
+        api.push_for("/repositories/ws-one/other-repo", 404, "not found");
 
         let found = bb.detect_vault_repos(&tok).await.unwrap();
         assert_eq!(api.requests()[0].1, "/2.0/user/workspaces?pagelen=50");
