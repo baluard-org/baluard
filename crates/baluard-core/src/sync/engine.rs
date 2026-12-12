@@ -4016,7 +4016,31 @@ impl SyncEngine {
             opts.remote_callbacks(crate::sync::credentials::build_callbacks(&cfg));
             // Forced: a compacted board is an unrelated tip a non-forced
             // fetch would never adopt.
-            let _ = remote.fetch(&[&fetch_spec], Some(&mut opts), None);
+            // A board that does not exist yet is the benign genesis path;
+            // any other fetch failure is a real transport or auth problem
+            // and must fail the publish instead of masquerading later as
+            // a foreign-history refusal (BL0004).
+            let has_board = {
+                let Ok(_connection) = remote.connect_auth(
+                    git2::Direction::Fetch,
+                    Some(crate::sync::credentials::build_callbacks(&cfg)),
+                    None,
+                ) else {
+                    return Err(BaluardError::Sync(SyncError::Git(
+                        "board fetch failed: could not connect to remote".into(),
+                    )));
+                };
+                drop(_connection);
+                remote
+                    .list()
+                    .map(|refs| refs.iter().any(|r| r.name() == MSGS_REF))
+                    .map_err(|e| classify_remote_err("board fetch failed", &e))?
+            };
+            if has_board {
+                remote
+                    .fetch(&[&fetch_spec], Some(&mut opts), None)
+                    .map_err(|e| classify_remote_err("board fetch failed", &e))?;
+            }
         }
 
         let read_tip = || -> Option<git2::Commit<'_>> {
@@ -4194,7 +4218,13 @@ impl SyncEngine {
                         .with_url_hint(remote.url().unwrap_or(""));
                     let mut opts = FetchOptions::new();
                     opts.remote_callbacks(crate::sync::credentials::build_callbacks(&cfg));
-                    let _ = remote.fetch(&[&fetch_spec], Some(&mut opts), None);
+                    // The push was refused, so the remote holds a board we
+                    // could not see; when this refetch also fails, the fetch
+                    // error is the real cause and the foreign-history path
+                    // below must not invent a refusal (BL0004).
+                    remote
+                        .fetch(&[&fetch_spec], Some(&mut opts), None)
+                        .map_err(|e| classify_remote_err("board fetch failed", &e))?;
                 }
                 let fresh_tip = read_tip();
                 if let Some(t) = &fresh_tip
@@ -19307,6 +19337,39 @@ mod tests {
         // Leak the remote tempdir so the fixture lives as long as the test.
         std::mem::forget(remote_dir);
         (dir, engine, repo, remote_path, key)
+    }
+
+    /// A board fetch that cannot resolve must fail the publish with a
+    /// fetch-shaped error; the old behavior swallowed it and let the
+    /// failed push surface as a foreign-history refusal (BL0004).
+    #[test]
+    fn publish_surfaces_board_fetch_failures() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        let id = uuid::Uuid::new_v4();
+        let (dir, _e) = make_test_repo();
+        enroll_device(dir.path(), &id, &key);
+        setup_signing_keys_with(dir.path(), &key);
+        let engine = SyncEngine::new(dir.path(), "device-a", None);
+        let repo = engine.init_repo().unwrap();
+        std::fs::write(dir.path().join("one.enc"), b"\x01").unwrap();
+        engine.commit_all(&repo, "c1").unwrap();
+        repo.remote("origin", "file:///nonexistent/baluard-board-broken.git")
+            .unwrap();
+
+        let msg = crate::sync::msgbus::MsgOut {
+            r#type: "test.ping".into(),
+            body: serde_json::json!({ "k": 1 }),
+            enc: None,
+        };
+        let err = engine
+            .publish_messages_at_with_ids(&repo, "origin", &[msg], 1_000)
+            .unwrap_err();
+        let rendered = format!("{err}");
+        assert!(!rendered.contains("foreign history"), "got: {rendered}");
+        assert!(
+            rendered.contains("board fetch failed"),
+            "expected a fetch error, got: {rendered}"
+        );
     }
 
     /// Commit a hand-built board tree straight onto the bare remote's
