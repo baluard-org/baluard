@@ -2403,6 +2403,8 @@ internal object UniffiLib {
 
   external fun uniffi_baluard_uniffi_fn_func_open_vault(`path`: RustBuffer.ByValue): Long
 
+  external fun uniffi_baluard_uniffi_fn_func_open_vault_for_remote_enroll(`path`: RustBuffer.ByValue): Long
+
   external fun uniffi_baluard_uniffi_fn_func_provider_disconnect(`provider`: RustBuffer.ByValue): Long
 
   external fun uniffi_baluard_uniffi_fn_func_recover_kit_for_path(
@@ -12624,6 +12626,31 @@ suspend fun `openSharedGuest`(
 suspend fun `openVault`(`path`: kotlin.String): MobileVault =
   uniffiRustCallAsync(
     UniffiLib.uniffi_baluard_uniffi_fn_func_open_vault(
+      FfiConverterString.lower(`path`),
+    ),
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_u64(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_u64(future) },
+    // lift function
+    { FfiConverterTypeMobileVault.lift(it) },
+    // Error FFI converter
+    BaluardException.ErrorHandler,
+  )
+
+/**
+ * Session for the ADR 0120 remote-enroll requester on an un-enrolled
+ * clone. Unlike [`open_vault`], this skips the full open: a fresh clone
+ * carries no local device identity, so `find_device_id` fails whenever
+ * the roster already holds two or more keywrap files, and open only
+ * becomes possible after the approver ships the keywrap.
+ * `begin_remote_enroll` and `poll_remote_enroll` work on the path
+ * alone; poll lands the session via `finish_unlock` on approval.
+ */
+@Throws(BaluardException::class)
+@Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+suspend fun `openVaultForRemoteEnroll`(`path`: kotlin.String): MobileVault =
+  uniffiRustCallAsync(
+    UniffiLib.uniffi_baluard_uniffi_fn_func_open_vault_for_remote_enroll(
       FfiConverterString.lower(`path`),
     ),
     { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_u64(future, callback, continuation) },

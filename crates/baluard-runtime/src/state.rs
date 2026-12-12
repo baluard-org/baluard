@@ -4091,6 +4091,136 @@ mod list_snapshot_tests {
         assert!(re_err.contains("already enrolled"), "got {re_err}");
     }
 
+    /// The mobile requester flow must not need a full vault open before
+    /// enrollment: on a clone of a vault with two or more enrolled devices
+    /// `find_device_id` has no local identity to match, so `open` fails
+    /// while begin/poll still work on the path (BL0006).
+    #[tokio::test]
+    async fn remote_enroll_survives_multi_device_clone_without_open() {
+        if !baluard_core::keyring_disabled() {
+            return;
+        }
+        let pw = "bl6-test-passphrase";
+        let dir_a = tempfile::tempdir().unwrap();
+        let bare_dir = tempfile::tempdir().unwrap();
+        let bare_url = bare_dir.path().to_str().unwrap().to_string();
+        let bare_repo = git2::Repository::init_bare(bare_dir.path()).unwrap();
+        let _ = bare_repo.set_head("refs/heads/main");
+
+        let state_a = VaultState::new(dir_a.path().to_path_buf());
+        state_a
+            .create_vault(
+                &serde_json::json!({ "password": pw, "profile": "desktop_std" }).to_string(),
+            )
+            .await
+            .unwrap();
+        {
+            let guard = state_a.inner.read().await;
+            let h = guard.as_ref().unwrap();
+            let engine = baluard_core::sync::engine::SyncEngine::new(
+                &h.path,
+                &h.device_id.to_string(),
+                h.devkey_seal().as_deref(),
+            );
+            let repo = engine.init_repo().unwrap();
+            repo.remote("origin", &bare_url).unwrap();
+            engine.commit_all(&repo, "init").unwrap();
+            engine.push(&repo, "origin").unwrap();
+        }
+
+        // Enroll device C so the clone below carries a second keywrap.
+        let dir_c = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_c.path()).unwrap();
+        let state_c = std::sync::Arc::new(VaultState::new(dir_c.path().to_path_buf()));
+        let begin_c: Value = serde_json::from_str(
+            &state_c
+                .devices()
+                .begin_remote_enroll(
+                    &serde_json::json!({ "password": pw, "device_name": "Device C" })
+                        .to_string(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let approve_c =
+            serde_json::json!({ "code": begin_c["code"].as_str().unwrap(), "password": pw })
+                .to_string();
+        serde_json::from_str::<Value>(&state_a.devices().approve_enroll(&approve_c).await.unwrap())
+            .unwrap();
+        let poll_c: Value = serde_json::from_str(
+            &state_c
+                .devices()
+                .poll_remote_enroll("{}")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(poll_c["status"], "approved");
+        // approve_enroll already pushed main, so origin now has two keywraps.
+
+        // Device B clones the two-device vault: two keywrap files, no local
+        // identity (meta/device-id is gitignored, privkeys never sync).
+        let dir_b = tempfile::tempdir().unwrap();
+        git2::Repository::clone(&bare_url, dir_b.path()).unwrap();
+        let state_b = std::sync::Arc::new(VaultState::new(dir_b.path().to_path_buf()));
+
+        // Full open must fail pre-enrollment: this is the exact failure the
+        // mobile openVault call hit in the field.
+        let open_err = state_b.open().await.unwrap_err();
+        assert!(
+            open_err.contains("matching device keywrap not found"),
+            "got {open_err}"
+        );
+
+        // The enrollment flow runs on the unopened state instead.
+        let begin_b: Value = serde_json::from_str(
+            &state_b
+                .devices()
+                .begin_remote_enroll(
+                    &serde_json::json!({ "password": pw, "device_name": "Mobile B" })
+                        .to_string(),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let code_b = begin_b["code"].as_str().unwrap().to_string();
+
+        let list_b: Value = serde_json::from_str(
+            &state_a
+                .devices()
+                .enroll_requests("{}")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_b["requests"].as_array().unwrap().len(), 1);
+
+        let approve_b = serde_json::json!({ "code": code_b, "password": pw }).to_string();
+        let approved_b: Value = serde_json::from_str(
+            &state_a
+                .devices()
+                .approve_enroll(&approve_b)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(approved_b["approved"], true);
+
+        let poll_b: Value = serde_json::from_str(
+            &state_b
+                .devices()
+                .poll_remote_enroll("{}")
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(poll_b["status"], "approved");
+        assert_eq!(poll_b["unlocked"], true);
+        assert!(state_b.inner.read().await.is_some());
+    }
+
     #[tokio::test]
     async fn remote_enroll_refuses_wrong_code_and_rejects_replay() {
         if !baluard_core::keyring_disabled() {

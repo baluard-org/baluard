@@ -2601,6 +2601,24 @@ pub async fn open_vault(path: String) -> Result<std::sync::Arc<MobileVault>, Bal
     Ok(std::sync::Arc::new(MobileVault { state }))
 }
 
+/// Session for the ADR 0120 remote-enroll requester on an un-enrolled
+/// clone. Unlike [`open_vault`], this skips the full open: a fresh clone
+/// carries no local device identity, so `find_device_id` fails whenever
+/// the roster already holds two or more keywrap files, and open only
+/// becomes possible after the approver ships the keywrap.
+/// `begin_remote_enroll` and `poll_remote_enroll` work on the path
+/// alone; poll lands the session via `finish_unlock` on approval.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn open_vault_for_remote_enroll(
+    path: String,
+) -> Result<std::sync::Arc<MobileVault>, BaluardError> {
+    Ok(std::sync::Arc::new(MobileVault {
+        state: std::sync::Arc::new(baluard_runtime::VaultState::new(std::path::PathBuf::from(
+            path,
+        ))),
+    }))
+}
+
 /// Initialize a brand-new vault on disk with MobileLow KDF profile.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn create_vault(

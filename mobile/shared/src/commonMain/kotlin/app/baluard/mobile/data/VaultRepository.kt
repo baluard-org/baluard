@@ -18,6 +18,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import app.baluard.mobile.MobileRecoveryPhrase
 import app.baluard.mobile.openVault as uniffiOpenVault
+import app.baluard.mobile.openVaultForRemoteEnroll as uniffiOpenVaultForRemoteEnroll
 import app.baluard.mobile.createVaultWithRecovery as uniffiCreateVaultWithRecovery
 import app.baluard.mobile.MobileCloneJob
 import app.baluard.mobile.MobileDeviceFlow
@@ -760,7 +761,10 @@ class VaultRepository {
         vault.denyEnroll(reqId, epoch.toULong())
 
     suspend fun beginRemoteEnroll(vaultPath: String, password: String, deviceName: String): Pair<MobileVault, String> {
-        val vault = openVault(vaultPath)
+        // An un-enrolled clone carries no local device identity, so the full
+        // open fails on vaults with two or more keywraps; enroll only needs
+        // the path.
+        val vault = uniffiOpenVaultForRemoteEnroll(vaultPath)
         return try {
             val raw = vault.beginRemoteEnroll(password, deviceName)
             val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject

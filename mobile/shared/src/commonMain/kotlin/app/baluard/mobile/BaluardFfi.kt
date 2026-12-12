@@ -594,6 +594,7 @@ expect suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo>
 expect fun mobileVersion(): kotlin.UInt
 expect suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String
 expect suspend fun openVault(path: kotlin.String): MobileVault
+expect suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault
 expect suspend fun providerDisconnect(provider: MobileProvider)
 expect suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String
 expect fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray

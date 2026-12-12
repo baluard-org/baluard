@@ -24,6 +24,7 @@ interface IosBaluardFfiBridge {
     fun mobileVersion(): kotlin.UInt
     suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String
     suspend fun openVault(path: kotlin.String): MobileVault
+    suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault
     suspend fun providerDisconnect(provider: MobileProvider)
     suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String
     fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray
@@ -302,6 +303,7 @@ actual suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo> = 
 actual fun mobileVersion(): kotlin.UInt = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().mobileVersion() }
 actual suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openSharedGuest(revealB64, passphrase) }
 actual suspend fun openVault(path: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openVault(path) }
+actual suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openVaultForRemoteEnroll(path) }
 actual suspend fun providerDisconnect(provider: MobileProvider) = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().providerDisconnect(provider) }
 actual suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().recoverKitForPath(vaultPath, phrase, newPassword, deviceName) }
 actual fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().recoverySheetBytes(format, title, warning, phrase) }

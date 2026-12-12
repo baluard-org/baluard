@@ -321,6 +321,7 @@ actual suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo> = 
 actual fun mobileVersion(): kotlin.UInt = mapUniffiErrors { app.baluard.mobile.uniffi.mobileVersion() }
 actual suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.openSharedGuest(revealB64, passphrase) }
 actual suspend fun openVault(path: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.openVault(path)) }
+actual suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.openVaultForRemoteEnroll(path)) }
 actual suspend fun providerDisconnect(provider: MobileProvider) = mapUniffiErrors { app.baluard.mobile.uniffi.providerDisconnect(provider.toUniffi()) }
 actual suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.recoverKitForPath(vaultPath, phrase, newPassword, deviceName) }
 actual fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray = mapUniffiErrors { app.baluard.mobile.uniffi.recoverySheetBytes(format, title, warning, phrase) }

@@ -914,6 +914,13 @@ final class IosFfiBridge: IosBaluardFfiBridge {
         }
     }
 
+    func openVaultForRemoteEnroll(path: String) async throws -> BaluardShared.MobileVault {
+        try await withMappedErrors {
+            let vault = try await Baluard.openVaultForRemoteEnroll(path: path)
+            return BaluardShared.MobileVault(inner: SwiftVaultWrapper(inner: vault), onClose: {})
+        }
+    }
+
     func providerDisconnect(provider: BaluardShared.MobileProvider) async throws {
         try await withMappedErrors {
             try await Baluard.providerDisconnect(provider: toCoreProvider(provider))
