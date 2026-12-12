@@ -842,6 +842,14 @@ impl<'a> DevicesHandle<'a> {
                 let repo = engine.open_repo().map_err(|e| e.to_string())?;
                 engine.pull(&repo, "origin").map_err(|e| e.to_string())?;
 
+                // BL0015: the epoch captured at unlock is stale when this
+                // pull rotated; the request match must use the post-pull
+                // state or every pending request is filtered out.
+                let current_epoch =
+                    baluard_core::device_manager::DeviceManager::load_from_vault(&vault_path)
+                        .map_err(|e| e.to_string())?
+                        .current_epoch();
+
                 let reqs = engine
                     .read_enroll_requests(&repo, "origin")
                     .map_err(|e| e.to_string())?;
