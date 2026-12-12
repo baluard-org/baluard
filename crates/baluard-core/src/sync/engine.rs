@@ -5697,6 +5697,85 @@ impl SyncEngine {
         })
     }
 
+    /// Discard stale mid-merge index state left on disk by a crashed or
+    /// restarted process. A live pause keeps its own pending-conflict set in
+    /// memory and never reaches this (callers gate on an empty queue), so
+    /// anything found here is residue: conflict stages or staged-differs
+    /// entries from a merge whose decision context is already gone.
+    ///
+    /// Conflicted and staged-differs-from-HEAD paths are force-checked-out
+    /// to HEAD content; unstaged worktree edits are never touched.
+    /// Returns whether any recovery ran.
+    pub fn discard_stale_merge_state(&self, repo: &Repository) -> Result<bool, BaluardError> {
+        let mut index = repo
+            .index()
+            .map_err(|e| SyncError::Git(format!("index read: {e}")))?;
+        let head_tree = match repo.head() {
+            Ok(h) => h
+                .peel_to_tree()
+                .map_err(|e| SyncError::Git(format!("head tree: {e}")))?,
+            // Unborn HEAD: nothing to restore to.
+            Err(_) => return Ok(false),
+        };
+        let mut restore: Vec<std::path::PathBuf> = Vec::new();
+        for conflict in index
+            .conflicts()
+            .map_err(|e| SyncError::Git(format!("conflict read: {e}")))?
+        {
+            let Ok(conflict) = conflict else {
+                continue;
+            };
+            let entry = conflict
+                .our
+                .or(conflict.their)
+                .or(conflict.ancestor);
+            if let Some(e) = entry {
+                restore.push(std::path::PathBuf::from(
+                    String::from_utf8_lossy(&e.path).into_owned(),
+                ));
+            }
+        }
+        let diff = repo
+            .diff_tree_to_index(
+                Some(&head_tree),
+                Some(&index),
+                Some(&mut git2::DiffOptions::new()),
+            )
+            .map_err(|e| SyncError::Git(format!("staged diff: {e}")))?;
+        for delta in diff.deltas() {
+            match delta.status() {
+                git2::Delta::Deleted => {
+                    if let Some(p) = delta.old_file().path() {
+                        restore.push(p.to_path_buf());
+                    }
+                }
+                _ => {
+                    if let Some(p) = delta.new_file().path() {
+                        restore.push(p.to_path_buf());
+                    }
+                }
+            }
+        }
+        if restore.is_empty() && repo.state() == git2::RepositoryState::Clean {
+            return Ok(false);
+        }
+        let _ = repo.cleanup_state();
+        let mut co = git2::build::CheckoutBuilder::new();
+        co.force().update_index(true);
+        for path in &restore {
+            co.path(path);
+        }
+        repo.checkout_tree(head_tree.as_object(), Some(&mut co))
+            .map_err(|e| SyncError::Git(format!("stale merge recovery: {e}")))?;
+        index = repo
+            .index()
+            .map_err(|e| SyncError::Git(format!("index reload: {e}")))?;
+        index
+            .write()
+            .map_err(|e| SyncError::Git(format!("index write: {e}")))?;
+        Ok(true)
+    }
+
     fn pull_from_oids(
         &self,
         repo: &Repository,
@@ -21385,6 +21464,75 @@ mod tests {
             vec![cipher],
             "devices.json must union away; only the cipher pauses"
         );
+    }
+
+    #[test]
+    fn g11_discard_stale_merge_state_recovers_crashed_pause() {
+        // BL0018: a pause leaves conflict stages on disk; after a restart
+        // the in-memory decision queue is gone, so the residue must be
+        // discarded (HEAD content restored) before the next cycle.
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        let cipher = "ciphers/d1c0bba2-0000-4000-8000-000000000003.enc".to_string();
+        std::fs::write(dir_a.path().join(&cipher), b"base").unwrap();
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        std::fs::write(dir_a.path().join(&cipher), b"a-modified").unwrap();
+        eng_a.commit_all(&repo_a, "a changes").unwrap();
+        std::fs::write(dir_b.path().join(&cipher), b"b-modified").unwrap();
+        eng_b.commit_all(&repo_b, "b changes").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        assert!(matches!(pull_res, PullResult::Conflict { .. }));
+
+        // The pause leaves the index mid-merge: conflict stages on the
+        // cipher survive cleanup_state and a process restart.
+        let index = repo_b.index().unwrap();
+        assert!(
+            index.has_conflicts(),
+            "pause residue must include conflict stages"
+        );
+
+        // Recovery: restore HEAD content for conflicted/staged paths.
+        let recovered = eng_b
+            .discard_stale_merge_state(&repo_b)
+            .expect("discard stale merge state");
+        assert!(recovered, "recovery must run on a conflicted index");
+        let index = repo_b.index().unwrap();
+        assert!(
+            !index.has_conflicts(),
+            "conflict stages must be cleared"
+        );
+        let head_oid = repo_b.head().unwrap().target().unwrap();
+        let head_commit = repo_b.find_commit(head_oid).unwrap();
+        let tree = head_commit.tree().unwrap();
+        let entry = tree.get_path(std::path::Path::new(&cipher)).unwrap();
+        let blob = repo_b.find_blob(entry.id()).unwrap();
+        assert_eq!(blob.content(), b"b-modified");
+
+        // The recovered repo accepts a normal cycle again.
+        eng_b.commit_all(&repo_b, "post-recovery commit").unwrap();
     }
 
     #[test]

@@ -924,7 +924,7 @@ impl AutoSyncHandle {
     /// as the shared body of the focus trigger. Respects the cycle_lock so it
     /// can't race a debounce push. No-op if inactive or a cycle is in flight.
     pub async fn pull_only_detailed(&self, device_id: String) -> (PullReport, Option<String>) {
-        let (generation, devkey_seal, enroll_vk) = {
+        let (generation, devkey_seal, enroll_vk, discard_stale) = {
             let g = self.inner.lock().await;
             if !g.active {
                 return (PullReport::Idle, None);
@@ -941,10 +941,15 @@ impl AutoSyncHandle {
                 log::debug!("[autosync] pull_only skipped: conflict paused (NeedsDecision)");
                 return (PullReport::Paused, None);
             }
-            (g.generation, g.devkey_seal.clone(), g.enroll_vk)
+            (
+                g.generation,
+                g.devkey_seal.clone(),
+                g.enroll_vk,
+                g.pending_conflicts.is_empty(),
+            )
         };
         // Don't race a debounce push or another cycle: the owned try-lock
-        // below bails (safe: an in-flight push cycle includes a pull).
+        // below bails (safe: an in-flight pull cycle includes a pull).
         let vault_path = self.vault_path.clone();
         // Owned guard (B7-05): a timeout must not free the cycle lock
         // while the un-cancellable git pull is still running.
@@ -961,6 +966,7 @@ impl AutoSyncHandle {
                     &device_id,
                     devkey_seal.as_deref(),
                     enroll_vk,
+                    discard_stale,
                 )
             }),
         )
@@ -1098,7 +1104,7 @@ impl AutoSyncHandle {
         let rewrite_pending;
         let ack_ctx;
         let queued;
-        let (devkey_seal, enroll_vk) = {
+        let (devkey_seal, enroll_vk, discard_stale) = {
             let mut g = self.inner.lock().await;
             if !g.active || g.generation != generation {
                 return PullReport::Idle;
@@ -1116,7 +1122,11 @@ impl AutoSyncHandle {
                 g.pending = 0;
             }
             g.state = AutoSyncState::Syncing;
-            (g.devkey_seal.clone(), g.enroll_vk)
+            (
+                g.devkey_seal.clone(),
+                g.enroll_vk,
+                g.pending_conflicts.is_empty(),
+            )
         };
 
         // C3: the cycle guard lives INSIDE the spawn_blocking closure —
@@ -1182,6 +1192,7 @@ impl AutoSyncHandle {
                             &device_id,
                             devkey_seal.as_deref(),
                             enroll_vk,
+                            discard_stale,
                         ) {
                             Ok((PullReport::Paused, facts)) => Ok(SyncOutcome::NeedsDecision {
                                 pending: facts.pending_conflicts,
@@ -1194,7 +1205,13 @@ impl AutoSyncHandle {
                             Err(e) => Err(e),
                         }
                     } else {
-                        run_sync_cycle(&vault_path, &device_id, devkey_seal.as_deref(), enroll_vk)
+                        run_sync_cycle(
+                            &vault_path,
+                            &device_id,
+                            devkey_seal.as_deref(),
+                            enroll_vk,
+                            discard_stale,
+                        )
                     };
                     (out, downgrade, fresh_pending, adopt)
                 }
@@ -1433,12 +1450,13 @@ impl AutoSyncHandle {
             // Pull-only cycle (no commit/push): just reconcile remote changes.
             // C1: read the devkey seal under the same lock as the liveness
             // check above it.
-            let (devkey_seal, enroll_vk) = {
+            let (devkey_seal, enroll_vk, discard_stale) = {
                 let g = self.inner.lock().await;
                 if !g.active || g.generation != generation {
                     return;
                 }
-                (g.devkey_seal.clone(), g.enroll_vk)
+                let discard_stale = g.pending_conflicts.is_empty();
+                (g.devkey_seal.clone(), g.enroll_vk, discard_stale)
             };
             let vault_path = self.vault_path.clone();
             let dn = device_id.clone();
@@ -1447,7 +1465,13 @@ impl AutoSyncHandle {
                 SYNC_OP_TIMEOUT,
                 tokio::task::spawn_blocking(move || {
                     let _cycle_guard = lock_guard;
-                    run_pull_only_with_pending(&vault_path, &dn, devkey_seal.as_deref(), enroll_vk)
+                    run_pull_only_with_pending(
+                        &vault_path,
+                        &dn,
+                        devkey_seal.as_deref(),
+                        enroll_vk,
+                        discard_stale,
+                    )
                 }),
             )
             .await;
@@ -1513,6 +1537,7 @@ fn run_sync_cycle(
     device_id: &str,
     devkey_seal: Option<&[u8; 32]>,
     enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
+    discard_stale: bool,
 ) -> Result<SyncOutcome, String> {
     use baluard_core::sync::engine::{ConflictResolution, SyncCycleOutcome, SyncEngine};
 
@@ -1521,6 +1546,11 @@ fn run_sync_cycle(
         engine = engine.with_enroll_verify_key(vk);
     }
     let repo = engine.open_repo().map_err(|e| format!("{e}"))?;
+    if discard_stale {
+        engine
+            .discard_stale_merge_state(&repo)
+            .map_err(|e| format!("{e}"))?;
+    }
     // Phase 2b: opt in to field-level resolution. On conflict, PAUSE the cycle
     // (no merge commit, no push) and surface the PendingConflictState to the
     // coordinator, which holds it for the UI. The daemon-side decrypt + merge
@@ -1542,6 +1572,7 @@ fn run_sync_cycle(
     _device_name: &str,
     _devkey_seal: Option<&[u8; 32]>,
     _enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
+    _discard_stale: bool,
 ) -> Result<SyncOutcome, String> {
     Err("git-sync feature disabled".into())
 }
@@ -1640,6 +1671,7 @@ pub(crate) fn run_pull_only_with_pending(
     device_id: &str,
     devkey_seal: Option<&[u8; 32]>,
     enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
+    discard_stale: bool,
 ) -> Result<(PullReport, PullFacts), String> {
     use baluard_core::sync::engine::{
         PullResult, SyncEngine, is_access_denied_error, is_network_error,
@@ -1662,6 +1694,11 @@ pub(crate) fn run_pull_only_with_pending(
         }
         Err(e) => return Err(format_sync_err(&e)),
     };
+    if discard_stale {
+        engine
+            .discard_stale_merge_state(&repo)
+            .map_err(|e| format!("{e}"))?;
+    }
     match engine.pull(&repo, "origin") {
         // A background pull that hits a conflict: keep local via the same
         // keep-local path the full cycle uses. No push here (the next
@@ -1755,6 +1792,7 @@ pub(crate) fn run_pull_only_with_pending(
     _device_name: &str,
     _devkey_seal: Option<&[u8; 32]>,
     _enroll_vk: Option<baluard_core::sync::engine::EnrollVerifyKey>,
+    _discard_stale: bool,
 ) -> Result<(PullReport, PullFacts), String> {
     Ok((PullReport::Pulled, PullFacts::default()))
 }
@@ -2286,7 +2324,8 @@ mod tests {
         engine_b.commit_all(&cloned, "local edit").unwrap();
 
         let (report, facts) =
-            run_pull_only_with_pending(&clone_path, &id_b, None, None).expect("pull result");
+            run_pull_only_with_pending(&clone_path, &id_b, None, None, true)
+                .expect("pull result");
         assert_eq!(
             report,
             PullReport::Paused,

@@ -1739,6 +1739,7 @@ impl<'a> DevicesHandle<'a> {
                         &device_id_for_task,
                         devkey_seal.as_deref(),
                         enroll_vk,
+                        true,
                     )
                     .map_err(|e| (e.to_string(), Vec::new()))?;
                     if report == crate::autosync::PullReport::Paused {
