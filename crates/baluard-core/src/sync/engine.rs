@@ -10920,7 +10920,7 @@ impl SyncEngine {
             if let Some(bytes) = Self::tree_blob_bytes(repo, &tree, "meta/devices.json")?
                 && let Ok(reg) = serde_json::from_slice::<crate::devices::DeviceRegistry>(&bytes)
             {
-                for entry in reg.devices.values() {
+                for (dev_id, entry) in &reg.devices {
                     if entry
                         .hybrid_signing_public_key
                         .as_deref()
@@ -10933,6 +10933,32 @@ impl SyncEngine {
                                 .unwrap_or_default()
                                 .as_secs(),
                         );
+                    }
+                    // BL0016: pin the hybrid key identity of ratcheted
+                    // devices. A different key under the same device id
+                    // has no sanctioned writer, so refuse the pull.
+                    if let Some(h) = entry
+                        .hybrid_encryption_public_key
+                        .as_deref()
+                        .and_then(crate::vault::pq_ratchet::decode_hybrid_pubkey_hex)
+                        && ratchet.is_device_ratcheted(dev_id)
+                    {
+                        match ratchet.pin_device_key(dev_id, &h) {
+                            crate::vault::pq_ratchet::DeviceKeyPin::Pinned => {
+                                ratchet_dirty = true;
+                            }
+                            crate::vault::pq_ratchet::DeviceKeyPin::Matched => {}
+                            crate::vault::pq_ratchet::DeviceKeyPin::Mismatched => {
+                                Self::record_refusal(
+                                    &self.vault_path,
+                                    &oid.to_string()[..12],
+                                    "hybrid key changed under a pinned device id (BL0016)",
+                                );
+                                return Err(
+                                    crate::error::CryptoError::HybridDowngradeRefused.into()
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -12101,6 +12127,79 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn pq_ratchet_pins_device_key_identity() {
+        // BL0016: the first sighting pins a ratcheted device's hybrid
+        // key; the same key keeps pulling; a different valid key under
+        // the same device id has no sanctioned writer and refuses.
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("meta")).unwrap();
+        let dev_id = uuid::Uuid::new_v4();
+        let mut reg = crate::devices::DeviceRegistry::new();
+        reg.enroll_with_hybrid_id(
+            dev_id,
+            "Hybrid".into(),
+            [2u8; 32],
+            [3u8; 32],
+            Some(&[0x04u8; 1216][..]),
+            None,
+        )
+        .expect("enroll hybrid device");
+        let full: serde_json::Value =
+            serde_json::from_str(&reg.to_deterministic_json().unwrap()).unwrap();
+        let mut swapped = full.clone();
+        swapped["devices"][dev_id.to_string()]["hybrid_encryption_public_key"] =
+            serde_json::Value::String(hex::encode([0x07u8; 1216]));
+
+        let mut ratchet =
+            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        ratchet.has_hybrid = true;
+        ratchet.record_hybrid_device(dev_id);
+        ratchet.save(&vault).unwrap();
+
+        let repo = git2::Repository::init(dir.path().join("repo")).unwrap();
+        let commit_tree = |repo: &git2::Repository,
+                           json: &serde_json::Value,
+                           parents: &[git2::Oid]|
+         -> git2::Oid {
+            let blob = repo.blob(&serde_json::to_vec(json).unwrap()).unwrap();
+            let mut meta_tb = repo.treebuilder(None).unwrap();
+            meta_tb.insert("devices.json", blob, 0o100644).unwrap();
+            let meta_id = meta_tb.write().unwrap();
+            let mut root_tb = repo.treebuilder(None).unwrap();
+            root_tb.insert("meta", meta_id, 0o040000).unwrap();
+            let tree = repo.find_tree(root_tb.write().unwrap()).unwrap();
+            let sig = git2::Signature::now("t", "t@example.org").unwrap();
+            let parents: Vec<git2::Commit<'_>> = parents
+                .iter()
+                .map(|oid| repo.find_commit(*oid).unwrap())
+                .collect();
+            let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            repo.commit(None, &sig, &sig, "vault update", &tree, &parent_refs)
+                .unwrap()
+        };
+        let c1 = commit_tree(&repo, &full, &[]);
+        let c2 = commit_tree(&repo, &swapped, &[c1]);
+
+        let engine = SyncEngine::new(&vault, "other-device", None);
+        engine
+            .check_pq_ratchet_pull(&repo, &[c1])
+            .expect("first sighting pins the key");
+        let err = engine
+            .check_pq_ratchet_pull(&repo, &[c2])
+            .expect_err("a swapped hybrid key under the same device id must refuse");
+        assert!(
+            err.to_string().to_lowercase().contains("downgrade"),
+            "expected downgrade refusal, got: {err}"
+        );
+        // The pin stays on the original key: the original key still pulls.
+        engine
+            .check_pq_ratchet_pull(&repo, &[c1])
+            .expect("the pinned key keeps pulling");
+    }
+
+
     fn validate_git_url_rejects_userinfo_and_control_chars() {
         // Secrets ride the credential fields, never the URL.
         assert!(validate_git_url("https://user:pass@git.example.com/repo.git").is_err());

@@ -49,9 +49,25 @@ pub struct PqRatchetState {
     /// PQ-published devices must sign dual.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pq_sig_started_at: Option<u64>,
+    /// sha256 hex of each ratcheted device's first-seen hybrid key
+    /// (BL0016). No sanctioned writer swaps a device's hybrid key in
+    /// place (enroll refuses re-enroll; rotate-key rotates the root
+    /// key, not device keys), so a pin mismatch is tampering.
+    #[serde(default)]
+    pub key_pins: std::collections::HashMap<Uuid, String>,
     /// Forward-compat preservation of future ratchet fields.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Outcome of checking a ratcheted device's hybrid key against its pin.
+pub enum DeviceKeyPin {
+    /// No pin existed; the key is now pinned (caller must persist).
+    Pinned,
+    /// The key matches the pin.
+    Matched,
+    /// The key differs from the pin: tampering under a pinned id.
+    Mismatched,
 }
 
 fn default_ratchet_version() -> u32 {
@@ -68,6 +84,7 @@ impl Default for PqRatchetState {
             hybrid_members: BTreeSet::new(),
             min_pq_sig_generation: None,
             hybrid_started_at: None,
+            key_pins: Default::default(),
             pq_sig_started_at: None,
             extra: serde_json::Map::new(),
         }
@@ -153,6 +170,26 @@ impl PqRatchetState {
 
     pub fn is_device_ratcheted(&self, device_id: &Uuid) -> bool {
         self.hybrid_devices.contains(device_id)
+    }
+
+    /// Record or verify a ratcheted device's hybrid-key pin. Returns
+    /// Mismatched when the key differs from the pinned one (tampering;
+    /// there is no sanctioned in-place key swap for an existing device
+    /// id). First sighting pins silently, so vaults upgraded after keys
+    /// were already in history do not refuse their own rosters.
+    pub fn pin_device_key(&mut self, device_id: &Uuid, hybrid_pub: &[u8]) -> DeviceKeyPin {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(hybrid_pub);
+        let hash = hex::encode(hasher.finalize());
+        match self.key_pins.get(device_id) {
+            Some(pinned) if pinned == &hash => DeviceKeyPin::Matched,
+            Some(_) => DeviceKeyPin::Mismatched,
+            None => {
+                self.key_pins.insert(*device_id, hash);
+                DeviceKeyPin::Pinned
+            }
+        }
     }
 
     pub fn is_member_ratcheted(&self, member_id: &Uuid) -> bool {
