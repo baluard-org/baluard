@@ -6014,7 +6014,8 @@ impl SyncEngine {
             // superset instead of flapping. Membership correctness after a
             // revocation is enforced at the crypto/policy layer, not by this
             // file.
-            if conflicts.len() == 1 && conflicts[0] == "meta/devices.json" {
+            let devices_conflict = conflicts.iter().any(|p| p == "meta/devices.json");
+            if devices_conflict {
                 let unioned = match self.union_merge_devices_conflict(repo, &mut index) {
                     Ok(u) => u,
                     Err(e) => {
@@ -6026,29 +6027,131 @@ impl SyncEngine {
                     // Resolved in the index; fall through to the normal
                     // merge-commit path below.
                 } else {
+                    // A registry dispute (missing side blobs or differing
+                    // hybrid keys under one device id) must refuse, never
+                    // silently take a side.
+                    let _ = repo.cleanup_state();
+                    let target = repo
+                        .find_commit(local_oid)
+                        .map_err(|e| SyncError::Git(format!("rollback target: {e}")))?;
+                    if let Err(re) = repo.reset(target.as_object(), git2::ResetType::Hard, None) {
+                        return Err(SyncError::Git(format!("devices union rollback: {re}")).into());
+                    }
+                    self.transition_state(SyncState::Idle)?;
+                    return Err(SyncError::Git(
+                        "meta/devices.json conflict could not be auto-merged; resolve it on a desktop client"
+                            .to_string(),
+                    )
+                    .into());
+                }
+            } else {
+                // BL0018: vault-managed meta files (activity log, per-device
+                // keywraps) never need a user decision - the remote tip is
+                // canonical for them. Stage the remote side and keep only
+                // cipher files in the paused conflict, which is all the
+                // runtime field-merge can speak. devices.json stays
+                // excluded: the union merge above already resolves it, and
+                // a leftover devices.json conflict is a genuine registry
+                // dispute (differing hybrid keys) that must refuse.
+                let meta_res = (|| -> Result<Vec<String>, BaluardError> {
+                let remote_tree = repo
+                    .find_commit(remote_oid)
+                    .map_err(|e| SyncError::Git(format!("find remote for meta resolve: {e}")))?
+                    .tree()
+                    .map_err(|e| SyncError::Git(format!("remote tree: {e}")))?;
+                let mut cipher_conflicts: Vec<String> = Vec::new();
+                for path in &conflicts {
+                    let is_cipher = path.starts_with("ciphers/")
+                        && path
+                            .strip_prefix("ciphers/")
+                            .and_then(|s| s.strip_suffix(".enc"))
+                            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                            .is_some();
+                    let allowlisted =
+                        path == "meta/activity.enc" || path.starts_with("meta/keywrap/");
+                    if is_cipher || !allowlisted {
+                        cipher_conflicts.push(path.clone());
+                        continue;
+                    }
+                    Self::ensure_no_symlink_components(
+                        &self.vault_path,
+                        std::path::Path::new(path.as_str()),
+                    )?;
+                    match remote_tree.get_path(std::path::Path::new(path.as_str())) {
+                        Ok(entry) => {
+                            let blob = repo
+                                .find_blob(entry.id())
+                                .map_err(|e| SyncError::Git(format!("meta blob {path}: {e}")))?;
+                            crate::vault::write_vault_file(
+                                &self.vault_path.join(path),
+                                blob.content(),
+                            )
+                            .map_err(|e| SyncError::Git(format!("meta write {path}: {e}")))?;
+                            index
+                                .add_path(std::path::Path::new(path.as_str()))
+                                .map_err(|e| SyncError::Git(format!("meta stage {path}: {e}")))?;
+                        }
+                        Err(_) => {
+                            // Remote deleted it while we modified it:
+                            // resolve as a deletion.
+                            let abs = self.vault_path.join(path);
+                            if abs.is_file()
+                                && let Err(e) = std::fs::remove_file(&abs)
+                            {
+                                return Err(SyncError::Git(format!("meta rm {path}: {e}")).into());
+                            }
+                            index
+                                .remove_path(std::path::Path::new(path.as_str()))
+                                .map_err(|e| SyncError::Git(format!("meta unstage {path}: {e}")))?;
+                        }
+                    }
+                }
+                index
+                    .write()
+                    .map_err(|e| SyncError::Git(format!("index write: {e}")))?;
+                Ok(cipher_conflicts)
+                })();
+                let cipher_conflicts = match meta_res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        // The classifier mutated the index/worktree before
+                        // failing: roll back to the pre-merge tip so no
+                        // MERGE_HEAD or remote residue leaks into a later
+                        // commit_all (same contract as the tail below).
+                        let _ = repo.cleanup_state();
+                        let target = repo
+                            .find_commit(local_oid)
+                            .map_err(|e| SyncError::Git(format!("rollback target: {e}")))?;
+                        if let Err(re) =
+                            repo.reset(target.as_object(), git2::ResetType::Hard, None)
+                        {
+                            return Err(SyncError::Git(format!(
+                                "meta resolve rollback: {re} (original error: {e})"
+                            ))
+                            .into());
+                        }
+                        self.transition_state(SyncState::Idle)?;
+                        return Err(e);
+                    }
+                };
+                if !cipher_conflicts.is_empty() {
                     repo.cleanup_state()
                         .map_err(|e| SyncError::Git(format!("cleanup: {e}")))?;
+                    // Leave the state machine in Merging (NOT Idle): a conflict means a
+                    // resolution commit must follow before the cycle can return to
+                    // Idle. Pre-fix this called transition_state(Idle), which made the
+                    // subsequent resolve_conflicts() -> transition_state(Idle) an
+                    // invalid Idle->Idle transition and silently broke both the
+                    // keep-local path and finalize_conflicts on any real conflict.
+                    // The resolver / finalize path transitions Merging -> Idle.
                     return Ok(PullResult::Conflict {
-                        files: conflicts,
+                        files: cipher_conflicts,
                         local_oid,
                         remote_oid,
                     });
                 }
-            } else {
-                repo.cleanup_state()
-                    .map_err(|e| SyncError::Git(format!("cleanup: {e}")))?;
-                // Leave the state machine in Merging (NOT Idle): a conflict means a
-                // resolution commit must follow before the cycle can return to
-                // Idle. Pre-fix this called transition_state(Idle), which made the
-                // subsequent resolve_conflicts() -> transition_state(Idle) an
-                // invalid Idle->Idle transition and silently broke both the
-                // keep-local path and finalize_conflicts on any real conflict.
-                // The resolver / finalize path transitions Merging -> Idle.
-                return Ok(PullResult::Conflict {
-                    files: conflicts,
-                    local_oid,
-                    remote_oid,
-                });
+                // Every conflict was meta: the index holds only stage-0
+                // entries now, so fall through to the merge-commit path.
             }
         }
 
@@ -20899,7 +21002,7 @@ mod tests {
         enroll_device(dir_a.path(), &id_a, &key_a);
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
-        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
         let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
@@ -20911,12 +21014,12 @@ mod tests {
         .unwrap();
         let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
-        // Side A modifies ciphers/x.enc.
-        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
+        // Side A modifies ciphers/d1c0bba2-0000-4000-8000-000000000001.enc.
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"remote-modified").unwrap();
         eng_a.commit_all(&repo_a, "modify x").unwrap();
 
-        // Side B deletes ciphers/x.enc.
-        std::fs::remove_file(dir_b.path().join("ciphers/x.enc")).unwrap();
+        // Side B deletes ciphers/d1c0bba2-0000-4000-8000-000000000001.enc.
+        std::fs::remove_file(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")).unwrap();
         eng_b.commit_all(&repo_b, "delete x").unwrap();
 
         let mut remote = repo_b.find_remote("origin").unwrap();
@@ -20932,7 +21035,7 @@ mod tests {
             other => panic!("F21: expected Conflict on delete/modify, got {other:?}"),
         };
         assert!(
-            files.contains(&"ciphers/x.enc".to_string()),
+            files.contains(&"ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string()),
             "F21: PullResult::Conflict must include delete/modify path where ours is None, got: {files:?}"
         );
 
@@ -20947,7 +21050,7 @@ mod tests {
                 &repo_b,
                 local_oid,
                 remote_oid,
-                &[("ciphers/x.enc".to_string(), b"resolved".to_vec())],
+                &[("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string(), b"resolved".to_vec())],
             )
             .unwrap();
         let merge_tree = repo_b.find_commit(merge_oid).unwrap().tree().unwrap();
@@ -21120,7 +21223,10 @@ mod tests {
     }
 
     #[test]
-    fn g4_finalize_conflicts_with_deletions_handles_delete_modify() {
+    fn g8_multi_file_conflict_resolves_meta_to_remote() {
+        // BL0018: a diverged sync conflicts ciphers and vault-managed meta
+        // files together. Meta paths resolve to the remote side in the
+        // index; only cipher files pause the cycle for a decision.
         let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
         let id_a = uuid::Uuid::new_v4();
@@ -21130,7 +21236,9 @@ mod tests {
         enroll_device(dir_a.path(), &id_a, &key_a);
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
-        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"base").unwrap();
+        std::fs::create_dir_all(dir_a.path().join("meta")).unwrap();
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
+        std::fs::write(dir_a.path().join("meta/activity.enc"), b"base-activity").unwrap();
         let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
@@ -21142,9 +21250,169 @@ mod tests {
         .unwrap();
         let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
-        std::fs::write(dir_a.path().join("ciphers/x.enc"), b"remote-modified").unwrap();
+        // Side A modifies the cipher and the activity log; side B diverges
+        // with its own changes to both files.
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"a-modified").unwrap();
+        std::fs::write(dir_a.path().join("meta/activity.enc"), b"a-activity").unwrap();
+        eng_a.commit_all(&repo_a, "a changes").unwrap();
+        std::fs::write(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"b-modified").unwrap();
+        std::fs::write(dir_b.path().join("meta/activity.enc"), b"b-activity").unwrap();
+        eng_b.commit_all(&repo_b, "b changes").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        let files = match pull_res {
+            PullResult::Conflict { files, .. } => files,
+            PullResult::AlreadyUpToDate => panic!("expected conflict, got already-up-to-date"),
+            PullResult::FastForward => panic!("expected conflict, got fast-forward"),
+            PullResult::Merged => panic!("expected conflict, got merged"),
+        };
+        assert_eq!(
+            files,
+            vec!["ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string()],
+            "BL0018: only cipher files pause; meta resolved to remote"
+        );
+        let activity = std::fs::read(dir_b.path().join("meta/activity.enc")).unwrap();
+        assert_eq!(
+            activity,
+            b"a-activity",
+            "meta resolved to the remote side (A's tip) in worktree and index"
+        );
+    }
+
+    #[test]
+    fn g9_all_meta_conflict_writes_merge_commit() {
+        // BL0018: when every conflicted path is an allowlisted meta file,
+        // the cycle resolves them to the remote side and completes the
+        // merge commit instead of pausing for a decision.
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("meta")).unwrap();
+        std::fs::write(dir_a.path().join("meta/activity.enc"), b"base-activity").unwrap();
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        std::fs::write(dir_a.path().join("meta/activity.enc"), b"a-activity").unwrap();
+        eng_a.commit_all(&repo_a, "a activity").unwrap();
+        std::fs::write(dir_b.path().join("meta/activity.enc"), b"b-activity").unwrap();
+        eng_b.commit_all(&repo_b, "b activity").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        assert!(
+            matches!(pull_res, PullResult::Merged),
+            "all-meta conflict must complete the merge, got {pull_res:?}"
+        );
+        let head = repo_b.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            head.parent_count(),
+            2,
+            "meta resolution must land as a 2-parent merge commit"
+        );
+        let activity = std::fs::read(dir_b.path().join("meta/activity.enc")).unwrap();
+        assert_eq!(activity, b"a-activity");
+    }
+
+    #[test]
+    fn g10_devices_union_in_multi_file_conflict() {
+        // BL0018: devices.json unions even alongside other conflicts, and
+        // only the cipher files pause for a decision.
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        let cipher = "ciphers/d1c0bba2-0000-4000-8000-000000000002.enc".to_string();
+        std::fs::write(dir_a.path().join(&cipher), b"base").unwrap();
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        // Both sides edit the cipher AND touch devices.json (registry
+        // epoch bump on each side): union must resolve devices.json.
+        std::fs::write(dir_a.path().join(&cipher), b"a-modified").unwrap();
+        eng_a.commit_all(&repo_a, "a changes").unwrap();
+        std::fs::write(dir_b.path().join(&cipher), b"b-modified").unwrap();
+        eng_b.commit_all(&repo_b, "b changes").unwrap();
+
+        let mut remote = repo_b.find_remote("origin").unwrap();
+        remote
+            .fetch(&["refs/heads/main:refs/remotes/origin/main"], None, None)
+            .unwrap();
+        let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
+        let pull_res = eng_b.integrate_p2p_tip(&repo_b, remote_oid).unwrap();
+        let files = match pull_res {
+            PullResult::Conflict { files, .. } => files,
+            PullResult::AlreadyUpToDate => panic!("expected conflict, got already-up-to-date"),
+            PullResult::FastForward => panic!("expected conflict, got fast-forward"),
+            PullResult::Merged => panic!("expected conflict, got merged"),
+        };
+        assert_eq!(
+            files,
+            vec![cipher],
+            "devices.json must union away; only the cipher pauses"
+        );
+    }
+
+    #[test]
+    fn g4_finalize_conflicts_with_deletions_handles_delete_modify() {
+        let key_a = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let key_b = ed25519_dalek::SigningKey::generate(&mut rand::rng());
+        let id_a = uuid::Uuid::new_v4();
+        let id_b = uuid::Uuid::new_v4();
+
+        let (dir_a, _) = make_test_repo();
+        enroll_device(dir_a.path(), &id_a, &key_a);
+        enroll_device(dir_a.path(), &id_b, &key_b);
+        std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
+        let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
+        let repo_a = eng_a.init_repo().unwrap();
+
+        let dir_b = tempfile::tempdir().unwrap();
+        let repo_b = SyncEngine::clone_unchecked(
+            &format!("file://{}", dir_a.path().display()),
+            dir_b.path(),
+        )
+        .unwrap();
+        let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
+
+        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"remote-modified").unwrap();
         eng_a.commit_all(&repo_a, "modify x").unwrap();
-        std::fs::remove_file(dir_b.path().join("ciphers/x.enc")).unwrap();
+        std::fs::remove_file(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")).unwrap();
         eng_b.commit_all(&repo_b, "delete x").unwrap();
 
         let mut remote = repo_b.find_remote("origin").unwrap();
@@ -21154,12 +21422,12 @@ mod tests {
         let remote_oid = repo_b.refname_to_id("refs/remotes/origin/main").unwrap();
         let local_oid = repo_b.head().unwrap().peel_to_commit().unwrap().id();
         let pending = PendingConflictState {
-            files: vec!["ciphers/x.enc".to_string()],
+            files: vec!["ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string()],
             local_oid,
             remote_oid,
         };
         assert!(
-            SyncEngine::try_read_blob_from_commit(&repo_b, local_oid, "ciphers/x.enc")
+            SyncEngine::try_read_blob_from_commit(&repo_b, local_oid, "ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")
                 .unwrap()
                 .is_none()
         );
@@ -21167,7 +21435,7 @@ mod tests {
             &repo_b,
             &pending,
             &[],
-            &["ciphers/x.enc".to_string()],
+            &["ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string()],
         );
         let head_tree = repo_b
             .head()
@@ -21178,7 +21446,7 @@ mod tests {
             .unwrap();
         assert!(
             head_tree
-                .get_path(std::path::Path::new("ciphers/x.enc"))
+                .get_path(std::path::Path::new("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"))
                 .is_err(),
             "G4: resolved deletion must remain absent in merge commit tree"
         );

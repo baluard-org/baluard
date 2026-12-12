@@ -5,6 +5,9 @@ use zeroize::Zeroize;
 use crate::state::{VaultState, mask_conflict, registry_device_id, schema_blocks_typed_merge};
 use baluard_core::error::BaluardError;
 
+/// Per-file conflict blob triples read in Phase 1: (path, base, local, remote).
+type ConflictBlobSet = Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>)>;
+
 #[derive(Clone, Copy)]
 pub struct SyncHandle<'a>(pub(crate) &'a VaultState);
 
@@ -121,29 +124,18 @@ impl<'a> SyncHandle<'a> {
             .await
             .ok_or_else(|| "no pending conflict".to_string())?;
 
-        // Parse cipher_id from the (single, flat) conflicting file path
-        // `ciphers/<uuid>.enc`.
-        if pending.files.len() != 1 {
-            return Err(format!(
-                "multi-file conflicts not yet supported (got {}): {:?}",
-                pending.files.len(),
-                pending.files
-            ));
-        }
-        let file_path = pending.files[0].clone();
-        let cipher_id = file_path
-            .strip_prefix("ciphers/")
-            .and_then(|s| s.strip_suffix(".enc"))
-            .ok_or_else(|| format!("unexpected conflict path shape: {file_path}"))?
-            .parse::<uuid::Uuid>()
-            .map_err(|e| format!("cipher_id parse from {file_path}: {e}"))?;
+        // BL0018: a pending set may hold several files (a long-diverged
+        // sync conflicts the activity log, keywraps and ciphers together;
+        // sets minted by older builds carry meta paths too). Cipher files
+        // go through the field-level merge; leftover meta paths resolve to
+        // the remote side, which is canonical for vault-managed files.
+        let count = self.0.autosync.pending_conflict_count().await;
+        // `pending` moves into the finalize closure; capture the DTO field now.
+        let file_count = pending.files.len();
 
-        // Phase 1 (blocking pool): git reads only — returns owned envelope
-        // bytes for base/local/remote. No handle access, so no lifetime issue.
         let vault_path = self.0.vault_path.clone();
         let local_oid = pending.local_oid;
         let remote_oid = pending.remote_oid;
-        let fp_for_read = file_path.clone();
         // C1: seal subkey for the engine's signing-key load.
         let devkey_seal = {
             let g = self.0.inner.read().await;
@@ -155,26 +147,33 @@ impl<'a> SyncHandle<'a> {
                 .map(|h| h.device_id.to_string())
                 .unwrap_or_default()
         };
-        let (base_bytes, local_bytes, remote_bytes) = tokio::time::timeout(
+        let files_for_read = pending.files.clone();
+        // The finalize closure below needs these too: move clones into this
+        // closure, the originals into that one.
+        let vault_path_read = vault_path.clone();
+        let device_id_read = device_id.clone();
+        let devkey_seal_read = devkey_seal.clone();
+        let per_file = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
             tokio::task::spawn_blocking(
-                #[allow(clippy::type_complexity)]
-                move || -> Result<(Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>), String> {
-                    let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
+                move || -> Result<ConflictBlobSet, String> {
+                    let engine =
+                        SyncEngine::new(&vault_path_read, &device_id_read, devkey_seal_read.as_deref());
                     let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
                     let merge_base = repo
                         .merge_base(local_oid, remote_oid)
                         .map_err(|e| format!("merge_base: {e}"))?;
-                    let base =
-                        SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp_for_read)
-                            .map_err(|e| format!("read base: {e}"))?;
-                    let local =
-                        SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp_for_read)
-                            .map_err(|e| format!("read local: {e}"))?;
-                    let remote =
-                        SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp_for_read)
-                            .map_err(|e| format!("read remote: {e}"))?;
-                    Ok((base, local, remote))
+                    let mut out = Vec::with_capacity(files_for_read.len());
+                    for fp in files_for_read {
+                        let base = SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp)
+                            .map_err(|e| format!("read base {fp}: {e}"))?;
+                        let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp)
+                            .map_err(|e| format!("read local {fp}: {e}"))?;
+                        let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp)
+                            .map_err(|e| format!("read remote {fp}: {e}"))?;
+                        out.push((fp, base, local, remote));
+                    }
+                    Ok(out)
                 },
             ),
         )
@@ -182,176 +181,211 @@ impl<'a> SyncHandle<'a> {
         .map_err(|_| "conflict blob read timed out".to_string())?
         .map_err(|e| format!("blob read task join: {e}"))??;
 
-        let count = self.0.autosync.pending_conflict_count().await;
-        let (Some(base_bytes), Some(local_bytes), Some(remote_bytes)) =
-            (base_bytes, local_bytes, remote_bytes)
-        else {
-            return Ok(serde_json::json!({
-                "pending": true,
-                "cross_epoch": true,
-                "delete_modify": true,
-                "detail": "One side deleted this entry while the other side modified it.",
-                "count": count,
-                "cipher_id": cipher_id.to_string(),
-            })
-            .to_string());
-        };
-
-        // Phase 2 (inline): decrypt + merge + re-encrypt. Holds the vault
-        // handle borrow; these are fast CPU ops (a handful of AEAD/HKDF calls).
+        // Phase 2 (inline): decrypt + merge + re-encrypt per cipher file.
+        // Holds the vault handle borrow; these are fast CPU ops (a handful
+        // of AEAD/HKDF calls).
         let guard = self.0.inner.read().await;
         let handle = guard.as_ref().ok_or("Vault not opened".to_string())?;
+        let epoch = handle
+            .current_epoch()
+            .ok_or_else(|| "vault locked mid-merge".to_string())?;
 
-        let cross_epoch_ret = |which: &'static str, detail: String, count: usize| -> String {
-            serde_json::json!({
-                "pending": true,
-                "cross_epoch": true,
-                "unreachable_side": which,
-                "detail": detail,
-                "count": count,
-            })
-            .to_string()
-        };
+        let mut resolved: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut deleted: Vec<String> = Vec::new();
+        // The first genuine decision becomes the DTO payload. Raw-blob
+        // verdicts resolve the whole pending set from one side, so any
+        // further decisions ride along with the user's pick.
+        let mut decision_json: Option<String> = None;
 
-        // A side written by a newer app (item schema this build cannot
-        // model) must not go through the typed merge: merge and keep_both
-        // re-encrypt typed and would strip the newer fields into a merge
-        // commit. Same restriction as cross_epoch: only the raw-blob
-        // verdicts (keep_local / keep_remote) are offered.
-        for (which, bytes) in [
-            ("base", &base_bytes),
-            ("local", &local_bytes),
-            ("remote", &remote_bytes),
-        ] {
-            if schema_blocks_typed_merge(
-                &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
-            ) {
-                drop(guard);
-                return Ok(serde_json::json!({
-                    "pending": true,
-                    "newer_schema": true,
-                    "unreachable_side": which,
-                    "count": count,
-                })
-                .to_string());
+        for (file_path, base_bytes, local_bytes, remote_bytes) in per_file {
+            let cipher_id = file_path
+                .strip_prefix("ciphers/")
+                .and_then(|s| s.strip_suffix(".enc"))
+                .and_then(|s| uuid::Uuid::parse_str(s).ok());
+            let Some(cipher_id) = cipher_id else {
+                // Vault-managed meta paths: allowlisted files resolve to the
+                // remote tip (canonical for the activity log and per-device
+                // keywraps). devices.json and anything else is a registry /
+                // policy dispute that must stay visible, never silently take
+                // a side.
+                if file_path == "meta/devices.json" {
+                    return Err(
+                        "meta/devices.json conflict could not be auto-merged; resolve it on a desktop client"
+                            .to_string(),
+                    );
+                }
+                let allowlisted =
+                    file_path == "meta/activity.enc" || file_path.starts_with("meta/keywrap/");
+                if !allowlisted {
+                    return Err(format!(
+                        "conflict in {file_path} needs a desktop client to resolve"
+                    ));
+                }
+                match remote_bytes {
+                    Some(bytes) => resolved.push((file_path, bytes)),
+                    // Remote deleted it while we modified it: resolve as a
+                    // deletion so write_tree sees no unmerged entry.
+                    None => deleted.push(file_path),
+                }
+                continue;
+            };
+
+            let (Some(base_bytes), Some(local_bytes), Some(remote_bytes)) =
+                (base_bytes, local_bytes, remote_bytes)
+            else {
+                decision_json.get_or_insert_with(|| {
+                    serde_json::json!({
+                        "pending": true,
+                        "cross_epoch": true,
+                        "delete_modify": true,
+                        "detail": "One side deleted this entry while the other side modified it.",
+                        "count": count,
+                        "file_count": file_count,
+                        "cipher_id": cipher_id.to_string(),
+                    })
+                    .to_string()
+                });
+                continue;
+            };
+
+            // A side written by a newer app (item schema this build cannot
+            // model) must not go through the typed merge: merge and keep_both
+            // re-encrypt typed and would strip the newer fields into a merge
+            // commit. Same restriction as cross_epoch: only the raw-blob
+            // verdicts (keep_local / keep_remote) are offered.
+            let schema_blocked = [&base_bytes, &local_bytes, &remote_bytes]
+                .into_iter()
+                .any(|bytes| {
+                    schema_blocks_typed_merge(
+                        &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
+                    )
+                });
+            if schema_blocked {
+                decision_json.get_or_insert_with(|| {
+                    serde_json::json!({
+                        "pending": true,
+                        "newer_schema": true,
+                        "count": count,
+                        "file_count": file_count,
+                        "cipher_id": cipher_id.to_string(),
+                    })
+                    .to_string()
+                });
+                continue;
+            }
+
+            let mut decrypted: [Option<_>; 3] = [None, None, None];
+            for (idx, bytes) in [&base_bytes, &local_bytes, &remote_bytes]
+                .into_iter()
+                .enumerate()
+            {
+                match handle.ciphers().decrypt_cipher_bytes(cipher_id, bytes) {
+                    Ok(c) => decrypted[idx] = Some(c),
+                    Err(e) => {
+                        let which = ["base", "local", "remote"][idx];
+                        let detail = format!("{e}");
+                        decision_json.get_or_insert_with(|| {
+                            serde_json::json!({
+                                "pending": true,
+                                "cross_epoch": true,
+                                "unreachable_side": which,
+                                "detail": detail,
+                                "count": count,
+                                "file_count": file_count,
+                                "cipher_id": cipher_id.to_string(),
+                            })
+                            .to_string()
+                        });
+                        break;
+                    }
+                }
+            }
+            let [Some(base_cipher), Some(local_cipher), Some(remote_cipher)] = decrypted else {
+                continue;
+            };
+
+            let base_input = CipherInput::from_cipher(&base_cipher);
+            let local_input = CipherInput::from_cipher(&local_cipher);
+            let remote_input = CipherInput::from_cipher(&remote_cipher);
+            match merge_ciphers(&base_input, &local_input, &remote_input) {
+                MergeResult::Merged(merged) => {
+                    // Re-encrypt now. Epoch = current active (design review
+                    // Q1: the merging device's held epoch); seq = max+1.
+                    let new_seq = local_cipher.update_seq.max(remote_cipher.update_seq) + 1;
+                    let file = baluard_core::vault::cipher::encrypt_cipher(
+                        handle.vault_id,
+                        cipher_id,
+                        &merged,
+                        &handle.ciphers().derive_item_key(cipher_id, epoch),
+                        epoch,
+                        new_seq,
+                    )
+                    .map_err(|e| format!("re-encrypt merged: {e}"))?;
+                    resolved.push((file_path, file.envelope_bytes));
+                }
+                MergeResult::Conflict(info) => {
+                    let masked = mask_conflict(&local_cipher, &info);
+                    decision_json.get_or_insert_with(move || {
+                        serde_json::json!({
+                            "pending": true,
+                            "cross_epoch": false,
+                            "count": count,
+                            "file_count": file_count,
+                            "cipher_id": cipher_id.to_string(),
+                            "name": masked.name,
+                            "cipher_type": masked.cipher_type,
+                            "fields": masked.fields,
+                        })
+                        .to_string()
+                    });
+                }
             }
         }
+        drop(guard);
 
-        let base_cipher = match handle
-            .ciphers()
-            .decrypt_cipher_bytes(cipher_id, &base_bytes)
-        {
-            Ok(c) => c,
-            Err(e) => {
-                drop(guard);
-                return Ok(cross_epoch_ret("base", format!("{e}"), count));
-            }
-        };
-        let local_cipher = match handle
-            .ciphers()
-            .decrypt_cipher_bytes(cipher_id, &local_bytes)
-        {
-            Ok(c) => c,
-            Err(e) => {
-                drop(guard);
-                return Ok(cross_epoch_ret("local", format!("{e}"), count));
-            }
-        };
-        let remote_cipher = match handle
-            .ciphers()
-            .decrypt_cipher_bytes(cipher_id, &remote_bytes)
-        {
-            Ok(c) => c,
-            Err(e) => {
-                drop(guard);
-                return Ok(cross_epoch_ret("remote", format!("{e}"), count));
-            }
-        };
-
-        // The vault handle knows its own device_id (canonical, from the
-        // registry). Capture it for the SyncEngine commit-author context
-        // before we drop the borrow. NB: this feeds device-activity tracking
-        // only; commit signing key lookup iterates all devices regardless.
-        let device_id = handle.device_id.to_string();
-        let base_input = CipherInput::from_cipher(&base_cipher);
-        let local_input = CipherInput::from_cipher(&local_cipher);
-        let remote_input = CipherInput::from_cipher(&remote_cipher);
-        let merge_result = merge_ciphers(&base_input, &local_input, &remote_input);
-
-        match merge_result {
-            MergeResult::Merged(merged) => {
-                // Re-encrypt + finalize. Epoch = current active (design review
-                // Q1: the merging device's held epoch); seq = max+1.
-                let new_seq = local_cipher.update_seq.max(remote_cipher.update_seq) + 1;
-                let epoch = handle.current_epoch().ok_or("vault locked mid-merge")?;
-                let file = baluard_core::vault::cipher::encrypt_cipher(
-                    handle.vault_id,
-                    cipher_id,
-                    &merged,
-                    &handle.ciphers().derive_item_key(cipher_id, epoch),
-                    epoch,
-                    new_seq,
-                )
-                .map_err(|e| format!("re-encrypt merged: {e}"))?;
-                let resolved = vec![(file_path.clone(), file.envelope_bytes)];
-                drop(guard);
-                // Phase 3 (blocking pool): write merge commit + push.
-                // Distinguish push-failure (merge commit landed) from real
-                // failure: a SyncError::Network on push must still drain the
-                // conflict or it wedges (the finalize_conflicts HEAD guard
-                // would reject all later retries against the now-advanced HEAD).
-                let vault_path = self.0.vault_path.clone();
-                let pending_for_finalize = pending.clone();
-                // C1: seal subkey for the finalize commit's signing key.
-                let devkey_seal = {
-                    let g = self.0.inner.read().await;
-                    g.as_ref().and_then(|h| h.devkey_seal())
-                };
-                let push_failed = tokio::time::timeout(
-                    crate::autosync::SYNC_OP_TIMEOUT,
-                    tokio::task::spawn_blocking(move || -> Result<bool, String> {
-                        let engine =
-                            SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
-                        let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                        match engine.finalize_conflicts(&repo, &pending_for_finalize, &resolved) {
-                            Ok(_) => Ok(false),
-                            Err(e) if baluard_core::sync::engine::is_network_error(&e) => {
-                                // Merge commit landed; only the push failed.
-                                // The next debounce cycle pushes it. Treat as
-                                // resolved so the conflict clears.
-                                Ok(true)
-                            }
-                            Err(e) => Err(format!("finalize merged: {e}")),
-                        }
-                    }),
-                )
-                .await
-                .map_err(|_| "conflict finalize timed out".to_string())?
-                .map_err(|e| format!("finalize task join: {e}"))??;
-                self.0.autosync.note_resolved().await;
-                self.0.ciphers().rebuild_cipher_index().await;
-                Ok(serde_json::json!({
-                    "pending": self.0.autosync.pending_conflict_count().await > 0,
-                    "auto_merged": true,
-                    "push_pending": push_failed,
-                })
-                .to_string())
-            }
-            MergeResult::Conflict(info) => {
-                let masked = mask_conflict(&local_cipher, &info);
-                drop(guard);
-                Ok(serde_json::json!({
-                    "pending": true,
-                    "cross_epoch": false,
-                    "count": self.0.autosync.pending_conflict_count().await,
-                    "cipher_id": cipher_id.to_string(),
-                    "name": masked.name,
-                    "cipher_type": masked.cipher_type,
-                    "fields": masked.fields,
-                })
-                .to_string())
-            }
+        if let Some(dto) = decision_json {
+            return Ok(dto);
         }
+
+        // Phase 3 (blocking pool): write merge commit + push.
+        // Distinguish push-failure (merge commit landed) from real
+        // failure: a SyncError::Network on push must still drain the
+        // conflict or it wedges (the finalize_conflicts HEAD guard
+        // would reject all later retries against the now-advanced HEAD).
+        let push_failed = tokio::time::timeout(
+            crate::autosync::SYNC_OP_TIMEOUT,
+            tokio::task::spawn_blocking(move || -> Result<bool, String> {
+                let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
+                let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
+                match engine.finalize_conflicts_with_deletions(
+                    &repo,
+                    &pending,
+                    &resolved,
+                    &deleted,
+                ) {
+                    Ok(_) => Ok(false),
+                    Err(e) if baluard_core::sync::engine::is_network_error(&e) => {
+                        // Merge commit landed; only the push failed.
+                        // The next debounce cycle pushes it. Treat as
+                        // resolved so the conflict clears.
+                        Ok(true)
+                    }
+                    Err(e) => Err(format!("finalize merged: {e}")),
+                }
+            }),
+        )
+        .await
+        .map_err(|_| "conflict finalize timed out".to_string())?
+        .map_err(|e| format!("finalize task join: {e}"))??;
+        self.0.autosync.note_resolved().await;
+        self.0.ciphers().rebuild_cipher_index().await;
+        Ok(serde_json::json!({
+            "pending": self.0.autosync.pending_conflict_count().await > 0,
+            "auto_merged": true,
+            "push_pending": push_failed,
+            "file_count": file_count,
+        })
+        .to_string())
     }
 
     /// Phase 2b-3 (keep_both verdict): the local version stays at the original
