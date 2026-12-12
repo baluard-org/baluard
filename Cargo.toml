@@ -92,7 +92,13 @@ assert_cmd = "2"
 predicates = "3"
 
 # HTTP client
-reqwest = { version = "0.13", features = ["json", "form"] }
+# The provider clients (types::provider_http_client) link the same rustls
+# version reqwest uses and hand it a preconfigured config over webpki
+# bundled roots: native-tls has no CA store on Android/iOS, and reqwest
+# 0.13's own rustls default needs Android JNI plumbing.
+reqwest = { version = "0.13", features = ["json", "form", "rustls"] }
+rustls = "0.23"
+webpki-roots = "0.26"
 
 # UUID
 uuid = { version = "1", features = ["v4", "serde"] }
