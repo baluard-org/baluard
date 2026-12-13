@@ -24,6 +24,7 @@ desktop.ini
 
 # ── Rust ──
 /target/
+/target-container/
 **/*.rs.bk
 Cargo.lock
 
