@@ -608,11 +608,14 @@ impl MobileVault {
                 }
             }
         };
-        self.state
+        let __out = self
+            .state
             .ciphers()
             .import_ciphers(parsed)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Export the vault in one of three shapes: "baluard" (the Baluard
@@ -673,11 +676,14 @@ impl MobileVault {
         passphrase: String,
         container: Vec<u8>,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .ciphers()
             .import_backup_encrypted(&passphrase, &container)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Master-password re-prompt verification (G18). Opens a TEMPORARY
@@ -702,11 +708,13 @@ impl MobileVault {
         &self,
         old_password: String,
     ) -> Result<String, BaluardError> {
-        Ok(self
+        let __out = self
             .state
             .auth()
             .rotate_recovery_phrase(&old_password)
-            .await?)
+            .await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Custom-remote credentials: store or update the device-local files.
@@ -826,11 +834,14 @@ impl MobileVault {
     /// ciphers, and writes the keywrap. Heavy on-device crypto; the caller
     /// should surface a busy state. Refuses the current device.
     pub async fn device_revoke(&self, device_id: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .devices()
             .device_revoke(&device_id)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Space Recovery Kit status: {enabled}.
@@ -845,21 +856,27 @@ impl MobileVault {
     /// Enable (or enable-over, which may arm the fixed-threshold
     /// approval). Returns {phrase} shown exactly once.
     pub async fn space_kit_enable(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .space_kit_enable()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Disable the kit (may arm the fixed-threshold approval).
     /// Returns {removed}.
     pub async fn space_kit_disable(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .space_kit_disable()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     // ── G13/G19/G21: space groups, password health, vault avatar ──
@@ -878,49 +895,64 @@ impl MobileVault {
 
     /// Create a group. Payload {"name"}. Returns {"id"}.
     pub async fn group_create(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .group_create(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Rename a group. Payload {"id", "name"}.
     pub async fn group_rename(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .group_rename(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Delete a group. The group's grant rows are pruned from every
     /// collection, so access given only through this group is removed.
     /// Payload {"id"}.
     pub async fn group_delete(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .group_delete(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Add a member to a group. Payload {"id", "member_id"}.
     pub async fn group_member_add(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .group_member_add(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Remove a member from a group. Payload {"id", "member_id"}.
     pub async fn group_member_remove(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .group_member_remove(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Password health report: {"weak": [...], "reused": [...], "old": [...]}
@@ -948,18 +980,23 @@ impl MobileVault {
         self.state
             .avatar_set(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Open a one-shot shared package (S2 IS-3): imports the entry into
     /// this vault. `package_b64` is the base64 of the .baluard-share file.
     /// Returns the import summary JSON ({item_name, sender, ...}).
     pub async fn import_shared_package(&self, package_b64: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .import_item_package(&package_b64)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Open a contact-key reveal (S2 IS-6): view-only, nothing is added
@@ -1042,13 +1079,17 @@ impl MobileVault {
     /// Add a new cipher (JSON payload per the daemon wire format). Returns the
     /// new cipher's JSON (with generated id, tier, epoch).
     pub async fn add_cipher(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().add_cipher(&payload).await?)
+        let __out = self.state.ciphers().add_cipher(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Update an existing cipher (JSON payload). Parses `kind` from the
     /// payload (does NOT clone the existing kind).
     pub async fn update_cipher(&self, payload: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().update_cipher(&payload).await?)
+        self.state.ciphers().update_cipher(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Append a fill origin to a login cipher's URI list when absent
@@ -1060,7 +1101,9 @@ impl MobileVault {
 
     /// Delete a cipher by id.
     pub async fn delete_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().delete_cipher(&id).await?)
+        self.state.ciphers().delete_cipher(&id).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Read the shared attachments-line status for the cleanup
@@ -1125,13 +1168,17 @@ impl MobileVault {
     /// action) or when an upload is still syncing. Returns JSON
     /// `{reclaimed, reclaimed_bytes, kept}`.
     pub async fn attach_compact(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.devices().attach_compact(&payload).await?)
+        let __out = self.state.devices().attach_compact(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Upload an attachment to a cipher.
     /// Payload: `{ cipher_id, filename, data_base64 }`.
     pub async fn attach_upload(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().attach_upload(&payload).await?)
+        let __out = self.state.ciphers().attach_upload(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Download and decrypt an attachment from a cipher.
@@ -1143,7 +1190,9 @@ impl MobileVault {
     /// Delete an attachment from a cipher.
     /// Payload: `{ cipher_id, attachment_id }`.
     pub async fn attach_delete(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().attach_delete(&payload).await?)
+        let __out = self.state.ciphers().attach_delete(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Current TOTP code for a cipher (6 digits + seconds-until-rollover).
@@ -1178,6 +1227,16 @@ impl MobileVault {
 
     /// Arm the 5s debounced push after a CRUD mutation (coalesces bursts).
     pub async fn sync_on_mutation(&self) {
+        let dn = self.device_id().await;
+        self.state.autosync.on_mutation(dn).await;
+    }
+
+    /// Mobile mirror of the daemon's post-action tail: fire it after every
+    /// successful tracked mutation (see NUDGE_METHODS). Nudge-only — the
+    /// privacy cover timer and the outbox live mirror stay desktop-only
+    /// until their battery cost on a phone is measured. Redundant calls are
+    /// safe: a nudge re-arms the same debounce.
+    async fn nudge_after_tracked_mutation(&self) {
         let dn = self.device_id().await;
         self.state.autosync.on_mutation(dn).await;
     }
@@ -1357,17 +1416,23 @@ impl MobileVault {
 
     /// Archive a cipher: hide from the main list, search, and suggestions.
     pub async fn archive_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().archive_cipher(&id).await?)
+        self.state.ciphers().archive_cipher(&id).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Unarchive a cipher: return it to the main list.
     pub async fn unarchive_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().unarchive_cipher(&id).await?)
+        self.state.ciphers().unarchive_cipher(&id).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Restore a cipher from trash back to the active vault.
     pub async fn restore_cipher(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().restore_cipher(&id).await?)
+        self.state.ciphers().restore_cipher(&id).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Check if coordinator state has a pending conflict and return masked details JSON.
@@ -1432,7 +1497,9 @@ impl MobileVault {
 
     /// Resolve a pending conflict by cloning the remote entry with a new UUID (keep both).
     pub async fn resolve_conflict_keep_both(&self) -> Result<String, BaluardError> {
-        Ok(self.state.sync().conflict_resolve_keep_both().await?)
+        let __out = self.state.sync().conflict_resolve_keep_both().await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Apply a conflict verdict: "keep_local" | "keep_remote" | "keep_both".
@@ -1440,7 +1507,9 @@ impl MobileVault {
     /// keep_both decrypts + clones the remote side under a new UUID. Returns
     /// JSON `{resolved, remaining}`.
     pub async fn resolve_conflict(&self, verdict: String) -> Result<String, BaluardError> {
-        Ok(self.state.sync().conflict_resolve_verdict(&verdict).await?)
+        let __out = self.state.sync().conflict_resolve_verdict(&verdict).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Whether the vault should auto-lock NOW (idle >= the vault's
@@ -1466,17 +1535,23 @@ impl MobileVault {
 
     /// Create a new folder (JSON payload `{"name": "..."}`).
     pub async fn create_folder(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().create_folder(&payload).await?)
+        let __out = self.state.ciphers().create_folder(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Rename an existing folder (JSON payload `{"id": "...", "name": "..."}`).
     pub async fn rename_folder(&self, payload: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().rename_folder(&payload).await?)
+        self.state.ciphers().rename_folder(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Delete a folder by id (unassigns ciphers first).
     pub async fn delete_folder(&self, id: String) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().delete_folder(&id).await?)
+        self.state.ciphers().delete_folder(&id).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// List all tags as a JSON array string.
@@ -1486,12 +1561,16 @@ impl MobileVault {
 
     /// Create a new tag by name.
     pub async fn create_tag(&self, name: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().create_tag(&name).await?)
+        let __out = self.state.ciphers().create_tag(&name).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Delete a tag by name.
     pub async fn delete_tag(&self, name: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().delete_tag(&name).await?)
+        let __out = self.state.ciphers().delete_tag(&name).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     // ── Vault Settings ───────────────────────────────────────────────────
@@ -1510,7 +1589,9 @@ impl MobileVault {
 
     /// Record a generated password into encrypted generator history.
     pub async fn generator_history_add(&self, payload: String) -> Result<String, BaluardError> {
-        Ok(self.state.ciphers().generator_history_add(&payload).await?)
+        let __out = self.state.ciphers().generator_history_add(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// List generator history entries as JSON string.
@@ -1520,7 +1601,9 @@ impl MobileVault {
 
     /// Clear all generator history entries.
     pub async fn generator_history_clear(&self) -> Result<(), BaluardError> {
-        Ok(self.state.ciphers().generator_history_clear().await?)
+        self.state.ciphers().generator_history_clear().await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     // ---- Sharing surfaces (§4.8-6). Thin delegation to the same
@@ -1560,18 +1643,23 @@ impl MobileVault {
             .cipher_set_collection(&payload)
             .await
             .map(|_| ())
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Ask for access to a collection (request-access JIT). Payload:
     /// `{collection_id, access: "read"|"write", note?}`. Returns
     /// `{request_id}`.
     pub async fn collection_request_access(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_request_access(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// The caller's own pending asks: `{requests: [{id, collection_id,
@@ -1590,11 +1678,14 @@ impl MobileVault {
         &self,
         payload: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_requests_withdraw(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Admin access-request inbox: `{requests: [...], malformed}`.
@@ -1612,20 +1703,26 @@ impl MobileVault {
         &self,
         payload: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_requests_approve(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Admin deny. Payload: `{request_id, requester_member_id}`.
     pub async fn collection_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_requests_deny(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Optional plaintext catalog (admin-curated collection names):
@@ -1655,11 +1752,14 @@ impl MobileVault {
     /// |"admin", transport_username?}` (role parsing fails closed).
     /// Returns `{code, seat_granted, seat_error}`.
     pub async fn member_invite(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_invite(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Queued join introductions (S1a join queue).
@@ -1678,30 +1778,39 @@ impl MobileVault {
     /// the consuming step that makes the request approvable. Payload:
     /// `{intro_code}`; returns `{req_id}`.
     pub async fn join_requests_stage(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .requests_stage(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Approve a queued join. Payload: `{req_id}`. Runs the standard
     /// verification path; consumed only on success.
     pub async fn join_requests_approve(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .requests_approve(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Deny a queued join. Payload: `{req_id}`.
     pub async fn join_requests_deny(&self, payload: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .requests_deny(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Pending standalone browser access requests from `refs/notes/baluard-msgs` (ADR 0119).
@@ -1753,6 +1862,7 @@ impl MobileVault {
         match res {
             Ok(json) => {
                 permit.commit_success();
+                self.nudge_after_tracked_mutation().await;
                 Ok(json)
             }
             Err(e) => {
@@ -1779,11 +1889,14 @@ impl MobileVault {
             "epoch": epoch,
         })
         .to_string();
-        self.state
+        let __out = self
+            .state
             .devices()
             .deny_standalone(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// List pending persistent device enrollment requests (ADR 0120).
@@ -1854,11 +1967,14 @@ impl MobileVault {
             "epoch": epoch,
         })
         .to_string();
-        self.state
+        let __out = self
+            .state
             .devices()
             .deny_enroll(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Begin a remote device enrollment request from an un-enrolled device (ADR 0120).
@@ -1898,6 +2014,7 @@ impl MobileVault {
         match res {
             Ok(json) => {
                 permit.commit_success();
+                self.nudge_after_tracked_mutation().await;
                 Ok(json)
             }
             Err(e) => {
@@ -1923,11 +2040,14 @@ impl MobileVault {
 
     /// Cancel an in-flight remote device enrollment request (ADR 0120).
     pub async fn cancel_remote_enroll(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .devices()
             .cancel_remote_enroll("{}")
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Grant collection access. Payload: `{id, member_id, access:
@@ -1941,11 +2061,14 @@ impl MobileVault {
         let id = v["id"].as_str().ok_or_else(|| BaluardError::Vault {
             detail: "missing id".into(),
         })?;
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_grant(id, &v)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Revoke a member's collection access. Payload: `{id, member_id}`.
@@ -1957,11 +2080,14 @@ impl MobileVault {
         let id = v["id"].as_str().ok_or_else(|| BaluardError::Vault {
             detail: "missing id".into(),
         })?;
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_revoke(id, &v)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// This device's member role ("owner"|"admin"|"editor"|"viewer").
@@ -2078,31 +2204,40 @@ impl MobileVault {
     /// member (S3-7a). Run before flipping; the report lists members
     /// that still need to sign in with a current app version.
     pub async fn space_prepare(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .space_prepare()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Flip the vault to team shape (S3-7b, one-way). Afterwards
     /// members keep access only to entries shared with them, starting
     /// from their next unlock. Admin-gated at the core layer.
     pub async fn space_flip(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .space_flip()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Convert a personal vault into a Family Space (admin-gated).
     pub async fn space_convert_family(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .space_convert_family()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Needs-attention notices (S1b-4). refresh_transport triggers the
@@ -2141,11 +2276,14 @@ impl MobileVault {
 
     /// Mint a collection (admin-gated core). Returns `{id}`.
     pub async fn collection_create(&self, name: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_create(&name)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Rename a collection (admin-gated core). Returns `{ok: true}`.
@@ -2154,21 +2292,27 @@ impl MobileVault {
         id: String,
         name: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_rename(&id, &name)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Delete a collection (admin-gated core; grants die with it,
     /// entries are preserved). Returns `{ok: true}`.
     pub async fn collection_delete(&self, id: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_delete(&id)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Publish the request catalog (admin-gated): the entries requesters
@@ -2185,11 +2329,14 @@ impl MobileVault {
             })).collect::<Vec<_>>(),
         })
         .to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .collection_catalog_set(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Reset a member: their identity is tombstoned and a successor row
@@ -2197,11 +2344,14 @@ impl MobileVault {
     /// Returns `{successor_id, reset_code}`.
     pub async fn member_reset(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_reset(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Stolen-device journey in one op: reset with a replacement invite
@@ -2216,22 +2366,28 @@ impl MobileVault {
     ) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id, "revoke_device": revoke_device })
             .to_string();
-        self.state
+        let __out = self
+            .state
             .devices()
             .members_replace_device(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Transfer ownership to a member (owner-only; core-gated). The
     /// caller is demoted to Admin. Returns `{}`.
     pub async fn member_transfer(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_transfer(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// §13: claim ownership when the Owner cannot act (admin-only;
@@ -2240,11 +2396,14 @@ impl MobileVault {
     /// Returns `{}`.
     pub async fn member_claim(&self, member_id: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_claim(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Remove members and rotate the root key so their key material is
@@ -2261,21 +2420,27 @@ impl MobileVault {
             "offline_override": offline_override,
         })
         .to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_remove(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Family-spaces §6: file this device's departure request. Refuses
     /// the Owner row (transfer first); idempotent on re-file.
     pub async fn member_leave_file(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_leave_file()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Pending departures for the admin surfaces (manage-gated).
@@ -2302,11 +2467,14 @@ impl MobileVault {
             "offline_override": offline_override,
         })
         .to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .members_leave_approve(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Change a member's role (admin surface). Keywraps follow the
@@ -2318,11 +2486,14 @@ impl MobileVault {
         role: String,
     ) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "member_id": member_id, "role": role }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .member_set_role(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     // ── Passkey provider ceremonies (ADR 0095 section 8) ──
@@ -2391,11 +2562,14 @@ impl MobileVault {
         cipher_id: Option<String>,
         new_login: Option<String>,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .ciphers()
             .passkey_store_registered(&ceremony_id, cipher_id.as_deref(), new_login.as_deref())
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Consume a pending provider assertion (records a nonzero counter;
@@ -2435,32 +2609,41 @@ impl MobileVault {
     /// the code check).
     pub async fn contact_import_card(&self, card: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "card": card }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .contacts_import_card(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Record the Level 2 check: the codes matched, so the contact is
     /// trusted for admin-rank gates.
     pub async fn contact_mark_verified(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .contacts_mark_verified(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Remove a contact from the address book.
     pub async fn contact_remove(&self, pubkey: String) -> Result<String, BaluardError> {
         let payload = serde_json::json!({ "identity_signing_pubkey": pubkey }).to_string();
-        self.state
+        let __out = self
+            .state
             .spaces()
             .contacts_remove(&payload)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Mirror one entry into a per-recipient outbox folder.
@@ -2470,11 +2653,14 @@ impl MobileVault {
         cipher_id: String,
         contact_pubkey: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .outbox_publish(&outbox_path, &cipher_id, &contact_pubkey)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Remove one mirrored entry from an outbox folder.
@@ -2483,11 +2669,14 @@ impl MobileVault {
         outbox_path: String,
         cipher_id: String,
     ) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .outbox_unpublish(&outbox_path, &cipher_id)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Revoke an outbox folder and forget its owner record.
@@ -2496,7 +2685,9 @@ impl MobileVault {
             .spaces()
             .outbox_revoke(&outbox_path)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// List owner-side outboxes (symmetric content keys are stripped).
@@ -2510,11 +2701,14 @@ impl MobileVault {
 
     /// Link a received outbox folder for view-only access (key stripped).
     pub async fn outbox_link(&self, outbox_path: String) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .outbox_link(&outbox_path)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// List linked received outbox folders (keys stripped).
@@ -2532,7 +2726,9 @@ impl MobileVault {
             .spaces()
             .outbox_forget(&outbox_id)
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(())
     }
 
     /// Read one entry from a linked outbox folder (view-only).
@@ -2583,11 +2779,14 @@ impl MobileVault {
 
     /// Re-mirror all dirty outboxes against current vault entries.
     pub async fn outbox_resync(&self) -> Result<String, BaluardError> {
-        self.state
+        let __out = self
+            .state
             .spaces()
             .outbox_resync()
             .await
-            .map_err(|e| BaluardError::Vault { detail: e })
+            .map_err(|e| BaluardError::Vault { detail: e })?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(__out)
     }
 
     /// Join a shared space (member side of the join ceremony). The vault
@@ -2620,6 +2819,7 @@ impl MobileVault {
         .map_err(|e| BaluardError::Vault {
             detail: e.to_string(),
         })?;
+        self.nudge_after_tracked_mutation().await;
         Ok(serde_json::json!({ "intro_code": intro_code }).to_string())
     }
 
@@ -3360,6 +3560,239 @@ pub async fn background_fetch(path: String) -> Result<bool, BaluardError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Methods whose success writes git-tracked vault content: the body fires nudge_after_tracked_mutation after the domain call.
+    const NUDGE_METHODS: &[&str] = &[
+        "import_data",
+        "import_encrypted_backup",
+        "rotate_recovery_phrase",
+        "device_revoke",
+        "space_kit_enable",
+        "space_kit_disable",
+        "group_create",
+        "group_rename",
+        "group_delete",
+        "group_member_add",
+        "group_member_remove",
+        "avatar_set",
+        "import_shared_package",
+        "add_cipher",
+        "update_cipher",
+        "delete_cipher",
+        "attach_compact",
+        "attach_upload",
+        "attach_delete",
+        "archive_cipher",
+        "unarchive_cipher",
+        "restore_cipher",
+        "resolve_conflict_keep_both",
+        "resolve_conflict",
+        "create_folder",
+        "rename_folder",
+        "delete_folder",
+        "create_tag",
+        "delete_tag",
+        "generator_history_add",
+        "generator_history_clear",
+        "set_collection",
+        "collection_request_access",
+        "collection_requests_withdraw",
+        "collection_requests_approve",
+        "collection_requests_deny",
+        "member_invite",
+        "join_requests_stage",
+        "join_requests_approve",
+        "join_requests_deny",
+        "approve_standalone",
+        "deny_standalone",
+        "deny_enroll",
+        "begin_remote_enroll",
+        "cancel_remote_enroll",
+        "collection_grant",
+        "collection_revoke",
+        "space_prepare",
+        "space_flip",
+        "space_convert_family",
+        "collection_create",
+        "collection_rename",
+        "collection_delete",
+        "collection_catalog_set",
+        "member_reset",
+        "member_replace_device",
+        "member_transfer",
+        "member_claim",
+        "member_remove",
+        "member_leave_file",
+        "member_leave_approve",
+        "member_set_role",
+        "passkey_store_registered",
+        "contact_import_card",
+        "contact_mark_verified",
+        "contact_remove",
+        "outbox_publish",
+        "outbox_unpublish",
+        "outbox_revoke",
+        "outbox_link",
+        "outbox_forget",
+        "outbox_resync",
+        "join_introduce",
+    ];
+    /// Methods that must NOT nudge: reads and exports; device-local writes (data_dir, keystore, git config, trust rows); flows that run their own cycle (setup_sync, approve_enroll); writers that self-nudge inside the runtime (set_settings, space_settings_set, autofill_add_uri, attach_resolve).
+    const SKIP_NUDGE_METHODS: &[&str] = &[
+        "unlock",
+        "lock",
+        "unlock_with_kek",
+        "is_unlocked",
+        "set_autosync_allowed",
+        "list_ciphers",
+        "get_cipher",
+        "export_data",
+        "export_encrypted_backup",
+        "reprompt_verify",
+        "git_credentials_set",
+        "git_remote_url",
+        "setup_sync",
+        "setup_sync_custom",
+        "setup_sync_folder",
+        "devices_list",
+        "space_kit_status",
+        "groups_list",
+        "health_report",
+        "avatar_get",
+        "open_shared_contact",
+        "export_guest_reveal",
+        "autofill_query",
+        "autofill_app_trust",
+        "autofill_app_reject",
+        "autofill_add_uri",
+        "attach_status",
+        "attach_ack",
+        "msg_board_status",
+        "msg_board_ack",
+        "attach_resolve",
+        "attach_download",
+        "totp_code",
+        "sync_on_unlock",
+        "sync_on_mutation",
+        "sync_on_foreground",
+        "sync_on_background",
+        "sync_pull_now",
+        "sync_now",
+        "activate_autosync_after_remote",
+        "sync_offline_tick",
+        "sync_status",
+        "p2p_status",
+        "p2p_enable",
+        "p2p_disable",
+        "p2p_sync",
+        "list_totp_ciphers",
+        "list_archived_ciphers",
+        "list_trash_ciphers",
+        "ssh_generate_key",
+        "fetch_favicon",
+        "favicon_backfill_start",
+        "vault_diagnostics",
+        "get_pending_conflict_details",
+        "should_auto_lock",
+        "vault_id",
+        "list_folders",
+        "list_tags",
+        "get_settings",
+        "set_settings",
+        "generator_history_list",
+        "collections_list",
+        "collection_requests_mine",
+        "collection_requests_list",
+        "collection_catalog_list",
+        "members_list",
+        "join_requests_list",
+        "standalone_requests",
+        "enroll_requests",
+        "approve_enroll",
+        "poll_remote_enroll",
+        "my_role",
+        "is_admin_device",
+        "space_settings_get",
+        "space_settings_set",
+        "space_status",
+        "approvals_list",
+        "policies_list",
+        "notices_list",
+        "activity_events",
+        "activity_refusals",
+        "member_leave_list",
+        "passkey_provider_register",
+        "passkey_provider_assert",
+        "passkey_consume_assertion",
+        "contacts_list",
+        "my_contact_card",
+        "outbox_list",
+        "outbox_links",
+        "outbox_read",
+        "outbox_entries",
+        "join_poll",
+        "poll",
+        "wait_done",
+    ];
+
+    /// Sync-contract coverage: every public async method on MobileVault must
+    /// be classified in exactly one of the two tables. A new mutating method
+    /// missing from NUDGE_METHODS fails here instead of silently skipping
+    /// sync on the next mobile mutation; a stale entry (renamed or removed
+    /// method) fails the same way.
+    #[test]
+    fn mobilevault_methods_are_sync_classified() {
+        let src = include_str!("lib.rs");
+        let mut names: std::collections::BTreeSet<String> = Default::default();
+        for line in src.lines() {
+            let Some(rest) = line.strip_prefix("    pub async fn ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                names.insert(name);
+            }
+        }
+        assert!(!names.is_empty(), "scan found no MobileVault methods");
+
+        for n in &names {
+            let in_nudge = NUDGE_METHODS.contains(&n.as_str());
+            let in_skip = SKIP_NUDGE_METHODS.contains(&n.as_str());
+            assert!(
+                in_nudge ^ in_skip,
+                "{n} must be in exactly one of NUDGE_METHODS / SKIP_NUDGE_METHODS"
+            );
+        }
+        for n in NUDGE_METHODS.iter().chain(SKIP_NUDGE_METHODS.iter()) {
+            assert!(
+                names.contains(*n),
+                "classification table entry {n} is not a MobileVault method"
+            );
+        }
+        // Spot pins from the sync-nudge audit: the original gaps must stay
+        // covered. A future edit that drops any of these fails here.
+        for n in [
+            "add_cipher",
+            "delete_cipher",
+            "restore_cipher",
+            "member_set_role",
+            "contact_import_card",
+            "passkey_store_registered",
+            "collection_create",
+        ] {
+            assert!(
+                NUDGE_METHODS.contains(&n),
+                "{n} must stay classified as nudging"
+            );
+        }
+        assert!(
+            !NUDGE_METHODS.contains(&"approve_enroll"),
+            "approve_enroll runs its own commit+push and must stay in the skip list"
+        );
+    }
 
     #[test]
     fn recovery_sheet_txt_routes_to_core() {
