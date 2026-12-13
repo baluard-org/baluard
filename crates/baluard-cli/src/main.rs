@@ -354,6 +354,17 @@ enum Commands {
         tags: Option<Vec<String>>,
     },
 
+    /// Convert an entry to another type. Every value is kept: mapped fields
+    /// move to the new type, secrets become hidden fields, the rest moves
+    /// into the notes.
+    Convert {
+        /// Cipher ID.
+        id: String,
+        /// Target type: login, secureNote, card, identity, bankAccount,
+        /// driversLicense, or passport.
+        target: String,
+    },
+
     /// Manage enrolled devices.
     Device {
         #[command(subcommand)]
@@ -2391,6 +2402,14 @@ fn main() {
             favorite,
             folder,
             tags,
+        ),
+
+        Commands::Convert { id, target } => commands::handle_convert(
+            mode,
+            &vault_path,
+            cli.socket.as_deref(),
+            &id,
+            &target,
         ),
 
         // Devices

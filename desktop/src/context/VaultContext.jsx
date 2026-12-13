@@ -3,7 +3,7 @@ import { daemon } from "../lib/daemon.js";
 import { sanitizeError } from "../lib/utils.js";
 import { buildAddPayload, buildUpdatePayload, buildGetPayload } from "../lib/payload.js";
 import { fetchVaultFull, consumeVaultPrefetch } from "../lib/vaultPrefetch.js";
-import { toastError, toastWarning } from "./toastSignal.js";
+import { toastError, toastWarning, toastSuccess } from "./toastSignal.js";
 import { setTheme as setAppTheme } from "./themeSignal.js";
 import { makeTransitionGuard } from "../lib/transitionGuard.js";
 import { clearHeldPhrase } from "../lib/heldPhrase.js";
@@ -333,6 +333,20 @@ function VaultProvider(props) {
     }
   }
 
+  async function convertCipher(id, target, t) {
+    try {
+      const raw = await daemon("cipher.convert", JSON.stringify({ id, target }));
+      const report = JSON.parse(raw);
+      await refreshCipher(id, t);
+      const moves = Array.isArray(report.moves) ? report.moves : [];
+      toastSuccess(t("convert.success", { count: moves.length }));
+      return moves;
+    } catch (e) {
+      toastError(sanitizeError(e, t));
+      return null;
+    }
+  }
+
   async function getCipher(id, t) {
     try {
       return JSON.parse(await daemon("vault.get", JSON.stringify(buildGetPayload(id))));
@@ -468,7 +482,7 @@ function VaultProvider(props) {
     // Actions
     refreshCiphers, refreshCipher, refreshDeviceFleet, refreshProfile,
     resetNavigation,
-    addCipher, updateCipher, getCipher,
+    addCipher, updateCipher, getCipher, convertCipher,
     deleteCipher, restoreCipher, archiveCipher, unarchiveCipher, deleteTag,
   };
 

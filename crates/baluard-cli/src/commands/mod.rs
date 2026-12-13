@@ -4751,6 +4751,98 @@ pub fn handle_edit(
     }
 }
 
+/// Convert an entry to another type (ADR 0125). Daemon mode rides the
+/// `cipher.convert` route; direct mode plans + writes through the same core
+/// planner. The reply carries labels only, never values.
+pub fn handle_convert(
+    mode: ConnectMode,
+    vault_path: &str,
+    socket: Option<&str>,
+    id: &str,
+    target: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use baluard_core::vault::convert::{plan_conversion, ConversionTarget};
+    let parsed_target = ConversionTarget::parse(target)?;
+    let payload = serde_json::json!({"id": id, "target": target});
+
+    match mode {
+        ConnectMode::Daemon => {
+            let resp = client::request_to("cipher.convert", &payload.to_string(), socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            let report: serde_json::Value = serde_json::from_str(&resp.payload)?;
+            print_moves(report["moves"].as_array());
+            Ok(())
+        }
+        ConnectMode::Direct => {
+            let mut handle = unlock_vault_direct(vault_path)?;
+            let cipher_id = uuid::Uuid::parse_str(id).map_err(|_| "invalid UUID")?;
+            let existing = handle.ciphers().get_cipher(cipher_id)?;
+            let existing_cipher = match existing {
+                CipherRead::Decrypted(c) => c,
+                CipherRead::Locked(_) => return Err("Cipher not found or vault locked".into()),
+            };
+            let date_label = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let plan = plan_conversion(&existing_cipher.kind, parsed_target, &date_label)
+                .map_err(|r| r.message())?;
+            let mut custom_fields = existing_cipher.custom_fields.clone();
+            for mut field in plan.custom_fields {
+                field.name = baluard_core::vault::convert::unique_custom_field_name(
+                    &custom_fields,
+                    &field.name,
+                );
+                custom_fields.push(field);
+            }
+            let input = baluard_core::types::CipherInput {
+                name: existing_cipher.name.clone(),
+                folder_id: existing_cipher.folder_id,
+                collection_id: None,
+                kind: plan.target_kind,
+                favorite: existing_cipher.favorite,
+                reprompt: existing_cipher.reprompt,
+                notes: Some(baluard_core::vault::convert::append_notes(
+                    existing_cipher.notes.as_deref().unwrap_or(""),
+                    &plan.notes_block,
+                )),
+                custom_fields,
+                created_at: Some(existing_cipher.created_at),
+                password_history: existing_cipher.password_history.clone(),
+                attachments: existing_cipher.attachments.clone(),
+                archived: existing_cipher.archived,
+                tags: existing_cipher.tags.clone(),
+            };
+            handle.ciphers_mut().update_cipher(cipher_id, &input)?;
+            let moves_value = serde_json::to_value(&plan.moves).unwrap_or_default();
+            print_moves(moves_value.as_array());
+            Ok(())
+        }
+    }
+}
+
+fn print_moves(moves: Option<&Vec<serde_json::Value>>) {
+    let moves = match moves {
+        Some(m) if !m.is_empty() => m,
+        _ => {
+            println!("Entry converted.");
+            return;
+        }
+    };
+    println!("Entry converted. Where each field went:");
+    for m in moves {
+        let label = m["label"].as_str().unwrap_or("?");
+        let to = m["to"].as_str().unwrap_or("?");
+        let word = match to {
+            "mapped" => "moved to the new type",
+            "hidden_field" => "kept as a hidden field",
+            "text_field" => "kept as a field",
+            "notes" => "moved into the notes",
+            _ => "discarded",
+        };
+        println!("  {label}: {word}");
+    }
+}
+
 // ── Settings ──
 
 pub fn handle_settings_get(

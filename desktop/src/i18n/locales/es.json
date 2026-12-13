@@ -1719,5 +1719,15 @@
   "deviceApproval.requestButton": "Aprobar desde otro dispositivo (sin 24 palabras)",
   "deviceApproval.waitingHint": "Ingresa este código y tu contraseña maestra en un dispositivo ya registrado:",
   "deviceApproval.denied": "El registro del dispositivo fue rechazado.",
-  "deviceApproval.expired": "La solicitud de registro expiró."
+  "deviceApproval.expired": "La solicitud de registro expiró.",
+  "convert": {
+    "action": "Convertir a…",
+    "title": "Convertir este elemento",
+    "intro": "Elige el nuevo tipo. Los valores que el nuevo tipo no admite se conservan: los secretos se vuelven campos ocultos y el resto pasa a las notas.",
+    "targetLabel": "Nuevo tipo",
+    "confirm": "Convertir",
+    "working": "Convirtiendo…",
+    "extensionNote": "El texto convertido en las notas puede ser leído por la extensión del navegador emparejada cuando rellena un elemento.",
+    "success": "Convertido. {count} campos movidos."
+  }
 }

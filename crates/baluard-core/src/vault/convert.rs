@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::types::{CipherKind, CustomField, CustomFieldType, LoginUri};
+use crate::types::{CipherKind, CustomField, CustomFieldType};
 
 /// Kinds a cipher may convert INTO. `SshKey` and `SigningKey` are absent on
 /// purpose: an empty-key target is useless and older builds reject the
@@ -36,18 +36,6 @@ impl ConversionTarget {
             other => Err(format!(
                 "cannot convert into {other}: that entry type is not a conversion target"
             )),
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Login => "Login",
-            Self::SecureNote => "Secure note",
-            Self::Card => "Card",
-            Self::Identity => "Identity",
-            Self::BankAccount => "Bank account",
-            Self::DriversLicense => "Driver's license",
-            Self::Passport => "Passport",
         }
     }
 
@@ -442,7 +430,7 @@ pub fn unique_custom_field_name(taken: &[CustomField], base: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{LoginData, PasskeyData};
+    use crate::types::{LoginData, LoginUri, PasskeyData};
 
     fn login(
         username: Option<&str>,

@@ -1719,5 +1719,15 @@
   "deviceApproval.requestButton": "Approve from another device (no 24 words)",
   "deviceApproval.waitingHint": "Enter this code and your master password on an already-enrolled device:",
   "deviceApproval.denied": "Device enrollment was denied.",
-  "deviceApproval.expired": "Device enrollment request expired."
+  "deviceApproval.expired": "Device enrollment request expired.",
+  "convert": {
+    "action": "Convert to…",
+    "title": "Convert this entry",
+    "intro": "Pick the new type. Values the new type cannot hold are kept: secrets become hidden fields, the rest moves into the notes.",
+    "targetLabel": "New type",
+    "confirm": "Convert",
+    "working": "Converting…",
+    "extensionNote": "Converted text in notes can be read by the paired browser extension when it fills an entry.",
+    "success": "Converted. {count} fields moved."
+  }
 }

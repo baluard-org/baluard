@@ -13,6 +13,7 @@ import { buildAttachDownloadPayload } from "../lib/payload.js";
 import { looksLikeMarkdown } from "../lib/markdown.js";
 import MarkdownContent from "./MarkdownContent.jsx";
 import { IconX, IconCopy, IconCheck, IconLinkSimple, IconDownload, IconPencil, IconArchive, IconTrash, IconRefresh, IconFingerprint, IconEye, IconEyeOff, IconLock, IconNote } from "./Icon.jsx";
+import ConvertCipherModal from "./ConvertCipherModal.jsx";
 import CopyableField from "./CopyableField.jsx";
 import TotpWidget, { totpSeedOf } from "./TotpWidget.jsx";
 
@@ -154,6 +155,7 @@ export default function CipherDetail(props) {
   const [copiedHistoryIdx, setCopiedHistoryIdx] = createSignal(null);
   const [copiedUriIdx, setCopiedUriIdx] = createSignal(null);
   const [showShare, setShowShare] = createSignal(false);
+  const [showConvert, setShowConvert] = createSignal(false);
   const [showNotesModal, setShowNotesModal] = createSignal(false);
   const [notesViewMode, setNotesViewMode] = createSignal("parsed"); // "parsed" | "code"
   const [copiedNotesAll, copyNotesAll] = useCopyFeedback();
@@ -219,6 +221,13 @@ export default function CipherDetail(props) {
       return;
     }
     props.onEdit(cipherToFlat(c));
+  }
+
+  async function doConvert(target) {
+    const c = cipher();
+    if (!c || foreign()) return;
+    const moves = await vault.convertCipher(c.id, target, t);
+    if (moves) setShowConvert(false);
   }
 
   return (
@@ -962,6 +971,22 @@ export default function CipherDetail(props) {
                   {t("share.action")}
                 </button>
               </Show>
+              <Show when={!foreign()}>
+                <button
+                  data-testid="detail-convert"
+                  onClick={() => {
+                    if (repromptLocked()) {
+                      openReprompt(() => setShowConvert(true));
+                      return;
+                    }
+                    setShowConvert(true);
+                  }}
+                  class="py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] border border-[var(--color-border)] hover:bg-[var(--color-card)] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                >
+                  <IconRefresh class="w-4 h-4" />
+                  {t("convert.action")}
+                </button>
+              </Show>
               <button
                 data-testid="detail-edit"
                 onClick={startEdit}
@@ -1009,6 +1034,12 @@ export default function CipherDetail(props) {
       <Show when={showShare()}>
         <ShareDialog cipher={cipher()} onClose={() => setShowShare(false)} />
       </Show>
+      <ConvertCipherModal
+        show={showConvert()}
+        cipher={cipher()}
+        onConvert={doConvert}
+        onClose={() => setShowConvert(false)}
+      />
 
       {/* Notes reading modal (expand) */}
       <Show when={showNotesModal()}>

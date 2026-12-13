@@ -1719,5 +1719,15 @@
   "deviceApproval.requestButton": "Approuver depuis un autre appareil (sans 24 mots)",
   "deviceApproval.waitingHint": "Saisissez ce code et votre mot de passe maître sur un appareil déjà enrôlé :",
   "deviceApproval.denied": "L'enrôlement de l'appareil a été refusé.",
-  "deviceApproval.expired": "La demande d'enrôlement a expiré."
+  "deviceApproval.expired": "La demande d'enrôlement a expiré.",
+  "convert": {
+    "action": "Convertir en…",
+    "title": "Convertir cet élément",
+    "intro": "Choisissez le nouveau type. Les valeurs que le nouveau type ne peut pas contenir sont conservées : les secrets deviennent des champs masqués, le reste va dans les notes.",
+    "targetLabel": "Nouveau type",
+    "confirm": "Convertir",
+    "working": "Conversion…",
+    "extensionNote": "Le texte converti dans les notes peut être lu par l'extension de navigateur associée lors du remplissage.",
+    "success": "Converti. {count} champs déplacés."
+  }
 }
