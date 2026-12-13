@@ -2358,8 +2358,7 @@ mod tests {
         engine_b.commit_all(&cloned, "local edit").unwrap();
 
         let (report, facts) =
-            run_pull_only_with_pending(&clone_path, &id_b, None, None, true)
-                .expect("pull result");
+            run_pull_only_with_pending(&clone_path, &id_b, None, None, true).expect("pull result");
         assert_eq!(
             report,
             PullReport::Paused,

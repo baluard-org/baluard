@@ -5680,7 +5680,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn kit_recovered_device_publishes_and_peers_accept() {
         // Git-initialized vault (create_test_vault skips git; the sync

@@ -1461,10 +1461,9 @@ pub(crate) mod http_mock {
             let port = listener.local_addr().unwrap().port();
             let requests = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
             let responses = Arc::new(Mutex::new(VecDeque::<(u16, String)>::new()));
-            let matched = Arc::new(Mutex::new(std::collections::HashMap::<
-                String,
-                (u16, String),
-            >::new()));
+            let matched = Arc::new(Mutex::new(
+                std::collections::HashMap::<String, (u16, String)>::new(),
+            ));
             let (reqs, resps, match_rules) = (requests.clone(), responses.clone(), matched.clone());
             std::thread::spawn(move || {
                 for stream in listener.incoming() {

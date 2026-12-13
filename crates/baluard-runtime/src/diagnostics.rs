@@ -167,7 +167,8 @@ pub fn strip_uuids(s: &str) -> String {
             && b[i + 13] == b'-'
             && b[i + 18] == b'-'
             && b[i + 23] == b'-'
-            && (0..36).all(|k| k == 8 || k == 13 || k == 18 || k == 23 || HEX(b[i + k..][0] as char));
+            && (0..36)
+                .all(|k| k == 8 || k == 13 || k == 18 || k == 23 || HEX(b[i + k..][0] as char));
         if is_uuid {
             out.push_str("<id>");
             i += 36;
@@ -1176,7 +1177,7 @@ mod tests {
             last_error: Some("pull failed: authentication required".into()),
             last_error_at: Some(1_700_009_000),
             pending_conflict_line: None,
-        report: String::new(),
+            report: String::new(),
         };
         let text = report_text(&s, 1_700_010_000);
         // Safe by construction: hashes, ids, counts, sanitized subjects.

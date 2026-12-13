@@ -171,27 +171,28 @@ impl<'a> SyncHandle<'a> {
         let devkey_seal_read = devkey_seal.clone();
         let per_file = tokio::time::timeout(
             crate::autosync::SYNC_OP_TIMEOUT,
-            tokio::task::spawn_blocking(
-                move || -> Result<ConflictBlobSet, String> {
-                    let engine =
-                        SyncEngine::new(&vault_path_read, &device_id_read, devkey_seal_read.as_deref());
-                    let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                    let merge_base = repo
-                        .merge_base(local_oid, remote_oid)
-                        .map_err(|e| format!("merge_base: {e}"))?;
-                    let mut out = Vec::with_capacity(files_for_read.len());
-                    for fp in files_for_read {
-                        let base = SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp)
-                            .map_err(|e| format!("read base {fp}: {e}"))?;
-                        let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp)
-                            .map_err(|e| format!("read local {fp}: {e}"))?;
-                        let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp)
-                            .map_err(|e| format!("read remote {fp}: {e}"))?;
-                        out.push((fp, base, local, remote));
-                    }
-                    Ok(out)
-                },
-            ),
+            tokio::task::spawn_blocking(move || -> Result<ConflictBlobSet, String> {
+                let engine = SyncEngine::new(
+                    &vault_path_read,
+                    &device_id_read,
+                    devkey_seal_read.as_deref(),
+                );
+                let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
+                let merge_base = repo
+                    .merge_base(local_oid, remote_oid)
+                    .map_err(|e| format!("merge_base: {e}"))?;
+                let mut out = Vec::with_capacity(files_for_read.len());
+                for fp in files_for_read {
+                    let base = SyncEngine::try_read_blob_from_commit(&repo, merge_base, &fp)
+                        .map_err(|e| format!("read base {fp}: {e}"))?;
+                    let local = SyncEngine::try_read_blob_from_commit(&repo, local_oid, &fp)
+                        .map_err(|e| format!("read local {fp}: {e}"))?;
+                    let remote = SyncEngine::try_read_blob_from_commit(&repo, remote_oid, &fp)
+                        .map_err(|e| format!("read remote {fp}: {e}"))?;
+                    out.push((fp, base, local, remote));
+                }
+                Ok(out)
+            }),
         )
         .await
         .map_err(|_| "conflict blob read timed out".to_string())?
@@ -268,21 +269,28 @@ impl<'a> SyncHandle<'a> {
                 } else if decision.is_none() {
                     // Rank 0: any entry decision outranks the meta dispute;
                     // a meta-only set renders the dispute panel.
-                    decision = Some((0, serde_json::json!({
-                        "pending": true,
-                        "reason": "meta_dispute",
-                        "cross_epoch": true,
-                        "unreachable_side": "meta",
-                        "detail": format!("vault-managed file {file_path} changed on both sides"),
-                        "count": count,
-                        "file_count": file_count,
-                    })));
+                    decision = Some((
+                        0,
+                        serde_json::json!({
+                            "pending": true,
+                            "reason": "meta_dispute",
+                            "cross_epoch": true,
+                            "unreachable_side": "meta",
+                            "detail": format!("vault-managed file {file_path} changed on both sides"),
+                            "count": count,
+                            "file_count": file_count,
+                        }),
+                    ));
                 }
                 push_summary(summary);
                 continue;
             };
 
-            let all_some = (base_bytes.is_some(), local_bytes.is_some(), remote_bytes.is_some());
+            let all_some = (
+                base_bytes.is_some(),
+                local_bytes.is_some(),
+                remote_bytes.is_some(),
+            );
             if all_some != (true, true, true) {
                 // Delete/modify: the surviving side's decrypted name names
                 // the entry (local preferred, then remote, then base).
@@ -304,16 +312,19 @@ impl<'a> SyncHandle<'a> {
                 summary["remote_changed"] = remote_bytes.is_some().into();
                 decision = match decision {
                     Some((p, j)) if p >= 3 => Some((p, j)),
-                    _ => Some((3, serde_json::json!({
-                        "pending": true,
-                        "reason": "delete_modify",
-                        "delete_modify": true,
-                        "cross_epoch": true,
-                        "name": name,
-                        "count": count,
-                        "file_count": file_count,
-                        "cipher_id": cipher_id.to_string(),
-                    }))),
+                    _ => Some((
+                        3,
+                        serde_json::json!({
+                            "pending": true,
+                            "reason": "delete_modify",
+                            "delete_modify": true,
+                            "cross_epoch": true,
+                            "name": name,
+                            "count": count,
+                            "file_count": file_count,
+                            "cipher_id": cipher_id.to_string(),
+                        }),
+                    )),
                 };
                 push_summary(summary);
                 continue;
@@ -328,18 +339,23 @@ impl<'a> SyncHandle<'a> {
             // model) must not go through the typed merge: merge and keep_both
             // re-encrypt typed and would strip the newer fields into a merge
             // commit. Only the raw-blob verdicts are safe.
-            let schema_blocked = [&base_bytes, &local_bytes, &remote_bytes]
-                .into_iter()
-                .any(|bytes| {
-                    schema_blocks_typed_merge(
-                        &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
-                    )
-                });
+            let schema_blocked =
+                [&base_bytes, &local_bytes, &remote_bytes]
+                    .into_iter()
+                    .any(|bytes| {
+                        schema_blocks_typed_merge(
+                            &handle.ciphers().stored_item_schema_bytes(cipher_id, bytes),
+                        )
+                    });
             if schema_blocked {
                 let name = handle
                     .ciphers()
                     .decrypt_cipher_bytes(cipher_id, &local_bytes)
-                    .or_else(|_| handle.ciphers().decrypt_cipher_bytes(cipher_id, &remote_bytes))
+                    .or_else(|_| {
+                        handle
+                            .ciphers()
+                            .decrypt_cipher_bytes(cipher_id, &remote_bytes)
+                    })
                     .map(|c| c.name.clone())
                     .ok();
                 if let Some(n) = &name {
@@ -347,18 +363,21 @@ impl<'a> SyncHandle<'a> {
                 }
                 decision = match decision {
                     Some((p, j)) if p >= 2 => Some((p, j)),
-                    _ => Some((2, serde_json::json!({
-                        "pending": true,
-                        "reason": "newer_app",
-                        "newer_schema": true,
-                        // keep_both would re-encrypt typed and strip the
-                        // newer fields; hide the button like cross_epoch.
-                        "cross_epoch": true,
-                        "name": name,
-                        "count": count,
-                        "file_count": file_count,
-                        "cipher_id": cipher_id.to_string(),
-                    }))),
+                    _ => Some((
+                        2,
+                        serde_json::json!({
+                            "pending": true,
+                            "reason": "newer_app",
+                            "newer_schema": true,
+                            // keep_both would re-encrypt typed and strip the
+                            // newer fields; hide the button like cross_epoch.
+                            "cross_epoch": true,
+                            "name": name,
+                            "count": count,
+                            "file_count": file_count,
+                            "cipher_id": cipher_id.to_string(),
+                        }),
+                    )),
                 };
                 push_summary(summary);
                 continue;
@@ -381,28 +400,28 @@ impl<'a> SyncHandle<'a> {
                 }
             }
             // Name whatever side decrypted — the entry is not anonymous.
-            let side_names: Vec<String> = decrypted
-                .iter()
-                .flatten()
-                .map(|c| c.name.clone())
-                .collect();
+            let side_names: Vec<String> =
+                decrypted.iter().flatten().map(|c| c.name.clone()).collect();
             if let Some(n) = side_names.first() {
                 summary_name(&mut summary, n);
             }
             let [Some(base_cipher), Some(local_cipher), Some(remote_cipher)] = decrypted else {
                 decision = match decision {
                     Some((p, j)) if p >= 1 => Some((p, j)),
-                    _ => Some((1, serde_json::json!({
-                        "pending": true,
-                        "reason": "unreadable",
-                        "cross_epoch": true,
-                        "unreachable_side": unreachable_side,
-                        "detail": decrypt_err,
-                        "name": side_names.first(),
-                        "count": count,
-                        "file_count": file_count,
-                        "cipher_id": cipher_id.to_string(),
-                    }))),
+                    _ => Some((
+                        1,
+                        serde_json::json!({
+                            "pending": true,
+                            "reason": "unreadable",
+                            "cross_epoch": true,
+                            "unreachable_side": unreachable_side,
+                            "detail": decrypt_err,
+                            "name": side_names.first(),
+                            "count": count,
+                            "file_count": file_count,
+                            "cipher_id": cipher_id.to_string(),
+                        }),
+                    )),
                 };
                 push_summary(summary);
                 continue;
@@ -438,17 +457,20 @@ impl<'a> SyncHandle<'a> {
                     let masked = mask_conflict(&local_cipher, &info);
                     decision = match decision {
                         Some((p, j)) if p >= 4 => Some((p, j)),
-                        _ => Some((4, serde_json::json!({
-                            "pending": true,
-                            "reason": "field_conflict",
-                            "cross_epoch": false,
-                            "count": count,
-                            "file_count": file_count,
-                            "cipher_id": cipher_id.to_string(),
-                            "name": masked.name,
-                            "cipher_type": masked.cipher_type,
-                            "fields": masked.fields,
-                        }))),
+                        _ => Some((
+                            4,
+                            serde_json::json!({
+                                "pending": true,
+                                "reason": "field_conflict",
+                                "cross_epoch": false,
+                                "count": count,
+                                "file_count": file_count,
+                                "cipher_id": cipher_id.to_string(),
+                                "name": masked.name,
+                                "cipher_type": masked.cipher_type,
+                                "fields": masked.fields,
+                            }),
+                        )),
                     };
                 }
             }
@@ -471,12 +493,8 @@ impl<'a> SyncHandle<'a> {
             tokio::task::spawn_blocking(move || -> Result<bool, String> {
                 let engine = SyncEngine::new(&vault_path, &device_id, devkey_seal.as_deref());
                 let repo = engine.open_repo().map_err(|e| format!("open repo: {e}"))?;
-                match engine.finalize_conflicts_with_deletions(
-                    &repo,
-                    &pending,
-                    &resolved,
-                    &deleted,
-                ) {
+                match engine.finalize_conflicts_with_deletions(&repo, &pending, &resolved, &deleted)
+                {
                     Ok(_) => Ok(false),
                     Err(e) if baluard_core::sync::engine::is_network_error(&e) => {
                         // Merge commit landed; only the push failed.

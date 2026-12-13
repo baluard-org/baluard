@@ -4136,8 +4136,7 @@ mod list_snapshot_tests {
             &state_c
                 .devices()
                 .begin_remote_enroll(
-                    &serde_json::json!({ "password": pw, "device_name": "Device C" })
-                        .to_string(),
+                    &serde_json::json!({ "password": pw, "device_name": "Device C" }).to_string(),
                 )
                 .await
                 .unwrap(),
@@ -4148,14 +4147,9 @@ mod list_snapshot_tests {
                 .to_string();
         serde_json::from_str::<Value>(&state_a.devices().approve_enroll(&approve_c).await.unwrap())
             .unwrap();
-        let poll_c: Value = serde_json::from_str(
-            &state_c
-                .devices()
-                .poll_remote_enroll("{}")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let poll_c: Value =
+            serde_json::from_str(&state_c.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_c["status"], "approved");
         // approve_enroll already pushed main, so origin now has two keywraps.
 
@@ -4178,8 +4172,7 @@ mod list_snapshot_tests {
             &state_b
                 .devices()
                 .begin_remote_enroll(
-                    &serde_json::json!({ "password": pw, "device_name": "Mobile B" })
-                        .to_string(),
+                    &serde_json::json!({ "password": pw, "device_name": "Mobile B" }).to_string(),
                 )
                 .await
                 .unwrap(),
@@ -4187,35 +4180,19 @@ mod list_snapshot_tests {
         .unwrap();
         let code_b = begin_b["code"].as_str().unwrap().to_string();
 
-        let list_b: Value = serde_json::from_str(
-            &state_a
-                .devices()
-                .enroll_requests("{}")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let list_b: Value =
+            serde_json::from_str(&state_a.devices().enroll_requests("{}").await.unwrap()).unwrap();
         assert_eq!(list_b["requests"].as_array().unwrap().len(), 1);
 
         let approve_b = serde_json::json!({ "code": code_b, "password": pw }).to_string();
-        let approved_b: Value = serde_json::from_str(
-            &state_a
-                .devices()
-                .approve_enroll(&approve_b)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let approved_b: Value =
+            serde_json::from_str(&state_a.devices().approve_enroll(&approve_b).await.unwrap())
+                .unwrap();
         assert_eq!(approved_b["approved"], true);
 
-        let poll_b: Value = serde_json::from_str(
-            &state_b
-                .devices()
-                .poll_remote_enroll("{}")
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let poll_b: Value =
+            serde_json::from_str(&state_b.devices().poll_remote_enroll("{}").await.unwrap())
+                .unwrap();
         assert_eq!(poll_b["status"], "approved");
         assert_eq!(poll_b["unlocked"], true);
         assert!(state_b.inner.read().await.is_some());

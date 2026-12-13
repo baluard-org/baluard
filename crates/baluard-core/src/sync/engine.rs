@@ -173,7 +173,10 @@ struct IntegrityWalkCtx {
 
 impl IntegrityWalkCtx {
     fn none() -> Self {
-        IntegrityWalkCtx { carry_old: None, merge: None }
+        IntegrityWalkCtx {
+            carry_old: None,
+            merge: None,
+        }
     }
 }
 
@@ -5753,10 +5756,7 @@ impl SyncEngine {
             let Ok(conflict) = conflict else {
                 continue;
             };
-            let entry = conflict
-                .our
-                .or(conflict.their)
-                .or(conflict.ancestor);
+            let entry = conflict.our.or(conflict.their).or(conflict.ancestor);
             if let Some(e) = entry {
                 restore.push(std::path::PathBuf::from(
                     String::from_utf8_lossy(&e.path).into_owned(),
@@ -6167,7 +6167,7 @@ impl SyncEngine {
             // them. Stage the remote side and keep only cipher files in the
             // paused conflict, which is all the runtime field-merge can
             // speak. devices.json was union-resolved above when present.
-                let meta_res = (|| -> Result<Vec<String>, BaluardError> {
+            let meta_res = (|| -> Result<Vec<String>, BaluardError> {
                 let remote_tree = repo
                     .find_commit(remote_oid)
                     .map_err(|e| SyncError::Git(format!("find remote for meta resolve: {e}")))?
@@ -6239,10 +6239,7 @@ impl SyncEngine {
                     // Fall-through merge: the index is fully stage-0 apart
                     // from the manifest itself.
                     let integrity_ok = self.resolve_integrity_conflict_in_index(
-                        repo,
-                        &mut index,
-                        local_oid,
-                        remote_oid,
+                        repo, &mut index, local_oid, remote_oid,
                     )?;
                     index
                         .write()
@@ -6252,13 +6249,9 @@ impl SyncEngine {
                         let target = repo
                             .find_commit(local_oid)
                             .map_err(|e| SyncError::Git(format!("rollback: {e}")))?;
-                        if let Err(re) =
-                            repo.reset(target.as_object(), git2::ResetType::Hard, None)
+                        if let Err(re) = repo.reset(target.as_object(), git2::ResetType::Hard, None)
                         {
-                            return Err(SyncError::Git(format!(
-                                "integrity rollback: {re}"
-                            ))
-                            .into());
+                            return Err(SyncError::Git(format!("integrity rollback: {re}")).into());
                         }
                         self.transition_state(SyncState::Idle)?;
                         return Err(SyncError::Git(
@@ -6269,46 +6262,44 @@ impl SyncEngine {
                     }
                 }
                 Ok(cipher_conflicts)
-                })();
-                let cipher_conflicts = match meta_res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        // The classifier mutated the index/worktree before
-                        // failing: roll back to the pre-merge tip so no
-                        // MERGE_HEAD or remote residue leaks into a later
-                        // commit_all (same contract as the tail below).
-                        let _ = repo.cleanup_state();
-                        let target = repo
-                            .find_commit(local_oid)
-                            .map_err(|e| SyncError::Git(format!("rollback target: {e}")))?;
-                        if let Err(re) =
-                            repo.reset(target.as_object(), git2::ResetType::Hard, None)
-                        {
-                            return Err(SyncError::Git(format!(
-                                "meta resolve rollback: {re} (original error: {e})"
-                            ))
-                            .into());
-                        }
-                        self.transition_state(SyncState::Idle)?;
-                        return Err(e);
+            })();
+            let cipher_conflicts = match meta_res {
+                Ok(v) => v,
+                Err(e) => {
+                    // The classifier mutated the index/worktree before
+                    // failing: roll back to the pre-merge tip so no
+                    // MERGE_HEAD or remote residue leaks into a later
+                    // commit_all (same contract as the tail below).
+                    let _ = repo.cleanup_state();
+                    let target = repo
+                        .find_commit(local_oid)
+                        .map_err(|e| SyncError::Git(format!("rollback target: {e}")))?;
+                    if let Err(re) = repo.reset(target.as_object(), git2::ResetType::Hard, None) {
+                        return Err(SyncError::Git(format!(
+                            "meta resolve rollback: {re} (original error: {e})"
+                        ))
+                        .into());
                     }
-                };
-                if !cipher_conflicts.is_empty() {
-                    repo.cleanup_state()
-                        .map_err(|e| SyncError::Git(format!("cleanup: {e}")))?;
-                    // Leave the state machine in Merging (NOT Idle): a conflict means a
-                    // resolution commit must follow before the cycle can return to
-                    // Idle. Pre-fix this called transition_state(Idle), which made the
-                    // subsequent resolve_conflicts() -> transition_state(Idle) an
-                    // invalid Idle->Idle transition and silently broke both the
-                    // keep-local path and finalize_conflicts on any real conflict.
-                    // The resolver / finalize path transitions Merging -> Idle.
-                    return Ok(PullResult::Conflict {
-                        files: cipher_conflicts,
-                        local_oid,
-                        remote_oid,
-                    });
+                    self.transition_state(SyncState::Idle)?;
+                    return Err(e);
                 }
+            };
+            if !cipher_conflicts.is_empty() {
+                repo.cleanup_state()
+                    .map_err(|e| SyncError::Git(format!("cleanup: {e}")))?;
+                // Leave the state machine in Merging (NOT Idle): a conflict means a
+                // resolution commit must follow before the cycle can return to
+                // Idle. Pre-fix this called transition_state(Idle), which made the
+                // subsequent resolve_conflicts() -> transition_state(Idle) an
+                // invalid Idle->Idle transition and silently broke both the
+                // keep-local path and finalize_conflicts on any real conflict.
+                // The resolver / finalize path transitions Merging -> Idle.
+                return Ok(PullResult::Conflict {
+                    files: cipher_conflicts,
+                    local_oid,
+                    remote_oid,
+                });
+            }
             // Every conflict was meta: the index holds only stage-0
             // entries now, so fall through to the merge-commit path.
         }
@@ -7412,20 +7403,11 @@ impl SyncEngine {
         // BL0019: rebuild the manifest from the sides the staged tree
         // carries; a resolution can never regress or drop it. Without a
         // manifest conflict, caller bytes (if any) keep the old behavior.
-        let integrity_resolved = self.resolve_integrity_conflict_in_index(
-            repo,
-            &mut index,
-            local_oid,
-            remote_oid,
-        )?;
-        if !integrity_resolved
-            && let Some(bytes) = integrity_caller
-        {
-            crate::vault::write_vault_file(
-                &self.vault_path.join("meta/integrity.json"),
-                &bytes,
-            )
-            .map_err(|e| SyncError::Git(format!("write manifest: {e}")))?;
+        let integrity_resolved =
+            self.resolve_integrity_conflict_in_index(repo, &mut index, local_oid, remote_oid)?;
+        if !integrity_resolved && let Some(bytes) = integrity_caller {
+            crate::vault::write_vault_file(&self.vault_path.join("meta/integrity.json"), &bytes)
+                .map_err(|e| SyncError::Git(format!("write manifest: {e}")))?;
             let rel = Path::new("meta/integrity.json");
             let _ = index.conflict_remove(rel);
             index
@@ -8679,7 +8661,6 @@ impl SyncEngine {
             )?;
         }
 
-
         // BL0011: the PQ ratchet refusal evaluates the incoming set's net
         // result at its heads, never per historical commit - healed strips
         // inside the range must not brick the pull.
@@ -8696,8 +8677,11 @@ impl SyncEngine {
                 }
             }
         }
-        let tips: Vec<git2::Oid> =
-            ordered.iter().copied().filter(|o| !has_child.contains(o)).collect();
+        let tips: Vec<git2::Oid> = ordered
+            .iter()
+            .copied()
+            .filter(|o| !has_child.contains(o))
+            .collect();
         Self::enforce_manifest_not_dropped(repo, &tips, &mut integrity_memo)?;
         Ok(ordered.len())
     }
@@ -10232,7 +10216,10 @@ impl SyncEngine {
                 } else {
                     None
                 };
-                Some(IntegrityWalkCtx { carry_old: carry, merge: None })
+                Some(IntegrityWalkCtx {
+                    carry_old: carry,
+                    merge: None,
+                })
             }
         }
         .unwrap_or_else(IntegrityWalkCtx::none);
@@ -10632,13 +10619,9 @@ impl SyncEngine {
                     signer,
                 );
             }
-            return Self::integrity_delta_ok(
-                old.as_deref(),
-                Some(&new),
-                roster,
-                signer,
-                &|id| !Self::tree_object_exists(repo, new_tree, id),
-            );
+            return Self::integrity_delta_ok(old.as_deref(), Some(&new), roster, signer, &|id| {
+                !Self::tree_object_exists(repo, new_tree, id)
+            });
         }
         if path == "meta/devices.json"
             && role.rank() < crate::sync::policy::CommitRole::Admin.rank()
@@ -10863,9 +10846,8 @@ impl SyncEngine {
                 return Err(deny());
             }
             let verifies = all_rosters.iter().any(|r| {
-                r.get(&cp.device_id).is_some_and(|vk| {
-                    manifest.verify_checkpoint(key, &vk.ed25519_vk).is_ok()
-                })
+                r.get(&cp.device_id)
+                    .is_some_and(|vk| manifest.verify_checkpoint(key, &vk.ed25519_vk).is_ok())
             });
             if !verifies {
                 return Err(deny());
@@ -10883,17 +10865,15 @@ impl SyncEngine {
                 }
             };
             let merged_blob = merged_map.get(key).copied();
-            let parent_blob = |m: &std::collections::HashMap<String, git2::Oid>| {
-                m.get(key).copied()
-            };
+            let parent_blob =
+                |m: &std::collections::HashMap<String, git2::Oid>| m.get(key).copied();
             // Byte-equal entry from EITHER parent with the merged tree
             // carrying EITHER parent's blob — conflict resolutions pick
             // manifest and content sides independently (the live origin
             // merge carried our blob with the remote entry).
             if merged_blob.is_some()
                 && ((matches(e1)
-                    && (merged_blob == parent_blob(&map1)
-                        || merged_blob == parent_blob(&map2)))
+                    && (merged_blob == parent_blob(&map1) || merged_blob == parent_blob(&map2)))
                     || (matches(e2)
                         && (merged_blob == parent_blob(&map1)
                             || merged_blob == parent_blob(&map2))))
@@ -10959,9 +10939,7 @@ impl SyncEngine {
     /// staged tree's cipher blobs, keyed by object id. An object with
     /// several index entries (unresolved conflict stages) is dropped: the
     /// resolver must never guess among unresolved stages.
-    fn cipher_blob_map_index(
-        index: &git2::Index,
-    ) -> std::collections::HashMap<String, git2::Oid> {
+    fn cipher_blob_map_index(index: &git2::Index) -> std::collections::HashMap<String, git2::Oid> {
         let mut staged: std::collections::HashMap<String, git2::Oid> = Default::default();
         let mut ambiguous: std::collections::BTreeSet<String> = Default::default();
         for e in index.iter() {
@@ -11034,10 +11012,8 @@ impl SyncEngine {
                 if parsed.is_empty() {
                     None
                 } else {
-                    let mut best: std::collections::BTreeMap<
-                        String,
-                        crate::integrity::Checkpoint,
-                    > = Default::default();
+                    let mut best: std::collections::BTreeMap<String, crate::integrity::Checkpoint> =
+                        Default::default();
                     for m in parsed {
                         for (k, cp) in m.checkpoints {
                             match best.get(&k) {
@@ -11160,10 +11136,8 @@ impl SyncEngine {
         let their_roster = Self::roster_for_commit(repo, &remote_commit, &mut cache)?;
         // F6: entries can originate on either lineage; verify against
         // both sides' rosters.
-        let all_rosters: Vec<&DeviceRoster> = [&our_roster, &their_roster]
-            .into_iter()
-            .flatten()
-            .collect();
+        let all_rosters: Vec<&DeviceRoster> =
+            [&our_roster, &their_roster].into_iter().flatten().collect();
         // Collection ciphers live in subdirs — map object id -> blob id.
         let our_map = our_tree
             .as_ref()
@@ -11181,7 +11155,9 @@ impl SyncEngine {
         let ver = |cp: &crate::integrity::Checkpoint| -> bool {
             all_rosters.iter().any(|r| {
                 r.get(&cp.device_id).is_some_and(|vk| {
-                    manifest_for(cp).verify_checkpoint(&cp.object_id, &vk.ed25519_vk).is_ok()
+                    manifest_for(cp)
+                        .verify_checkpoint(&cp.object_id, &vk.ed25519_vk)
+                        .is_ok()
                 })
             })
         };
@@ -11218,13 +11194,10 @@ impl SyncEngine {
             // meta-only staging): adopt the verified entry with the
             // higher seq so the manifest never lags the content.
             if adopted.is_none() {
-                let cand = [
-                    our_entry.filter(|e| ver(e)),
-                    their_entry.filter(|e| ver(e)),
-                ]
-                .into_iter()
-                .flatten()
-                .max_by_key(|e| e.seq);
+                let cand = [our_entry.filter(|e| ver(e)), their_entry.filter(|e| ver(e))]
+                    .into_iter()
+                    .flatten()
+                    .max_by_key(|e| e.seq);
                 adopted = cand.cloned();
             }
             match adopted {
@@ -11881,20 +11854,17 @@ impl SyncEngine {
         // BL0017: the LOCAL head tree is not evidence (0.14.0 tolerance
         // stays), but a key it still holds marks the strip as self-healing:
         // this device republishes the key on its next push.
-        let local_devs: std::collections::HashSet<uuid::Uuid> = match repo
-            .head()
-            .ok()
-            .and_then(|head| head.peel_to_commit().ok())
-        {
-            Some(local_commit) => {
-                let local_tree = local_commit
-                    .tree()
-                    .map_err(|e| SyncError::Git(format!("walk local head: {e}")))?;
-                let (devs, _, _, _) = Self::pq_valid_hybrid_keys_in_tree(repo, &local_tree)?;
-                devs
-            }
-            None => Default::default(),
-        };
+        let local_devs: std::collections::HashSet<uuid::Uuid> =
+            match repo.head().ok().and_then(|head| head.peel_to_commit().ok()) {
+                Some(local_commit) => {
+                    let local_tree = local_commit
+                        .tree()
+                        .map_err(|e| SyncError::Git(format!("walk local head: {e}")))?;
+                    let (devs, _, _, _) = Self::pq_valid_hybrid_keys_in_tree(repo, &local_tree)?;
+                    devs
+                }
+                None => Default::default(),
+            };
 
         for &oid in ordered {
             if has_child.contains(&oid) {
@@ -11914,14 +11884,9 @@ impl SyncEngine {
             // self-healing: this device republishes it on its next push
             // (BL0017), so it must not refuse (BL0011-DEBUG probes were
             // removed with that change).
-            let stripped_dev = ratchet
-                .hybrid_devices
-                .iter()
-                .find(|d| {
-                    head_devs_keyless.contains(d)
-                        && dev_evidence.contains(d)
-                        && !local_devs.contains(d)
-                });
+            let stripped_dev = ratchet.hybrid_devices.iter().find(|d| {
+                head_devs_keyless.contains(d) && dev_evidence.contains(d) && !local_devs.contains(d)
+            });
             // Members: only a LIVE keyless file is a strip; a removed,
             // reset or absent file is legitimate offboarding.
             let stripped_member = ratchet
@@ -13027,7 +12992,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn pq_ratchet_pull_tolerates_own_key_strip_local_head_heals() {
         // BL0017: a tip-level strip of a ratcheted device's key must not
@@ -13106,8 +13070,12 @@ mod tests {
 
         // Local head stripped too (e.g. cloned post-strip): refuse.
         let local_stripped = commit_tree(&repo, &stripped, &[base]);
-        repo.branch("stripped-main", &repo.find_commit(local_stripped).unwrap(), false)
-            .unwrap();
+        repo.branch(
+            "stripped-main",
+            &repo.find_commit(local_stripped).unwrap(),
+            false,
+        )
+        .unwrap();
         repo.set_head("refs/heads/stripped-main").unwrap();
         let err = engine
             .check_pq_ratchet_pull(&repo, &[strip, benign])
@@ -13157,16 +13125,14 @@ mod tests {
             .commit(Some("HEAD"), &sig, &sig, "vault update", &tree, &[])
             .unwrap();
 
-        let before =
-            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        let before = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
         assert!(before.pq_sig_started_at.is_none());
 
         let engine = SyncEngine::new(&vault, "other-device", None);
         engine
             .check_pq_ratchet_pull(&repo, &[commit_id])
             .expect("observation-only pull must not refuse");
-        let after =
-            crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
+        let after = crate::vault::pq_ratchet::PqRatchetState::load_or_default(&vault).unwrap();
         assert!(
             after.pq_sig_started_at.is_some(),
             "grace clock must start from roster history"
@@ -13263,7 +13229,6 @@ mod tests {
             .check_pq_ratchet_pull(&repo, &[c3])
             .expect("rotation pull is repeatable");
     }
-
 
     #[test]
     fn validate_git_url_rejects_userinfo_and_control_chars() {
@@ -14898,12 +14863,16 @@ mod tests {
         if drop_manifest {
             let _ = meta_tb.remove("integrity.json");
         } else if let Some(m) = manifest {
-            let blob = repo.blob(m).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            let blob = repo
+                .blob(m)
+                .map_err(|e| SyncError::Git(format!("blob: {e}")))?;
             meta_tb
                 .insert("integrity.json", blob, 0o100644)
                 .map_err(|e| SyncError::Git(format!("insert manifest: {e}")))?;
         }
-        let meta_oid = meta_tb.write().map_err(|e| SyncError::Git(format!("tb: {e}")))?;
+        let meta_oid = meta_tb
+            .write()
+            .map_err(|e| SyncError::Git(format!("tb: {e}")))?;
         let mut root_tb = repo
             .treebuilder(Some(base))
             .map_err(|e| SyncError::Git(format!("tb: {e}")))?;
@@ -14917,17 +14886,24 @@ mod tests {
                 .and_then(|e| e.to_object(repo).ok())
                 .map(|o| o.peel_to_tree().unwrap());
             let mut ctb = repo.treebuilder(ciphers_tree.as_ref()).unwrap();
-            let blob = repo.blob(content).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            let blob = repo
+                .blob(content)
+                .map_err(|e| SyncError::Git(format!("blob: {e}")))?;
             ctb.insert(format!("{id}.enc"), blob, 0o100644).unwrap();
             let ciphers_oid = ctb.write().unwrap();
             root_tb.insert("ciphers", ciphers_oid, 0o040000).unwrap();
         }
         for (name, content) in extra {
-            let blob = repo.blob(content).map_err(|e| SyncError::Git(format!("blob: {e}")))?;
+            let blob = repo
+                .blob(content)
+                .map_err(|e| SyncError::Git(format!("blob: {e}")))?;
             root_tb.insert(name, blob, 0o100644).unwrap();
         }
-        let oid = root_tb.write().map_err(|e| SyncError::Git(format!("tb: {e}")))?;
-        repo.find_tree(oid).map_err(|e| SyncError::Git(format!("tree: {e}")).into())
+        let oid = root_tb
+            .write()
+            .map_err(|e| SyncError::Git(format!("tb: {e}")))?;
+        repo.find_tree(oid)
+            .map_err(|e| SyncError::Git(format!("tree: {e}")).into())
     }
 
     fn bl0019_manifest_bytes(
@@ -14967,21 +14943,47 @@ mod tests {
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
 
-        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[]).unwrap();
-        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[("other.enc", b"x")]).unwrap();
+        let a1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_b)),
+            Some(&m4),
+            false,
+            &[],
+        )
+        .unwrap();
+        let b1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_a)),
+            Some(&m3),
+            false,
+            &[("other.enc", b"x")],
+        )
+        .unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
-        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
+        let a1 = engine
+            .create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0])
+            .unwrap();
+        let b1 = engine
+            .create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0])
+            .unwrap();
         let m_tree = bl0019_tree(&repo, &b1_tree, None, Some(&m3), false, &[]).unwrap();
         let a1c = repo.find_commit(a1).unwrap();
         let b1c = repo.find_commit(b1).unwrap();
-        let merge = engine.create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c]).unwrap();
+        let merge = engine
+            .create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c])
+            .unwrap();
         let mc = repo.find_commit(merge).unwrap();
         let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
-        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let del = engine
+            .create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc])
+            .unwrap();
         let dc = repo.find_commit(del).unwrap();
         let r_tree = bl0019_tree(&repo, &d_tree, None, Some(&m3), false, &[]).unwrap();
-        let readd = engine.create_signed_commit(&repo, &sig, "re-add manifest", &r_tree, &[&dc]).unwrap();
+        let readd = engine
+            .create_signed_commit(&repo, &sig, "re-add manifest", &r_tree, &[&dc])
+            .unwrap();
 
         let verified = engine.verify_commit_signatures(&repo, &[a1, b1, merge, del, readd]);
         assert!(
@@ -14989,8 +14991,12 @@ mod tests {
             "delete+re-add chain must self-heal: {verified:?}"
         );
 
-        repo.reset(repo.find_commit(readd).unwrap().as_object(), git2::ResetType::Hard, None)
-            .unwrap();
+        repo.reset(
+            repo.find_commit(readd).unwrap().as_object(),
+            git2::ResetType::Hard,
+            None,
+        )
+        .unwrap();
         let walked = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None);
         assert!(walked.is_ok(), "clone walk must self-heal: {walked:?}");
     }
@@ -15013,18 +15019,35 @@ mod tests {
         let blob_a = b"content-seq3";
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m2 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 2)]);
-        let m_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[]).unwrap();
+        let m_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_a)),
+            Some(&m3),
+            false,
+            &[],
+        )
+        .unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let m = engine.create_signed_commit(&repo, &sig, "seed seq3", &m_tree, &[&c0]).unwrap();
+        let m = engine
+            .create_signed_commit(&repo, &sig, "seed seq3", &m_tree, &[&c0])
+            .unwrap();
         let mc = repo.find_commit(m).unwrap();
         let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
-        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let del = engine
+            .create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc])
+            .unwrap();
         let dc = repo.find_commit(del).unwrap();
         let r_tree = bl0019_tree(&repo, &d_tree, None, Some(&m2), false, &[]).unwrap();
-        let readd = engine.create_signed_commit(&repo, &sig, "re-add lower seq", &r_tree, &[&dc]).unwrap();
+        let readd = engine
+            .create_signed_commit(&repo, &sig, "re-add lower seq", &r_tree, &[&dc])
+            .unwrap();
         let verified = engine.verify_commit_signatures(&repo, &[m, del, readd]);
         assert!(
-            matches!(&verified, Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))),
+            matches!(
+                &verified,
+                Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))
+            ),
             "carry-forward floor must refuse a regressed re-add: {verified:?}"
         );
     }
@@ -15047,10 +15070,14 @@ mod tests {
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m_tree = bl0019_tree(&repo, &c0.tree().unwrap(), None, Some(&m3), false, &[]).unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let m = engine.create_signed_commit(&repo, &sig, "seed manifest", &m_tree, &[&c0]).unwrap();
+        let m = engine
+            .create_signed_commit(&repo, &sig, "seed manifest", &m_tree, &[&c0])
+            .unwrap();
         let mc = repo.find_commit(m).unwrap();
         let d_tree = bl0019_tree(&repo, &m_tree, None, None, true, &[]).unwrap();
-        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc]).unwrap();
+        let del = engine
+            .create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&mc])
+            .unwrap();
         let verified = engine.verify_commit_signatures(&repo, &[m, del]);
         assert!(verified.is_err(), "tip deletion must refuse: {verified:?}");
     }
@@ -15076,18 +15103,44 @@ mod tests {
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
         let m2 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 2)]);
-        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[]).unwrap();
-        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[]).unwrap();
+        let a1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_b)),
+            Some(&m4),
+            false,
+            &[],
+        )
+        .unwrap();
+        let b1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_a)),
+            Some(&m3),
+            false,
+            &[],
+        )
+        .unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
-        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
-        let m_tree = bl0019_tree(&repo, &b1_tree, Some((obj, blob_c)), Some(&m2), false, &[]).unwrap();
+        let a1 = engine
+            .create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0])
+            .unwrap();
+        let b1 = engine
+            .create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0])
+            .unwrap();
+        let m_tree =
+            bl0019_tree(&repo, &b1_tree, Some((obj, blob_c)), Some(&m2), false, &[]).unwrap();
         let a1c = repo.find_commit(a1).unwrap();
         let b1c = repo.find_commit(b1).unwrap();
-        let merge = engine.create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c]).unwrap();
+        let merge = engine
+            .create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c])
+            .unwrap();
         let verified = engine.verify_commit_signatures(&repo, &[a1, b1, merge]);
         assert!(
-            matches!(&verified, Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))),
+            matches!(
+                &verified,
+                Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))
+            ),
             "invented lower-seq merge entry must refuse: {verified:?}"
         );
     }
@@ -15114,16 +15167,38 @@ mod tests {
         let blob_b = b"content-seq4-localside";
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
-        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[]).unwrap();
-        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[("other.enc", b"x")]).unwrap();
+        let a1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_b)),
+            Some(&m4),
+            false,
+            &[],
+        )
+        .unwrap();
+        let b1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_a)),
+            Some(&m3),
+            false,
+            &[("other.enc", b"x")],
+        )
+        .unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
-        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
+        let a1 = engine
+            .create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0])
+            .unwrap();
+        let b1 = engine
+            .create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0])
+            .unwrap();
         // The live merge: our blob (a1 line) with the remote manifest.
         let m_tree = bl0019_tree(&repo, &a1_tree, None, Some(&m3), false, &[]).unwrap();
         let a1c = repo.find_commit(a1).unwrap();
         let b1c = repo.find_commit(b1).unwrap();
-        let merge = engine.create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c]).unwrap();
+        let merge = engine
+            .create_signed_commit(&repo, &sig, "merge", &m_tree, &[&a1c, &b1c])
+            .unwrap();
         let verified = engine.verify_commit_signatures(&repo, &[a1, b1, merge]);
         assert!(
             verified.is_ok(),
@@ -15169,7 +15244,9 @@ mod tests {
             if let Some((_, content)) = cipher {
                 let blob = repo.blob(content).unwrap();
                 let mut leaf_tb = repo.treebuilder(None).unwrap();
-                leaf_tb.insert(format!("{obj}.enc"), blob, 0o100644).unwrap();
+                leaf_tb
+                    .insert(format!("{obj}.enc"), blob, 0o100644)
+                    .unwrap();
                 let leaf_oid = leaf_tb.write().unwrap();
                 let old_ciphers_tree = base
                     .get_path(Path::new("ciphers"))
@@ -15182,13 +15259,18 @@ mod tests {
                 root_tb.insert("ciphers", ciphers_oid, 0o040000).unwrap();
             }
             let oid = root_tb.write().unwrap();
-            repo.find_tree(oid).map_err(|e| SyncError::Git(format!("tree: {e}")).into())
+            repo.find_tree(oid)
+                .map_err(|e| SyncError::Git(format!("tree: {e}")).into())
         };
         let a1_tree = mk_subdir_tree(&c0.tree().unwrap(), Some((&obj, blob_b)), Some(&m4)).unwrap();
         let b1_tree = mk_subdir_tree(&c0.tree().unwrap(), Some((&obj, blob_a)), Some(&m3)).unwrap();
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
-        let a1 = engine.create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0]).unwrap();
-        let b1 = engine.create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0]).unwrap();
+        let a1 = engine
+            .create_signed_commit(&repo, &sig, "local line", &a1_tree, &[&c0])
+            .unwrap();
+        let b1 = engine
+            .create_signed_commit(&repo, &sig, "remote line", &b1_tree, &[&c0])
+            .unwrap();
         // Keep-side resolution for the subdir cipher: theirs blob + entry.
         // Pinned directly on the merge check — collection-scoped policy
         // would refuse an ungranted device before the integrity check.
@@ -15259,11 +15341,15 @@ mod tests {
         let m2 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 2)]);
         let sig = git2::Signature::now("t", "t@example.com").unwrap();
         let m_tree = bl0019_tree(&repo, &c0.tree().unwrap(), None, Some(&m3), false, &[]).unwrap();
-        let m = engine.create_signed_commit(&repo, &sig, "seed manifest", &m_tree, &[&c0]).unwrap();
+        let m = engine
+            .create_signed_commit(&repo, &sig, "seed manifest", &m_tree, &[&c0])
+            .unwrap();
         let mut prev = repo.find_commit(m).unwrap();
         let mut prev_tree = m_tree;
         let d_tree = bl0019_tree(&repo, &prev_tree, None, None, true, &[]).unwrap();
-        let del = engine.create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&prev]).unwrap();
+        let del = engine
+            .create_signed_commit(&repo, &sig, "drop manifest", &d_tree, &[&prev])
+            .unwrap();
         prev = repo.find_commit(del).unwrap();
         prev_tree = d_tree;
         for i in 0..60u64 {
@@ -15290,12 +15376,12 @@ mod tests {
             .chain(std::iter::once(prev.id()))
             .collect();
         let _ = chain;
-        let verified = engine.verify_commit_signatures(
-            &repo,
-            &[m, prev.id(), readd],
-        );
+        let verified = engine.verify_commit_signatures(&repo, &[m, prev.id(), readd]);
         assert!(
-            matches!(&verified, Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))),
+            matches!(
+                &verified,
+                Err(BaluardError::Sync(SyncError::PolicyViolation { .. }))
+            ),
             "deep deletion chain must still floor the re-add: {verified:?}"
         );
     }
@@ -15320,13 +15406,41 @@ mod tests {
         let blob_b = b"resolver-theirs";
         let m3 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 3)]);
         let m4 = bl0019_manifest_bytes(&key, &device, &[(obj.to_string(), 4)]);
-        let a1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_a)), Some(&m3), false, &[]).unwrap();
-        let b1_tree = bl0019_tree(&repo, &c0.tree().unwrap(), Some((obj, blob_b)), Some(&m4), false, &[("other.enc", b"x")]).unwrap();
+        let a1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_a)),
+            Some(&m3),
+            false,
+            &[],
+        )
+        .unwrap();
+        let b1_tree = bl0019_tree(
+            &repo,
+            &c0.tree().unwrap(),
+            Some((obj, blob_b)),
+            Some(&m4),
+            false,
+            &[("other.enc", b"x")],
+        )
+        .unwrap();
         let a1 = engine
-            .create_signed_commit(&repo, &git2::Signature::now("t", "t@example.com").unwrap(), "local line", &a1_tree, &[&c0])
+            .create_signed_commit(
+                &repo,
+                &git2::Signature::now("t", "t@example.com").unwrap(),
+                "local line",
+                &a1_tree,
+                &[&c0],
+            )
             .unwrap();
         let b1 = engine
-            .create_signed_commit(&repo, &git2::Signature::now("t", "t@example.com").unwrap(), "remote line", &b1_tree, &[&c0])
+            .create_signed_commit(
+                &repo,
+                &git2::Signature::now("t", "t@example.com").unwrap(),
+                "remote line",
+                &b1_tree,
+                &[&c0],
+            )
             .unwrap();
         // A real merge gives a repo-backed conflicted index.
         repo.reset(
@@ -16976,8 +17090,12 @@ mod tests {
     /// proof in a plain commit after its admission landed. This is the
     /// production shape that wedged fresh clones of pre-3915d7c5 vaults
     /// (2026-12-11 iPad report).
-    fn poison_history(
-    ) -> (tempfile::TempDir, uuid::Uuid, ed25519_dalek::SigningKey, [u8; 64]) {
+    fn poison_history() -> (
+        tempfile::TempDir,
+        uuid::Uuid,
+        ed25519_dalek::SigningKey,
+        [u8; 64],
+    ) {
         let key_d = crate::crypto::signature::generate_ed25519_keypair().0;
         let id_d = uuid::Uuid::new_v4();
         let root_key = [7u8; 64];
@@ -17017,11 +17135,8 @@ mod tests {
             .expect("sweep-shaped proof commit by a rostered device must verify");
 
         let target = tempfile::tempdir().unwrap();
-        SyncEngine::clone_unchecked(
-            &format!("file://{}", dir.path().display()),
-            target.path(),
-        )
-        .expect("fresh clone must accept rostered-device proof history");
+        SyncEngine::clone_unchecked(&format!("file://{}", dir.path().display()), target.path())
+            .expect("fresh clone must accept rostered-device proof history");
     }
 
     /// Phrase enrollment re-walks the whole history in RootAllowHistorical
@@ -17074,7 +17189,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.path().join(format!("meta/members/{member_editor}.json")),
+            dir.path()
+                .join(format!("meta/members/{member_editor}.json")),
             mf(member_editor, "Editor", "editor").to_string(),
         )
         .unwrap();
@@ -17120,7 +17236,8 @@ mod tests {
             .create_signed_commit(&repo, &sig, "editor proof", &tree, &[&parent])
             .unwrap();
         let main_ref = format!("refs/heads/{}", SyncEngine::resolve_default_branch(&repo));
-        repo.reference(&main_ref, editor_oid, true, "advance").unwrap();
+        repo.reference(&main_ref, editor_oid, true, "advance")
+            .unwrap();
         repo.set_head(&main_ref).unwrap();
 
         let err = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None)
@@ -17165,7 +17282,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            dir.path().join(format!("meta/members/{member_editor}.json")),
+            dir.path()
+                .join(format!("meta/members/{member_editor}.json")),
             mf(member_editor, "Editor", "editor").to_string(),
         )
         .unwrap();
@@ -17242,7 +17360,8 @@ mod tests {
             .create_signed_commit(&repo, &sig, "unknown signer", &tree, &[&parent])
             .unwrap();
         let main_ref = format!("refs/heads/{}", SyncEngine::resolve_default_branch(&repo));
-        repo.reference(&main_ref, stranger_oid, true, "advance").unwrap();
+        repo.reference(&main_ref, stranger_oid, true, "advance")
+            .unwrap();
         repo.set_head(&main_ref).unwrap();
 
         let err = SyncEngine::verify_fetched_history(&repo, ProofMode::Structural, None)
@@ -22290,7 +22409,13 @@ mod tests {
         enroll_device(dir_a.path(), &id_a, &key_a);
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"base",
+        )
+        .unwrap();
         let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
@@ -22303,11 +22428,22 @@ mod tests {
         let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
         // Side A modifies ciphers/d1c0bba2-0000-4000-8000-000000000001.enc.
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"remote-modified").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"remote-modified",
+        )
+        .unwrap();
         eng_a.commit_all(&repo_a, "modify x").unwrap();
 
         // Side B deletes ciphers/d1c0bba2-0000-4000-8000-000000000001.enc.
-        std::fs::remove_file(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")).unwrap();
+        std::fs::remove_file(
+            dir_b
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+        )
+        .unwrap();
         eng_b.commit_all(&repo_b, "delete x").unwrap();
 
         let mut remote = repo_b.find_remote("origin").unwrap();
@@ -22338,7 +22474,10 @@ mod tests {
                 &repo_b,
                 local_oid,
                 remote_oid,
-                &[("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string(), b"resolved".to_vec())],
+                &[(
+                    "ciphers/d1c0bba2-0000-4000-8000-000000000001.enc".to_string(),
+                    b"resolved".to_vec(),
+                )],
             )
             .unwrap();
         let merge_tree = repo_b.find_commit(merge_oid).unwrap().tree().unwrap();
@@ -22436,7 +22575,6 @@ mod tests {
         assert_eq!(renamed.last_seen_epoch, 9);
     }
 
-
     #[test]
     fn g7_merge_device_registries_adopts_surviving_hybrid_keys() {
         // BL0017: a hybrid key stripped from one side loses to any side
@@ -22525,7 +22663,13 @@ mod tests {
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
         std::fs::create_dir_all(dir_a.path().join("meta")).unwrap();
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"base",
+        )
+        .unwrap();
         std::fs::write(dir_a.path().join("meta/activity.enc"), b"base-activity").unwrap();
         let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
@@ -22540,10 +22684,22 @@ mod tests {
 
         // Side A modifies the cipher and the activity log; side B diverges
         // with its own changes to both files.
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"a-modified").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"a-modified",
+        )
+        .unwrap();
         std::fs::write(dir_a.path().join("meta/activity.enc"), b"a-activity").unwrap();
         eng_a.commit_all(&repo_a, "a changes").unwrap();
-        std::fs::write(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"b-modified").unwrap();
+        std::fs::write(
+            dir_b
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"b-modified",
+        )
+        .unwrap();
         std::fs::write(dir_b.path().join("meta/activity.enc"), b"b-activity").unwrap();
         eng_b.commit_all(&repo_b, "b changes").unwrap();
 
@@ -22566,8 +22722,7 @@ mod tests {
         );
         let activity = std::fs::read(dir_b.path().join("meta/activity.enc")).unwrap();
         assert_eq!(
-            activity,
-            b"a-activity",
+            activity, b"a-activity",
             "meta resolved to the remote side (A's tip) in worktree and index"
         );
     }
@@ -22729,10 +22884,7 @@ mod tests {
             .expect("discard stale merge state");
         assert!(recovered, "recovery must run on a conflicted index");
         let index = repo_b.index().unwrap();
-        assert!(
-            !index.has_conflicts(),
-            "conflict stages must be cleared"
-        );
+        assert!(!index.has_conflicts(), "conflict stages must be cleared");
         let head_oid = repo_b.head().unwrap().target().unwrap();
         let head_commit = repo_b.find_commit(head_oid).unwrap();
         let tree = head_commit.tree().unwrap();
@@ -22815,7 +22967,13 @@ mod tests {
         enroll_device(dir_a.path(), &id_a, &key_a);
         enroll_device(dir_a.path(), &id_b, &key_b);
         std::fs::create_dir_all(dir_a.path().join("ciphers")).unwrap();
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"base").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"base",
+        )
+        .unwrap();
         let eng_a = SyncEngine::new(dir_a.path(), &id_a.to_string(), None).with_signing_key(key_a);
         let repo_a = eng_a.init_repo().unwrap();
 
@@ -22827,9 +22985,20 @@ mod tests {
         .unwrap();
         let eng_b = SyncEngine::new(dir_b.path(), &id_b.to_string(), None).with_signing_key(key_b);
 
-        std::fs::write(dir_a.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"), b"remote-modified").unwrap();
+        std::fs::write(
+            dir_a
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+            b"remote-modified",
+        )
+        .unwrap();
         eng_a.commit_all(&repo_a, "modify x").unwrap();
-        std::fs::remove_file(dir_b.path().join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")).unwrap();
+        std::fs::remove_file(
+            dir_b
+                .path()
+                .join("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"),
+        )
+        .unwrap();
         eng_b.commit_all(&repo_b, "delete x").unwrap();
 
         let mut remote = repo_b.find_remote("origin").unwrap();
@@ -22844,9 +23013,13 @@ mod tests {
             remote_oid,
         };
         assert!(
-            SyncEngine::try_read_blob_from_commit(&repo_b, local_oid, "ciphers/d1c0bba2-0000-4000-8000-000000000001.enc")
-                .unwrap()
-                .is_none()
+            SyncEngine::try_read_blob_from_commit(
+                &repo_b,
+                local_oid,
+                "ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"
+            )
+            .unwrap()
+            .is_none()
         );
         let _ = eng_b.finalize_conflicts_with_deletions(
             &repo_b,
@@ -22863,7 +23036,9 @@ mod tests {
             .unwrap();
         assert!(
             head_tree
-                .get_path(std::path::Path::new("ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"))
+                .get_path(std::path::Path::new(
+                    "ciphers/d1c0bba2-0000-4000-8000-000000000001.enc"
+                ))
                 .is_err(),
             "G4: resolved deletion must remain absent in merge commit tree"
         );
