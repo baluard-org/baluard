@@ -995,6 +995,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_func_open_vault(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_func_open_vault_for_remote_enroll(): Int
+
   external fun uniffi_baluard_uniffi_checksum_func_provider_disconnect(): Int
 
   external fun uniffi_baluard_uniffi_checksum_func_recover_kit_for_path(): Int
@@ -1102,6 +1104,8 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contact_remove(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_convert_cipher(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder(): Int
 
@@ -1238,6 +1242,8 @@ internal object IntegrityCheckingUniffiLib {
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_my_role(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_nudge_after_tracked_mutation(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact(): Int
 
@@ -1657,6 +1663,11 @@ internal object UniffiLib {
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(`ptr`: Long): Long
 
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_convert_cipher(
+    `ptr`: Long,
+    `payload`: RustBuffer.ByValue,
+  ): Long
+
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_create_folder(
     `ptr`: Long,
     `payload`: RustBuffer.ByValue,
@@ -1923,6 +1934,8 @@ internal object UniffiLib {
     `ptr`: Long,
     `refreshTransport`: Byte,
   ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_nudge_after_tracked_mutation(`ptr`: Long): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_open_shared_contact(
     `ptr`: Long,
@@ -2707,6 +2720,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_func_open_vault() and 0xFFFF) != 52453) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
+  if ((lib.uniffi_baluard_uniffi_checksum_func_open_vault_for_remote_enroll() and 0xFFFF) != 58960) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
   if ((lib.uniffi_baluard_uniffi_checksum_func_provider_disconnect() and 0xFFFF) != 51450) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
@@ -2867,6 +2883,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_contacts_list() and 0xFFFF) != 48954) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_convert_cipher() and 0xFFFF) != 25505) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_create_folder() and 0xFFFF) != 41879) {
@@ -3071,6 +3090,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_notices_list() and 0xFFFF) != 43148) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_nudge_after_tracked_mutation() and 0xFFFF) != 44524) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_open_shared_contact() and 0xFFFF) != 17230) {
@@ -5763,6 +5785,15 @@ public interface MobileVaultInterface {
   suspend fun `contactsList`(): kotlin.String
 
   /**
+   * Convert a cipher to another type (ADR 0125). Payload is
+   * `{"id","target"}` with the camelCase type token; the reply is the
+   * labels-only move report. Rides the same domains function as the
+   * daemon route, so unlock, schema, collection-write and reprompt gates
+   * apply identically on mobile.
+   */
+  suspend fun `convertCipher`(`payload`: kotlin.String): kotlin.String
+
+  /**
    * Create a new folder (JSON payload `{"name": "..."}`).
    */
   suspend fun `createFolder`(`payload`: kotlin.String): kotlin.String
@@ -6221,6 +6252,15 @@ public interface MobileVaultInterface {
    * optional best-effort forge seat check; the phone passes false.
    */
   suspend fun `noticesList`(`refreshTransport`: kotlin.Boolean): kotlin.String
+
+  /**
+   * Mobile mirror of the daemon's post-action tail: fire it after every
+   * successful tracked mutation (see NUDGE_METHODS). Nudge-only — the
+   * privacy cover timer and the outbox live mirror stay desktop-only
+   * until their battery cost on a phone is measured. Redundant calls are
+   * safe: a nudge re-arms the same debounce.
+   */
+  suspend fun `nudgeAfterTrackedMutation`()
 
   /**
    * Open a contact-key reveal (S2 IS-6): view-only, nothing is added
@@ -7744,6 +7784,32 @@ open class MobileVault :
       callWithHandle { uniffiHandle ->
         UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_contacts_list(
           uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_rust_buffer(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_rust_buffer(future) },
+      // lift function
+      { FfiConverterString.lift(it) },
+      // Error FFI converter
+      BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Convert a cipher to another type (ADR 0125). Payload is
+   * `{"id","target"}` with the camelCase type token; the reply is the
+   * labels-only move report. Rides the same domains function as the
+   * daemon route, so unlock, schema, collection-write and reprompt gates
+   * apply identically on mobile.
+   */
+  @Throws(BaluardException::class)
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `convertCipher`(`payload`: kotlin.String): kotlin.String =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_convert_cipher(
+          uniffiHandle,
+          FfiConverterString.lower(`payload`),
         )
       },
       { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -9335,6 +9401,30 @@ open class MobileVault :
       { FfiConverterString.lift(it) },
       // Error FFI converter
       BaluardException.ErrorHandler,
+    )
+
+  /**
+   * Mobile mirror of the daemon's post-action tail: fire it after every
+   * successful tracked mutation (see NUDGE_METHODS). Nudge-only — the
+   * privacy cover timer and the outbox live mirror stay desktop-only
+   * until their battery cost on a phone is measured. Redundant calls are
+   * safe: a nudge re-arms the same debounce.
+   */
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `nudgeAfterTrackedMutation`() =
+    uniffiRustCallAsync(
+      callWithHandle { uniffiHandle ->
+        UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_nudge_after_tracked_mutation(
+          uniffiHandle,
+        )
+      },
+      { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+      { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+      { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
+      // lift function
+      { },
+      // Error FFI converter
+      UniffiNullRustCallStatusErrorHandler,
     )
 
   /**

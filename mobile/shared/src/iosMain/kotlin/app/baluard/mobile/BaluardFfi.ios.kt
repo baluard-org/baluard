@@ -134,6 +134,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun contactMarkVerified(pubkey: kotlin.String): kotlin.String = mapIosErrors { inner.contactMarkVerified(pubkey) }
     actual override suspend fun contactRemove(pubkey: kotlin.String): kotlin.String = mapIosErrors { inner.contactRemove(pubkey) }
     actual override suspend fun contactsList(): kotlin.String = mapIosErrors { inner.contactsList() }
+    actual override suspend fun convertCipher(payload: kotlin.String): kotlin.String = mapIosErrors { inner.convertCipher(payload) }
     actual override suspend fun createFolder(payload: kotlin.String): kotlin.String = mapIosErrors { inner.createFolder(payload) }
     actual override suspend fun createTag(name: kotlin.String): kotlin.String = mapIosErrors { inner.createTag(name) }
     actual override suspend fun deleteCipher(id: kotlin.String) = mapIosErrors { inner.deleteCipher(id) }
@@ -202,6 +203,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun myContactCard(): kotlin.String = mapIosErrors { inner.myContactCard() }
     actual override suspend fun myRole(): kotlin.String = mapIosErrors { inner.myRole() }
     actual override suspend fun noticesList(refreshTransport: kotlin.Boolean): kotlin.String = mapIosErrors { inner.noticesList(refreshTransport) }
+    actual override suspend fun nudgeAfterTrackedMutation() = mapIosErrors { inner.nudgeAfterTrackedMutation() }
     actual override suspend fun openSharedContact(revealB64: kotlin.String): kotlin.String = mapIosErrors { inner.openSharedContact(revealB64) }
     actual override suspend fun outboxEntries(outboxId: kotlin.String): kotlin.String = mapIosErrors { inner.outboxEntries(outboxId) }
     actual override suspend fun outboxForget(outboxId: kotlin.String) = mapIosErrors { inner.outboxForget(outboxId) }

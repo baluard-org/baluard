@@ -1092,6 +1092,17 @@ impl MobileVault {
         Ok(())
     }
 
+    /// Convert a cipher to another type (ADR 0125). Payload is
+    /// `{"id","target"}` with the camelCase type token; the reply is the
+    /// labels-only move report. Rides the same domains function as the
+    /// daemon route, so unlock, schema, collection-write and reprompt gates
+    /// apply identically on mobile.
+    pub async fn convert_cipher(&self, payload: String) -> Result<String, BaluardError> {
+        let report = self.state.ciphers().convert_cipher(&payload).await?;
+        self.nudge_after_tracked_mutation().await;
+        Ok(report)
+    }
+
     /// Append a fill origin to a login cipher's URI list when absent
     /// (autofill "Autofill & save"). Returns true when the cipher changed.
     /// Refused for reprompt-protected and non-login entries.
@@ -3578,6 +3589,7 @@ mod tests {
         "import_shared_package",
         "add_cipher",
         "update_cipher",
+        "convert_cipher",
         "delete_cipher",
         "attach_compact",
         "attach_upload",

@@ -1326,4 +1326,13 @@ internal val EN: Map<String, String> = mapOf(
     "deviceApproval.denied" to "Device enrollment was denied.",
     "deviceApproval.expired" to "Device enrollment request expired.",
 
+    // ADR 0125 cipher type conversion (desktop parity, en.json convert.*)
+    "convert.action" to "Convert to…",
+    "convert.title" to "Convert this entry",
+    "convert.intro" to "Pick the new type. Values the new type cannot hold are kept: secrets become hidden fields, the rest moves into the notes.",
+    "convert.targetLabel" to "New type",
+    "convert.confirm" to "Convert",
+    "convert.working" to "Converting…",
+    "convert.extensionNote" to "Converted text in notes can be read by the paired browser extension when it fills an entry.",
+    "convert.success" to "Converted. {0} fields moved.",
 )

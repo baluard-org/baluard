@@ -300,6 +300,7 @@ class VaultRepository {
         vault.getCipher(id, decrypt)
     suspend fun addCipher(vault: MobileVault, payload: String): String = vault.addCipher(payload)
     suspend fun updateCipher(vault: MobileVault, payload: String): Unit = vault.updateCipher(payload)
+    suspend fun convertCipher(vault: MobileVault, payload: String): String = vault.convertCipher(payload)
     suspend fun deleteCipher(vault: MobileVault, id: String): Unit = vault.deleteCipher(id)
     suspend fun totpCode(vault: MobileVault, id: String): String = vault.totpCode(id)
 

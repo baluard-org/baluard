@@ -1327,4 +1327,13 @@ internal val ES: Map<String, String> = mapOf(
     "deviceApproval.denied" to "El registro del dispositivo fue rechazado.",
     "deviceApproval.expired" to "La solicitud de registro expiró.",
 
+    // ADR 0125 cipher type conversion (desktop parity)
+    "convert.action" to "Convertir a…",
+    "convert.title" to "Convertir este elemento",
+    "convert.intro" to "Elige el nuevo tipo. Los valores que el nuevo tipo no admite se conservan: los secretos se vuelven campos ocultos y el resto pasa a las notas.",
+    "convert.targetLabel" to "Nuevo tipo",
+    "convert.confirm" to "Convertir",
+    "convert.working" to "Convirtiendo…",
+    "convert.extensionNote" to "El texto convertido en las notas puede ser leído por la extensión del navegador emparejada cuando rellena un elemento.",
+    "convert.success" to "Convertido. {0} campos movidos.",
 )

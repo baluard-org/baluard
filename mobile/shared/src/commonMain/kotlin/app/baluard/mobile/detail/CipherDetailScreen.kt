@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -40,6 +41,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.baluard.mobile.ui.components.BaluardDivider
@@ -125,6 +128,11 @@ fun CipherDetailScreen(
     var showReprompt by remember { mutableStateOf(false) }
     var repromptPw by remember { mutableStateOf("") }
     var repromptError by remember { mutableStateOf(false) }
+    // ADR 0125: the convert entry point shares the G18 gate; the flag
+    // reopens the picker once the password check grants the 30s window.
+    var showConvert by remember { mutableStateOf(false) }
+    var convertPendingReprompt by remember { mutableStateOf(false) }
+    var converting by remember { mutableStateOf(false) }
     LaunchedEffect(repromptGrantedUntil) {
         if (repromptGrantedUntil > 0L) {
             delay((repromptGrantedUntil - Clock.currentTimeMillis()).coerceAtLeast(50L))
@@ -139,6 +147,16 @@ fun CipherDetailScreen(
                 title = state?.name ?: "",
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = {
+                        if (state?.reprompt == true && Clock.currentTimeMillis() >= repromptGrantedUntil) {
+                            convertPendingReprompt = true
+                            showReprompt = true
+                        } else {
+                            showConvert = true
+                        }
+                    }) {
+                        Icon(Icons.Default.SwapHoriz, contentDescription = t("convert.action"))
+                    }
                     IconButton(onClick = {
                         // G18: protected entries gate the edit flow too.
                         if (state?.reprompt == true && Clock.currentTimeMillis() >= repromptGrantedUntil) {
@@ -174,6 +192,14 @@ fun CipherDetailScreen(
             detailViewModel.error?.let { err ->
                 Toast.error(err.removePrefix("detail=").ifBlank { t("error.generic") })
                 detailViewModel.ackError()
+            }
+        }
+
+        // ADR 0125: one-shot conversion success toast.
+        LaunchedEffect(detailViewModel.convertMessage) {
+            detailViewModel.convertMessage?.let { msg ->
+                Toast.success(msg)
+                detailViewModel.ackConvertMessage()
             }
         }
 
@@ -705,6 +731,10 @@ fun CipherDetailScreen(
                                 showReprompt = false
                                 repromptPw = ""
                                 repromptError = false
+                                if (convertPendingReprompt) {
+                                    convertPendingReprompt = false
+                                    showConvert = true
+                                }
                             } else {
                                 repromptError = true
                             }
@@ -718,6 +748,24 @@ fun CipherDetailScreen(
             dismissButton = {
                 TextButton(onClick = { showReprompt = false; repromptPw = ""; repromptError = false }) {
                     Text(t("common.cancel"))
+                }
+            },
+        )
+    }
+
+    // ADR 0125: cipher type conversion picker.
+    if (showConvert) {
+        ConvertCipherDialog(
+            currentType = detailViewModel.state?.typeTag ?: "login",
+            working = converting,
+            onDismiss = { showConvert = false },
+            onConvert = { target ->
+                showConvert = false
+                converting = true
+                scope.launch {
+                    detailViewModel.convert(vault, cipherId, target)
+                    converting = false
+                    detailViewModel.load(vault, cipherId)
                 }
             },
         )
@@ -798,4 +846,91 @@ private fun InfoLine(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+/**
+ * ADR 0125 type-conversion picker. Legal targets only — the key kinds are
+ * absent by construction (the daemon refuses them), and the current type is
+ * filtered out per instance. Labels reuse the detail.type.* map.
+ */
+private val CONVERT_TARGETS = listOf(
+    "secureNote",
+    "card",
+    "identity",
+    "bankAccount",
+    "driversLicense",
+    "passport",
+    "login",
+)
+
+@Composable
+private fun ConvertCipherDialog(
+    currentType: String,
+    working: Boolean,
+    onDismiss: () -> Unit,
+    onConvert: (String) -> Unit,
+) {
+    var picked by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("convert.title")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(max = 420.dp),
+            ) {
+                Text(
+                    t("convert.intro"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    t("convert.targetLabel").uppercase(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CONVERT_TARGETS.filter { it != currentType }.forEach { tk ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { picked = tk }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = picked == tk,
+                            onClick = { picked = tk },
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            t("detail.type.$tk"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    t("convert.extensionNote"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = picked != null && !working,
+                onClick = { picked?.let(onConvert) },
+            ) {
+                Text(if (working) t("convert.working") else t("convert.confirm"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(t("common.cancel")) }
+        },
+    )
 }

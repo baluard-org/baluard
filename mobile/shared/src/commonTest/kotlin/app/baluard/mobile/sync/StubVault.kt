@@ -29,6 +29,21 @@ open class StubVault(
         return resolveResultJson
     }
 
+    // ADR 0125 conversion: records the payload, replays the configured
+    // report; null (the default) raises the daemon's key-target refusal so
+    // error-path tests see a plain-language message.
+    var lastConvertPayload: String? = null
+    open var convertReport: String? = null
+    override suspend fun `convertCipher`(payload: String): String {
+        calls += "convertCipher"
+        lastConvertPayload = payload
+        return convertReport ?: error("cannot convert into SSH key: an empty key is useless")
+    }
+
+    override suspend fun nudgeAfterTrackedMutation() {
+        calls += "nudgeAfterTrackedMutation"
+    }
+
     override suspend fun resolveConflictKeepBoth(): String {
         calls += "resolveConflictKeepBoth"
         return resolveResultJson

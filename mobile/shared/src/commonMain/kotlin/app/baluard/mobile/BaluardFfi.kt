@@ -68,6 +68,7 @@ interface MobileVaultInterface {
     suspend fun contactMarkVerified(pubkey: kotlin.String): kotlin.String
     suspend fun contactRemove(pubkey: kotlin.String): kotlin.String
     suspend fun contactsList(): kotlin.String
+    suspend fun convertCipher(payload: kotlin.String): kotlin.String
     suspend fun createFolder(payload: kotlin.String): kotlin.String
     suspend fun createTag(name: kotlin.String): kotlin.String
     suspend fun deleteCipher(id: kotlin.String)
@@ -136,6 +137,7 @@ interface MobileVaultInterface {
     suspend fun myContactCard(): kotlin.String
     suspend fun myRole(): kotlin.String
     suspend fun noticesList(refreshTransport: kotlin.Boolean): kotlin.String
+    suspend fun nudgeAfterTrackedMutation()
     suspend fun openSharedContact(revealB64: kotlin.String): kotlin.String
     suspend fun outboxEntries(outboxId: kotlin.String): kotlin.String
     suspend fun outboxForget(outboxId: kotlin.String)
@@ -277,6 +279,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun contactMarkVerified(pubkey: kotlin.String): kotlin.String
     override suspend fun contactRemove(pubkey: kotlin.String): kotlin.String
     override suspend fun contactsList(): kotlin.String
+    override suspend fun convertCipher(payload: kotlin.String): kotlin.String
     override suspend fun createFolder(payload: kotlin.String): kotlin.String
     override suspend fun createTag(name: kotlin.String): kotlin.String
     override suspend fun deleteCipher(id: kotlin.String)
@@ -345,6 +348,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun myContactCard(): kotlin.String
     override suspend fun myRole(): kotlin.String
     override suspend fun noticesList(refreshTransport: kotlin.Boolean): kotlin.String
+    override suspend fun nudgeAfterTrackedMutation()
     override suspend fun openSharedContact(revealB64: kotlin.String): kotlin.String
     override suspend fun outboxEntries(outboxId: kotlin.String): kotlin.String
     override suspend fun outboxForget(outboxId: kotlin.String)

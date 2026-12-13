@@ -10,7 +10,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import app.baluard.mobile.MobileVault
+import app.baluard.mobile.MobileVaultInterface
 import app.baluard.mobile.data.VaultRepository
+import app.baluard.mobile.i18n.t
 
 /**
  * Loads one decrypted cipher into a render-ready [DetailState]. Parses the
@@ -79,6 +81,35 @@ class CipherDetailViewModel(private val repo: VaultRepository) {
     fun clear() {
         state = null
         error = null
+    }
+
+    var convertMessage: String? by mutableStateOf(null)
+        private set
+
+    /**
+     * ADR 0125 type conversion. [target] is the camelCase wire token; the
+     * reply is a labels-only move report whose `moves` count feeds the
+     * success toast. Reloads the entry and acks the message after display.
+     * Takes the FFI interface (not the concrete vault) so stubs can test it.
+     */
+    suspend fun convert(vault: MobileVaultInterface, id: String, target: String) {
+        try {
+            val report = vault.convertCipher(
+                "{\"id\":\"$id\",\"target\":\"$target\"}",
+            )
+            val moves = (Json.parseToJsonElement(report) as? JsonObject)
+                ?.get("moves") as? kotlinx.serialization.json.JsonArray
+            convertMessage = t("convert.success", moves?.size ?: 0)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.message
+        }
+    }
+
+    /** Consume the conversion toast after the screen surfaces it. */
+    fun ackConvertMessage() {
+        convertMessage = null
     }
 
     /** Login URIs live under uris: [{uri, matchStrategy}]. */
