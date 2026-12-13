@@ -1019,7 +1019,7 @@ export default function CipherDetail(props) {
                 <button
                   data-testid="detail-edit"
                   onClick={startEdit}
-                  class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                  class="py-3 px-5 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
                 >
                   <IconPencil class="w-4 h-4" />
                   {t("entry.edit")}
