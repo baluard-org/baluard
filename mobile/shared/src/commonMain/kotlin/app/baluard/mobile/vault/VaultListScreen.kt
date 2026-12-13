@@ -83,6 +83,7 @@ fun EntryListScreen(
     syncPhase: SyncPhase,
     pending: Boolean = false,
     onSyncClick: () -> Unit,
+    onSyncNudge: () -> Unit = {},
     onCipherClick: (String) -> Unit,
     onBack: () -> Unit = {},
     revision: Int = 0,
@@ -331,6 +332,7 @@ fun EntryListScreen(
                     confirmEmptyTrash = false
                     scope.launch {
                         val failed = listViewModel.emptyTrash(vault)
+                        onSyncNudge()
                         if (failed == 0) {
                             Toast.success(t("toast.trashEmptied"))
                         } else {

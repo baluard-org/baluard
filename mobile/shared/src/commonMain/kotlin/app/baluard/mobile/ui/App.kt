@@ -894,6 +894,7 @@ fun App(
                                     syncPhase = listSyncPhase,
                                     pending = pushPending,
                                     onSyncClick = { startSync(vault) { listSyncPhase = it } },
+                                    onSyncNudge = { notifyMutation() },
                                     onCipherClick = {
                                         detailOrigin = nav
                                         nav = Nav.Detail(it)
