@@ -422,6 +422,23 @@ pub fn append_notes(existing: &str, block: &str) -> String {
     format!("{existing}\n\n{block}")
 }
 
+/// First free name among `taken`: `base`, then `base_1`, `base_2`, ... Used
+/// both by conversion moves and by the update-path password salvage so a
+/// parked value can never collide into an existing field.
+pub fn unique_custom_field_name(taken: &[CustomField], base: &str) -> String {
+    let exists = |n: &str| taken.iter().any(|f| f.name == n);
+    if !exists(base) {
+        return base.to_string();
+    }
+    for n in 1.. {
+        let candidate = format!("{base}_{n}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

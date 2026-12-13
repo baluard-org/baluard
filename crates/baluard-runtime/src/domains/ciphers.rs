@@ -2207,6 +2207,65 @@ impl<'a> CiphersHandle<'a> {
 
         // Build merged input from existing + updates (proper PATCH semantics)
         // Distinguishes "key absent" from "key present with null"
+        // Login omission rules (ADR 0125 ruling): clients omit only what a
+        // stripped read never showed them, so an omitted password salvages
+        // into a Hidden field and an omitted seed inherits from the stored
+        // cipher; an explicit empty string still clears.
+        let mut new_custom_fields = match update.get("custom_fields") {
+            Some(v) => {
+                serde_json::from_value::<Vec<baluard_core::types::CustomField>>(v.clone())
+                    .unwrap_or_else(|e| {
+                        log::error!("custom_fields deser failed: {e}");
+                        existing_cipher.custom_fields.clone()
+                    })
+            }
+            None => existing_cipher.custom_fields.clone(),
+        };
+        let new_kind = match update.get("kind") {
+            None => existing_cipher.kind.clone(),
+            Some(v) => {
+                let mut parsed: baluard_core::types::CipherKind =
+                    serde_json::from_value(v.clone())
+                        .map_err(|e| format!("kind payload invalid: {e}"))?;
+                // A type swap here replaces the kind wholesale and drops
+                // the old fields; conversion is ADR 0125's dedicated flow.
+                if std::mem::discriminant(&parsed)
+                    != std::mem::discriminant(&existing_cipher.kind)
+                {
+                    return Err(
+                        "kind type change is not allowed via update".to_string(),
+                    );
+                }
+                if let (
+                    baluard_core::types::CipherKind::Login(new_login),
+                    baluard_core::types::CipherKind::Login(old_login),
+                ) = (&mut parsed, &existing_cipher.kind)
+                {
+                    let sent = |key: &str| {
+                        v.get("data").and_then(|d| d.get(key)).is_some()
+                    };
+                    if !sent("password")
+                        && let Some(old_password) =
+                            old_login.password.clone().filter(|p| !p.is_empty())
+                    {
+                        let name = baluard_core::vault::convert::unique_custom_field_name(
+                            &new_custom_fields,
+                            "Password",
+                        );
+                        new_custom_fields.push(baluard_core::types::CustomField {
+                            name,
+                            value: old_password,
+                            field_type: baluard_core::types::CustomFieldType::Hidden,
+                        });
+                        new_login.password = None;
+                    }
+                    if !sent("totp_uri") && old_login.totp_uri.is_some() {
+                        new_login.totp_uri = old_login.totp_uri.clone();
+                    }
+                }
+                parsed
+            }
+        };
         let input = baluard_core::types::CipherInput {
             name: update
                 .get("name")
@@ -2226,23 +2285,7 @@ impl<'a> CiphersHandle<'a> {
                     .or(existing_cipher.folder_id)
             },
             collection_id: None,
-            kind: match update.get("kind") {
-                None => existing_cipher.kind.clone(),
-                Some(v) => {
-                    let parsed: baluard_core::types::CipherKind = serde_json::from_value(v.clone())
-                        .map_err(|e| format!("kind payload invalid: {e}"))?;
-                    // A type swap here replaces the kind wholesale and drops
-                    // the old fields; conversion is ADR 0125's dedicated flow.
-                    if std::mem::discriminant(&parsed)
-                        != std::mem::discriminant(&existing_cipher.kind)
-                    {
-                        return Err(
-                            "kind type change is not allowed via update".to_string(),
-                        );
-                    }
-                    parsed
-                }
-            },
+            kind: new_kind,
             favorite: update
                 .get("favorite")
                 .and_then(|v| v.as_bool())
@@ -2259,18 +2302,7 @@ impl<'a> CiphersHandle<'a> {
                     .and_then(|v| v.as_str().map(String::from))
                     .or(existing_cipher.notes.clone())
             },
-            custom_fields: {
-                match update.get("custom_fields") {
-                    Some(v) => {
-                        serde_json::from_value::<Vec<baluard_core::types::CustomField>>(v.clone())
-                            .unwrap_or_else(|e| {
-                                log::error!("custom_fields deser failed: {e}");
-                                existing_cipher.custom_fields.clone()
-                            })
-                    }
-                    None => existing_cipher.custom_fields.clone(),
-                }
-            },
+            custom_fields: new_custom_fields,
             created_at: Some(existing_cipher.created_at),
             password_history: existing_cipher.password_history.clone(),
             attachments: existing_cipher.attachments.clone(),
@@ -2332,8 +2364,16 @@ impl<'a> CiphersHandle<'a> {
         let plan = baluard_core::vault::convert::plan_conversion(&c.kind, target, &date_label)
             .map_err(|r| r.message())?;
 
+        // Moved field names stay unique against the entry's own fields, so
+        // a like-named user field cannot collide with a parked value.
         let mut custom_fields = c.custom_fields.clone();
-        custom_fields.extend(plan.custom_fields);
+        for mut field in plan.custom_fields {
+            field.name = baluard_core::vault::convert::unique_custom_field_name(
+                &custom_fields,
+                &field.name,
+            );
+            custom_fields.push(field);
+        }
         let input = baluard_core::types::CipherInput {
             name: c.name.clone(),
             folder_id: c.folder_id,
@@ -4005,6 +4045,80 @@ mod totp_meta_tests {
         assert!(stored.contains("Converted from Login"));
         assert!(stored.contains("URI: https://bank.example"));
         assert!(state.ciphers().list_totp_meta().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_omitted_password_salvages_to_hidden_field() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"oldpw-1",
+                     "totp_uri":"otpauth://totp/bank"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        // Partial edit: no password key, no totp key.
+        let payload = format!(
+            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"new"}}}}}}"#
+        );
+        state.ciphers().update_cipher(&payload).await.unwrap();
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains(r#""password":null"#), "login password cleared: {stored}");
+        assert!(
+            stored.contains(r#""name":"Password","value":"oldpw-1","field_type":"Hidden""#),
+            "password salvaged as Hidden field: {stored}"
+        );
+        // Seed inherits: the edit could not have seen it (reads strip it).
+        assert!(stored.contains("otpauth://totp/bank"), "seed inherited: {stored}");
+    }
+
+    #[tokio::test]
+    async fn update_explicit_empty_password_clears_without_salvage() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"oldpw-2"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload = format!(
+            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"u","password":""}}}}}}"#
+        );
+        state.ciphers().update_cipher(&payload).await.unwrap();
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(!stored.contains(r#""name":"Password""#), "no salvage on explicit clear");
+    }
+
+    #[tokio::test]
+    async fn update_salvage_numbers_colliding_field_names() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","custom_fields":[{"name":"Password","value":"mine","field_type":"Hidden"}],"kind":{"type":"login","data":{
+                     "username":"u","password":"oldpw-3"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload = format!(
+            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"n"}}}}}}"#
+        );
+        state.ciphers().update_cipher(&payload).await.unwrap();
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(
+            stored.contains(r#""name":"Password_1","value":"oldpw-3""#),
+            "collision numbered: {stored}"
+        );
     }
 
     #[tokio::test]
