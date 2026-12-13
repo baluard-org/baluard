@@ -959,14 +959,6 @@ export default function CipherDetail(props) {
           <Show when={!foreign() && props.selectedCategory === "Archive"} fallback={
             <Show when={!foreign()}>
               <>
-                <button
-                  data-testid="detail-edit"
-                  onClick={startEdit}
-                  class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-                >
-                  <IconPencil class="w-4 h-4" />
-                  {t("entry.edit")}
-                </button>
                 <div class="relative" ref={actionsMenuRef}>
                   <button
                     data-testid="detail-more"
@@ -978,7 +970,7 @@ export default function CipherDetail(props) {
                     <IconDots class="w-4 h-4" />
                   </button>
                   <Show when={showActionsMenu()}>
-                    <div class="motion-dropdown motion-dropdown-right absolute right-0 bottom-full mb-1.5 bg-[var(--color-card)] border border-[var(--color-border)] rounded-xl shadow-2xl py-1.5 w-56 z-50 whitespace-nowrap overflow-hidden">
+                    <div class="motion-dropdown absolute left-0 bottom-full mb-1.5 bg-[var(--color-card)] border border-[var(--color-border)] rounded-xl shadow-2xl py-1.5 w-56 z-50 whitespace-nowrap overflow-hidden">
                       <div class="flex flex-col gap-0.5 px-1.5">
                         <button
                           data-testid="detail-convert"
@@ -1024,6 +1016,14 @@ export default function CipherDetail(props) {
                     </div>
                   </Show>
                 </div>
+                <button
+                  data-testid="detail-edit"
+                  onClick={startEdit}
+                  class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                >
+                  <IconPencil class="w-4 h-4" />
+                  {t("entry.edit")}
+                </button>
               </>
             </Show>
           }>

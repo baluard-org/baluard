@@ -182,6 +182,11 @@ describe("CipherDetail (Login)", () => {
     expect(menu.className).toContain("text-red-600");
     expect(menu.closest(".motion-dropdown")).toBeTruthy();
     expect(menu.closest(".motion-dropdown").contains(byTestId("detail-edit"))).toBe(false);
+    // Layout ruling: the overflow trigger sits far left, the primary edit
+    // button follows it and fills the remaining width to the right edge.
+    expect(
+      byTestId("detail-more").compareDocumentPosition(byTestId("detail-edit")) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
     unmount();
     cleanup();
   });
