@@ -9,6 +9,7 @@
     "dismiss": "Dispensar",
     "bytes": "bytes",
     "cancel": "Cancelar",
+    "moreActions": "Mais ações",
     "loading": "Carregando...",
     "processing": "Processando...",
     "keyringMissing": "O Desbloqueio Rápido precisa do serviço de chaveiro do sistema, que não está instalado. Instale-o com:",

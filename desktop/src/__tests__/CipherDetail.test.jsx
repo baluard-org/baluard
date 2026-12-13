@@ -149,12 +149,45 @@ describe("CipherDetail (Login)", () => {
     }
   });
 
-  it("footer puts the primary action right of the destructive one", () => {
-    // Accept/save/ok sits on the right edge; delete stays far left so the
-    // destructive target never neighbors the primary. Covers all three
-    // footer variants: normal, archive, trash.
+  it("footer keeps destructive actions out of the primary row", async () => {
+    // Normal view: edit is the only visible footer action; convert, share,
+    // archive and delete live behind the overflow trigger so the destructive
+    // target never neighbors the primary (ADR 0125 UI ruling). Archive and
+    // trash variants keep their direct buttons, primary rightmost.
+    const { container, unmount } = render(() => (
+      <CipherDetail
+        cipher={LOGIN_CIPHER}
+        setViewCipher={vi.fn()}
+        onEdit={vi.fn()}
+        selectedCategory={undefined}
+      />
+    ));
+    const byText = (key) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent.trim() === key
+      );
+    const byTestId = (id) => container.querySelector(`[data-testid="${id}"]`);
+    expect(byText("entry.edit")).toBeTruthy();
+    expect(byTestId("detail-more")).toBeTruthy();
+    // Menu closed: no destructive button is reachable.
+    expect(byTestId("detail-delete")).toBeNull();
+    fireEvent.click(byTestId("detail-more"));
+    // Signal writes flush on microtasks (ConfirmModalReactivity pattern).
+    await Promise.resolve();
+    await Promise.resolve();
+    const menu = byTestId("detail-delete");
+    expect(menu, "delete appears once the overflow opens").toBeTruthy();
+    // The destructive row is danger-styled and lives inside the dropdown
+    // subtree, never adjacent to the primary action.
+    expect(menu.className).toContain("text-red-600");
+    expect(menu.closest(".motion-dropdown")).toBeTruthy();
+    expect(menu.closest(".motion-dropdown").contains(byTestId("detail-edit"))).toBe(false);
+    unmount();
+    cleanup();
+  });
+
+  it("archive and trash footers keep primary right of the destructive one", () => {
     const cases = [
-      { selectedCategory: undefined, primary: "entry.edit", destructive: "entry.delete" },
       { selectedCategory: "Archive", primary: "entry.unarchive", destructive: "entry.delete" },
       { selectedCategory: "Trash", primary: "entry.restore", destructive: "entry.deletePermanently" },
     ];

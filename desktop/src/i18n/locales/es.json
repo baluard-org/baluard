@@ -970,6 +970,7 @@
     "dismiss": "Cerrar",
     "bytes": "bytes",
     "cancel": "Cancelar",
+    "moreActions": "Más acciones",
     "loading": "Cargando...",
     "processing": "Procesando...",
     "keyringMissing": "El desbloqueo rápido necesita el servicio de llavero del sistema, que no está instalado. Instálalo con:",

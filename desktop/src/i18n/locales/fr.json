@@ -9,6 +9,7 @@
     "dismiss": "Fermer",
     "bytes": "octets",
     "cancel": "Annuler",
+    "moreActions": "Plus d'actions",
     "loading": "Chargement...",
     "processing": "Traitement...",
     "keyringMissing": "Le déverrouillage rapide nécessite le service de trousseau système, qui n'est pas installé. Installez-le avec :",

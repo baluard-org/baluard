@@ -1,4 +1,4 @@
-import { createSignal, createEffect, createMemo, Show, For } from "solid-js";
+import { createSignal, createEffect, createMemo, onSettled, Show, For } from "solid-js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { cipherToFlat, optionLabel } from "../lib/cipherSchema.js";
 import { cipherCollectionId } from "../lib/filters.js";
@@ -12,7 +12,7 @@ import { SECTION_LABEL } from "../lib/helpers.js";
 import { buildAttachDownloadPayload } from "../lib/payload.js";
 import { looksLikeMarkdown } from "../lib/markdown.js";
 import MarkdownContent from "./MarkdownContent.jsx";
-import { IconX, IconCopy, IconCheck, IconLinkSimple, IconDownload, IconPencil, IconArchive, IconTrash, IconRefresh, IconFingerprint, IconEye, IconEyeOff, IconLock, IconNote } from "./Icon.jsx";
+import { IconX, IconCopy, IconCheck, IconLinkSimple, IconDownload, IconPencil, IconArchive, IconTrash, IconRefresh, IconFingerprint, IconEye, IconEyeOff, IconLock, IconNote, IconDots } from "./Icon.jsx";
 import ConvertCipherModal from "./ConvertCipherModal.jsx";
 import CopyableField from "./CopyableField.jsx";
 import TotpWidget, { totpSeedOf } from "./TotpWidget.jsx";
@@ -156,6 +156,17 @@ export default function CipherDetail(props) {
   const [copiedUriIdx, setCopiedUriIdx] = createSignal(null);
   const [showShare, setShowShare] = createSignal(false);
   const [showConvert, setShowConvert] = createSignal(false);
+  // Secondary actions (convert/share/archive/delete) collapsed behind one
+  // overflow trigger; edit stays the footer's primary button.
+  const [showActionsMenu, setShowActionsMenu] = createSignal(false);
+  let actionsMenuRef;
+  onSettled(() => {
+    const handler = (e) => {
+      if (actionsMenuRef && !actionsMenuRef.contains(e.target)) setShowActionsMenu(false);
+    };
+    document.addEventListener("click", handler);
+    return () => document.removeEventListener("click", handler);
+  });
   const [showNotesModal, setShowNotesModal] = createSignal(false);
   const [notesViewMode, setNotesViewMode] = createSignal("parsed"); // "parsed" | "code"
   const [copiedNotesAll, copyNotesAll] = useCopyFeedback();
@@ -936,7 +947,8 @@ export default function CipherDetail(props) {
         </div>
       </Show>
 
-      {/* Footer Details Action bar */}
+      {/* Footer Details Action bar: edit is primary; convert/share/archive/
+         delete collapse behind one overflow trigger (ADR 0125 UI ruling). */}
       <div class="p-6 bg-[var(--color-sidebar)] border-t border-[var(--color-border)] flex items-center justify-between gap-4">
         <Show when={foreign()}>
           <div class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] text-sm text-center border border-[var(--color-border)]">
@@ -946,56 +958,73 @@ export default function CipherDetail(props) {
         <Show when={!foreign() && props.selectedCategory === "Trash"} fallback={
           <Show when={!foreign() && props.selectedCategory === "Archive"} fallback={
             <Show when={!foreign()}>
-            <>
-              <button
-                data-testid="detail-delete"
-                onClick={() => props.onDelete?.(cipher().id)}
-                class="py-3 px-4 rounded-xl border font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] btn-active-red"
-              >
-                <IconTrash class="w-4 h-4" />
-                {t("entry.delete")}
-              </button>
-              <button
-                onClick={() => props.onArchive?.()}
-                class="py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] border border-[var(--color-border)] hover:bg-[var(--color-card)] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-              >
-                <IconArchive class="w-4 h-4" />
-                {t("entry.archive")}
-              </button>
-              <Show when={!foreign()}>
+              <>
                 <button
-                  onClick={() => setShowShare(true)}
-                  class="py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] border border-[var(--color-border)] hover:bg-[var(--color-card)] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                  data-testid="detail-edit"
+                  onClick={startEdit}
+                  class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
                 >
-                  <IconLinkSimple class="w-4 h-4" />
-                  {t("share.action")}
+                  <IconPencil class="w-4 h-4" />
+                  {t("entry.edit")}
                 </button>
-              </Show>
-              <Show when={!foreign()}>
-                <button
-                  data-testid="detail-convert"
-                  onClick={() => {
-                    if (repromptLocked()) {
-                      openReprompt(() => setShowConvert(true));
-                      return;
-                    }
-                    setShowConvert(true);
-                  }}
-                  class="py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] border border-[var(--color-border)] hover:bg-[var(--color-card)] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-                >
-                  <IconRefresh class="w-4 h-4" />
-                  {t("convert.action")}
-                </button>
-              </Show>
-              <button
-                data-testid="detail-edit"
-                onClick={startEdit}
-                class="flex-1 py-3 px-4 rounded-xl bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-[var(--color-primary-text)] font-extrabold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-              >
-                <IconPencil class="w-4 h-4" />
-                {t("entry.edit")}
-              </button>
-            </>
+                <div class="relative" ref={actionsMenuRef}>
+                  <button
+                    data-testid="detail-more"
+                    aria-label={t("common.moreActions")}
+                    title={t("common.moreActions")}
+                    onClick={(e) => { e.stopPropagation(); setShowActionsMenu(!showActionsMenu()); }}
+                    class="py-3 px-4 rounded-xl bg-[var(--color-sidebar)] text-[var(--color-muted)] border border-[var(--color-border)] hover:bg-[var(--color-card)] font-bold transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                  >
+                    <IconDots class="w-4 h-4" />
+                  </button>
+                  <Show when={showActionsMenu()}>
+                    <div class="motion-dropdown motion-dropdown-right absolute right-0 bottom-full mb-1.5 bg-[var(--color-card)] border border-[var(--color-border)] rounded-xl shadow-2xl py-1.5 w-56 z-50 whitespace-nowrap overflow-hidden">
+                      <div class="flex flex-col gap-0.5 px-1.5">
+                        <button
+                          data-testid="detail-convert"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            if (repromptLocked()) {
+                              openReprompt(() => setShowConvert(true));
+                              return;
+                            }
+                            setShowConvert(true);
+                          }}
+                          class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                        >
+                          <IconRefresh class="w-4 h-4" />
+                          {t("convert.action")}
+                        </button>
+                        <button
+                          onClick={() => { setShowActionsMenu(false); setShowShare(true); }}
+                          class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                        >
+                          <IconLinkSimple class="w-4 h-4" />
+                          {t("share.action")}
+                        </button>
+                        <button
+                          onClick={() => { setShowActionsMenu(false); props.onArchive?.(); }}
+                          class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                        >
+                          <IconArchive class="w-4 h-4" />
+                          {t("entry.archive")}
+                        </button>
+                      </div>
+                      <div class="border-t border-[var(--color-border)] my-1.5 mx-3"></div>
+                      <div class="flex flex-col gap-0.5 px-1.5">
+                        <button
+                          data-testid="detail-delete"
+                          onClick={() => { setShowActionsMenu(false); props.onDelete?.(cipher().id); }}
+                          class="w-full px-3 py-2 text-left text-xs font-bold text-red-600 hover:bg-red-50 rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                        >
+                          <IconTrash class="w-4 h-4" />
+                          {t("entry.delete")}
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                </div>
+              </>
             </Show>
           }>
             <button

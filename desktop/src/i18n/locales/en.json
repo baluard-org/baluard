@@ -9,6 +9,7 @@
     "dismiss": "Dismiss",
     "bytes": "bytes",
     "cancel": "Cancel",
+    "moreActions": "More actions",
     "loading": "Loading...",
     "processing": "Processing...",
     "keyringMissing": "Quick Unlock needs the system keyring service, which is not installed. Install it with:",
