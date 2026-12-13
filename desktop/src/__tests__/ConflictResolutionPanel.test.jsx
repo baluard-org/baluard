@@ -146,7 +146,10 @@ describe("ConflictResolutionPanel", () => {
     flush();
 
     const bodyText = document.querySelector('[role="alertdialog"]').textContent;
-    expect(bodyText).toContain("different type");
+    // Localized both-side type labels from the types.* keys (ADR 0125).
+    expect(bodyText).toContain("changed type on both devices");
+    expect(bodyText).toContain("Login here");
+    expect(bodyText).toContain("Secure Note there");
     // The field-chip section header "What changed" should NOT render.
     expect(bodyText).not.toContain("What changed");
   });

@@ -695,7 +695,7 @@
     "thisDevice": "este dispositivo",
     "otherDevice": "el otro dispositivo",
     "changedFields": "Lo que cambió",
-    "typeChanged": "El elemento se cambió a un tipo distinto en el otro dispositivo (por ejemplo, de inicio de sesión a nota).",
+    "typeChanged": "Este elemento cambió de tipo en los dos dispositivos: {localType} aquí, {remoteType} allí.",
     "whatDoesThisMean": "¿Qué significa esto?",
     "explanation": "Editaste esto en {local} y en {remote}. No podemos saber cuál es la correcta. Elige una versión, o guarda ambas para estar seguro.",
     "keepLocal": {

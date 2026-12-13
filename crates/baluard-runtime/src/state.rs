@@ -24,6 +24,12 @@ pub(crate) struct MaskedConflict {
     pub(crate) name: String,
     pub(crate) cipher_type: String,
     pub(crate) fields: Vec<MaskedField>,
+    /// Set when the conflict is a type change: the two side type tokens
+    /// (lowercase, matching the frontend `types.*` i18n keys). Type names
+    /// are not secrets; the values of the change stay masked.
+    pub(crate) type_changed: bool,
+    pub(crate) type_local: Option<String>,
+    pub(crate) type_remote: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -51,9 +57,14 @@ pub(crate) fn mask_conflict(
         "private_key",
         "passphrase",
     ];
+    let type_conflict = info
+        .conflicting_fields
+        .iter()
+        .find(|f| f.field_name == "type");
     let fields = info
         .conflicting_fields
         .iter()
+        .filter(|f| f.field_name != "type")
         .map(|f| {
             let key = f.field_name.clone();
             let sensitive = SENSITIVE_KEYS.iter().any(|s| key == *s)
@@ -70,6 +81,9 @@ pub(crate) fn mask_conflict(
         name: local.name.clone(),
         cipher_type: format!("{:?}", local.kind.cipher_type()).to_lowercase(),
         fields,
+        type_changed: type_conflict.is_some(),
+        type_local: Some(format!("{:?}", local.kind.cipher_type()).to_lowercase()),
+        type_remote: type_conflict.map(|f| f.remote_value.to_lowercase()),
     }
 }
 

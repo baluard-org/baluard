@@ -1336,6 +1336,23 @@ impl CipherKind {
             CipherKind::SigningKey(_) => CipherType::SigningKey,
         }
     }
+
+    /// The same variant with default (empty) data. Sync merge uses it as a
+    /// stand-in base when both sides converged on one kind from an older
+    /// base type, so the shared conversion merges instead of conflicting.
+    pub fn same_variant_default(&self) -> CipherKind {
+        match self {
+            CipherKind::Login(_) => CipherKind::Login(Default::default()),
+            CipherKind::SecureNote => CipherKind::SecureNote,
+            CipherKind::Card(_) => CipherKind::Card(Default::default()),
+            CipherKind::Identity(_) => CipherKind::Identity(Default::default()),
+            CipherKind::SshKey(_) => CipherKind::SshKey(Default::default()),
+            CipherKind::BankAccount(_) => CipherKind::BankAccount(Default::default()),
+            CipherKind::DriversLicense(_) => CipherKind::DriversLicense(Default::default()),
+            CipherKind::Passport(_) => CipherKind::Passport(Default::default()),
+            CipherKind::SigningKey(_) => CipherKind::SigningKey(Default::default()),
+        }
+    }
 }
 
 impl Default for CipherKind {

@@ -123,7 +123,10 @@ export default function ConflictResolutionPanel(props) {
             when={!conflicts.current()?.typeChanged}
             fallback={
               <div class="px-3 py-2.5 rounded-lg bg-amber-950/20 border border-amber-900/30 text-xs text-amber-200 leading-relaxed font-mono">
-                {t("conflict.typeChanged")}
+                {t("conflict.typeChanged", {
+                  localType: t(`types.${conflicts.current()?.typeLocal ?? "login"}`),
+                  remoteType: t(`types.${conflicts.current()?.typeRemote ?? "login"}`),
+                })}
               </div>
             }
           >

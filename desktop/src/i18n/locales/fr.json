@@ -376,7 +376,7 @@
     "thisDevice": "cet appareil",
     "otherDevice": "l'autre appareil",
     "changedFields": "Modifications",
-    "typeChanged": "L'élément a été changé en un type différent sur l'autre appareil (par exemple, d'un identifiant à une note).",
+    "typeChanged": "Cet élément a changé de type sur les deux appareils : {localType} ici, {remoteType} là.",
     "whatDoesThisMean": "Qu'est-ce que cela signifie ?",
     "explanation": "Vous avez modifié cet élément sur {local} et sur {remote}. Nous ne pouvons pas déterminer quelle version est la bonne. Choisissez-en une, ou conservez les deux par sécurité.",
     "keepLocal": {

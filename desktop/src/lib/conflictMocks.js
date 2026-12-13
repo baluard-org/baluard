@@ -27,6 +27,8 @@ export function mockSampleTypeChange() {
     name: "Bank login",
     cipherType: "login",
     typeChanged: true,
+    typeLocal: "login",
+    typeRemote: "secureNote",
     fields: [],
   });
 }

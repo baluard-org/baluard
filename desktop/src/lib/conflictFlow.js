@@ -39,8 +39,11 @@ export function toPendingConflict(body) {
     cipherId: body.cipher_id ?? "unknown",
     name: body.name ?? "This item",
     cipherType: body.cipher_type ?? "login",
-    // The daemon does not currently report a type-change; default false.
-    typeChanged: false,
+    // Type-change conflicts (ADR 0125): the daemon reports the two side
+    // type tokens (lowercase, matching the types.* i18n keys).
+    typeChanged: !!body.type_changed,
+    typeLocal: body.type_local ?? null,
+    typeRemote: body.type_remote ?? null,
     fields: Array.isArray(body.fields)
       ? body.fields.map((f) => ({
           key: f.key ?? f.label ?? "field",

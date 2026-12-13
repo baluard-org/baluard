@@ -760,7 +760,7 @@
     "thisDevice": "this device",
     "otherDevice": "the other device",
     "changedFields": "What changed",
-    "typeChanged": "The item was changed to a different type on the other device (for example, from a login to a note).",
+    "typeChanged": "This item changed type on both devices: {localType} here, {remoteType} there.",
     "whatDoesThisMean": "What does this mean?",
     "explanation": "You edited this on {local} and on {remote}. We can't tell which one is right. Pick a version, or keep both to be safe.",
     "keepLocal": {

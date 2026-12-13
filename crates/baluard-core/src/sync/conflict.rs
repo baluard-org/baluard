@@ -138,7 +138,21 @@ pub fn merge_ciphers(base: &CipherInput, local: &CipherInput, remote: &CipherInp
     );
 
     // Merge kind-specific data
-    match (&base.kind, &local.kind, &remote.kind) {
+    // Identical conversions (ADR 0125): both sides landed on one kind while
+    // the base held the old type. Per-field merges then compare against an
+    // empty base of that kind, so the shared conversion merges instead of
+    // raising a false type conflict.
+    let proxy_base_kind;
+    let base_kind = if std::mem::discriminant(&local.kind)
+        == std::mem::discriminant(&remote.kind)
+        && std::mem::discriminant(&base.kind) != std::mem::discriminant(&local.kind)
+    {
+        proxy_base_kind = local.kind.same_variant_default();
+        &proxy_base_kind
+    } else {
+        &base.kind
+    };
+    match (base_kind, &local.kind, &remote.kind) {
         // All three are Login: merge login fields
         (
             CipherKind::Login(base_login),
@@ -1333,6 +1347,58 @@ mod tests {
                 assert!(names.contains(&"totp_uri"));
             }
             MergeResult::Merged(_) => panic!("expected conflict for semantic group"),
+        }
+    }
+
+    /// ADR 0125: the same entry converted to the same type on both devices
+    /// must merge, not raise a false type conflict. The conversion blocks
+    /// are identical when the date labels match.
+    #[test]
+    fn identical_conversions_merge_clean() {
+        let base = base_input("Entry");
+        let mut local = base.clone();
+        local.kind = CipherKind::SecureNote;
+        local.notes = Some("----- Converted from Login on 2026-12-13 -----\nURI: https://a".into());
+        local.custom_fields = vec![crate::types::CustomField {
+            name: "Password (old)".into(),
+            value: "oldpw".into(),
+            field_type: crate::types::CustomFieldType::Hidden,
+        }];
+        let remote = local.clone();
+
+        match merge_ciphers(&base, &local, &remote) {
+            MergeResult::Merged(merged) => {
+                assert!(matches!(merged.kind, CipherKind::SecureNote));
+                assert!(merged.notes.as_deref().is_some_and(|n| n.contains("Converted from Login")));
+                assert_eq!(merged.custom_fields.len(), 1);
+            }
+            MergeResult::Conflict(info) => {
+                panic!("identical conversions must merge, not conflict: {info:?}")
+            }
+        }
+    }
+
+    /// ADR 0125: divergent conversions of one entry (login to a note here,
+    /// to a card there) surface as the plain type conflict.
+    #[test]
+    fn divergent_conversions_raise_type_conflict() {
+        let base = base_input("Entry");
+        let mut local = base.clone();
+        local.kind = CipherKind::SecureNote;
+        let mut remote = base.clone();
+        remote.kind = CipherKind::Card(crate::types::CardData::default());
+
+        match merge_ciphers(&base, &local, &remote) {
+            MergeResult::Conflict(info) => {
+                let type_conflict = info
+                    .conflicting_fields
+                    .iter()
+                    .find(|c| c.field_name == "type")
+                    .expect("type conflict raised");
+                assert_eq!(type_conflict.local_value, "SecureNote");
+                assert_eq!(type_conflict.remote_value, "Card");
+            }
+            MergeResult::Merged(_) => panic!("divergent conversions must conflict"),
         }
     }
 
