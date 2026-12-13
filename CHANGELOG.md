@@ -4,6 +4,15 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.19.0 - 2026-12-13
+
+- Desktop, CLI, and mobile: sync recovers on vaults whose history carried a broken merge. Some devices could get stuck forever refusing to sync (a repeated post-quantum downgrade error, or a fresh download failing with a policy violation) when vault history contained an interrupted device-key rotation. The bad merge is now verified in a way that lets every stuck device, and every future download, heal itself with a normal sync. No commands, no re-install.
+- Desktop and mobile: sync conflicts now show a decision screen instead of stalling. When two devices change the same entries, a panel names each entry and what changed on each side, and one pick resolves the whole set. A stuck "a conflict may be waiting" state with no visible panel is gone.
+- Mobile (Android): new-device approval works reliably. Requests no longer fail instantly on vaults with two or more devices enrolled, the other device's approval card shows Approve next to Deny (it previously rendered Deny only), both screens show how long the request still has, and the requesting screen tells you clearly to sync the other device. The code field now formats itself the same way both screens show it (caps with a dash in the middle), whatever you type.
+- Mobile (Android): provider sign-in with GitHub (and GitLab, Codeberg, Bitbucket) no longer fails with an API error on some devices. The in-app browser login worked; only the final token exchange was broken.
+- Mobile (Android): a pending approval survives a sync landing mid-approval (the request is matched after the sync, not before), sync no longer wedges in a hidden conflict state after an app restart mid-merge, and approval refuses safely when the vault's keys rotated mid-approval instead of writing stale state.
+- Desktop, CLI, and mobile: approval requests no longer hang when a sync lands while you are approving; the request is matched against the vault state after the sync, not before.
+
 ## 0.18.2 - 2026-12-11
 
 - Desktop, CLI, and mobile: fix fresh clones and phrase enrollment failing with `policy violation: device ... may not write meta/enrollments/<id>.proof` on vaults whose history carries an already-enrolled device's enrollment proof inside a regular commit. Existing clones kept syncing; only new devices joining such a vault were blocked.

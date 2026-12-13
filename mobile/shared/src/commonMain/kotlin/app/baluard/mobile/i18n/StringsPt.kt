@@ -793,7 +793,7 @@ internal val PT: Map<String, String> = mapOf(
     "settings.idle" to "Atualizado",
     "settings.aboutTitle" to "Sobre o Baluard",
     "settings.advanced" to "Avançado",
-    "settings.version" to "Baluard Mobile v0.18.2",
+    "settings.version" to "Baluard Mobile v0.19.0",
     "settings.aboutSubtitle" to "Gerenciador de senhas privado e criptografado • GPL-3.0-or-later",
     "conflict.title" to "Escolha qual versão manter",
     "conflict.body" to "\"{0}\" foi editado em dois dispositivos antes de sincronizar. Escolha a versão que deseja manter. A outra é substituída.",
