@@ -510,6 +510,7 @@ fun BaluardTextField(
     supportingText: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     mono: Boolean = false,
+    visualTransformation: VisualTransformation? = null,
 ) {
     // Keyed on isPassword: a field whose type flips to Hidden mid-edit
     // (custom fields) must drop back to masked, not keep a stale revealed
@@ -529,7 +530,12 @@ fun BaluardTextField(
         isError = isError,
         textStyle = LocalTextStyle.current.copy(fontFamily = if (mono) BaluardMono else LocalTextStyle.current.fontFamily),
         shape = RoundedCornerShape(12.dp),
-        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+        visualTransformation = when {
+            isPassword && passwordVisible -> VisualTransformation.None
+            isPassword -> PasswordVisualTransformation()
+            visualTransformation != null -> visualTransformation
+            else -> VisualTransformation.None
+        },
         leadingIcon = leadingIcon?.let {
             {
                 Icon(

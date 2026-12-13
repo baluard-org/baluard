@@ -116,6 +116,10 @@ import app.baluard.mobile.ui.components.cipherTypeTheme
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.E2eTags
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -1494,6 +1498,28 @@ private fun AskAccessDialog(
     )
 }
 
+// Displays the pairing code as the requester shows it: caps with a
+// dash after the first four characters. The field's value stays
+// normalized (uppercase, no dash), so approval matching is untouched.
+private val PairingCodeVisualTransformation = VisualTransformation { text ->
+    val raw = text.text.filter { it != '-' }.uppercase()
+    val out = StringBuilder(raw.length + 1)
+    raw.forEachIndexed { i, c ->
+        if (i == 4) out.append('-')
+        out.append(c)
+    }
+    TransformedText(
+        AnnotatedString(out.toString()),
+        object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int =
+                if (offset <= 4) offset else offset + 1
+
+            override fun transformedToOriginal(offset: Int): Int =
+                if (offset <= 4) offset else (offset - 1).coerceAtMost(raw.length)
+        },
+    )
+}
+
 @Composable
 private fun StandaloneApprovalsCard(
     vault: MobileVault,
@@ -1635,10 +1661,11 @@ private fun ApprovalRequestsCard(
         Spacer(Modifier.height(10.dp))
         BaluardTextField(
             value = code,
-            onValueChange = { code = it },
+            onValueChange = { code = it.filter { c -> c != '-' }.uppercase().take(8) },
             label = t("standaloneApproval.codePlaceholder"),
             mono = true,
             enabled = !busy,
+            visualTransformation = PairingCodeVisualTransformation,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
