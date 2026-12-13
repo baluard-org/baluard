@@ -2,6 +2,7 @@ package app.baluard.mobile.onboarding
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -168,8 +169,10 @@ fun EnrollDeviceScreen(
                     SelectionContainer {
                         Text(
                             text = displayCode,
+                            textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     Row(

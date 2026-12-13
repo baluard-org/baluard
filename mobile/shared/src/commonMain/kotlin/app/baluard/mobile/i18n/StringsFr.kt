@@ -1306,7 +1306,7 @@ internal val FR: Map<String, String> = mapOf(
     "deviceApproval.failed" to "Impossible d'approuver l'appareil.",
     "deviceApproval.requestFailed" to "Impossible d'envoyer la demande.",
     "deviceApproval.requestInProgress" to "Une autre demande est déjà en cours.",
-    "deviceApproval.requestButton" to "Approuver depuis un autre appareil (sans 24 mots)",
+    "deviceApproval.requestButton" to "Approuver depuis un autre appareil",
     "deviceApproval.waitingHint" to "Saisissez ce code et votre mot de passe maître sur un appareil déjà enrôlé :",
 "deviceApproval.syncHint" to "Synchronisez l’autre appareil pour voir la demande d’approbation.",
     "deviceApproval.expiresIn" to "Expire dans {0} s",
