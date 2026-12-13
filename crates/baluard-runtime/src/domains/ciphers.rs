@@ -2241,8 +2241,13 @@ impl<'a> CiphersHandle<'a> {
                     baluard_core::types::CipherKind::Login(old_login),
                 ) = (&mut parsed, &existing_cipher.kind)
                 {
+                    // null is omission, not clear: absent or null keys
+                    // salvage/inherit; only an explicit empty string clears
+                    // (ADR 0125 salvage ruling).
                     let sent = |key: &str| {
-                        v.get("data").and_then(|d| d.get(key)).is_some()
+                        v.get("data")
+                            .and_then(|d| d.get(key))
+                            .is_some_and(|x| !x.is_null())
                     };
                     if !sent("password")
                         && let Some(old_password) =
@@ -2359,6 +2364,11 @@ impl<'a> CiphersHandle<'a> {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
             _ => return Err("Entry not found or vault locked".to_string()),
         };
+        // G18 server-side: the desktop dialog challenges earlier; IPC and
+        // CLI callers must not bypass the reprompt (peer-review ruling).
+        if c.reprompt {
+            return Err("Reprompt-protected entry: open Baluard to edit".to_string());
+        }
 
         let date_label = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let plan = baluard_core::vault::convert::plan_conversion(&c.kind, target, &date_label)
@@ -4119,6 +4129,73 @@ mod totp_meta_tests {
             stored.contains(r#""name":"Password_1","value":"oldpw-3""#),
             "collision numbered: {stored}"
         );
+    }
+
+    #[tokio::test]
+    async fn convert_route_refuses_reprompt_entry() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Vault Root","reprompt":true,"kind":{"type":"login","data":{
+                     "username":"u","password":"oldpw-5"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let err = state
+            .ciphers()
+            .convert_cipher(&format!(r#"{{"id":"{id}","target":"secureNote"}}"#))
+            .await
+            .expect_err("reprompt entries refuse server-side convert");
+        assert!(err.contains("Reprompt-protected"), "refusal: {err}");
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains("\"login\""), "kind unchanged: {stored}");
+    }
+
+    #[tokio::test]
+    async fn update_null_password_salvages_like_omission() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"oldpw-6"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload = format!(
+            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"n","password":null}}}}}}"#
+        );
+        state.ciphers().update_cipher(&payload).await.unwrap();
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(
+            stored.contains(r#""name":"Password","value":"oldpw-6","field_type":"Hidden""#),
+            "null password salvages like an omission: {stored}"
+        );
+    }
+
+    #[tokio::test]
+    async fn update_null_seed_inherits_like_omission() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","totp_uri":"otpauth://totp/bank"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload = format!(
+            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"n","totp_uri":null}}}}}}"#
+        );
+        state.ciphers().update_cipher(&payload).await.unwrap();
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains("otpauth://totp/bank"), "null seed inherits: {stored}");
     }
 
     #[tokio::test]

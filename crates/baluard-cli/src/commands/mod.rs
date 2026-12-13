@@ -4783,6 +4783,10 @@ pub fn handle_convert(
                 CipherRead::Decrypted(c) => c,
                 CipherRead::Locked(_) => return Err("Cipher not found or vault locked".into()),
             };
+            // Same G18 refusal the daemon route returns.
+            if existing_cipher.reprompt {
+                return Err("Reprompt-protected entry: open Baluard to edit".into());
+            }
             let date_label = chrono::Utc::now().format("%Y-%m-%d").to_string();
             let plan = plan_conversion(&existing_cipher.kind, parsed_target, &date_label)
                 .map_err(|r| r.message())?;
