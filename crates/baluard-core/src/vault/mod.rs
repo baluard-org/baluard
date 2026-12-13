@@ -12,6 +12,7 @@ pub mod cipher;
 pub mod ciphers;
 pub mod collections;
 pub mod contacts;
+pub mod convert;
 pub mod creation;
 pub mod device_privkey;
 pub mod envelope;

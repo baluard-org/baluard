@@ -942,6 +942,7 @@ pub const DEVICE_LOCAL_ACTIONS: &[&str] = &[
 /// test keeps the complement honest.
 pub const TRACKED_ACTIONS: &[&str] = &[
     "cipher.clone",
+    "cipher.convert",
     "cipher.set_collection",
     "collections.catalog_set",
     "collections.create",

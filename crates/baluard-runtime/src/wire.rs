@@ -398,6 +398,18 @@ impl<'a> WireAdapter<'a> {
                 }
             }
 
+            "cipher.convert" => {
+                if payload.is_empty() {
+                    return Err(RuntimeError::Internal(
+                        ("Missing convert payload").into(),
+                    ));
+                }
+                match self.0.ciphers().convert_cipher(payload.as_str()).await {
+                    Ok(report) => Ok(WireReply { body: (report) }),
+                    Err(e) => Err(RuntimeError::Internal(e)),
+                }
+            }
+
             "packages.export" => {
                 let parsed: serde_json::Value = match serde_json::from_str(payload.as_str()) {
                     Ok(v) => v,

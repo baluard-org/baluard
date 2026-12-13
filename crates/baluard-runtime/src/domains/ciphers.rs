@@ -2292,6 +2292,78 @@ impl<'a> CiphersHandle<'a> {
         Ok(())
     }
 
+    /// Convert an entry into another type (ADR 0125). The core planner
+    /// refuses same-kind no-ops, signing-key sources, and passkey logins;
+    /// mapped fields land on the new kind, discrete values park in
+    /// Hidden/Text custom fields, and everything else appends to notes as
+    /// a labeled block. The reply carries labels only, never values.
+    pub async fn convert_cipher(&self, payload: &str) -> Result<String, String> {
+        let parsed: serde_json::Value = serde_json::from_str(payload)
+            .map_err(|e| format!("invalid payload: {e}"))?;
+        let id_str = parsed
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or("convert requires an entry id")?;
+        let target_s = parsed
+            .get("target")
+            .and_then(|v| v.as_str())
+            .ok_or("convert requires a target type")?;
+        let target = baluard_core::vault::convert::ConversionTarget::parse(target_s)?;
+
+        self.0.autosync.ensure_line_synced().await?;
+        let mut guard = self.0.inner.write().await;
+        let handle = guard.as_mut().ok_or("Vault not opened".to_string())?;
+        if !handle.is_unlocked() {
+            return Err("Vault is locked. Unlock first.".to_string());
+        }
+
+        let cipher_id =
+            uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
+        let existing = handle
+            .ciphers()
+            .get_cipher(cipher_id)
+            .map_err(|e| format!("{e}"))?;
+        let c = match existing {
+            baluard_core::vault::handle::CipherRead::Decrypted(c) => *c,
+            _ => return Err("Entry not found or vault locked".to_string()),
+        };
+
+        let date_label = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let plan = baluard_core::vault::convert::plan_conversion(&c.kind, target, &date_label)
+            .map_err(|r| r.message())?;
+
+        let mut custom_fields = c.custom_fields.clone();
+        custom_fields.extend(plan.custom_fields);
+        let input = baluard_core::types::CipherInput {
+            name: c.name.clone(),
+            folder_id: c.folder_id,
+            // Collection membership is rows on the collections table, not a
+            // cipher field; updates never touch it.
+            collection_id: None,
+            kind: plan.target_kind,
+            favorite: c.favorite,
+            reprompt: c.reprompt,
+            notes: Some(baluard_core::vault::convert::append_notes(
+                c.notes.as_deref().unwrap_or(""),
+                &plan.notes_block,
+            )),
+            custom_fields,
+            created_at: Some(c.created_at),
+            password_history: c.password_history.clone(),
+            attachments: c.attachments.clone(),
+            archived: c.archived,
+            tags: c.tags.clone(),
+        };
+
+        handle
+            .ciphers_mut()
+            .update_cipher(cipher_id, &input)
+            .map_err(|e| format!("{e}"))?;
+        let _ = handle.ciphers().rebuild_tag_index();
+        let report = serde_json::json!({ "id": id_str, "target": target_s, "moves": plan.moves });
+        Ok(report.to_string())
+    }
+
     /// Clone a cipher by ID (duplicate with new UUID, empty history).
     /// Append a fill origin to a login cipher's URI list when absent
     /// (autofill "Autofill & save"). Returns true when the cipher changed,
@@ -3890,5 +3962,86 @@ mod totp_meta_tests {
         );
         let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
         assert!(stored.contains("\"login\""), "stored kind is untouched");
+    }
+
+    async fn seeded_vault() -> (tempfile::TempDir, VaultState) {
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        state
+            .create_vault(r#"{"password":"convert-test-pass-1","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        (dir, state)
+    }
+
+    #[tokio::test]
+    async fn convert_login_to_secure_note_end_to_end() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","notes":"my old notes","kind":{"type":"login","data":{
+                     "username":"user@example.com","password":"bank-pass-1",
+                     "totp_uri":"otpauth://totp/bank","uris":[{"uri":"https://bank.example"}]}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let report = state
+            .ciphers()
+            .convert_cipher(&format!(r#"{{"id":"{id}","target":"secureNote"}}"#))
+            .await
+            .expect("converts");
+        // The report carries labels only, never values.
+        assert!(report.contains("TOTP seed"));
+        assert!(!report.contains("otpauth://"));
+        assert!(!report.contains("bank-pass-1"));
+
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains("\"secureNote\""), "kind swapped: {stored}");
+        assert!(stored.contains("TOTP seed (old)"));
+        assert!(stored.contains("Password (old)"));
+        assert!(stored.contains("my old notes"), "existing notes kept");
+        assert!(stored.contains("Converted from Login"));
+        assert!(stored.contains("URI: https://bank.example"));
+        assert!(state.ciphers().list_totp_meta().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn convert_route_rejects_unknown_target() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"bank-pass-1"}}}"#,
+            )
+            .await
+            .unwrap();
+        let err = state
+            .ciphers()
+            .convert_cipher(&format!(r#"{{"id":"{id}","target":"sshKey"}}"#))
+            .await
+            .unwrap_err();
+        assert!(err.contains("cannot convert"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn convert_route_refuses_same_kind() {
+        let (_dir, state) = seeded_vault().await;
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"bank-pass-1"}}}"#,
+            )
+            .await
+            .unwrap();
+        let err = state
+            .ciphers()
+            .convert_cipher(&format!(r#"{{"id":"{id}","target":"login"}}"#))
+            .await
+            .unwrap_err();
+        assert!(err.contains("already"), "{err}");
     }
 }
