@@ -1718,9 +1718,8 @@ impl<'a> SpacesHandle<'a> {
     }
 
     // ── S3-7a: Space Meta Key groundwork ──
-    // Both routes token-gated by the daemon's default-deny gate;
-    // space.prepare rides COVER_MUTATION_ACTIONS so autosync ships the
-    // store + wraps.
+    // Both routes token-gated by the daemon's default-deny gate; the
+    // post-success mutation followup ships the store + wraps.
 
     /// Mint (or idempotently refresh) the SMK store + per-member wraps.
     /// Admin-gated at the core layer.

@@ -4095,6 +4095,10 @@ mod tests {
     };
     use crate::proto::GatewayRequest;
     use crate::state::VaultState;
+    use baluard_runtime::bridge_policy::{
+        ActionClass, DEVICE_LOCAL_ACTIONS, READ_ACTIONS, SELF_SYNCED_ACTIONS, TRACKED_ACTIONS,
+        classify_action,
+    };
 
     /// P6: default-deny means an UNLISTED action requires a session token.
     /// This is the property that makes future routes safe by construction.
@@ -4238,6 +4242,119 @@ mod tests {
         ] {
             assert!(action_requires_session_token(a), "{a} must be gated");
         }
+    }
+
+    /// Mutation-class coverage: every dispatched action literal in this file
+    /// and wire.rs must land in exactly one classification table. A tracked
+    /// write missing from TRACKED_ACTIONS fails here instead of silently
+    /// skipping sync on every device; a stale table entry (renamed or
+    /// removed action) fails the same way.
+    #[test]
+    fn mutation_classes_cover_all_dispatched_actions() {
+        let src = concat!(
+            include_str!("handler.rs"),
+            "\n",
+            include_str!("../../baluard-runtime/src/wire.rs"),
+        );
+        // Strip comments so example actions in docs don't pollute the scan.
+        let mut cleaned = String::with_capacity(src.len());
+        for line in src.lines() {
+            let cut = line.find("//").unwrap_or(line.len());
+            cleaned.push_str(&line[..cut]);
+            cleaned.push('\n');
+        }
+
+        let mut actions: std::collections::BTreeSet<String> = Default::default();
+        // Action-shaped literals that are test fixtures, never dispatched.
+        const SCAN_IGNORE: &[&str] = &[
+            "..",
+            "not.an.action",
+            "vault.notes",
+            "baluard.vault",
+            "handler.rs",
+            "no.such.action",
+            "steal.enc",
+        ];
+        for line in cleaned.lines() {
+            let mut rest = line;
+            while let Some(open) = rest.find('"') {
+                rest = &rest[open + 1..];
+                let Some(close) = rest.find('"') else {
+                    break;
+                };
+                let lit = &rest[..close];
+                let looks_like_action = !SCAN_IGNORE.contains(&lit)
+                    && !lit.starts_with('.')
+                    && !lit.ends_with('.')
+                    && lit.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !lit.contains("..")
+                    && lit.contains('.')
+                    && lit.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '_'
+                    });
+                if looks_like_action {
+                    actions.insert(lit.to_string());
+                }
+                rest = &rest[close + 1..];
+            }
+        }
+        assert!(!actions.is_empty(), "scan found no action literals");
+
+        let tables: [(&str, &[&str]); 4] = [
+            ("READ", READ_ACTIONS),
+            ("TRACKED", TRACKED_ACTIONS),
+            ("SELF_SYNCED", SELF_SYNCED_ACTIONS),
+            ("DEVICE_LOCAL", DEVICE_LOCAL_ACTIONS),
+        ];
+        for a in &actions {
+            let mut hits: Vec<&str> = Vec::new();
+            for (name, table) in &tables {
+                if table.contains(&a.as_str()) {
+                    hits.push(name);
+                }
+            }
+            assert_eq!(
+                hits.len(),
+                1,
+                "{a} must be in exactly one mutation class, got {hits:?}"
+            );
+        }
+
+        // Stale-entry guard: every table entry must still be a dispatched
+        // action literal in this file or wire.rs.
+        for (name, table) in &tables {
+            for a in *table {
+                assert!(
+                    actions.contains(*a),
+                    "{name} entry {a} is not a dispatched action"
+                );
+            }
+        }
+
+        // Spot pins: the audit's original gaps must stay covered. A future
+        // edit that drops any of these fails here, not on a user's device.
+        for a in [
+            "collections.request_access",
+            "members.replace_device",
+            "passkey.store_registered",
+            "generator.history_add",
+            "contacts.import_card",
+            "device.revoke",
+            "vault.avatar.set",
+            "policies.set",
+        ] {
+            assert_eq!(
+                classify_action(a),
+                ActionClass::Tracked,
+                "{a} must stay classified Tracked"
+            );
+        }
+        assert_eq!(classify_action("vault.empty"), ActionClass::SelfSynced);
+        assert_eq!(
+            classify_action("vault.git_credentials_set"),
+            ActionClass::DeviceLocal
+        );
+        assert_eq!(classify_action("vault.get"), ActionClass::Read);
     }
 
     /// P6 coverage (§8: every action in exactly one token list). Scans this

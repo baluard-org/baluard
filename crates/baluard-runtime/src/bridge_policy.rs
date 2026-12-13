@@ -11,7 +11,6 @@
 
 use baluard_core::bridge::PairingId;
 use baluard_proto::{GatewayRequest, GatewayResponse};
-use zeroize::Zeroize;
 
 use crate::host::SharedVaultHost;
 use crate::state::SharedVaultState;
@@ -818,55 +817,348 @@ pub fn bridge_write_outside_decision_seven(
 }
 
 // ---------------------------------------------------------------------------
-// Post-mutation side effects (moved verbatim from the daemon's route_request
-// tail so the mobile dispatcher schedules cover commits and sync nudges
-// exactly like the socket path).
+// Post-mutation side effects. The daemon tail and the mobile helper share
+// one followup: after a successful action that wrote git-tracked content,
+// ship it on the standard cycle. Every action is classified explicitly in
+// the four tables below; the daemon's coverage test requires every
+// match-arm literal in wire.rs + handler.rs to land in exactly one class,
+// so a new mutating action cannot merge without declaring how it syncs.
 
-/// Tracked-file writes outside entries/: attachments live under
-/// entries/<id>/attachments, a password change rewrites the shared
-/// kek canary + keywrap, locale.save and space.set_purpose write
-/// settings-pub.json. Without cover they wait for a later listed
-/// mutation or a manual sync: the idle loop is pull-only, and a second
-/// device would keep the old canary.
-pub const COVER_MUTATION_ACTIONS: &[&str] = &[
-    "vault.attach_upload",
-    "vault.attach_delete",
-    "vault.change_password",
+/// Why an action exists in the request contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionClass {
+    /// Queries, ceremonies and exports: success writes no tracked content.
+    Read,
+    /// Success writes git-tracked vault content: the followup must ship it.
+    Tracked,
+    /// Runs its own commit+push cycle; the followup must stay out of the way.
+    SelfSynced,
+    /// Success writes only device-local state (never git-tracked).
+    DeviceLocal,
+}
+
+/// Actions whose success runs its own engine cycle: vault.empty's
+/// push_rewritten, approve_enroll's pull + commit_all + push, setup_sync's
+/// activation, and the user-driven push.
+pub const SELF_SYNCED_ACTIONS: &[&str] = &[
+    "sync.push",
+    "sync.now",
+    "sync.p2p.enable",
+    "sync.p2p.sync",
+    "vault.approve_enroll",
+    "vault.empty",
+    "vault.setup_sync",
+];
+
+/// Actions whose success writes only device-local state: session and unlock
+/// bookkeeping, keyring/keystore material, git config, pairing registries,
+/// provider tokens (vault registry), agent orchestration, and everything
+/// under paths::data_dir. Never git-tracked, so nudging would only arm a
+/// cycle that finds nothing to commit.
+pub const DEVICE_LOCAL_ACTIONS: &[&str] = &[
+    "agent.policy.get",
+    "agent.policy.set",
+    "agents.approve",
+    "agents.audit",
+    "agents.deny",
+    "agents.inject",
+    "agents.list",
+    "agents.mcp_call",
+    "agents.mcp_start",
+    "agents.pending",
+    "agents.pending_summary",
+    "agents.poll",
+    "agents.request",
+    "agents.revoke",
+    "agents.revoke_own",
+    "agents.run",
+    "agents.run_poll",
+    "agents.run_signal",
+    "agents.run_start",
+    "agents.set_yolo",
+    "bridge.config",
+    "bridge.list",
+    "bridge.pair_approve",
+    "bridge.pair_complete",
+    "bridge.pair_start",
+    "bridge.pending",
+    "bridge.reauth",
+    "bridge.revoke",
+    "bridge.unlock_request",
+    "bridge.unlock_request_take",
+    "favicon.backfill_cancel",
+    "favicon.backfill_start",
+    "git.git_hostkey_trust",
+    "provider.connect_pat",
+    "provider.connect_poll",
+    "provider.connect_start",
+    "provider.create_repo",
+    "provider.disconnect",
+    "provider.oauth_start_web",
+    "provider.oauth_status_web",
+    "ssh.generate_key",
+    "sync.disconnect",
+    "sync.init",
+    "sync.p2p.disable",
+    "sync.remote",
+    "sync.removal_notice",
+    "space.remote",
+    "system.prepare_update",
+    "vault.attach_ack",
+    "vault.attach_download",
+    "vault.biometric_disable",
+    "vault.biometric_enable",
+    "vault.biometric_unlock",
+    "vault.clone_finalize",
+    "vault.clone_progress",
+    "vault.clone_start",
+    "vault.create",
+    "vault.git_credentials_set",
+    "vault.hw_disable",
+    "vault.hw_enable",
+    "vault.hw_set_consent",
+    "vault.lock",
+    "vault.msg_ack",
+    "vault.msg_compact",
+    "vault.open",
+    "vault.pin_disable",
+    "vault.pin_enable",
+    "vault.pin_unlock",
+    "vault.remote_url",
+    "vault.unlock",
+    "vaults.close",
+    "vaults.detach",
+    "vaults.discard_orphan",
+    "vaults.lock_all",
+    "vaults.on_app_blur",
+    "vaults.register_local",
+    "vaults.set_active",
+    "vaults.switch",
+];
+
+/// Actions whose success writes git-tracked content (entries/, meta/**,
+/// collections rows, outbox registry, templates, policies). Everything not
+/// in a table is a read: there is no Read table on purpose, the coverage
+/// test keeps the complement honest.
+pub const TRACKED_ACTIONS: &[&str] = &[
+    "cipher.clone",
+    "cipher.set_collection",
+    "collections.catalog_set",
+    "collections.create",
+    "collections.delete",
+    "collections.grant",
+    "collections.rename",
+    "collections.request_access",
+    "collections.requests_approve",
+    "collections.requests_deny",
+    "collections.requests_withdraw",
+    "collections.revoke",
+    "collections.sweep",
+    "contacts.import_card",
+    "contacts.mark_verified",
+    "contacts.remove",
+    "device.revoke",
+    "folder.create",
+    "folder.delete",
+    "folder.rename",
+    "generator.history_add",
+    "generator.history_clear",
+    "groups.create",
+    "groups.delete",
+    "groups.member_add",
+    "groups.member_remove",
+    "groups.rename",
+    "join.introduce",
     "legacy.arm",
     "legacy.close",
+    "legacy.resend",
     "locale.save",
-    "space.set_purpose",
-    "space.convert_family",
-    "space.migrate",
-    "vault.add",
-    "vault.update",
-    "vault.delete",
-    "vault.archive",
-    "vault.unarchive",
-    "cipher.clone",
-    "packages.import",
-    "vault.import",
-    // Escrow swaps must reach the remote promptly: the ceremony tells the
-    // user the old phrase is dead, which is only true once it syncs.
-    "vault.rotate_recovery",
-    "vault.trash.restore",
-    "vault.trash.purge",
-    "folder.create",
-    "folder.rename",
-    "folder.delete",
-    "members.invite",
-    "members.remove",
-    "members.reset",
-    "members.transfer",
     "members.claim",
+    "members.contest_cancel",
+    "members.invite",
+    "members.leave",
+    "members.leave_approve",
+    "members.remove",
+    "members.replace_device",
+    "members.reset",
     "members.set_email",
     "members.set_minor",
     "members.set_role",
-    "members.leave",
-    // members.leave_list is a read query: no cover commit, no nudge.
-    "members.leave_approve",
-    "members.contest_cancel",
+    "members.transfer",
+    "outbox.forget",
+    "outbox.link",
+    "outbox.publish",
+    "outbox.resync",
+    "outbox.revoke",
+    "outbox.unpublish",
+    "packages.import",
+    "passkey.delete",
+    "passkey.rename",
+    "passkey.store_registered",
+    "policies.set",
+    "requests.approve",
+    "requests.deny",
+    "requests.stage",
+    "settings.set",
+    "space.convert_family",
+    "space.create",
+    "space.flip",
+    "space.kit_disable",
+    "space.kit_enable",
+    "space.migrate",
+    "space.prepare",
+    "space.rotate_root",
+    "space.set_purpose",
+    "space.settings_set",
+    "sync.conflict.resolve",
+    "sync.revoke",
+    "tag.create",
+    "tag.delete",
+    "tag.list",
+    "tag.rename",
+    "tag.rebuild_index",
+    "templates.create",
+    "templates.delete",
+    "vault.add",
+    "vault.approve_standalone",
+    "vault.archive",
+    "vault.attach_compact",
+    "vault.attach_delete",
+    "vault.attach_resolve",
+    "vault.attach_upload",
+    "vault.avatar.set",
+    "vault.begin_remote_enroll",
+    "vault.cancel_remote_enroll",
+    "vault.change_password",
+    "vault.delete",
+    "vault.deny_enroll",
+    "vault.deny_standalone",
+    "vault.enroll_with_phrase",
+    "vault.import",
     "vault.pq_rotate_epoch",
+    "vault.rotate_recovery",
+    "vault.trash.purge",
+    "vault.trash.restore",
+    "vault.unarchive",
+    "vault.update",
+    "vaults.copy_items",
+];
+
+pub fn classify_action(action: &str) -> ActionClass {
+    if TRACKED_ACTIONS.contains(&action) {
+        ActionClass::Tracked
+    } else if SELF_SYNCED_ACTIONS.contains(&action) {
+        ActionClass::SelfSynced
+    } else if DEVICE_LOCAL_ACTIONS.contains(&action) {
+        ActionClass::DeviceLocal
+    } else if READ_ACTIONS.contains(&action) {
+        ActionClass::Read
+    } else {
+        // Unlisted: treated as a read. The coverage test makes this state
+        // a build failure for real actions, so it only ever fires for
+        // dynamic strings that are not IPC actions.
+        ActionClass::Read
+    }
+}
+
+/// Queries, ceremonies and exports: success writes no tracked content.
+/// Explicit like the other classes — the coverage test classifies every
+/// dispatched action, so an unlisted tracked write fails the build.
+pub const READ_ACTIONS: &[&str] = &[
+    "access.review",
+    "activity.events",
+    "activity.refusals",
+    "activity.timeline",
+    "approvals.list",
+    "bridge.match",
+    "cipher.totp_code",
+    "collections.catalog_list",
+    "collections.list",
+    "collections.requests_list",
+    "collections.requests_mine",
+    "contacts.list",
+    "contacts.my_card",
+    "favicon.backfill_status",
+    "favicon.get",
+    "folder.list",
+    "generator.history_list",
+    "git.git_probe",
+    "groups.list",
+    "join.poll",
+    "legacy.contact_view",
+    "legacy.status",
+    "members.contest_status",
+    "members.leave_list",
+    "members.list",
+    "notices.list",
+    "outbox.entries",
+    "outbox.links",
+    "outbox.list",
+    "outbox.read",
+    "packages.export",
+    "passkey.challenge_assert",
+    "passkey.challenge_register",
+    "passkey.consume_assertion",
+    "passkey.finish_assert",
+    "passkey.finish_register",
+    "passkey.list",
+    "passkey.provider_assert",
+    "passkey.provider_register",
+    "passkey.verify",
+    "policies.list",
+    "provider.list",
+    "provider.repos",
+    "provider.status",
+    "provider.vault_repos",
+    "requests.list",
+    "reveals.export_contact",
+    "reveals.export_guest",
+    "reveals.open_contact",
+    "reveals.open_guest",
+    "settings.get",
+    "space.kit_status",
+    "space.settings",
+    "space.status",
+    "sync.autosync_status",
+    "sync.conflict",
+    "sync.diagnostics",
+    "sync.log",
+    "sync.p2p.status",
+    "sync.pull",
+    "sync.status",
+    "sync.status_json",
+    "templates.list",
+    "vault.active",
+    "vault.avatar.get",
+    "vault.attach_status",
+    "vault.biometric_status",
+    "vault.device_activity",
+    "vault.devices",
+    "vault.enroll_requests",
+    "vault.export",
+    "vault.get",
+    "vault.get_settings",
+    "vault.health",
+    "vault.hw_status",
+    "vault.info",
+    "vault.is_admin_device",
+    "vault.list",
+    "vault.list_archived",
+    "vault.list_full",
+    "vault.list_full_batch",
+    "vault.list_ids",
+    "vault.msg_status",
+    "vault.pin_status",
+    "vault.poll_remote_enroll",
+    "vault.pq_status",
+    "vault.recover_kit",
+    "vault.reprompt_verify",
+    "vault.standalone_requests",
+    "vault.trash.list",
+    "vaults.active",
+    "vaults.list",
+    "vaults.list_full_all",
+    "vault.search",
 ];
 
 /// Local device id for autosync nudges (thin wrapper over the core reader).
@@ -874,213 +1166,35 @@ pub fn first_device_id(vault_path: &std::path::Path) -> String {
     baluard_core::vault::device_privkey::local_device_id(vault_path)
 }
 
-/// Schedule a cover commit + arm auto-sync after successful vault mutations.
-pub async fn after_mutation(state: &SharedVaultState, action: &str, resp: &GatewayResponse) {
-    if !(resp.success && COVER_MUTATION_ACTIONS.contains(&action)) {
-        return;
+/// Everything a successful tracked write needs to reach its peers.
+/// `ship_remote_copies` gates the desktop-only legs: the privacy cover
+/// commit and the outbox live mirror with its second nudge. Mobile runs
+/// nudge-only until the mirror's battery cost on a phone is measured.
+pub async fn tracked_mutation_followup(state: &SharedVaultState, ship_remote_copies: bool) {
+    if ship_remote_copies {
+        state.schedule_cover_after_commit();
     }
-    state.schedule_cover_after_commit();
     let dn = first_device_id(&state.vault_path);
     state.autosync.nudge(dn).await;
-    // S2 IS-4b live mirror: re-publish every outboxed entry from the
-    // current cipher state (vault.delete/archive land as Locked and
-    // unpublish). Best-effort: a mirror failure must never fail the
-    // mutation the user just made.
-    if let Err(e) = state.spaces().outbox_resync().await {
-        log::warn!("[daemon] outbox mirror after {}: {e}", action);
-    }
-    // The resync writes the git-tracked outbox registry after the
-    // first nudge; a second nudge guarantees a cycle commits it.
-    let dn = first_device_id(&state.vault_path);
-    state.autosync.nudge(dn).await;
-}
-
-// ---------------------------------------------------------------------------
-// Mobile dispatcher: the second implementer of the bridge contract
-// (ADR 0114 work item 0, review B1). Maps the eleven allowlisted actions that
-// reach the dispatch step onto the same VaultState methods the daemon's
-// socket router uses; the other four allowlisted actions (bridge.match,
-// bridge.config, passkey.list, bridge.request_unlock) are intercepted by the
-// policy above and never arrive here. The mobile host constructs a
-// SharedVaultHost holding its VaultState and registers the vault in
-// VaultRegistry as merge-eligible, so the fan-out routes resolve. Unlike the
-// daemon, dispatch never refreshes the auto-lock timer (touch_activity): a
-// phone that locks mid-browse is the safer default.
-
-pub struct MobileDispatcher;
-
-impl BridgeDispatcher for MobileDispatcher {
-    async fn dispatch(&self, mut req: GatewayRequest, state: &SharedVaultState) -> GatewayResponse {
-        let resp = self.dispatch_inner(&mut req, state).await;
-        // Bridge payloads carry plaintext credentials (vault.add/update);
-        // mirror the daemon router's exit zeroization.
-        req.payload.zeroize();
-        resp
-    }
-}
-
-impl MobileDispatcher {
-    async fn dispatch_inner(
-        &self,
-        req: &mut GatewayRequest,
-        state: &SharedVaultState,
-    ) -> GatewayResponse {
-        match req.action.as_str() {
-            "vault.get" => {
-                if req.payload.is_empty() {
-                    return err_response("Missing cipher UUID in payload");
-                }
-                let (id, decrypt) = match serde_json::from_str::<serde_json::Value>(&req.payload) {
-                    Ok(v) => (
-                        v["id"].as_str().unwrap_or("").to_string(),
-                        v["decrypt"].as_bool().unwrap_or(false),
-                    ),
-                    Err(_) => (req.payload.clone(), false),
-                };
-                match state.ciphers().get_cipher(&id, decrypt).await {
-                    Ok(json) => ok_resp(json, None),
-                    Err(e) => err_response(e),
-                }
-            }
-            "vault.add" => {
-                if req.payload.is_empty() {
-                    return err_response("Missing cipher JSON in payload");
-                }
-                match state.ciphers().add_cipher(&req.payload).await {
-                    Ok(id) => ok_resp(id, None),
-                    Err(e) => err_response(e),
-                }
-            }
-            "vault.update" => {
-                if req.payload.is_empty() {
-                    return err_response("Missing update JSON in payload");
-                }
-                match state.ciphers().update_cipher(&req.payload).await {
-                    Ok(()) => ok_resp("updated", None),
-                    Err(e) => err_response(e),
-                }
-            }
-            "cipher.totp_code" => {
-                if req.payload.is_empty() {
-                    return err_response("Missing cipher UUID in payload");
-                }
-                // Wire shape is {id, url?, vault_slug?}; bare UUID kept for
-                // parity with the daemon route.
-                let id = serde_json::from_str::<serde_json::Value>(&req.payload)
-                    .ok()
-                    .and_then(|v| v["id"].as_str().map(str::to_string))
-                    .unwrap_or_else(|| req.payload.clone());
-                match state.ciphers().totp_code(&id).await {
-                    Ok(json) => ok_resp(json, None),
-                    Err(e) => err_response(e),
-                }
-            }
-            "generator.history_add" => {
-                match state.ciphers().generator_history_add(&req.payload).await {
-                    Ok(json) => ok_resp(json, None),
-                    Err(e) => err_response(e),
-                }
-            }
-            "generator.history_clear" => match state.ciphers().generator_history_clear().await {
-                Ok(()) => ok_resp("{}", None),
-                Err(e) => err_response(e),
-            },
-            "passkey.provider_register" => match provider_register_args(&req.payload) {
-                Ok((request_json, origin, cdj, cdh, uv)) => {
-                    if let Err(gate) = state.auth().uv_bridge_claim_allowed(uv).await {
-                        return err_response(gate);
-                    }
-                    match state
-                        .ciphers()
-                        .passkey_provider_register(
-                            &request_json,
-                            &origin,
-                            cdj.as_deref(),
-                            cdh.as_deref(),
-                            uv,
-                        )
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, None),
-                        Err(e) => err_response(e),
-                    }
-                }
-                Err(e) => err_response(e),
-            },
-            "passkey.provider_assert" => match provider_assert_args(&req.payload) {
-                Ok((request_json, origin, cred, cdj, cdh, uv)) => {
-                    if let Err(gate) = state.auth().uv_bridge_claim_allowed(uv).await {
-                        return err_response(gate);
-                    }
-                    match state
-                        .ciphers()
-                        .passkey_provider_assert(
-                            &request_json,
-                            &origin,
-                            &cred,
-                            cdj.as_deref(),
-                            cdh.as_deref(),
-                            uv,
-                        )
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, None),
-                        Err(e) => err_response(e),
-                    }
-                }
-                Err(e) => err_response(e),
-            },
-            "passkey.store_registered" => match store_registered_args(&req.payload) {
-                Ok((ceremony_id, cipher_id, new_login)) => {
-                    match state
-                        .ciphers()
-                        .passkey_store_registered(
-                            &ceremony_id,
-                            cipher_id.as_deref(),
-                            new_login.as_deref(),
-                        )
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, None),
-                        Err(e) => err_response(e),
-                    }
-                }
-                Err(e) => err_response(e),
-            },
-            "passkey.consume_assertion" => {
-                let ceremony_id = serde_json::from_str::<serde_json::Value>(&req.payload)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("ceremony_id")
-                            .and_then(|x| x.as_str())
-                            .map(String::from)
-                    })
-                    .unwrap_or_default();
-                if ceremony_id.is_empty() {
-                    err_response("Missing 'ceremony_id'")
-                } else {
-                    match state
-                        .ciphers()
-                        .passkey_consume_assertion(&ceremony_id)
-                        .await
-                    {
-                        Ok(json) => ok_resp(json, None),
-                        Err(e) => err_response(e),
-                    }
-                }
-            }
-            // Runtime equivalent of the daemon arm's lazy-activate backstop:
-            // idempotent, no-ops when already active, refuses a locked vault.
-            "sync.autosync_status" => {
-                state.sync().activate_autosync_after_remote().await;
-                let status = state.autosync.status().await;
-                match serde_json::to_string(&status) {
-                    Ok(json) => ok_resp(json, None),
-                    Err(e) => err_response(format!("JSON error: {e}")),
-                }
-            }
-            other => err_response(format!("Unknown action: {other}")),
+    if ship_remote_copies {
+        // S2 IS-4b live mirror: re-publish every outboxed entry from the
+        // current cipher state (vault.delete/archive land as Locked and
+        // unpublish). Best-effort: a mirror failure must never fail the
+        // mutation the user just made.
+        if let Err(e) = state.spaces().outbox_resync().await {
+            log::warn!("[mutation followup] outbox mirror: {e}");
         }
+        // The resync writes the git-tracked outbox registry after the
+        // first nudge; a second nudge guarantees a cycle commits it.
+        let dn = first_device_id(&state.vault_path);
+        state.autosync.nudge(dn).await;
+    }
+}
+
+/// Daemon route tail: fire the followup for successful tracked mutations.
+pub async fn after_mutation(state: &SharedVaultState, action: &str, resp: &GatewayResponse) {
+    if resp.success && classify_action(action) == ActionClass::Tracked {
+        tracked_mutation_followup(state, true).await;
     }
 }
 
@@ -1383,7 +1497,8 @@ pub fn hostname_of(url: &str) -> String {
 #[cfg(test)]
 mod policy_tests {
     use super::{
-        SlugScope, bridge_write_gated, bridge_write_outside_decision_seven, provider_assert_args,
+        BridgeDispatcher, GatewayRequest, GatewayResponse, SharedVaultState, SlugScope,
+        bridge_write_gated, bridge_write_outside_decision_seven, provider_assert_args,
         provider_register_args, slug_scope_kind, store_registered_args,
     };
 
@@ -1752,6 +1867,20 @@ mod policy_tests {
         assert!(kind_omits_or_shrinks_protected(Some(&uriless), Some(&keeps_empty)).is_none());
     }
 
+    /// Route-policy tests need a dispatcher that never fails: the rate cap
+    /// lives in route_bridge_request, ahead of any action mapping.
+    struct RouteStubDispatcher;
+
+    impl BridgeDispatcher for RouteStubDispatcher {
+        fn dispatch(
+            &self,
+            _req: GatewayRequest,
+            _state: &SharedVaultState,
+        ) -> impl std::future::Future<Output = GatewayResponse> + Send {
+            std::future::ready(super::ok_resp("{}", None))
+        }
+    }
+
     #[tokio::test]
     async fn f5_totp_code_capped_and_bridge_match_throttled_without_revoke() {
         use super::GatewayRequest;
@@ -1796,7 +1925,7 @@ mod policy_tests {
         };
 
         // 30 totp_code requests consume the read cap; 31st revokes the pairing.
-        let disp = crate::bridge_policy::MobileDispatcher;
+        let disp = RouteStubDispatcher;
         for _ in 0..baluard_core::bridge::token::READ_RATE_LIMIT_PER_MINUTE {
             let _ = super::route_bridge_request(
                 GatewayRequest {
@@ -2353,153 +2482,5 @@ mod mobile_dispatcher_tests {
         // and the response must not carry the vault session token.
         assert_eq!(stub.count(), 1);
         assert!(resp.session_token.is_empty(), "vault token must not leak");
-    }
-
-    // MobileDispatcher parity smoke: same fixtures as the daemon arms, both
-    // transports agree on the response shape.
-    #[tokio::test]
-    async fn mobile_dispatcher_matches_daemon_error_shapes() {
-        let sb = crate::test_support::lock_env();
-        let (host, id) = paired_vault(&sb).await;
-        let state = host.snapshot_target(None).await.unwrap().1;
-        let mobile = MobileDispatcher;
-
-        // Empty payload errors.
-        for action in ["vault.get", "vault.add", "vault.update", "cipher.totp_code"] {
-            let resp = mobile
-                .dispatch(
-                    GatewayRequest {
-                        action: action.into(),
-                        ..Default::default()
-                    },
-                    &state,
-                )
-                .await;
-            assert!(!resp.success, "{action} empty payload must fail");
-            assert!(!resp.error_message.is_empty());
-        }
-
-        // Unknown action fails closed.
-        let resp = mobile
-            .dispatch(
-                GatewayRequest {
-                    action: "vault.notes".into(),
-                    ..Default::default()
-                },
-                &state,
-            )
-            .await;
-        assert!(!resp.success && resp.error_message.contains("Unknown action"));
-
-        // Allowlist completeness: every non-intercepted allowlisted action
-        // must not fall into "Unknown action".
-        for action in baluard_core::bridge::BRIDGE_ALLOWED_ACTIONS {
-            if matches!(
-                *action,
-                "bridge.match" | "bridge.search" | "bridge.config" | "bridge.request_unlock" | "passkey.list"
-                    // BL0036: the re-auth proof exists only at the browser
-                    // bridge trust boundary; mobile's UV grant is the
-                    // system credential manager, never a password stamp.
-                    | "passkey.verify"
-            ) {
-                continue;
-            }
-            let resp = mobile
-                .dispatch(
-                    GatewayRequest {
-                        action: (*action).into(),
-                        payload: "{}".into(),
-                        ..Default::default()
-                    },
-                    &state,
-                )
-                .await;
-            assert!(
-                !resp.error_message.contains("Unknown action"),
-                "{action} must be mapped in MobileDispatcher"
-            );
-        }
-
-        // sync.autosync_status activates-then-reads without failing.
-        let resp = mobile
-            .dispatch(
-                GatewayRequest {
-                    action: "sync.autosync_status".into(),
-                    payload: "{}".into(),
-                    ..Default::default()
-                },
-                &state,
-            )
-            .await;
-        assert!(
-            resp.success,
-            "autosync_status must succeed: {:?}",
-            resp.error_message
-        );
-        let _ = id;
-    }
-
-    #[tokio::test]
-    async fn f23_mobile_dispatcher_enforces_uv_bridge_claim() {
-        let _env = crate::test_support::lock_env();
-        let dir = tempfile::tempdir().unwrap();
-        let (handle, _) =
-            baluard_core::vault::creation::VaultCreator::new(dir.path(), "pw", "mob-uv")
-                .kdf_profile(baluard_core::types::KdfProfile::MobileLow)
-                .initialize_git(false)
-                .execute()
-                .unwrap();
-        let state = Arc::new(crate::state::VaultState::new(handle.path.clone()));
-        state.open().await.unwrap();
-        state.unlock("pw").await.unwrap();
-        // Force the UV verification stamp stale.
-        state.auth().clear_uv_verification();
-
-        let mobile = MobileDispatcher;
-        for (action, payload) in [
-            (
-                "passkey.provider_register",
-                r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","user_verified":true}"#,
-            ),
-            (
-                "passkey.provider_assert",
-                r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","credential_id":"abc","user_verified":true}"#,
-            ),
-        ] {
-            let resp = mobile
-                .dispatch(
-                    GatewayRequest {
-                        action: action.into(),
-                        payload: payload.into(),
-                        ..Default::default()
-                    },
-                    &state,
-                )
-                .await;
-            assert!(
-                !resp.success && resp.error_message.contains("passkey:uv-required"),
-                "F23: {action} with uv=true and stale stamp must reject with passkey:uv-required, got: success={} err={}",
-                resp.success,
-                resp.error_message
-            );
-        }
-
-        // Control: fresh UV stamp passes the UV gate (fails only on dummy ceremony JSON).
-        state.auth().stamp_uv_verification();
-        let resp = mobile
-            .dispatch(
-                GatewayRequest {
-                    action: "passkey.provider_register".into(),
-                    payload: r#"{"request_json":"{\"rp\":{}}","origin":"https://rp.example","user_verified":true}"#.into(),
-                    ..Default::default()
-                },
-                &state,
-            )
-            .await;
-        assert!(
-            !resp.error_message.contains("passkey:uv-required"),
-            "F23: fresh UV stamp must clear passkey:uv-required gate, got: {}",
-            resp.error_message
-        );
     }
 }

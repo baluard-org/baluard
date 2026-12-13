@@ -494,11 +494,6 @@ impl<'a> AuthHandle<'a> {
         );
     }
 
-    #[cfg(test)]
-    pub(crate) fn clear_uv_verification(&self) {
-        self.0.uv_verified_at.store(0, Ordering::Relaxed);
-    }
-
     pub fn uv_verification_fresh(&self) -> bool {
         let stamped = self.0.uv_verified_at.load(Ordering::Relaxed);
         if stamped == 0 {
