@@ -2463,6 +2463,45 @@ mod mobile_dispatcher_tests {
     }
 
     #[tokio::test]
+    async fn bridge_update_cannot_swap_the_kind_type() {
+        let sb = crate::test_support::lock_env();
+        let (host, id) = paired_vault(&sb).await;
+        let active = host.get("t").await.unwrap();
+        active
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"bank-pass-1"}}}"#,
+            )
+            .await
+            .unwrap();
+        let cipher_id = active.ciphers().list_cipher_ids().await.unwrap()[0].clone();
+        let stub = StubDispatcher::new();
+        let payload = serde_json::json!({
+            "id": cipher_id,
+            "kind": { "type": "secureNote" }
+        })
+        .to_string();
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "vault.update".into(),
+                payload,
+                ..Default::default()
+            },
+            &host,
+            id,
+            &stub,
+        )
+        .await;
+        assert!(
+            !resp.success,
+            "kind-type swap via bridge must be refused: {}",
+            resp.error_message
+        );
+        assert_eq!(stub.count(), 0);
+    }
+
+    #[tokio::test]
     async fn vault_get_reaches_dispatcher_and_strips_session_token() {
         let sb = crate::test_support::lock_env();
         let (host, id) = paired_vault(&sb).await;

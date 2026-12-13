@@ -2226,12 +2226,23 @@ impl<'a> CiphersHandle<'a> {
                     .or(existing_cipher.folder_id)
             },
             collection_id: None,
-            kind: update
-                .get("kind")
-                .and_then(|v| {
-                    serde_json::from_value::<baluard_core::types::CipherKind>(v.clone()).ok()
-                })
-                .unwrap_or_else(|| existing_cipher.kind.clone()),
+            kind: match update.get("kind") {
+                None => existing_cipher.kind.clone(),
+                Some(v) => {
+                    let parsed: baluard_core::types::CipherKind = serde_json::from_value(v.clone())
+                        .map_err(|e| format!("kind payload invalid: {e}"))?;
+                    // A type swap here replaces the kind wholesale and drops
+                    // the old fields; conversion is ADR 0125's dedicated flow.
+                    if std::mem::discriminant(&parsed)
+                        != std::mem::discriminant(&existing_cipher.kind)
+                    {
+                        return Err(
+                            "kind type change is not allowed via update".to_string(),
+                        );
+                    }
+                    parsed
+                }
+            },
             favorite: update
                 .get("favorite")
                 .and_then(|v| v.as_bool())
@@ -3824,5 +3835,60 @@ mod totp_meta_tests {
 
         state.ciphers().archive_cipher(&id).await.unwrap();
         assert!(state.ciphers().list_totp_meta().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_cipher_refuses_malformed_kind_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        state
+            .create_vault(r#"{"password":"kind-fallback-test-pass-1","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"bank-pass-1"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload = format!(r#"{{"id":"{id}","name":"Renamed","kind":{{"type":123}}}}"#);
+        let err = state.ciphers().update_cipher(&payload).await;
+        assert!(
+            err.is_err(),
+            "malformed kind must fail the update, not fall back silently"
+        );
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains("\"login\""), "stored kind is untouched");
+    }
+
+    #[tokio::test]
+    async fn update_cipher_refuses_kind_type_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        state
+            .create_vault(r#"{"password":"kind-swap-test-pass-1","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        let id = state
+            .ciphers()
+            .add_cipher(
+                r#"{"name":"Bank","kind":{"type":"login","data":{
+                     "username":"u","password":"bank-pass-1"}}}"#,
+            )
+            .await
+            .unwrap();
+
+        let payload =
+            format!(r#"{{"id":"{id}","name":"Renamed","kind":{{"type":"secureNote"}}}}"#);
+        let err = state.ciphers().update_cipher(&payload).await;
+        assert!(
+            err.is_err(),
+            "kind-type change via generic update must be refused: {err:?}"
+        );
+        let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
+        assert!(stored.contains("\"login\""), "stored kind is untouched");
     }
 }
