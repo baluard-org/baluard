@@ -38,6 +38,7 @@ import platform.Security.SecAccessControlCreateWithFlags
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
+import platform.Security.errSecInteractionNotAllowed
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
 import platform.Security.errSecUserCanceled
@@ -89,21 +90,17 @@ actual class Biometric actual constructor() {
     actual fun isEnrolled(vaultKey: String): Boolean {
         if (!isAvailable()) return false
         val account = accountForVault(vaultKey)
-        // interactionNotAllowed skips any biometric UI when probing existence.
-        val probeCtx = LAContext().apply { interactionNotAllowed = true }
         return memScoped {
             val query = baseQuery(SERVICE_KEK, account) ?: return@memScoped false
-            val retainedCtx = CFBridgingRetain(probeCtx)
             try {
+                // Attributes-only query probes existence without triggering biometric UI.
                 CFDictionaryAddValue(query, kSecReturnAttributes, kCFBooleanTrue)
                 CFDictionaryAddValue(query, kSecMatchLimit, kSecMatchLimitOne)
-                CFDictionaryAddValue(query, kSecUseAuthenticationContext, retainedCtx)
                 val result = alloc<CFTypeRefVar>()
                 val status = SecItemCopyMatching(query, result.ptr)
                 if (result.value != null) CFRelease(result.value)
-                status == errSecSuccess
+                status == errSecSuccess || status == errSecInteractionNotAllowed
             } finally {
-                if (retainedCtx != null) CFRelease(retainedCtx)
                 CFRelease(query)
             }
         }

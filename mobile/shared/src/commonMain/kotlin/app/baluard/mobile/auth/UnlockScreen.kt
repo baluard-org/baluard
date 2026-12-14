@@ -64,6 +64,7 @@ fun UnlockScreen(
     var password by remember { mutableStateOf("") }
     var state by remember { mutableStateOf<AuthState>(AuthState.Init) }
     var phase by remember { mutableStateOf(UnlockPhase.Input) }
+    var enrollError by remember { mutableStateOf<String?>(null) }
     var showJoin by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val biometric = remember { Biometric() }
@@ -286,11 +287,20 @@ fun UnlockScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(14.dp))
+                        enrollError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
                         BaluardPrimaryButton(
                             text = t("login.enableBiometric"),
                             loading = phase == UnlockPhase.Enrolling,
                             leadingIcon = Icons.Default.Fingerprint,
                             onClick = {
+                                enrollError = null
                                 phase = UnlockPhase.Enrolling
                                 scope.launch {
                                     val kek = runCatching {
@@ -300,8 +310,8 @@ fun UnlockScreen(
                                     }.getOrNull()
                                     if (kek == null) {
                                         platformLogE("UnlockScreen", "enroll: KEK derivation returned null, aborting enroll")
-                                        phase = UnlockPhase.Input
-                                        finishUnlock()
+                                        enrollError = "Could not derive encryption key for quick unlock."
+                                        phase = UnlockPhase.EnrollOffer
                                         return@launch
                                     }
                                     biometric.enroll(
@@ -320,11 +330,14 @@ fun UnlockScreen(
                                         },
                                         onError = { code, err ->
                                             platformLogE("UnlockScreen", "biometric enroll failed: code=$code $err")
-                                            // Enrollment failed: quick unlock
-                                            // stays off; the vault IS unlocked.
                                             kek.fill(0)
-                                            phase = UnlockPhase.Input
-                                            finishUnlock()
+                                            if (code == 10) {
+                                                phase = UnlockPhase.Input
+                                                finishUnlock()
+                                            } else {
+                                                enrollError = "$err (code $code)"
+                                                phase = UnlockPhase.EnrollOffer
+                                            }
                                         },
                                     )
                                 }
