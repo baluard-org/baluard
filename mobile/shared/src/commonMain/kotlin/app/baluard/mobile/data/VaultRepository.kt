@@ -5,6 +5,7 @@ import app.baluard.mobile.MobileCatalogInput
 import app.baluard.mobile.MobileSyncStatus
 import app.baluard.mobile.MobileCreateResult
 import app.baluard.mobile.MobileVault
+import app.baluard.mobile.MobileVaultInterface
 import app.baluard.mobile.detail.str
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.json.Json
@@ -263,14 +264,14 @@ class VaultRepository {
 
     /** Generator history (display-capped, newest first). JSON array of
      * {value, kind, params, created_at}. */
-    suspend fun generatorHistoryList(vault: MobileVault): String = vault.generatorHistoryList()
+    suspend fun generatorHistoryList(vault: MobileVaultInterface): String = vault.generatorHistoryList()
 
     /** Persist one generated value. Payload {value, kind, params}; returns
      * the updated history list JSON. */
-    suspend fun generatorHistoryAdd(vault: MobileVault, payload: String): String =
+    suspend fun generatorHistoryAdd(vault: MobileVaultInterface, payload: String): String =
         vault.generatorHistoryAdd(payload)
 
-    suspend fun generatorHistoryClear(vault: MobileVault): Unit = vault.generatorHistoryClear()
+    suspend fun generatorHistoryClear(vault: MobileVaultInterface): Unit = vault.generatorHistoryClear()
 
     suspend fun openVault(path: String): MobileVault = uniffiOpenVault(path)
 
@@ -295,17 +296,17 @@ class VaultRepository {
         family: Boolean,
     ): MobileCreateResult = uniffiCreateVaultWithRecovery(path, displayName, password, deviceName, family)
 
-    suspend fun listCiphers(vault: MobileVault): List<MobileCipherMeta> = vault.listCiphers()
-    suspend fun getCipher(vault: MobileVault, id: String, decrypt: Boolean): String =
+    suspend fun listCiphers(vault: MobileVaultInterface): List<MobileCipherMeta> = vault.listCiphers()
+    suspend fun getCipher(vault: MobileVaultInterface, id: String, decrypt: Boolean): String =
         vault.getCipher(id, decrypt)
-    suspend fun addCipher(vault: MobileVault, payload: String): String = vault.addCipher(payload)
-    suspend fun updateCipher(vault: MobileVault, payload: String): Unit = vault.updateCipher(payload)
-    suspend fun convertCipher(vault: MobileVault, payload: String): String = vault.convertCipher(payload)
-    suspend fun deleteCipher(vault: MobileVault, id: String): Unit = vault.deleteCipher(id)
-    suspend fun totpCode(vault: MobileVault, id: String): String = vault.totpCode(id)
+    suspend fun addCipher(vault: MobileVaultInterface, payload: String): String = vault.addCipher(payload)
+    suspend fun updateCipher(vault: MobileVaultInterface, payload: String): Unit = vault.updateCipher(payload)
+    suspend fun convertCipher(vault: MobileVaultInterface, payload: String): String = vault.convertCipher(payload)
+    suspend fun deleteCipher(vault: MobileVaultInterface, id: String): Unit = vault.deleteCipher(id)
+    suspend fun totpCode(vault: MobileVaultInterface, id: String): String = vault.totpCode(id)
 
     suspend fun attachUpload(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         cipherId: String,
         filename: String,
         bytes: ByteArray,
@@ -319,7 +320,7 @@ class VaultRepository {
     }
 
     suspend fun attachDownload(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         cipherId: String,
         attachmentId: String,
     ): AttachmentDownloadResult {
@@ -340,7 +341,7 @@ class VaultRepository {
     }
 
     suspend fun attachDelete(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         cipherId: String,
         attachmentId: String,
     ) {
@@ -354,7 +355,7 @@ class VaultRepository {
     /** Read the shared attachments-line status for the cleanup
      * notice. Works on a locked vault (classification needs no keys).
      * Null fields mean the line carries nothing to show. */
-    suspend fun attachStatus(vault: MobileVault): AttachmentLineStatus {
+    suspend fun attachStatus(vault: MobileVaultInterface): AttachmentLineStatus {
         val raw = vault.attachStatus()
         val obj = Json.parseToJsonElement(raw).jsonObject
         val compaction = obj["compaction"]?.jsonObject
@@ -371,7 +372,7 @@ class VaultRepository {
 
     /** Acknowledge the offered line tip after the cleanup notice,
      * silencing it until the line is rewritten again. */
-    suspend fun attachAck(vault: MobileVault, tip: String) {
+    suspend fun attachAck(vault: MobileVaultInterface, tip: String) {
         vault.attachAck(tip)
     }
 
@@ -379,7 +380,7 @@ class VaultRepository {
      * rewritten history, delete this device's stale local copies of the
      * reclaimed envelopes, acknowledge the new tip, and release the
      * write lock. Entries are untouched. */
-    suspend fun attachResolve(vault: MobileVault): AttachmentResolveReport {
+    suspend fun attachResolve(vault: MobileVaultInterface): AttachmentResolveReport {
         val raw = vault.attachResolve()
         val obj = Json.parseToJsonElement(raw).jsonObject
         return AttachmentResolveReport(
@@ -390,7 +391,7 @@ class VaultRepository {
     /** Read the shared advisory message board status for the cleanup
      * notice. Works on a locked vault (classification needs no keys).
      * Null fields mean the board carries nothing to show. */
-    suspend fun msgBoardStatus(vault: MobileVault): MsgBoardStatus {
+    suspend fun msgBoardStatus(vault: MobileVaultInterface): MsgBoardStatus {
         val raw = vault.msgBoardStatus()
         val obj = Json.parseToJsonElement(raw).jsonObject
         val compaction = obj["compaction"]?.jsonObject
@@ -406,7 +407,7 @@ class VaultRepository {
 
     /** Acknowledge the offered board tip after the cleanup notice,
      * silencing it until the board is rewritten again. */
-    suspend fun msgBoardAck(vault: MobileVault, tip: String) {
+    suspend fun msgBoardAck(vault: MobileVaultInterface, tip: String) {
         vault.msgBoardAck(tip)
     }
 
@@ -414,7 +415,7 @@ class VaultRepository {
      * The daemon-side contract refuses when any entry is unreadable on
      * this device (shared vaults: owner/admin action) or when an upload
      * is still syncing. */
-    suspend fun attachCompact(vault: MobileVault): AttachmentCompactReport {
+    suspend fun attachCompact(vault: MobileVaultInterface): AttachmentCompactReport {
         val raw = vault.attachCompact("{}")
         val obj = Json.parseToJsonElement(raw).jsonObject
         return AttachmentCompactReport(
@@ -426,39 +427,39 @@ class VaultRepository {
 
     /** Generate an SSH keypair (ed25519 | ecdsa256). JSON {public_key,
      * fingerprint, private_key}. Formatted strings only. */
-    suspend fun sshGenerateKey(vault: MobileVault, keyType: String): String =
+    suspend fun sshGenerateKey(vault: MobileVaultInterface, keyType: String): String =
         vault.sshGenerateKey(keyType)
 
     /** Fetch a favicon for a URI or domain. Returns JSON {data, mime}, or ""
      * when the fetch_favicons setting is off or the fetch failed. */
-    suspend fun fetchFavicon(vault: MobileVault, domainOrUri: String): String =
+    suspend fun fetchFavicon(vault: MobileVaultInterface, domainOrUri: String): String =
         vault.fetchFavicon(domainOrUri)
 
     /** Vault diagnostics snapshot JSON (verdict, sync state, git position,
      * counts, and the shareable report text). Desktop sync.diagnostics
      * parity. */
-    suspend fun vaultDiagnostics(vault: MobileVault): Result<String> {
+    suspend fun vaultDiagnostics(vault: MobileVaultInterface): Result<String> {
         return runCatching { vault.vaultDiagnostics() }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     /** Start the batch site-icon backfill (desktop parity). Returns the
      * initial status JSON; fails when the setting is off or one is running. */
-    suspend fun faviconBackfillStart(vault: MobileVault): Result<String> {
+    suspend fun faviconBackfillStart(vault: MobileVaultInterface): Result<String> {
         return runCatching { vault.faviconBackfillStart() }
     }
 
     /** Backfill progress snapshot JSON (same shape start returns). */
-    fun faviconBackfillStatus(vault: MobileVault): String =
+    fun faviconBackfillStatus(vault: MobileVaultInterface): String =
         runCatching { vault.faviconBackfillStatus() }.getOrDefault("")
 
     /** Stop a running backfill; what completed before the stop keeps. */
-    fun faviconBackfillCancel(vault: MobileVault) {
+    fun faviconBackfillCancel(vault: MobileVaultInterface) {
         runCatching { vault.faviconBackfillCancel() }
     }
 
     /** All known tags (tag index) for autocomplete. */
-    suspend fun listTags(vault: MobileVault): List<String> {
+    suspend fun listTags(vault: MobileVaultInterface): List<String> {
         val raw = runCatching { vault.listTags() }.getOrNull() ?: return emptyList()
         val arr = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray
@@ -467,41 +468,41 @@ class VaultRepository {
     }
 
     /** Raw decrypted settings JSON (theme, lang, fetch_favicons, ...). */
-    suspend fun getSettings(vault: MobileVault): String? =
+    suspend fun getSettings(vault: MobileVaultInterface): String? =
         runCatching { vault.getSettings() }.getOrNull()
 
     /** Partial settings merge (daemon semantics: only provided keys change).
      * Returns false on FFI failure. */
-    suspend fun saveSettings(vault: MobileVault, payload: String): Boolean =
+    suspend fun saveSettings(vault: MobileVaultInterface, payload: String): Boolean =
         runCatching { vault.setSettings(payload) }.isSuccess
 
     /** Live auto-sync status (pending changes / state) for the
      * remove-from-device guard: removal requires idle + zero pending. */
-    suspend fun syncStatus(vault: MobileVault): MobileSyncStatus = vault.syncStatus()
+    suspend fun syncStatus(vault: MobileVaultInterface): MobileSyncStatus = vault.syncStatus()
 
     /** Configured Git remote URL for the vault, if any. */
-    suspend fun gitRemoteUrl(vault: MobileVault): String = vault.gitRemoteUrl()
+    suspend fun gitRemoteUrl(vault: MobileVaultInterface): String = vault.gitRemoteUrl()
 
     /** Entries with a TOTP seed (hub Authenticator card). */
-    suspend fun listTotp(vault: MobileVault): List<MobileCipherMeta> = vault.listTotpCiphers()
+    suspend fun listTotp(vault: MobileVaultInterface): List<MobileCipherMeta> = vault.listTotpCiphers()
 
     /** Archived entries (Archive card). */
-    suspend fun listArchived(vault: MobileVault): List<MobileCipherMeta> = vault.listArchivedCiphers()
+    suspend fun listArchived(vault: MobileVaultInterface): List<MobileCipherMeta> = vault.listArchivedCiphers()
 
     /** Trashed entries (Trash card). */
-    suspend fun listTrash(vault: MobileVault): List<MobileCipherMeta> = vault.listTrashCiphers()
+    suspend fun listTrash(vault: MobileVaultInterface): List<MobileCipherMeta> = vault.listTrashCiphers()
 
     /** Archive a cipher: hide from main list, search, and suggestions. */
-    suspend fun archiveCipher(vault: MobileVault, id: String) = vault.archiveCipher(id)
+    suspend fun archiveCipher(vault: MobileVaultInterface, id: String) = vault.archiveCipher(id)
 
     /** Unarchive a cipher: return it to the main list. */
-    suspend fun unarchiveCipher(vault: MobileVault, id: String) = vault.unarchiveCipher(id)
+    suspend fun unarchiveCipher(vault: MobileVaultInterface, id: String) = vault.unarchiveCipher(id)
 
     /** Restore a trashed cipher back to the active vault. */
-    suspend fun restoreCipher(vault: MobileVault, id: String) = vault.restoreCipher(id)
+    suspend fun restoreCipher(vault: MobileVaultInterface, id: String) = vault.restoreCipher(id)
 
     /** Folders as [{id, name, parent_id}] for the list filter. Empty when the vault has none. */
-    suspend fun listFolders(vault: MobileVault): List<MobileFolderInfo> {
+    suspend fun listFolders(vault: MobileVaultInterface): List<MobileFolderInfo> {
         val raw = vault.listFolders()
         val arr = kotlinx.serialization.json.Json.parseToJsonElement(raw)
             as? kotlinx.serialization.json.JsonArray ?: return emptyList()
@@ -524,30 +525,30 @@ class VaultRepository {
 
     /** Role-aware shared-collections list (raw JSON: managing devices
      * get grants arrays, members get openable rows only). */
-    suspend fun collectionsList(vault: MobileVault): String =
+    suspend fun collectionsList(vault: MobileVaultInterface): String =
         vault.collectionsList()
 
     /** Ask for access: {collection_id, access, note?} → {request_id}. */
-    suspend fun collectionRequestAccess(vault: MobileVault, payload: String): String =
+    suspend fun collectionRequestAccess(vault: MobileVaultInterface, payload: String): String =
         vault.collectionRequestAccess(payload)
 
     /** The caller's own pending asks (raw JSON). */
-    suspend fun collectionRequestsMine(vault: MobileVault): String =
+    suspend fun collectionRequestsMine(vault: MobileVaultInterface): String =
         vault.collectionRequestsMine()
-    suspend fun collectionRequestsList(vault: MobileVault): String =
+    suspend fun collectionRequestsList(vault: MobileVaultInterface): String =
         vault.collectionRequestsList()
 
     /** Withdraw a pending ask: {request_id}. */
-    suspend fun collectionRequestsWithdraw(vault: MobileVault, payload: String): String =
+    suspend fun collectionRequestsWithdraw(vault: MobileVaultInterface, payload: String): String =
         vault.collectionRequestsWithdraw(payload)
 
     /** Optional plaintext catalog (raw JSON). */
-    suspend fun collectionCatalogList(vault: MobileVault): String =
+    suspend fun collectionCatalogList(vault: MobileVaultInterface): String =
         vault.collectionCatalogList()
 
     /** Member-side join: {code, password, device_name} → {intro_code}. */
     suspend fun joinIntroduce(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         code: String,
         password: String,
         deviceName: String,
@@ -555,11 +556,11 @@ class VaultRepository {
     ): String = vault.joinIntroduce(code, password, deviceName, email)
 
     /** Join status poll: {introduced, approved}. */
-    suspend fun joinPoll(vault: MobileVault): String = vault.joinPoll()
+    suspend fun joinPoll(vault: MobileVaultInterface): String = vault.joinPoll()
 
     /** Parsed shared-collection rows for the home hub: members see only
      * rows they can open; names arrive decrypted. */
-    suspend fun listCollections(vault: MobileVault): List<MobileCollectionInfo> {
+    suspend fun listCollections(vault: MobileVaultInterface): List<MobileCollectionInfo> {
         val raw = runCatching { collectionsList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -580,12 +581,12 @@ class VaultRepository {
 
     /** Assign an entry to a shared collection (null unassigns). Same
      * grant and rank gates as the desktop move control. */
-    suspend fun setCollection(vault: MobileVault, cipherId: String, collectionId: String?): Unit =
+    suspend fun setCollection(vault: MobileVaultInterface, cipherId: String, collectionId: String?): Unit =
         vault.setCollection(cipherId, collectionId)
 
     /** Parsed own pending asks for the ask dialog: [{id, collection_id,
     * access, created_at}]. */
-    suspend fun listMyAsks(vault: MobileVault): List<MobileAskInfo> {
+    suspend fun listMyAsks(vault: MobileVaultInterface): List<MobileAskInfo> {
         val raw = runCatching { collectionRequestsMine(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -605,7 +606,7 @@ class VaultRepository {
     }
 
     /** Parsed catalog rows for the ask dialog picker. */
-    suspend fun listCatalog(vault: MobileVault): List<MobileCatalogEntry> {
+    suspend fun listCatalog(vault: MobileVaultInterface): List<MobileCatalogEntry> {
         val raw = runCatching { collectionCatalogList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -622,91 +623,91 @@ class VaultRepository {
 
     // ── §4.8-7 admin surfaces: same wrappers the desktop daemon routes.
 
-    suspend fun membersList(vault: MobileVault): String = vault.membersList()
-    suspend fun memberInvite(vault: MobileVault, payload: String): String =
+    suspend fun membersList(vault: MobileVaultInterface): String = vault.membersList()
+    suspend fun memberInvite(vault: MobileVaultInterface, payload: String): String =
         vault.memberInvite(payload)
     /** Change a member's role (admin surface; keywraps follow core-side). */
-    suspend fun memberSetRole(vault: MobileVault, memberId: String, role: String): String =
+    suspend fun memberSetRole(vault: MobileVaultInterface, memberId: String, role: String): String =
         vault.memberSetRole(memberId, role)
 
     // Level 2 contact check: rows carry the verification code both
     // sides compare out-of-band; verify records the match.
-    suspend fun contactsList(vault: MobileVault): String =
+    suspend fun contactsList(vault: MobileVaultInterface): String =
         vault.contactsList()
 
-    suspend fun myContactCard(vault: MobileVault): String =
+    suspend fun myContactCard(vault: MobileVaultInterface): String =
         vault.myContactCard()
 
-    suspend fun contactImportCard(vault: MobileVault, card: String): String =
+    suspend fun contactImportCard(vault: MobileVaultInterface, card: String): String =
         vault.contactImportCard(card)
 
-    suspend fun contactMarkVerified(vault: MobileVault, pubkey: String): String =
+    suspend fun contactMarkVerified(vault: MobileVaultInterface, pubkey: String): String =
         vault.contactMarkVerified(pubkey)
 
-    suspend fun contactRemove(vault: MobileVault, pubkey: String): String =
+    suspend fun contactRemove(vault: MobileVaultInterface, pubkey: String): String =
         vault.contactRemove(pubkey)
 
-    suspend fun myContactCardParsed(vault: MobileVault): Pair<String, String>? =
+    suspend fun myContactCardParsed(vault: MobileVaultInterface): Pair<String, String>? =
         runCatching { parseMyContactCard(vault.myContactCard()) }.getOrNull()
 
-    suspend fun contactsParsed(vault: MobileVault): List<MobileContactRow> =
+    suspend fun contactsParsed(vault: MobileVaultInterface): List<MobileContactRow> =
         runCatching { parseContacts(vault.contactsList()) }.getOrDefault(emptyList())
 
     // ── S2 IS-4b: outboxes (owner mirrors + recipient view-only links) ──
 
     suspend fun outboxPublish(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         outboxPath: String,
         cipherId: String,
         contactPubkey: String,
     ): String = vault.outboxPublish(outboxPath, cipherId, contactPubkey)
 
-    suspend fun outboxUnpublish(vault: MobileVault, outboxPath: String, cipherId: String): String =
+    suspend fun outboxUnpublish(vault: MobileVaultInterface, outboxPath: String, cipherId: String): String =
         vault.outboxUnpublish(outboxPath, cipherId)
 
-    suspend fun outboxRevoke(vault: MobileVault, outboxPath: String) =
+    suspend fun outboxRevoke(vault: MobileVaultInterface, outboxPath: String) =
         vault.outboxRevoke(outboxPath)
 
-    suspend fun outboxList(vault: MobileVault): List<MobileOwnerOutbox> =
+    suspend fun outboxList(vault: MobileVaultInterface): List<MobileOwnerOutbox> =
         parseOwnerOutboxes(vault.outboxList())
 
-    suspend fun outboxLink(vault: MobileVault, outboxPath: String): MobileOutboxLink? =
+    suspend fun outboxLink(vault: MobileVaultInterface, outboxPath: String): MobileOutboxLink? =
         runCatching {
             parseOutboxLinkObj(Json.parseToJsonElement(vault.outboxLink(outboxPath)).jsonObject)
         }.getOrNull()
 
-    suspend fun outboxLinks(vault: MobileVault): List<MobileOutboxLink> =
+    suspend fun outboxLinks(vault: MobileVaultInterface): List<MobileOutboxLink> =
         parseOutboxLinks(vault.outboxLinks())
 
-    suspend fun outboxForget(vault: MobileVault, outboxId: String) =
+    suspend fun outboxForget(vault: MobileVaultInterface, outboxId: String) =
         vault.outboxForget(outboxId)
 
-    suspend fun outboxEntries(vault: MobileVault, outboxId: String): List<MobileOutboxEntry> =
+    suspend fun outboxEntries(vault: MobileVaultInterface, outboxId: String): List<MobileOutboxEntry> =
         parseOutboxEntries(vault.outboxEntries(outboxId))
 
-    suspend fun outboxRead(vault: MobileVault, outboxId: String, cipherId: String): MobileOutboxEntry? =
+    suspend fun outboxRead(vault: MobileVaultInterface, outboxId: String, cipherId: String): MobileOutboxEntry? =
         runCatching {
             parseOutboxEntryObj(Json.parseToJsonElement(vault.outboxRead(outboxId, cipherId)).jsonObject)
         }.getOrNull()
 
-    suspend fun outboxResync(vault: MobileVault): Int =
+    suspend fun outboxResync(vault: MobileVaultInterface): Int =
         parseOutboxResyncCommittedCount(vault.outboxResync())
 
     /** Stage an out-of-band intro code into the join queue. */
-    suspend fun joinRequestsStage(vault: MobileVault, introCode: String): String =
+    suspend fun joinRequestsStage(vault: MobileVaultInterface, introCode: String): String =
         vault.joinRequestsStage(
             kotlinx.serialization.json.buildJsonObject {
                 put("intro_code", kotlinx.serialization.json.JsonPrimitive(introCode.trim()))
             }.toString(),
         )
-    suspend fun joinRequestsList(vault: MobileVault): String = vault.joinRequestsList()
-    suspend fun joinRequestsApprove(vault: MobileVault, reqId: String): String =
+    suspend fun joinRequestsList(vault: MobileVaultInterface): String = vault.joinRequestsList()
+    suspend fun joinRequestsApprove(vault: MobileVaultInterface, reqId: String): String =
         vault.joinRequestsApprove("{\"req_id\":\"$reqId\"}")
-    suspend fun joinRequestsDeny(vault: MobileVault, reqId: String): String =
+    suspend fun joinRequestsDeny(vault: MobileVaultInterface, reqId: String): String =
         vault.joinRequestsDeny("{\"req_id\":\"$reqId\"}")
 
     /** Pending standalone browser access requests (ADR 0119). */
-    suspend fun standaloneRequests(vault: MobileVault): MobileStandaloneRequestsState {
+    suspend fun standaloneRequests(vault: MobileVaultInterface): MobileStandaloneRequestsState {
         val raw = runCatching { vault.standaloneRequests() }.getOrNull()
             ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
         val obj = runCatching {
@@ -727,14 +728,14 @@ class VaultRepository {
         return MobileStandaloneRequestsState(canApprove = canApprove, requests = reqs)
     }
 
-    suspend fun approveStandalone(vault: MobileVault, code: String, password: String): String =
+    suspend fun approveStandalone(vault: MobileVaultInterface, code: String, password: String): String =
         vault.approveStandalone(code.trim(), password)
 
-    suspend fun denyStandalone(vault: MobileVault, reqId: String, epoch: Long): String =
+    suspend fun denyStandalone(vault: MobileVaultInterface, reqId: String, epoch: Long): String =
         vault.denyStandalone(reqId, epoch.toULong())
 
     /** Pending persistent device enrollment requests (ADR 0120). */
-    suspend fun enrollRequests(vault: MobileVault): MobileStandaloneRequestsState {
+    suspend fun enrollRequests(vault: MobileVaultInterface): MobileStandaloneRequestsState {
         val raw = runCatching { vault.enrollRequests() }.getOrNull()
             ?: return MobileStandaloneRequestsState(canApprove = false, requests = emptyList())
         val obj = runCatching {
@@ -755,10 +756,10 @@ class VaultRepository {
         return MobileStandaloneRequestsState(canApprove = canApprove, requests = reqs)
     }
 
-    suspend fun approveEnroll(vault: MobileVault, code: String, password: String): String =
+    suspend fun approveEnroll(vault: MobileVaultInterface, code: String, password: String): String =
         vault.approveEnroll(code.trim(), password)
 
-    suspend fun denyEnroll(vault: MobileVault, reqId: String, epoch: Long): String =
+    suspend fun denyEnroll(vault: MobileVaultInterface, reqId: String, epoch: Long): String =
         vault.denyEnroll(reqId, epoch.toULong())
 
     suspend fun beginRemoteEnroll(vaultPath: String, password: String, deviceName: String): Pair<MobileVault, String> {
@@ -777,7 +778,7 @@ class VaultRepository {
         }
     }
 
-    suspend fun pollRemoteEnroll(vault: MobileVault): String {
+    suspend fun pollRemoteEnroll(vault: MobileVaultInterface): String {
         val raw = vault.pollRemoteEnroll()
         val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
         return (obj["status"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "pending"
@@ -790,11 +791,11 @@ class VaultRepository {
     /** Grant collection access: {id, member_id, access, expires_at?}.
      * expires_at is an absolute epoch second (client clock conversion,
      * desktop F4 parity); absent = never. */
-    suspend fun collectionGrant(vault: MobileVault, payload: String): String =
+    suspend fun collectionGrant(vault: MobileVaultInterface, payload: String): String =
         vault.collectionGrant(payload)
 
     /** Revoke a member's collection access: {id, member_id}. */
-    suspend fun collectionRevoke(vault: MobileVault, payload: String): String =
+    suspend fun collectionRevoke(vault: MobileVaultInterface, payload: String): String =
         vault.collectionRevoke(payload)
 
     // ── §4.8-9 collection CRUD (admin): typed args at the FFI, the
@@ -802,19 +803,19 @@ class VaultRepository {
 
     /** The precise admin marker: this device holds the Root Key. True
      * even for zero-collection vaults where counting admin rows fails. */
-    suspend fun isAdminDevice(vault: MobileVault): Boolean =
+    suspend fun isAdminDevice(vault: MobileVaultInterface): Boolean =
         runCatching { vault.isAdminDevice() }.getOrDefault(false)
 
     /** This device's member role ("owner"|"admin"|"editor"|"viewer").
      * Role-gated UI gates on this: on a flipped Space an admin holds no
      * Root Key, so isAdminDevice is the wrong signal there. */
-    suspend fun myRole(vault: MobileVault): String =
+    suspend fun myRole(vault: MobileVaultInterface): String =
         runCatching { vault.myRole() }.getOrDefault("viewer")
 
     /** §6.5 Space policy: {space_invite_authority, allow_viewer_export,
      * guest_enabled, trash_policy, restore_policy}. Null on failure —
      * the caller toasts. */
-    suspend fun spaceSettingsGet(vault: MobileVault): MobileSpaceSettings? =
+    suspend fun spaceSettingsGet(vault: MobileVaultInterface): MobileSpaceSettings? =
         runCatching {
             val o = Json.parseToJsonElement(vault.spaceSettingsGet()).jsonObject
             MobileSpaceSettings(
@@ -837,7 +838,7 @@ class VaultRepository {
      * typed args reach the bridge, which builds the JSON payload.
      * restore_policy has no setter — v1 is single-valued (admins only). */
     suspend fun spaceSettingsSet(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         inviteAuthority: String? = null,
         allowViewerExport: Boolean? = null,
         guestEnabled: Boolean? = null,
@@ -857,7 +858,7 @@ class VaultRepository {
     /** Published advisory org policies (S4-6): knob -> recommended
      * value, empty map when nothing is published. Read-only hints
      * input; fail toward empty. */
-    suspend fun policiesList(vault: MobileVault): Map<String, String> =
+    suspend fun policiesList(vault: MobileVaultInterface): Map<String, String> =
         runCatching {
             val o = Json.parseToJsonElement(vault.policiesList()).jsonObject
             val policies = o["policies"]?.jsonObject ?: return@runCatching emptyMap()
@@ -871,7 +872,7 @@ class VaultRepository {
                 .toMap()
         }.getOrDefault(emptyMap())
 
-    suspend fun approvalsPending(vault: MobileVault): List<MobilePendingOp> =
+    suspend fun approvalsPending(vault: MobileVaultInterface): List<MobilePendingOp> =
         runCatching {
             val o = Json.parseToJsonElement(vault.approvalsList()).jsonObject
             (o["pending"]?.jsonArray ?: return@runCatching emptyList())
@@ -903,7 +904,7 @@ class VaultRepository {
 
     /** Team-shape readiness + state (S3-7b). Null on failure — the
      * caller toasts rather than rendering a half-card. */
-    suspend fun spaceStatus(vault: MobileVault): MobileSpaceStatus? =
+    suspend fun spaceStatus(vault: MobileVaultInterface): MobileSpaceStatus? =
         runCatching {
             val o = Json.parseToJsonElement(vault.spaceStatus()).jsonObject
             MobileSpaceStatus(
@@ -921,7 +922,7 @@ class VaultRepository {
 
     /** Mint/refresh member key wraps ahead of the flip. Null on
      * failure; the report lists members that still must sign in. */
-    suspend fun spacePrepare(vault: MobileVault): MobileSpacePrepare? =
+    suspend fun spacePrepare(vault: MobileVaultInterface): MobileSpacePrepare? =
         runCatching {
             val o = Json.parseToJsonElement(vault.spacePrepare()).jsonObject
             MobileSpacePrepare(
@@ -933,7 +934,7 @@ class VaultRepository {
 
     /** One-way flip to team shape. Throws on refusal — the caller
      * shows the daemon's plain-language error. */
-    suspend fun spaceFlip(vault: MobileVault): MobileSpaceFlip {
+    suspend fun spaceFlip(vault: MobileVaultInterface): MobileSpaceFlip {
         val o = Json.parseToJsonElement(vault.spaceFlip()).jsonObject
         return MobileSpaceFlip(
             alreadyFlipped = (o["already_flipped"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
@@ -945,7 +946,7 @@ class VaultRepository {
     }
 
     /** Convert an existing personal vault into a Family Space. */
-    suspend fun spaceConvertFamily(vault: MobileVault): MobileFamilyConvert {
+    suspend fun spaceConvertFamily(vault: MobileVaultInterface): MobileFamilyConvert {
         val o = Json.parseToJsonElement(vault.spaceConvertFamily()).jsonObject
         val kitEl = o["kit_phrase"]
         val kit = if (kitEl is kotlinx.serialization.json.JsonNull) null else (kitEl as? kotlinx.serialization.json.JsonPrimitive)?.content
@@ -960,7 +961,7 @@ class VaultRepository {
     // passes refresh_transport=false so no forge network runs).
 
     /** Needs-attention notices. Null on failure — the caller toasts. */
-    suspend fun noticesList(vault: MobileVault): List<MobileNotice> =
+    suspend fun noticesList(vault: MobileVaultInterface): List<MobileNotice> =
         runCatching {
             val o = Json.parseToJsonElement(vault.noticesList(false)).jsonObject
             val arr = o["notices"]?.jsonArray ?: emptyList()
@@ -977,7 +978,7 @@ class VaultRepository {
     /** This device's share events. The core emits chronological
      * (oldest-first); reversed here so the UI contract is newest-first.
      * Empty on failure. */
-    suspend fun activityEvents(vault: MobileVault, limit: ULong = 100u): List<MobileActivityRow> =
+    suspend fun activityEvents(vault: MobileVaultInterface, limit: ULong = 100u): List<MobileActivityRow> =
         runCatching {
             Json.parseToJsonElement(vault.activityEvents(limit)).jsonArray.mapNotNull { el ->
                 val r = el.jsonObject
@@ -992,7 +993,7 @@ class VaultRepository {
         }.getOrDefault(emptyList()).reversed()
 
     /** This device's refusal log lines. Empty on failure. */
-    suspend fun activityRefusals(vault: MobileVault, limit: ULong = 50u): List<String> =
+    suspend fun activityRefusals(vault: MobileVaultInterface, limit: ULong = 50u): List<String> =
         runCatching {
             Json.parseToJsonElement(vault.activityRefusals(limit)).jsonArray.mapNotNull { el ->
                 (el as? kotlinx.serialization.json.JsonPrimitive)?.content
@@ -1000,39 +1001,39 @@ class VaultRepository {
         }.getOrDefault(emptyList())
 
     /** Mint a collection → {id}. */
-    suspend fun collectionCreate(vault: MobileVault, name: String): String =
+    suspend fun collectionCreate(vault: MobileVaultInterface, name: String): String =
         vault.collectionCreate(name)
 
     /** Rename a collection → {ok: true}. */
-    suspend fun collectionRename(vault: MobileVault, id: String, name: String): String =
+    suspend fun collectionRename(vault: MobileVaultInterface, id: String, name: String): String =
         vault.collectionRename(id, name)
 
     /** Delete a collection (grants die with it; entries preserved). */
-    suspend fun collectionDelete(vault: MobileVault, id: String): String =
+    suspend fun collectionDelete(vault: MobileVaultInterface, id: String): String =
         vault.collectionDelete(id)
 
     /** Publish the request catalog: the given rows become askable by
      * name. An empty list clears the catalog (opt-out). */
-    suspend fun collectionCatalogSet(vault: MobileVault, entries: List<MobileCatalogInput>): String =
+    suspend fun collectionCatalogSet(vault: MobileVaultInterface, entries: List<MobileCatalogInput>): String =
         vault.collectionCatalogSet(entries)
     // §4.8-8 offboarding: the bridge builds the JSON payloads from typed
     // args, so the app never hand-escapes member ids.
-    suspend fun memberReset(vault: MobileVault, memberId: String): String =
+    suspend fun memberReset(vault: MobileVaultInterface, memberId: String): String =
         vault.memberReset(memberId)
 
     /** Stolen-device journey in one op; returns the report JSON whose
      * `invite_code` is one-time. */
     suspend fun memberReplaceDevice(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         memberId: String,
         revokeDevice: Boolean = true,
     ): String = vault.memberReplaceDevice(memberId, revokeDevice)
-    suspend fun memberTransfer(vault: MobileVault, memberId: String): String =
+    suspend fun memberTransfer(vault: MobileVaultInterface, memberId: String): String =
         vault.memberTransfer(memberId)
-    suspend fun memberClaim(vault: MobileVault, memberId: String): String =
+    suspend fun memberClaim(vault: MobileVaultInterface, memberId: String): String =
         vault.memberClaim(memberId)
     suspend fun memberRemove(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         memberIds: List<String>,
         offlineOverride: Boolean,
     ): String = vault.memberRemove(memberIds, offlineOverride)
@@ -1040,7 +1041,7 @@ class VaultRepository {
     /** Approve an access ask; access is the admin's final say (read or
      * write preset). Payload contract per the runtime wrapper. */
     suspend fun collectionRequestApprove(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         requestId: String,
         requesterMemberId: String,
         access: String,
@@ -1050,7 +1051,7 @@ class VaultRepository {
 
     /** Deny an access ask; the payload contract requires the requester id. */
     suspend fun collectionRequestDeny(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         requestId: String,
         requesterMemberId: String,
     ): String = vault.collectionRequestsDeny(
@@ -1059,7 +1060,7 @@ class VaultRepository {
 
     /** Parsed member rows for the People screen; tombstoned rows kept so
      * the UI can grey them out. */
-    suspend fun listMembers(vault: MobileVault): List<MobileMemberInfo> {
+    suspend fun listMembers(vault: MobileVaultInterface): List<MobileMemberInfo> {
         val raw = runCatching { membersList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -1147,7 +1148,7 @@ class VaultRepository {
     }.getOrNull()
 
     /** Parsed queued join introductions for the People screen. */
-    suspend fun listJoinRequests(vault: MobileVault): List<MobileJoinRequest> {
+    suspend fun listJoinRequests(vault: MobileVaultInterface): List<MobileJoinRequest> {
         val raw = runCatching { joinRequestsList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -1169,7 +1170,7 @@ class VaultRepository {
 
     /** Parsed access asks for the admin inbox; malformed count dropped —
      * the desktop inbox surfaces it, mobile keeps the rows. */
-    suspend fun listAccessAsks(vault: MobileVault): List<MobileAccessAsk> {
+    suspend fun listAccessAsks(vault: MobileVaultInterface): List<MobileAccessAsk> {
         val raw = runCatching { collectionRequestsList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -1197,7 +1198,7 @@ class VaultRepository {
      * collection list and every grants editor (review F2: the grants
      * array rides the same admin rows; re-fetching per collection was
      * an N+1 bridge round-trip pattern). */
-    suspend fun listCollectionsFull(vault: MobileVault): List<MobileCollectionFull> {
+    suspend fun listCollectionsFull(vault: MobileVaultInterface): List<MobileCollectionFull> {
         val raw = runCatching { collectionsList(vault) }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -1260,7 +1261,7 @@ class VaultRepository {
      * Returns {status, repo, provider}. Vault must be unlocked; a blank
      * [cloneUrl] lets the core create or reuse the repo by name. */
     suspend fun setupSync(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         provider: MobileProvider,
         repoName: String,
         cloneUrl: String? = null,
@@ -1268,21 +1269,21 @@ class VaultRepository {
 
     /** Custom remote: wire a user-supplied URL; credentials ride the
      *  device-local files stored via gitCredentialsSet. */
-    suspend fun setupSyncCustom(vault: MobileVault, cloneUrl: String): String =
+    suspend fun setupSyncCustom(vault: MobileVaultInterface, cloneUrl: String): String =
         vault.setupSyncCustom(cloneUrl)
 
     /** Local folder sync (ADR 0112): bare repo inside a SAF/iCloud mirror. */
-    suspend fun setupSyncFolder(vault: MobileVault, folderPath: String): String =
+    suspend fun setupSyncFolder(vault: MobileVaultInterface, folderPath: String): String =
         vault.setupSyncFolder(folderPath)
 
     /** P2P sync (ADR 0113): status, enable, disable, and peer sync. */
-    suspend fun p2pStatus(vault: MobileVault): String = vault.p2pStatus()
-    suspend fun p2pEnable(vault: MobileVault): String = vault.p2pEnable()
-    suspend fun p2pDisable(vault: MobileVault) = vault.p2pDisable()
-    suspend fun p2pSync(vault: MobileVault, peerNodeId: String): String = vault.p2pSync(peerNodeId)
+    suspend fun p2pStatus(vault: MobileVaultInterface): String = vault.p2pStatus()
+    suspend fun p2pEnable(vault: MobileVaultInterface): String = vault.p2pEnable()
+    suspend fun p2pDisable(vault: MobileVaultInterface) = vault.p2pDisable()
+    suspend fun p2pSync(vault: MobileVaultInterface, peerNodeId: String): String = vault.p2pSync(peerNodeId)
 
     /** Store the custom remote's credentials (device-local, 0600). */
-    suspend fun gitCredentialsSet(vault: MobileVault, payload: String): String =
+    suspend fun gitCredentialsSet(vault: MobileVaultInterface, payload: String): String =
         vault.gitCredentialsSet(payload)
 
     /** Test a remote URL with optional credentials; structured result. */
@@ -1324,58 +1325,58 @@ class VaultRepository {
     ): MobileVault = uniffiEnrollDeviceWithPhrase(vaultPath, masterPassword, recoveryPhrase, deviceName)
 
     /** Persist the vault auto-lock timeout token. */
-    suspend fun setVaultTimeout(vault: MobileVault, token: String) {
+    suspend fun setVaultTimeout(vault: MobileVaultInterface, token: String) {
         vault.setSettings("""{"vault_timeout": "$token"}""")
     }
 
     /** Import entries from an external password manager (G2). Returns the
      * daemon-shaped summary JSON {imported, skipped, folders_created, errors}. */
-    suspend fun importData(vault: MobileVault, format: String, data: ByteArray): String =
+    suspend fun importData(vault: MobileVaultInterface, format: String, data: ByteArray): String =
         vault.importData(format, data)
 
     /** Export every entry as UNENCRYPTED Bitwarden JSON/CSV (G2). */
-    suspend fun exportData(vault: MobileVault, format: String): String =
+    suspend fun exportData(vault: MobileVaultInterface, format: String): String =
         vault.exportData(format)
 
     /** Master-password re-prompt verification (G18): opens a temporary
      * handle and actually checks the password (unlock() short-circuits Ok
      * on an already-unlocked vault and would accept anything). Throws on
      * wrong password; returns the daemon's grant expiry (unix seconds). */
-    suspend fun repromptVerify(vault: MobileVault, masterPassword: String): ULong =
+    suspend fun repromptVerify(vault: MobileVaultInterface, masterPassword: String): ULong =
         vault.repromptVerify(masterPassword)
 
     // ── Security lifecycle (G3/G5/G6) ──
 
     /** Rotate the recovery phrase (D74). New 24-word JSON {phrase} out;
      * flipped Spaces refuse (use the kit). */
-    suspend fun rotateRecoveryPhrase(vault: MobileVault, oldPassword: String): String =
+    suspend fun rotateRecoveryPhrase(vault: MobileVaultInterface, oldPassword: String): String =
         vault.rotateRecoveryPhrase(oldPassword)
 
     /** Fleet snapshot JSON: {devices: [...], total}. */
-    suspend fun devicesList(vault: MobileVault): String =
+    suspend fun devicesList(vault: MobileVaultInterface): String =
         vault.devicesList()
 
     /** Revoke another device and rekey (heavy; busy-state the caller). */
-    suspend fun deviceRevoke(vault: MobileVault, deviceId: String): String =
+    suspend fun deviceRevoke(vault: MobileVaultInterface, deviceId: String): String =
         vault.deviceRevoke(deviceId)
 
     /** Kit status JSON {enabled}. */
-    suspend fun spaceKitStatus(vault: MobileVault): String =
+    suspend fun spaceKitStatus(vault: MobileVaultInterface): String =
         vault.spaceKitStatus()
 
     /** Enable the kit; {phrase} out, shown exactly once. May arm the
      * fixed-threshold approval (surfaces in the pending asks list). */
-    suspend fun spaceKitEnable(vault: MobileVault): String =
+    suspend fun spaceKitEnable(vault: MobileVaultInterface): String =
         vault.spaceKitEnable()
 
     /** Disable the kit; {removed} out. May arm the approval. */
-    suspend fun spaceKitDisable(vault: MobileVault): String =
+    suspend fun spaceKitDisable(vault: MobileVaultInterface): String =
         vault.spaceKitDisable()
 
     // ── G13: user groups ──
 
     /** Groups with member ids. */
-    suspend fun listGroups(vault: MobileVault): List<MobileGroupInfo> {
+    suspend fun listGroups(vault: MobileVaultInterface): List<MobileGroupInfo> {
         val raw = runCatching { vault.groupsList() }.getOrNull() ?: return emptyList()
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
@@ -1395,7 +1396,7 @@ class VaultRepository {
     }
 
     /** Create a group; returns the new id ("" on failure). */
-    suspend fun groupCreate(vault: MobileVault, name: String): String {
+    suspend fun groupCreate(vault: MobileVaultInterface, name: String): String {
         val raw = vault.groupCreate("""{"name":${kotlinx.serialization.json.JsonPrimitive(name)}}""")
         return runCatching {
             (kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject["id"]
@@ -1403,22 +1404,22 @@ class VaultRepository {
         }.getOrDefault("")
     }
 
-    suspend fun groupRename(vault: MobileVault, id: String, name: String) =
+    suspend fun groupRename(vault: MobileVaultInterface, id: String, name: String) =
         vault.groupRename("""{"id":"$id","name":${kotlinx.serialization.json.JsonPrimitive(name)}}""")
 
-    suspend fun groupDelete(vault: MobileVault, id: String) =
+    suspend fun groupDelete(vault: MobileVaultInterface, id: String) =
         vault.groupDelete("""{"id":"$id"}""")
 
-    suspend fun groupMemberAdd(vault: MobileVault, id: String, memberId: String) =
+    suspend fun groupMemberAdd(vault: MobileVaultInterface, id: String, memberId: String) =
         vault.groupMemberAdd("""{"id":"$id","member_id":"$memberId"}""")
 
-    suspend fun groupMemberRemove(vault: MobileVault, id: String, memberId: String) =
+    suspend fun groupMemberRemove(vault: MobileVaultInterface, id: String, memberId: String) =
         vault.groupMemberRemove("""{"id":"$id","member_id":"$memberId"}""")
 
     // ── G19: password health ──
 
     /** Decrypting pass over the whole vault; busy-state the caller. */
-    suspend fun healthReport(vault: MobileVault): MobileHealthReport {
+    suspend fun healthReport(vault: MobileVaultInterface): MobileHealthReport {
         val raw = vault.healthReport()
         val obj = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
         val pick: (String) -> List<MobileHealthFinding> = { key ->
@@ -1439,10 +1440,10 @@ class VaultRepository {
     // ── G21: vault avatar ──
 
     /** Base64 avatar ("" when none). */
-    suspend fun avatarGet(vault: MobileVault): String = vault.avatarGet()
+    suspend fun avatarGet(vault: MobileVaultInterface): String = vault.avatarGet()
 
     /** Set (b64 + ext from the whitelist) or remove (b64 empty). */
-    suspend fun avatarSet(vault: MobileVault, b64: String, ext: String) {
+    suspend fun avatarSet(vault: MobileVaultInterface, b64: String, ext: String) {
         if (b64.isEmpty()) {
             vault.avatarSet("""{"data":"","ext":"png"}""")
         } else {
@@ -1458,19 +1459,19 @@ class VaultRepository {
 
     /** One-shot shared package (S2 IS-3): imports the entry. b64 in,
      * import-summary JSON out. */
-    suspend fun importSharedPackage(vault: MobileVault, packageB64: String): String =
+    suspend fun importSharedPackage(vault: MobileVaultInterface, packageB64: String): String =
         vault.importSharedPackage(packageB64)
 
     /** Contact-key reveal (S2 IS-6): view-only, nothing added.
      * b64 in, OpenedReveal JSON out. */
-    suspend fun openSharedContact(vault: MobileVault, revealB64: String): String =
+    suspend fun openSharedContact(vault: MobileVaultInterface, revealB64: String): String =
         vault.openSharedContact(revealB64)
 
     /** Export half of the share round trip: seal one of this vault's
      * logins into a passphrase-guest .baluard-share file. Returns the
      * file's base64 and the passphrase that opens it (voice only). */
     suspend fun exportGuestReveal(
-        vault: MobileVault,
+        vault: MobileVaultInterface,
         cipherId: String,
         expiresAt: Long,
         includeTotp: Boolean,
@@ -1607,7 +1608,7 @@ fun vaultTimeoutMinutes(token: String): Long? =
     VaultRepository.vaultTimeoutPresets.firstOrNull { it.token == token }?.minutes
 
 /** Helper: read + normalize the vault auto-lock timeout token. */
-suspend fun vaultTimeoutToken(vault: MobileVault): String {
+suspend fun vaultTimeoutToken(vault: MobileVaultInterface): String {
     val json = runCatching { vault.getSettings() }.getOrNull()
         ?: return VaultRepository.DEFAULT_VAULT_TIMEOUT
     val raw = runCatching {

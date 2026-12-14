@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import app.baluard.mobile.MobileCipherMeta
 import app.baluard.mobile.MobileVault
+import app.baluard.mobile.MobileVaultInterface
 import app.baluard.mobile.data.MobileFolderInfo
 import app.baluard.mobile.data.MobileAskInfo
 import app.baluard.mobile.data.MobileCollectionInfo
@@ -110,7 +111,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
      * of every cipher type) so search matches inside entries, not just their
      * names. Passwords and key material stay out ([SEARCH_SKIP_KEYS]). */
     private val contentIndex = mutableMapOf<String, String>()
-    private var indexedVault: MobileVault? = null
+    private var indexedVault: MobileVaultInterface? = null
 
     /** id -> stored favicon bytes (null marker cached too; containsKey
      *  distinguishes "loaded, none stored" from "not loaded yet"). Wiped by
@@ -152,7 +153,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
      *  call this only for foreign-vault hits via [vault] = null-safe
      *  callers; the cache is keyed by id alone, so it is only fed from the
      *  owning vault's listings. */
-    suspend fun faviconFor(vault: MobileVault, id: String): ByteArray? {
+    suspend fun faviconFor(vault: MobileVaultInterface, id: String): ByteArray? {
         if (faviconCache.containsKey(id)) return faviconCache[id]
         val bytes = runCatching { repo.getCipher(vault, id, decrypt = true) }
             .getOrNull()
@@ -162,7 +163,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
     }
 
     /** Reload all slices from the runtime. Call after unlock + after mutations. */
-    suspend fun refresh(vault: MobileVault) {
+    suspend fun refresh(vault: MobileVaultInterface) {
         // A throw here used to kill the LaunchedEffect silently, leaving an
         // empty list with no signal (the empty-on-open bug report). Surface it.
         val gen = clearGen
@@ -207,7 +208,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
     }
 
     /** Re-read own asks after a submit or withdraw inside the dialog. */
-    suspend fun refreshMyAsks(vault: MobileVault) {
+    suspend fun refreshMyAsks(vault: MobileVaultInterface) {
         _myAsks.value = runCatching { repo.listMyAsks(vault) }.getOrDefault(emptyList())
     }
 
@@ -221,7 +222,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
      * calls it directly after invalidating. Builds into a local map and
      * swaps atomically: readers never see a half-populated index.
      */
-    suspend fun ensureContentIndex(vault: MobileVault) {
+    suspend fun ensureContentIndex(vault: MobileVaultInterface) {
         indexMutex.withLock {
             if (indexedVault === vault) return
             val fresh = HashMap<String, String>()
@@ -242,31 +243,31 @@ class VaultListViewModel(private val repo: VaultRepository) {
     }
 
     /** Reload just the TOTP slice. */
-    suspend fun loadTotp(vault: MobileVault) {
+    suspend fun loadTotp(vault: MobileVaultInterface) {
         _totp.value = runCatching { repo.listTotp(vault) }.getOrDefault(emptyList())
         invalidateContentIndex()
     }
 
     /** Reload the archived slice + active list (after unarchive). */
-    suspend fun loadArchived(vault: MobileVault) {
+    suspend fun loadArchived(vault: MobileVaultInterface) {
         _archived.value = runCatching { repo.listArchived(vault) }.getOrDefault(emptyList())
         _ciphers.value = runCatching { repo.listCiphers(vault) }.getOrDefault(emptyList())
         invalidateContentIndex()
     }
 
     /** Reload just the trash slice (after restore / purge). */
-    suspend fun loadTrash(vault: MobileVault) {
+    suspend fun loadTrash(vault: MobileVaultInterface) {
         _trash.value = runCatching { repo.listTrash(vault) }.getOrDefault(emptyList())
         invalidateContentIndex()
     }
 
-    suspend fun unarchive(vault: MobileVault, id: String): Boolean {
+    suspend fun unarchive(vault: MobileVaultInterface, id: String): Boolean {
         val ok = runCatching { repo.unarchiveCipher(vault, id) }.isSuccess
         loadArchived(vault)
         return ok
     }
 
-    suspend fun restore(vault: MobileVault, id: String): Boolean {
+    suspend fun restore(vault: MobileVaultInterface, id: String): Boolean {
         val ok = runCatching { repo.restoreCipher(vault, id) }.isSuccess
         if (!ok) return false
         loadTrash(vault)
@@ -279,7 +280,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
 
     /** Permanently delete every trashed entry. Returns how many entries
      * could not be deleted (partial failure keeps them in the list). */
-    suspend fun emptyTrash(vault: MobileVault): Int {
+    suspend fun emptyTrash(vault: MobileVaultInterface): Int {
         var failed = 0
         for (meta in _trash.value) {
             if (runCatching { repo.deleteCipher(vault, meta.id) }.isFailure) {
@@ -291,7 +292,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
     }
 
     /** Index the decryptable content of each entry in the slice into [out]. */
-    private suspend fun indexSliceInto(out: MutableMap<String, String>, vault: MobileVault, metas: List<MobileCipherMeta>) {
+    private suspend fun indexSliceInto(out: MutableMap<String, String>, vault: MobileVaultInterface, metas: List<MobileCipherMeta>) {
         for (meta in metas) {
             runCatching { repo.getCipher(vault, meta.id, decrypt = true) }
                 .getOrNull()
