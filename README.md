@@ -20,7 +20,7 @@ baluard-mcp     -> MCP agent server (loopback HTTP + stdio, per-read approval; A
 baluard-portable-launcher -> Windows portable launcher binary
 desktop/        -> Tauri v2 desktop app (SolidJS + Tailwind v4: all cipher types, sharing/family admin, backups, health, merged vault view)
 browser/        -> MV3 browser extension for Chromium and Firefox (paired companion, merged matches, inline autofill)
-mobile/        -> Kotlin Multiplatform / Compose app (Android shipped; iOS pending): multi-vault, sharing/family, biometric, autofill + accessibility fill, backups
+mobile/        -> Kotlin Multiplatform / Compose app (Android and iOS shipped): multi-vault, sharing/family, biometric, autofill + accessibility fill, backups
 ```
 
 ## Features

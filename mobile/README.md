@@ -2,12 +2,13 @@
 
 Compose Multiplatform (Android + iOS) client for Baluard.
 
-**Status: Android Phases 0-6 implemented, edit/create at desktop parity.** The Rust FFI layer, Kotlin ViewModels, Compose UI, and system autofill framework (with domain equivalence and app-to-web matching) are complete and verified. Verification on host builds includes Kotlin metadata compile and Android packaging via `just android-apk`. Phase 7 (iOS credential extension) and App Store packaging are next.
+**Status: Android and iOS shipped; the iOS app is live on the App Store as a public beta.** The Rust FFI layer, Kotlin ViewModels, Compose UI, and system autofill framework (with domain equivalence and app-to-web matching) are complete and verified. Verification on host builds includes Kotlin metadata compile and Android packaging via `just android-apk`; the iOS host builds with xtool.
 
 ## Structure
 
 - `shared/`: KMP module with Compose UI, ViewModels, `VaultRepository`, and generated UniFFI bindings
 - `androidApp/`: Android host application (single-Activity Compose host, `BaluardAutofillService`, `BaluardAccessibilityService`, `BaluardA11yTileService`, adaptive icons, Proguard/R8 rules)
+- `iosApp/`: iOS host application (`Baluard` app and the `BaluardAutoFill` credential provider extension, built with xtool)
 - `scripts/`: Binding generation and helper scripts (`regen-bindings.sh`, `build-android-apk.sh`)
 
 ## Build
@@ -32,8 +33,3 @@ just android-bindings     # Regenerate UniFFI bindings
 - **Multi-Vault**: Owner-prefixed vault slugs, per-vault clone directories, and home switch bar.
 - **Autofill**: System autofill provider via `BaluardAutofillService` in an isolated `:autofill` process. Inline IME suggestions with dropdown menu fallback, response-level authentication with transparent `AutofillActivity` biometric unlock, save prompt on submission prefilling the create form, and per-vault URI match strategy (Domain/Host/StartsWith/Exact/Regex/Never) with scheme isolation. Domain equivalence support includes bundled Bitwarden global groups and custom user groups. App-to-web autofill matching provides candidate reversal with trust-on-first-use per-app confirmation. Quick-settings tile accessibility fill (`BaluardA11yTileService` + `BaluardAccessibilityService`) covers apps and browsers without standard autofill support.
 - **i18n**: English, Spanish, French, and Portuguese translations (`mobile/shared/src/commonMain/kotlin/app/baluard/mobile/i18n/`).
-
-## Pending Work
-
-- iOS AutoFill Credential Provider extension (Phase 7)
-- App Store packaging
