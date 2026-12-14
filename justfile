@@ -1051,6 +1051,18 @@ build-ios-linux:
 	        p.write_bytes(plistlib.dumps(d))
 	    elif val != 'CHA7PJT9X2.app.baluard.shared':
 	        sys.exit(f'{p}: unexpected BaluardKeychainAccessGroup {val!r}')
+	# asc.py copies the profile wildcard CHA7PJT9X2.* verbatim into keychain-access-groups;
+	# iOS securityd requires the concrete group name in signed binary entitlements.
+	for ep in [
+	    Path('mobile/iosApp/xtool/ship-signing/entitlements.plist'),
+	    Path('mobile/iosApp/xtool/ship-signing/BaluardAutoFill-entitlements.plist'),
+	]:
+	    d = plistlib.loads(ep.read_bytes())
+	    groups = d.get('keychain-access-groups')
+	    if not isinstance(groups, list) or not any(g in ('CHA7PJT9X2.*', 'CHA7PJT9X2.app.baluard.shared') for g in groups):
+	        sys.exit(f'{ep}: unexpected keychain-access-groups {groups!r}')
+	    d['keychain-access-groups'] = ['CHA7PJT9X2.app.baluard.shared']
+	    ep.write_bytes(plistlib.dumps(d))
 	"
 	SIGN="--pem-file mobile/iosApp/xtool/ship-signing/key.pem --certificate-der-file mobile/iosApp/xtool/ship-signing/cert.der --team-name CHA7PJT9X2 --timestamp-url none"
 	rcodesign sign $SIGN --entitlements-xml-file mobile/iosApp/xtool/ship-signing/BaluardAutoFill-entitlements.plist mobile/iosApp/xtool/Baluard.app/PlugIns/BaluardAutoFill.appex
