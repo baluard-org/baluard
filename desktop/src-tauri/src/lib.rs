@@ -298,6 +298,7 @@ const DESKTOP_ALLOWED_ACTIONS: &[&str] = &[
     "vaults.list",
     "vaults.list_full_all",
     "cipher.set_collection",
+    "cipher.convert",
     "collections.create",
     "templates.create",
     "templates.list",
