@@ -746,6 +746,12 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
     func updateCipher(payload: String) async throws {
         try await withMappedErrors { try await inner.updateCipher(payload: payload) }
     }
+    func convertCipher(payload: String) async throws -> String {
+        try await withMappedErrors { try await inner.convertCipher(payload: payload) }
+    }
+    func nudgeAfterTrackedMutation() async throws {
+        try await withMappedErrors { try await inner.nudgeAfterTrackedMutation() }
+    }
     func vaultDiagnostics() async throws -> String {
         try await withMappedErrors { try await inner.vaultDiagnostics() }
     }
