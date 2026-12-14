@@ -1035,6 +1035,23 @@ build-ios-linux:
 	APP_GROUPS=group.app.baluard.mobile ASC_ENTITLEMENTS_PATH=mobile/iosApp/Baluard/Baluard.entitlements ASC_EXPORT_OPTIONS=mobile/iosApp/ExportOptions.plist \
 	  $PY "$TOOLKIT/tools/asc.py" identity mobile/iosApp/xtool/Baluard.app mobile/iosApp/xtool/ship-signing
 	$PY "$TOOLKIT/tools/fill-team-prefix.py" --team CHA7PJT9X2 mobile/iosApp/xtool/Baluard.app
+	# xtool dev build strips $(AppIdentifierPrefix) to "", so fill-team-prefix.py
+	# sees no placeholder; stamp the team prefix onto BaluardKeychainAccessGroup directly.
+	$PY -c "
+	import plistlib, sys
+	from pathlib import Path
+	for p in [
+	    Path('mobile/iosApp/xtool/Baluard.app/Info.plist'),
+	    Path('mobile/iosApp/xtool/Baluard.app/PlugIns/BaluardAutoFill.appex/Info.plist'),
+	]:
+	    d = plistlib.loads(p.read_bytes())
+	    val = d.get('BaluardKeychainAccessGroup', '')
+	    if val == 'app.baluard.shared':
+	        d['BaluardKeychainAccessGroup'] = 'CHA7PJT9X2.' + val
+	        p.write_bytes(plistlib.dumps(d))
+	    elif val != 'CHA7PJT9X2.app.baluard.shared':
+	        sys.exit(f'{p}: unexpected BaluardKeychainAccessGroup {val!r}')
+	"
 	SIGN="--pem-file mobile/iosApp/xtool/ship-signing/key.pem --certificate-der-file mobile/iosApp/xtool/ship-signing/cert.der --team-name CHA7PJT9X2 --timestamp-url none"
 	rcodesign sign $SIGN --entitlements-xml-file mobile/iosApp/xtool/ship-signing/BaluardAutoFill-entitlements.plist mobile/iosApp/xtool/Baluard.app/PlugIns/BaluardAutoFill.appex
 	rcodesign sign $SIGN --entitlements-xml-file mobile/iosApp/xtool/ship-signing/entitlements.plist mobile/iosApp/xtool/Baluard.app

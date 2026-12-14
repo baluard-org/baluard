@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LocalAuthentication
+import os
 import Security
 
 enum ExtensionAuthError: LocalizedError, Equatable {
@@ -24,7 +25,7 @@ enum ExtensionAuthError: LocalizedError, Equatable {
         case .biometricCanceled:
             return "Biometric authentication was canceled."
         case .deviceNotUnlockedSinceBoot:
-            return "Unlock your device once before using Baluard AutoFill."
+            return "Biometric prompt could not be shown. Unlock your device or open Baluard."
         case let .unlockFailed(detail):
             return "Could not unlock vault: \(detail)"
         case .invalidResponse:
@@ -66,6 +67,7 @@ struct DecryptedLogin: Sendable {
 }
 
 final class ExtensionVaultService {
+    private static let logger = Logger(subsystem: "app.baluard.mobile.autofill", category: "VaultService")
     private static let appGroupId = "group.app.baluard.mobile"
     private static let kekService = "app.baluard.mobile.kek"
     private static let activeVaultKey = "activeVaultPath"
@@ -110,7 +112,7 @@ final class ExtensionVaultService {
             return false
         }
         context.interactionNotAllowed = true
-        var query = baseKekQuery(account: Self.sha256Hex(vaultPath))
+        var query = Self.baseKekQuery(account: Self.sha256Hex(vaultPath))
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecUseAuthenticationContext as String] = context
@@ -122,36 +124,48 @@ final class ExtensionVaultService {
         vaultPath: String,
         reason: String = "Unlock Baluard to fill credentials"
     ) async throws -> MobileVault {
-        let context = LAContext()
-        var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
-            throw ExtensionAuthError.biometricsUnavailable
-        }
-        context.localizedReason = reason
+        let account = Self.sha256Hex(vaultPath)
+        var kek = try await Task.detached(priority: .userInitiated) {
+            let context = LAContext()
+            var authError: NSError?
+            guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError) else {
+                Self.logger.error("Biometrics unavailable: \(authError?.localizedDescription ?? "unknown", privacy: .public)")
+                throw ExtensionAuthError.biometricsUnavailable
+            }
+            context.localizedReason = reason
 
-        var query = baseKekQuery(account: Self.sha256Hex(vaultPath))
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationContext as String] = context
+            var query = Self.baseKekQuery(account: account)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            query[kSecUseAuthenticationContext as String] = context
 
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        switch status {
-        case errSecSuccess:
-            break
-        case errSecItemNotFound:
-            throw ExtensionAuthError.biometricEnrollmentMissing
-        case errSecUserCanceled, errSecAuthFailed:
-            throw ExtensionAuthError.biometricCanceled
-        case errSecInteractionNotAllowed:
-            throw ExtensionAuthError.deviceNotUnlockedSinceBoot
-        default:
-            throw ExtensionAuthError.unlockFailed("Keychain error \(status)")
-        }
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            switch status {
+            case errSecSuccess:
+                break
+            case errSecItemNotFound:
+                Self.logger.notice("Biometric KEK item not found in keychain")
+                throw ExtensionAuthError.biometricEnrollmentMissing
+            case errSecUserCanceled:
+                Self.logger.notice("Biometric auth canceled by user")
+                throw ExtensionAuthError.biometricCanceled
+            case errSecAuthFailed:
+                Self.logger.notice("Biometric auth failed: OSStatus \(status, privacy: .public)")
+                throw ExtensionAuthError.unlockFailed("Biometric authentication failed. Try again or open Baluard.")
+            case errSecInteractionNotAllowed:
+                Self.logger.notice("Keychain interaction not allowed (device locked since boot)")
+                throw ExtensionAuthError.deviceNotUnlockedSinceBoot
+            default:
+                Self.logger.error("Keychain KEK lookup failed: OSStatus \(status, privacy: .public)")
+                throw ExtensionAuthError.unlockFailed("Keychain error \(status)")
+            }
 
-        guard var kek = item as? Data, !kek.isEmpty else {
-            throw ExtensionAuthError.biometricEnrollmentMissing
-        }
+            guard let data = item as? Data, !data.isEmpty else {
+                throw ExtensionAuthError.biometricEnrollmentMissing
+            }
+            return data
+        }.value
         defer { kek.resetBytes(in: 0..<kek.count) }
 
         // Extension never runs Argon2id KDF; only unlock_with_kek is permitted.
@@ -160,6 +174,7 @@ final class ExtensionVaultService {
             try await vault.unlockWithKek(kek: kek)
             return vault
         } catch {
+            Self.logger.error("unlockWithKek failed: \(error.localizedDescription, privacy: .public)")
             try? await vault.lock()
             throw ExtensionAuthError.unlockFailed(error.localizedDescription)
         }
@@ -286,7 +301,7 @@ final class ExtensionVaultService {
         return try await vault.addCipher(payload: jsonString)
     }
 
-    private func baseKekQuery(account: String) -> [String: Any] {
+    private static func baseKekQuery(account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.kekService,

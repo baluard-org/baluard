@@ -1,7 +1,9 @@
 import AuthenticationServices
+import os
 import UIKit
 
 final class CredentialProviderViewController: ASCredentialProviderViewController {
+    private let logger = Logger(subsystem: "app.baluard.mobile.autofill", category: "CredentialProvider")
     private let service = ExtensionVaultService()
     private var unlockedVault: MobileVault?
     private var matches: [AutoFillMatch] = []
@@ -10,18 +12,43 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private var targetUrl: String = ""
     private var targetDomain: String = ""
     private var otpMode = false
+    private var hasAppeared = false
+    private var isConfigurationMode = false
+    private var pendingAction: (() -> Void)?
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let statusLabel = UILabel()
-    private let openAppButton = UIButton(type: .system)
+    private let statusLabel: UILabel = {
+        let label = UILabel()
+        label.isHidden = true
+        return label
+    }()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var navController: UINavigationController?
     private let listController = UIViewController()
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        logger.notice("BaluardAutoFill viewDidLoad")
+        preferredContentSize = CGSize(width: 420, height: 560)
         view.backgroundColor = .systemGroupedBackground
         setupNavigation()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        hasAppeared = true
+        if let action = pendingAction {
+            pendingAction = nil
+            action()
+        }
+    }
+
+    private func runWhenVisible(_ action: @escaping () -> Void) {
+        if hasAppeared {
+            action()
+        } else {
+            pendingAction = action
+        }
     }
 
     override func didReceiveMemoryWarning() {
@@ -35,6 +62,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - ASCredentialProviderViewController (iOS 17+)
 
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+        logger.notice("prepareCredentialList(identifiers: \(serviceIdentifiers.count, privacy: .public))")
         otpMode = false
         passkeyRequestParams = nil
         passkeyMatches = []
@@ -42,8 +70,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         targetUrl = target
         targetDomain = domain
 
-        Task { @MainActor [weak self] in
-            await self?.unlockAndLoadMatches(target: target)
+        runWhenVisible { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.unlockAndLoadMatches(target: target)
+            }
         }
     }
 
@@ -59,8 +89,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         targetDomain = rpId.isEmpty ? extractedDomain : rpId
         targetUrl = extractedUrl.isEmpty && !targetDomain.isEmpty ? "https://\(targetDomain)" : extractedUrl
 
-        Task { @MainActor [weak self] in
-            await self?.unlockAndLoadMatches(target: self?.targetUrl ?? "")
+        let target = targetUrl
+        runWhenVisible { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.unlockAndLoadMatches(target: target)
+            }
         }
     }
 
@@ -75,6 +108,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: ASCredentialRequest) {
+        logger.notice("prepareInterfaceToProvideCredential")
         otpMode = false
         switch credentialRequest {
         case let passwordRequest as ASPasswordCredentialRequest:
@@ -84,14 +118,18 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                 cancelWithError(.credentialIdentityNotFound)
                 return
             }
-            providePassword(cipherId: cipherId)
+            runWhenVisible { [weak self] in
+                self?.providePassword(cipherId: cipherId)
+            }
 
         case let passkeyRequest as ASPasskeyCredentialRequest:
             guard let identity = passkeyRequest.credentialIdentity as? ASPasskeyCredentialIdentity else {
                 cancelWithError(.credentialIdentityNotFound)
                 return
             }
-            providePasskeyAssertion(request: passkeyRequest, identity: identity)
+            runWhenVisible { [weak self] in
+                self?.providePasskeyAssertion(request: passkeyRequest, identity: identity)
+            }
 
         default:
             if #available(iOS 18.0, *), let otpRequest = credentialRequest as? ASOneTimeCodeCredentialRequest {
@@ -101,7 +139,9 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     cancelWithError(.credentialIdentityNotFound)
                     return
                 }
-                provideOneTimeCode(cipherId: cipherId, fromList: false)
+                runWhenVisible { [weak self] in
+                    self?.provideOneTimeCode(cipherId: cipherId, fromList: false)
+                }
             } else {
                 cancelWithError(.failed)
             }
@@ -117,8 +157,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         targetUrl = target
         targetDomain = domain
 
-        Task { @MainActor [weak self] in
-            await self?.unlockAndLoadMatches(target: target)
+        runWhenVisible { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.unlockAndLoadMatches(target: target)
+            }
         }
     }
 
@@ -130,10 +172,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             cancelWithError(.failed)
             return
         }
-        providePasskeyRegistration(request: passkeyRequest, identity: identity)
+        runWhenVisible { [weak self] in
+            self?.providePasskeyRegistration(request: passkeyRequest, identity: identity)
+        }
     }
 
     override func prepareInterfaceForExtensionConfiguration() {
+        isConfigurationMode = true
         listController.title = "Baluard AutoFill"
         listController.navigationItem.leftBarButtonItem = UIBarButtonItem(
             barButtonSystemItem: .done,
@@ -146,16 +191,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             if service.hasBiometricKek(vaultPath: vaultPath) {
                 showStatus("Baluard AutoFill is ready. Face ID / Touch ID is enabled for your active vault.")
             } else {
-                showStatus(
-                    "Enable Biometric Unlock in Baluard Settings so AutoFill can unlock without your master password.",
-                    offerOpenApp: true
-                )
+                showStatus("Enable Biometric Unlock in Baluard Settings so AutoFill can unlock without your master password.")
             }
         } else {
-            showStatus(
-                "No Baluard vault found. Open Baluard to create or open a vault.",
-                offerOpenApp: true
-            )
+            showStatus("No Baluard vault found. Open Baluard to create or open a vault.")
         }
     }
 
@@ -178,30 +217,36 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     // MARK: - UI Setup
 
     private func setupNavigation() {
-        listController.title = "Baluard"
         listController.view.backgroundColor = .systemGroupedBackground
 
-        let cancelItem = UIBarButtonItem(
-            barButtonSystemItem: .cancel,
-            target: self,
-            action: #selector(cancelTapped)
-        )
-        cancelItem.accessibilityLabel = "Cancel AutoFill"
-        listController.navigationItem.leftBarButtonItem = cancelItem
+        if !isConfigurationMode {
+            listController.title = "Baluard"
 
-        let addItem = UIBarButtonItem(
-            barButtonSystemItem: .add,
-            target: self,
-            action: #selector(addTapped)
-        )
-        addItem.accessibilityLabel = "Add New Login"
-        addItem.isEnabled = false
-        listController.navigationItem.rightBarButtonItem = addItem
+            let cancelItem = UIBarButtonItem(
+                barButtonSystemItem: .cancel,
+                target: self,
+                action: #selector(cancelTapped)
+            )
+            cancelItem.accessibilityLabel = "Cancel AutoFill"
+            listController.navigationItem.leftBarButtonItem = cancelItem
+
+            let addItem = UIBarButtonItem(
+                barButtonSystemItem: .add,
+                target: self,
+                action: #selector(addTapped)
+            )
+            addItem.accessibilityLabel = "Add New Login"
+            addItem.isEnabled = false
+            listController.navigationItem.rightBarButtonItem = addItem
+        }
 
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "CredentialCell")
         tableView.translatesAutoresizingMaskIntoConstraints = false
+        if (statusLabel.text ?? "").isEmpty == false {
+            tableView.isHidden = true
+        }
 
         statusLabel.font = .preferredFont(forTextStyle: .body)
         statusLabel.adjustsFontForContentSizeCategory = true
@@ -209,14 +254,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        statusLabel.isHidden = true
-
-        openAppButton.setTitle("Open Baluard", for: .normal)
-        openAppButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        openAppButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        openAppButton.addTarget(self, action: #selector(openMainAppTapped), for: .touchUpInside)
-        openAppButton.translatesAutoresizingMaskIntoConstraints = false
-        openAppButton.isHidden = true
 
         spinner.hidesWhenStopped = true
         spinner.accessibilityLabel = "Unlocking vault"
@@ -224,7 +261,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
         listController.view.addSubview(tableView)
         listController.view.addSubview(statusLabel)
-        listController.view.addSubview(openAppButton)
         listController.view.addSubview(spinner)
 
         NSLayoutConstraint.activate([
@@ -237,18 +273,20 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             statusLabel.leadingAnchor.constraint(equalTo: listController.view.layoutMarginsGuide.leadingAnchor),
             statusLabel.trailingAnchor.constraint(equalTo: listController.view.layoutMarginsGuide.trailingAnchor),
 
-            openAppButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 16),
-            openAppButton.centerXAnchor.constraint(equalTo: listController.view.centerXAnchor),
-
             spinner.centerXAnchor.constraint(equalTo: listController.view.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: listController.view.centerYAnchor),
         ])
 
         let nav = UINavigationController(rootViewController: listController)
         addChild(nav)
-        nav.view.frame = view.bounds
-        nav.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        nav.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(nav.view)
+        NSLayoutConstraint.activate([
+            nav.view.topAnchor.constraint(equalTo: view.topAnchor),
+            nav.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            nav.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            nav.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
         nav.didMove(toParent: self)
         navController = nav
     }
@@ -271,7 +309,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func unlockAndLoadMatches(target: String) async {
         spinner.startAnimating()
         statusLabel.isHidden = true
-        openAppButton.isHidden = true
         tableView.isHidden = true
 
         do {
@@ -305,15 +342,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         } catch {
             spinner.stopAnimating()
             listController.navigationItem.rightBarButtonItem?.isEnabled = false
-            let offerOpen = (error as? ExtensionAuthError)?.isMissingMainAppSetup == true
-            showStatus(error.localizedDescription, offerOpenApp: offerOpen)
+            showStatus(friendlyErrorMessage(for: error))
         }
     }
 
     private func providePassword(cipherId: String) {
         spinner.startAnimating()
         statusLabel.isHidden = true
-        openAppButton.isHidden = true
         tableView.isHidden = true
 
         Task { @MainActor [weak self] in
@@ -330,7 +365,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } catch {
                 await self.lockVault()
                 self.spinner.stopAnimating()
-                self.cancelForAuthOrFailure(error)
+                self.handleCredentialFailure(error)
             }
         }
     }
@@ -338,7 +373,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     private func provideOneTimeCode(cipherId: String, fromList: Bool) {
         spinner.startAnimating()
         statusLabel.isHidden = true
-        openAppButton.isHidden = true
         tableView.isHidden = true
 
         Task { @MainActor [weak self] in
@@ -364,7 +398,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                     tableView.isHidden = false
                     showStatus("No one-time code available for this entry.")
                 } else {
-                    self.cancelForAuthOrFailure(error)
+                    self.handleCredentialFailure(error)
                 }
             }
         }
@@ -407,7 +441,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     ) {
         spinner.startAnimating()
         statusLabel.isHidden = true
-        openAppButton.isHidden = true
         tableView.isHidden = true
         listController.navigationItem.rightBarButtonItem?.isEnabled = false
 
@@ -474,7 +507,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } catch {
                 await self.lockVault()
                 self.spinner.stopAnimating()
-                self.cancelForAuthOrFailure(error)
+                self.handleCredentialFailure(error)
             }
         }
     }
@@ -485,7 +518,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     ) {
         spinner.startAnimating()
         statusLabel.isHidden = true
-        openAppButton.isHidden = true
         tableView.isHidden = true
         listController.navigationItem.rightBarButtonItem?.isEnabled = false
 
@@ -565,7 +597,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } catch {
                 await self.lockVault()
                 self.spinner.stopAnimating()
-                self.cancelForAuthOrFailure(error)
+                self.handleCredentialFailure(error)
             }
         }
     }
@@ -576,31 +608,31 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         try? await vault.lock()
     }
 
-    private func showStatus(_ text: String, offerOpenApp: Bool = false) {
+    private func showStatus(_ text: String) {
         statusLabel.text = text
         statusLabel.isHidden = false
-        openAppButton.isHidden = !offerOpenApp
         tableView.isHidden = true
     }
 
-    private func cancelForAuthOrFailure(_ error: Error) {
-        let code: ASExtensionError.Code =
-            (error as? ExtensionAuthError) == .biometricCanceled ? .userCanceled : .failed
-        extensionContext.cancelRequest(
-            withError: NSError(domain: ASExtensionErrorDomain, code: code.rawValue)
-        )
+    private func friendlyErrorMessage(for error: Error) -> String {
+        if let authError = error as? ExtensionAuthError {
+            return authError.localizedDescription
+        }
+        if case BaluardError.SecurityKeyRequired = error {
+            return "Hardware security key unlock is not supported in AutoFill. Open Baluard."
+        }
+        return "Could not unlock vault. Open Baluard to check your vault."
     }
 
-    @objc private func openMainAppTapped() {
-        guard let url = URL(string: "baluard://unlock") else {
-            cancelWithError(.userCanceled)
+    private func handleCredentialFailure(_ error: Error) {
+        if (error as? ExtensionAuthError) == .biometricCanceled {
+            extensionContext.cancelRequest(
+                withError: NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue)
+            )
             return
         }
-        extensionContext.open(url) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.cancelWithError(.userCanceled)
-            }
-        }
+        logger.error("Credential request failed: \(error.localizedDescription, privacy: .public)")
+        showStatus(friendlyErrorMessage(for: error))
     }
 
     private func cancelWithError(_ code: ASExtensionError.Code) {

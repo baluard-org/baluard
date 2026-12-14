@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>BaluardKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)app.baluard.shared</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Unlock your Baluard vault with Face ID.</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionAttributes</key>
