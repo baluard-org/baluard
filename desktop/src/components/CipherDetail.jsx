@@ -994,13 +994,26 @@ export default function CipherDetail(props) {
                           <IconLinkSimple class="w-4 h-4" />
                           {t("share.action")}
                         </button>
-                        <button
-                          onClick={() => { setShowActionsMenu(false); props.onArchive?.(); }}
-                          class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                        <Show
+                          when={!cipher().archived}
+                          fallback={
+                            <button
+                              onClick={() => { setShowActionsMenu(false); vault.unarchiveCipher(cipher().id, t).then(() => { props.setViewCipher?.(null); props.setActivePane?.("welcome"); }); }}
+                              class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                            >
+                              <IconRefresh class="w-4 h-4" />
+                              {t("entry.unarchive")}
+                            </button>
+                          }
                         >
-                          <IconArchive class="w-4 h-4" />
-                          {t("entry.archive")}
-                        </button>
+                          <button
+                            onClick={() => { setShowActionsMenu(false); props.onArchive?.(); }}
+                            class="w-full px-3 py-2 text-left text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-sidebar)] rounded-lg flex items-center gap-2.5 cursor-pointer transition-colors outline-none"
+                          >
+                            <IconArchive class="w-4 h-4" />
+                            {t("entry.archive")}
+                          </button>
+                        </Show>
                       </div>
                       <div class="border-t border-[var(--color-border)] my-1.5 mx-3"></div>
                       <div class="flex flex-col gap-0.5 px-1.5">

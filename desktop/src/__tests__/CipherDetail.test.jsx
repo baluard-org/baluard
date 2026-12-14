@@ -49,6 +49,8 @@ const vaultMock = {
   refreshCiphers: vi.fn().mockResolvedValue(undefined),
   ciphers: vi.fn(() => []),
   deleteCipher: vi.fn().mockResolvedValue(undefined),
+  archiveCipher: vi.fn().mockResolvedValue(true),
+  unarchiveCipher: vi.fn().mockResolvedValue(undefined),
   collections: vi.fn(() => []),
   refreshCollections: vi.fn().mockResolvedValue(undefined),
 };
@@ -187,6 +189,43 @@ describe("CipherDetail (Login)", () => {
     expect(
       byTestId("detail-more").compareDocumentPosition(byTestId("detail-edit")) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+    unmount();
+    cleanup();
+  });
+
+  it("menu archive item follows the entry's archived flag, not the list context", async () => {
+    // The wire cipher payload carries archived (core cipher_to_json), so an
+    // archived entry browsed outside the Archive category gets Unarchive in
+    // the overflow menu and it restores + closes the pane instead of
+    // triggering the confirm-archived flow.
+    vaultMock.unarchiveCipher.mockClear();
+    const setViewCipher = vi.fn();
+    const setActivePane = vi.fn();
+    const { container, unmount } = render(() => (
+      <CipherDetail
+        cipher={{ ...LOGIN_CIPHER, archived: true }}
+        setViewCipher={setViewCipher}
+        setActivePane={setActivePane}
+        onEdit={vi.fn()}
+        selectedCategory={undefined}
+      />
+    ));
+    const byText = (key) =>
+      Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent.trim() === key
+      );
+    const byTestId = (id) => container.querySelector(`[data-testid="${id}"]`);
+    fireEvent.click(byTestId("detail-more"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(byText("entry.unarchive"), "archived entry offers unarchive").toBeTruthy();
+    expect(byText("entry.archive"), "no archive action for an archived entry").toBeUndefined();
+    fireEvent.click(byText("entry.unarchive"));
+    expect(vaultMock.unarchiveCipher).toHaveBeenCalledWith("uuid-1", expect.any(Function));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(setViewCipher).toHaveBeenCalledWith(null);
+    expect(setActivePane).toHaveBeenCalledWith("welcome");
     unmount();
     cleanup();
   });
