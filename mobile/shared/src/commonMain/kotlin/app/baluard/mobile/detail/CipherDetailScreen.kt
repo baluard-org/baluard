@@ -29,9 +29,14 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -132,6 +137,12 @@ fun CipherDetailScreen(
     // reopens the picker once the password check grants the 30s window.
     var showConvert by remember { mutableStateOf(false) }
     var convertPendingReprompt by remember { mutableStateOf(false) }
+    // Overflow menu + its confirmations: archive and delete are never
+    // actionable without an explicit dialog (desktop footer parity).
+    var showActionsMenu by remember { mutableStateOf(false) }
+    var confirmArchive by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var menuBusy by remember { mutableStateOf(false) }
     var converting by remember { mutableStateOf(false) }
     LaunchedEffect(repromptGrantedUntil) {
         if (repromptGrantedUntil > 0L) {
@@ -147,15 +158,50 @@ fun CipherDetailScreen(
                 title = state?.name ?: "",
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = {
-                        if (state?.reprompt == true && Clock.currentTimeMillis() >= repromptGrantedUntil) {
-                            convertPendingReprompt = true
-                            showReprompt = true
-                        } else {
-                            showConvert = true
+                    // Overflow mirror of the desktop entry footer (ADR 0125
+                    // UI ruling): convert and archive/delete live behind •••;
+                    // delete and archive always confirm first.
+                    Box {
+                        IconButton(onClick = { showActionsMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = t("common.moreActions"))
                         }
-                    }) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = t("convert.action"))
+                        DropdownMenu(
+                            expanded = showActionsMenu,
+                            onDismissRequest = { showActionsMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(t("convert.action")) },
+                                leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    if (state?.reprompt == true && Clock.currentTimeMillis() >= repromptGrantedUntil) {
+                                        convertPendingReprompt = true
+                                        showReprompt = true
+                                    } else {
+                                        showConvert = true
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(t(if (state?.archived == true) "detail.unarchive" else "detail.archive")) },
+                                leadingIcon = { Icon(Icons.Default.Archive, contentDescription = null) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    confirmArchive = true
+                                },
+                            )
+                            BaluardDivider()
+                            DropdownMenuItem(
+                                text = { Text(t("detail.delete"), color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                },
+                                onClick = {
+                                    showActionsMenu = false
+                                    confirmDelete = true
+                                },
+                            )
+                        }
                     }
                     IconButton(onClick = {
                         // G18: protected entries gate the edit flow too.
@@ -767,6 +813,76 @@ fun CipherDetailScreen(
                     converting = false
                     detailViewModel.load(vault, cipherId)
                 }
+            },
+        )
+    }
+
+    // Overflow confirmations: both destructive paths demand an explicit
+    // dialog before anything happens (desktop footer parity).
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { if (!menuBusy) confirmArchive = false },
+            title = { Text(t("detail.archiveTitle")) },
+            text = { Text(t("detail.archiveBody")) },
+            confirmButton = {
+                TextButton(
+                    enabled = !menuBusy,
+                    onClick = {
+                        menuBusy = true
+                        val archived = detailViewModel.state?.archived == true
+                        scope.launch {
+                            val r = if (archived) detailViewModel.unarchive(vault, cipherId)
+                            else detailViewModel.archive(vault, cipherId)
+                            r.onSuccess {
+                                confirmArchive = false
+                                detailViewModel.load(vault, cipherId)
+                            }.onFailure {
+                                Toast.error(
+                                    (it.message ?: "").removePrefix("detail=").ifBlank { t("error.generic") },
+                                )
+                            }
+                            menuBusy = false
+                        }
+                    },
+                ) {
+                    Text(t(if (detailViewModel.state?.archived == true) "detail.unarchive" else "detail.archive"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmArchive = false }) { Text(t("common.cancel")) }
+            },
+        )
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!menuBusy) confirmDelete = false },
+            title = { Text(t("detail.deleteTitle")) },
+            text = { Text(t("detail.deleteBody", detailViewModel.state?.name ?: "")) },
+            confirmButton = {
+                TextButton(
+                    enabled = !menuBusy,
+                    onClick = {
+                        menuBusy = true
+                        scope.launch {
+                            detailViewModel.delete(vault, cipherId)
+                                .onSuccess {
+                                    confirmDelete = false
+                                    onBack()
+                                }
+                                .onFailure {
+                                    menuBusy = false
+                                    Toast.error(
+                                        (it.message ?: "").removePrefix("detail=").ifBlank { t("error.generic") },
+                                    )
+                                }
+                        }
+                    },
+                ) {
+                    Text(t("detail.delete"), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(t("common.cancel")) }
             },
         )
     }

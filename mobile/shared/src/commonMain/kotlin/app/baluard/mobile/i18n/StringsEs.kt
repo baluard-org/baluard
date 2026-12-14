@@ -13,6 +13,7 @@ internal val ES: Map<String, String> = mapOf(
     "search.showing" to "Mostrando {0} de {1}",
     "common.pleaseWait" to "Un momento",
     "common.cancel" to "Cancelar",
+    "common.moreActions" to "Más acciones",
     "upgrade.title" to "Baluard Supporter",
     "upgrade.body" to "La sincronización automática en segundo plano, la sincronización P2P entre dispositivos y las bóvedas compartidas son parte de Baluard Supporter. La sincronización manual por git y las bóvedas locales siguen siendo gratis.",
     "supporter.bannerTitle" to "Apoya a Baluard",
@@ -235,6 +236,9 @@ internal val ES: Map<String, String> = mapOf(
     // cipher detail
     "detail.edit" to "Editar",
     "detail.delete" to "Eliminar",
+    "detail.archive" to "Archivar",
+    "detail.archiveTitle" to "¿Archivar entrada?",
+    "detail.archiveBody" to "Esta entrada se moverá al archivo. Puedes desarchivarla en cualquier momento.",
     "detail.deleteTitle" to "Eliminar entrada",
     "detail.deletePermanentTitle" to "¿Eliminar para siempre?",
     "detail.deletePermanentBody" to "\"{0}\" se elimina para siempre. No se puede deshacer.",

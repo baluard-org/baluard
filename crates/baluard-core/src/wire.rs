@@ -34,6 +34,7 @@ pub fn cipher_to_json(c: &Cipher) -> serde_json::Value {
         "type": serde_json::to_value(c.kind.cipher_type()).unwrap_or(serde_json::Value::Null),
         "favorite": c.favorite,
         "reprompt": c.reprompt,
+        "archived": c.archived,
         "notes": c.notes,
         "tier": format!("{:?}", c.tier),
         "epoch": c.key_epoch,

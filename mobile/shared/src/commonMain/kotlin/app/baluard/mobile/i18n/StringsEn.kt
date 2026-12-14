@@ -13,6 +13,7 @@ internal val EN: Map<String, String> = mapOf(
     "common.back" to "Back",
     "common.pleaseWait" to "Please wait",
     "common.cancel" to "Cancel",
+    "common.moreActions" to "More actions",
     "upgrade.title" to "Baluard Supporter",
     "upgrade.body" to "Automatic background sync, P2P device sync, and shared vaults are part of Baluard Supporter. Manual git sync and local vaults stay free.",
     "supporter.bannerTitle" to "Support Baluard",
@@ -232,6 +233,9 @@ internal val EN: Map<String, String> = mapOf(
     // cipher detail
     "detail.edit" to "Edit",
     "detail.delete" to "Delete",
+    "detail.archive" to "Archive",
+    "detail.archiveTitle" to "Archive entry?",
+    "detail.archiveBody" to "This entry will be moved to the archive. You can unarchive it anytime.",
     "detail.deleteTitle" to "Delete entry",
     "detail.deletePermanentTitle" to "Delete for good?",
     "detail.deletePermanentBody" to "\"{0}\" is removed for good. This cannot be undone.",

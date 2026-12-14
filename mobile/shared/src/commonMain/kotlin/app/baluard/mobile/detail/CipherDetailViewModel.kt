@@ -62,6 +62,7 @@ class CipherDetailViewModel(private val repo: VaultRepository) {
                 passwordHistory = parsePasswordHistory(obj),
                 // G18: re-prompt flag also lives on the wire root.
                 reprompt = (obj["reprompt"] as? JsonPrimitive)?.content == "true",
+                archived = (obj["archived"] as? JsonPrimitive)?.content == "true",
                 faviconBytes = SiteIcon.fromCipherJson(raw),
             )
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -110,6 +111,37 @@ class CipherDetailViewModel(private val repo: VaultRepository) {
     /** Consume the conversion toast after the screen surfaces it. */
     fun ackConvertMessage() {
         convertMessage = null
+    }
+
+    /** Overflow-menu mutations, mirroring EditCipherViewModel.delete. */
+    suspend fun archive(vault: MobileVault, id: String): Result<Unit> = try {
+        repo.archiveCipher(vault, id)
+        Result.success(Unit)
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        platformLogE("CipherDetail", "archive failed for $id", e)
+        Result.failure(e)
+    }
+
+    suspend fun unarchive(vault: MobileVault, id: String): Result<Unit> = try {
+        repo.unarchiveCipher(vault, id)
+        Result.success(Unit)
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        platformLogE("CipherDetail", "unarchive failed for $id", e)
+        Result.failure(e)
+    }
+
+    suspend fun delete(vault: MobileVault, id: String): Result<Unit> = try {
+        repo.deleteCipher(vault, id)
+        Result.success(Unit)
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        platformLogE("CipherDetail", "delete failed for $id", e)
+        Result.failure(e)
     }
 
     /** Login URIs live under uris: [{uri, matchStrategy}]. */
@@ -217,6 +249,8 @@ data class DetailState(
     /** Per-cipher master-password re-prompt flag (wire root). When set,
      * sensitive rows stay behind a password grant (G18). */
     val reprompt: Boolean = false,
+    /** Wire-root archived flag; flips the overflow item to Unarchive. */
+    val archived: Boolean = false,
     /** Stored site icon, decoded-decoder-ready bytes; null renders initials. */
     val faviconBytes: ByteArray? = null,
 )
