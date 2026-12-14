@@ -823,7 +823,7 @@ internal val FR: Map<String, String> = mapOf(
     "settings.idle" to "Inactif",
     "settings.aboutTitle" to "À propos de Baluard",
     "settings.advanced" to "Avancé",
-    "settings.version" to "Baluard Mobile v0.19.0",
+    "settings.version" to "Baluard Mobile v0.20.0",
     "settings.aboutSubtitle" to "Gestionnaire de mots de passe souverain, chiffré de bout en bout et sans serveur centralisé.",
     "conflict.title" to "Choisissez la version à conserver",
     "conflict.body" to "« {0} » a été modifié sur deux appareils avant la synchronisation. Choisissez la version à conserver. L'autre est remplacée.",
