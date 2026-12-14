@@ -2212,29 +2212,23 @@ impl<'a> CiphersHandle<'a> {
         // into a Hidden field and an omitted seed inherits from the stored
         // cipher; an explicit empty string still clears.
         let mut new_custom_fields = match update.get("custom_fields") {
-            Some(v) => {
-                serde_json::from_value::<Vec<baluard_core::types::CustomField>>(v.clone())
-                    .unwrap_or_else(|e| {
-                        log::error!("custom_fields deser failed: {e}");
-                        existing_cipher.custom_fields.clone()
-                    })
-            }
+            Some(v) => serde_json::from_value::<Vec<baluard_core::types::CustomField>>(v.clone())
+                .unwrap_or_else(|e| {
+                    log::error!("custom_fields deser failed: {e}");
+                    existing_cipher.custom_fields.clone()
+                }),
             None => existing_cipher.custom_fields.clone(),
         };
         let new_kind = match update.get("kind") {
             None => existing_cipher.kind.clone(),
             Some(v) => {
-                let mut parsed: baluard_core::types::CipherKind =
-                    serde_json::from_value(v.clone())
-                        .map_err(|e| format!("kind payload invalid: {e}"))?;
+                let mut parsed: baluard_core::types::CipherKind = serde_json::from_value(v.clone())
+                    .map_err(|e| format!("kind payload invalid: {e}"))?;
                 // A type swap here replaces the kind wholesale and drops
                 // the old fields; conversion is ADR 0125's dedicated flow.
-                if std::mem::discriminant(&parsed)
-                    != std::mem::discriminant(&existing_cipher.kind)
+                if std::mem::discriminant(&parsed) != std::mem::discriminant(&existing_cipher.kind)
                 {
-                    return Err(
-                        "kind type change is not allowed via update".to_string(),
-                    );
+                    return Err("kind type change is not allowed via update".to_string());
                 }
                 if let (
                     baluard_core::types::CipherKind::Login(new_login),
@@ -2335,8 +2329,8 @@ impl<'a> CiphersHandle<'a> {
     /// Hidden/Text custom fields, and everything else appends to notes as
     /// a labeled block. The reply carries labels only, never values.
     pub async fn convert_cipher(&self, payload: &str) -> Result<String, String> {
-        let parsed: serde_json::Value = serde_json::from_str(payload)
-            .map_err(|e| format!("invalid payload: {e}"))?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(payload).map_err(|e| format!("invalid payload: {e}"))?;
         let id_str = parsed
             .get("id")
             .and_then(|v| v.as_str())
@@ -2354,8 +2348,7 @@ impl<'a> CiphersHandle<'a> {
             return Err("Vault is locked. Unlock first.".to_string());
         }
 
-        let cipher_id =
-            uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
+        let cipher_id = uuid::Uuid::parse_str(id_str).map_err(|e| format!("Invalid UUID: {e}"))?;
         let existing = handle
             .ciphers()
             .get_cipher(cipher_id)
@@ -2378,10 +2371,8 @@ impl<'a> CiphersHandle<'a> {
         // a like-named user field cannot collide with a parked value.
         let mut custom_fields = c.custom_fields.clone();
         for mut field in plan.custom_fields {
-            field.name = baluard_core::vault::convert::unique_custom_field_name(
-                &custom_fields,
-                &field.name,
-            );
+            field.name =
+                baluard_core::vault::convert::unique_custom_field_name(&custom_fields, &field.name);
             custom_fields.push(field);
         }
         let input = baluard_core::types::CipherInput {
@@ -4003,8 +3994,7 @@ mod totp_meta_tests {
             .await
             .unwrap();
 
-        let payload =
-            format!(r#"{{"id":"{id}","name":"Renamed","kind":{{"type":"secureNote"}}}}"#);
+        let payload = format!(r#"{{"id":"{id}","name":"Renamed","kind":{{"type":"secureNote"}}}}"#);
         let err = state.ciphers().update_cipher(&payload).await;
         assert!(
             err.is_err(),
@@ -4071,19 +4061,24 @@ mod totp_meta_tests {
             .unwrap();
 
         // Partial edit: no password key, no totp key.
-        let payload = format!(
-            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"new"}}}}}}"#
-        );
+        let payload =
+            format!(r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"new"}}}}}}"#);
         state.ciphers().update_cipher(&payload).await.unwrap();
 
         let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
-        assert!(stored.contains(r#""password":null"#), "login password cleared: {stored}");
+        assert!(
+            stored.contains(r#""password":null"#),
+            "login password cleared: {stored}"
+        );
         assert!(
             stored.contains(r#""name":"Password","value":"oldpw-1","field_type":"Hidden""#),
             "password salvaged as Hidden field: {stored}"
         );
         // Seed inherits: the edit could not have seen it (reads strip it).
-        assert!(stored.contains("otpauth://totp/bank"), "seed inherited: {stored}");
+        assert!(
+            stored.contains("otpauth://totp/bank"),
+            "seed inherited: {stored}"
+        );
     }
 
     #[tokio::test]
@@ -4104,7 +4099,10 @@ mod totp_meta_tests {
         state.ciphers().update_cipher(&payload).await.unwrap();
 
         let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
-        assert!(!stored.contains(r#""name":"Password""#), "no salvage on explicit clear");
+        assert!(
+            !stored.contains(r#""name":"Password""#),
+            "no salvage on explicit clear"
+        );
     }
 
     #[tokio::test]
@@ -4119,9 +4117,8 @@ mod totp_meta_tests {
             .await
             .unwrap();
 
-        let payload = format!(
-            r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"n"}}}}}}"#
-        );
+        let payload =
+            format!(r#"{{"id":"{id}","kind":{{"type":"login","data":{{"username":"n"}}}}}}"#);
         state.ciphers().update_cipher(&payload).await.unwrap();
 
         let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
@@ -4195,7 +4192,10 @@ mod totp_meta_tests {
         state.ciphers().update_cipher(&payload).await.unwrap();
 
         let stored = state.ciphers().get_cipher(&id, false).await.unwrap();
-        assert!(stored.contains("otpauth://totp/bank"), "null seed inherits: {stored}");
+        assert!(
+            stored.contains("otpauth://totp/bank"),
+            "null seed inherits: {stored}"
+        );
     }
 
     #[tokio::test]

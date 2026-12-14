@@ -2404,13 +2404,9 @@ fn main() {
             tags,
         ),
 
-        Commands::Convert { id, target } => commands::handle_convert(
-            mode,
-            &vault_path,
-            cli.socket.as_deref(),
-            &id,
-            &target,
-        ),
+        Commands::Convert { id, target } => {
+            commands::handle_convert(mode, &vault_path, cli.socket.as_deref(), &id, &target)
+        }
 
         // Devices
         Commands::Device { action } => match action {

@@ -400,9 +400,7 @@ impl<'a> WireAdapter<'a> {
 
             "cipher.convert" => {
                 if payload.is_empty() {
-                    return Err(RuntimeError::Internal(
-                        ("Missing convert payload").into(),
-                    ));
+                    return Err(RuntimeError::Internal(("Missing convert payload").into()));
                 }
                 match self.0.ciphers().convert_cipher(payload.as_str()).await {
                     Ok(report) => Ok(WireReply { body: (report) }),

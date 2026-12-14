@@ -93,8 +93,7 @@ impl ConversionRefusal {
                     .to_string()
             }
             Self::PasskeysPresent => {
-                "this entry holds passkeys: delete them first, then convert"
-                    .to_string()
+                "this entry holds passkeys: delete them first, then convert".to_string()
             }
         }
     }
@@ -219,7 +218,11 @@ const PASSPORT_FIELDS: &[(&str, &str, Cat)] = &[
     ("issuing_country", "Issuing country", Text),
     ("passport_number", "Passport number", Secret),
     ("passport_type", "Passport type", Text),
-    ("national_identification_number", "National ID number", Secret),
+    (
+        "national_identification_number",
+        "National ID number",
+        Secret,
+    ),
     ("issuing_authority", "Issuing authority", Text),
     ("issue_date", "Issue date", Text),
     ("expiration_date", "Expiration date", Text),
@@ -272,32 +275,34 @@ fn populate(target: ConversionTarget, key: &str, value: &str, kind: &mut CipherK
             }
             _ => false,
         },
-        (ConversionTarget::DriversLicense, k @ ("issuing_country" | "issue_date" | "expiration_date")) => {
-            match kind {
-                CipherKind::DriversLicense(d) => {
-                    match k {
-                        "issuing_country" => d.issuing_country = Some(value.to_string()),
-                        "issue_date" => d.issue_date = Some(value.to_string()),
-                        _ => d.expiration_date = Some(value.to_string()),
-                    }
-                    true
+        (
+            ConversionTarget::DriversLicense,
+            k @ ("issuing_country" | "issue_date" | "expiration_date"),
+        ) => match kind {
+            CipherKind::DriversLicense(d) => {
+                match k {
+                    "issuing_country" => d.issuing_country = Some(value.to_string()),
+                    "issue_date" => d.issue_date = Some(value.to_string()),
+                    _ => d.expiration_date = Some(value.to_string()),
                 }
-                _ => false,
+                true
             }
-        }
-        (ConversionTarget::Passport, k @ ("issuing_country" | "issue_date" | "expiration_date")) => {
-            match kind {
-                CipherKind::Passport(d) => {
-                    match k {
-                        "issuing_country" => d.issuing_country = Some(value.to_string()),
-                        "issue_date" => d.issue_date = Some(value.to_string()),
-                        _ => d.expiration_date = Some(value.to_string()),
-                    }
-                    true
+            _ => false,
+        },
+        (
+            ConversionTarget::Passport,
+            k @ ("issuing_country" | "issue_date" | "expiration_date"),
+        ) => match kind {
+            CipherKind::Passport(d) => {
+                match k {
+                    "issuing_country" => d.issuing_country = Some(value.to_string()),
+                    "issue_date" => d.issue_date = Some(value.to_string()),
+                    _ => d.expiration_date = Some(value.to_string()),
                 }
-                _ => false,
+                true
             }
-        }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -346,8 +351,18 @@ pub fn plan_conversion(
             .map_keys()
             .iter()
             .any(|(k, c)| *k == *key && *c == *cat);
-        if maps && populate(target, key, present.and_then(|v| v.as_str()).unwrap_or(""), &mut target_kind) {
-            moves.push(MoveRecord { label: label.to_string(), to: MoveKind::Mapped });
+        if maps
+            && populate(
+                target,
+                key,
+                present.and_then(|v| v.as_str()).unwrap_or(""),
+                &mut target_kind,
+            )
+        {
+            moves.push(MoveRecord {
+                label: label.to_string(),
+                to: MoveKind::Mapped,
+            });
             continue;
         }
         match cat {
@@ -357,7 +372,10 @@ pub fn plan_conversion(
                     value: present.and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     field_type: CustomFieldType::Hidden,
                 });
-                moves.push(MoveRecord { label: label.to_string(), to: MoveKind::HiddenField });
+                moves.push(MoveRecord {
+                    label: label.to_string(),
+                    to: MoveKind::HiddenField,
+                });
             }
             Text => {
                 custom_fields.push(CustomField {
@@ -365,7 +383,10 @@ pub fn plan_conversion(
                     value: present.and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     field_type: CustomFieldType::Text,
                 });
-                moves.push(MoveRecord { label: label.to_string(), to: MoveKind::TextField });
+                moves.push(MoveRecord {
+                    label: label.to_string(),
+                    to: MoveKind::TextField,
+                });
             }
             List => {
                 if let Some(Value::Array(items)) = present {
@@ -378,10 +399,16 @@ pub fn plan_conversion(
                         note_lines.push(format!("{label}: {line}"));
                     }
                 }
-                moves.push(MoveRecord { label: label.to_string(), to: MoveKind::Notes });
+                moves.push(MoveRecord {
+                    label: label.to_string(),
+                    to: MoveKind::Notes,
+                });
             }
             Meta => {
-                moves.push(MoveRecord { label: label.to_string(), to: MoveKind::Dropped });
+                moves.push(MoveRecord {
+                    label: label.to_string(),
+                    to: MoveKind::Dropped,
+                });
             }
         }
     }
@@ -389,13 +416,21 @@ pub fn plan_conversion(
     let notes_block = if note_lines.is_empty() {
         String::new()
     } else {
-        let mut block =
-            format!("----- Converted from {} on {} -----\n", source_label(source), date_label);
+        let mut block = format!(
+            "----- Converted from {} on {} -----\n",
+            source_label(source),
+            date_label
+        );
         block.push_str(&note_lines.join("\n"));
         block
     };
 
-    Ok(ConversionPlan { target_kind, custom_fields, notes_block, moves })
+    Ok(ConversionPlan {
+        target_kind,
+        custom_fields,
+        notes_block,
+        moves,
+    })
 }
 
 /// Merge the conversion block under existing notes. Existing text is never
@@ -443,7 +478,10 @@ mod tests {
         d.password = password.map(str::to_string);
         d.uris = uris
             .into_iter()
-            .map(|u| LoginUri { uri: u.to_string(), match_strategy: Default::default() })
+            .map(|u| LoginUri {
+                uri: u.to_string(),
+                match_strategy: Default::default(),
+            })
             .collect();
         d.totp_uri = totp.map(str::to_string);
         CipherKind::Login(d)
@@ -516,7 +554,10 @@ mod tests {
         assert!(plan.custom_fields[2].name.contains("seed"));
         assert_eq!(plan.custom_fields[2].value, "otpauth://totp/x");
 
-        assert!(plan.notes_block.starts_with("----- Converted from Login on 2026-12-13 -----"));
+        assert!(
+            plan.notes_block
+                .starts_with("----- Converted from Login on 2026-12-13 -----")
+        );
         assert!(plan.notes_block.contains("URI: https://a.example"));
         assert!(plan.notes_block.contains("URI: https://b.example"));
         assert!(matches!(plan.target_kind, CipherKind::SecureNote));
@@ -534,10 +575,11 @@ mod tests {
             _ => panic!("target is a login"),
         };
         assert_eq!(target, "user@example.com");
-        assert!(plan
-            .custom_fields
-            .iter()
-            .all(|f| !f.name.contains("Username")));
+        assert!(
+            plan.custom_fields
+                .iter()
+                .all(|f| !f.name.contains("Username"))
+        );
         let ssn = plan
             .custom_fields
             .iter()
@@ -576,8 +618,12 @@ mod tests {
         dl.license_number = Some("L-1".to_string());
         let k = CipherKind::DriversLicense(dl);
         let plan = plan_conversion(&k, ConversionTarget::Passport, "2026-12-13").expect("converts");
-        let mapped: Vec<&str> =
-            plan.moves.iter().filter(|m| m.to == MoveKind::Mapped).map(|m| m.label.as_str()).collect();
+        let mapped: Vec<&str> = plan
+            .moves
+            .iter()
+            .filter(|m| m.to == MoveKind::Mapped)
+            .map(|m| m.label.as_str())
+            .collect();
         assert_eq!(mapped, ["Issuing country", "Issue date", "Expiration date"]);
         match &plan.target_kind {
             CipherKind::Passport(d) => {
@@ -587,10 +633,11 @@ mod tests {
             }
             _ => panic!("target is a passport"),
         }
-        assert!(plan
-            .custom_fields
-            .iter()
-            .any(|f| f.name == "License number (old)"));
+        assert!(
+            plan.custom_fields
+                .iter()
+                .any(|f| f.name == "License number (old)")
+        );
     }
 
     #[test]
@@ -644,8 +691,7 @@ mod tests {
         ];
         for source in &sources {
             for target in targets {
-                let same = std::mem::discriminant(source)
-                    == std::mem::discriminant(&target.kind());
+                let same = std::mem::discriminant(source) == std::mem::discriminant(&target.kind());
                 let result = plan_conversion(source, target, "2026-12-13");
                 if same {
                     assert_eq!(result.unwrap_err(), ConversionRefusal::SameKind);

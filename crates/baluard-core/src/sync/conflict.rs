@@ -143,8 +143,7 @@ pub fn merge_ciphers(base: &CipherInput, local: &CipherInput, remote: &CipherInp
     // empty base of that kind, so the shared conversion merges instead of
     // raising a false type conflict.
     let proxy_base_kind;
-    let base_kind = if std::mem::discriminant(&local.kind)
-        == std::mem::discriminant(&remote.kind)
+    let base_kind = if std::mem::discriminant(&local.kind) == std::mem::discriminant(&remote.kind)
         && std::mem::discriminant(&base.kind) != std::mem::discriminant(&local.kind)
     {
         proxy_base_kind = local.kind.same_variant_default();
@@ -1369,7 +1368,12 @@ mod tests {
         match merge_ciphers(&base, &local, &remote) {
             MergeResult::Merged(merged) => {
                 assert!(matches!(merged.kind, CipherKind::SecureNote));
-                assert!(merged.notes.as_deref().is_some_and(|n| n.contains("Converted from Login")));
+                assert!(
+                    merged
+                        .notes
+                        .as_deref()
+                        .is_some_and(|n| n.contains("Converted from Login"))
+                );
                 assert_eq!(merged.custom_fields.len(), 1);
             }
             MergeResult::Conflict(info) => {

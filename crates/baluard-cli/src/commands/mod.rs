@@ -4761,7 +4761,7 @@ pub fn handle_convert(
     id: &str,
     target: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use baluard_core::vault::convert::{plan_conversion, ConversionTarget};
+    use baluard_core::vault::convert::{ConversionTarget, plan_conversion};
     let parsed_target = ConversionTarget::parse(target)?;
     let payload = serde_json::json!({"id": id, "target": target});
 
