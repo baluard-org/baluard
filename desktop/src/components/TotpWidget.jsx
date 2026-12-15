@@ -85,27 +85,29 @@ export default function TotpWidget(props) {
 
   return (
     <div class="p-3 rounded-xl bg-[var(--color-card)] border border-[var(--color-border)]">
-      <label class="text-[10px] text-[var(--color-muted)] font-extrabold uppercase tracking-wider block mb-2">
-        {t("fields.verificationCode")}
-      </label>
+      <div class="flex items-center justify-between mb-2">
+        <label class="text-[10px] text-[var(--color-muted)] font-extrabold uppercase tracking-wider block">
+          {t("fields.verificationCode")}
+        </label>
+        <Show when={status() === "ready"}>
+          <span data-testid="totp-seconds" class="text-[10px] text-[var(--color-muted)] font-mono tabular-nums pr-2">{remaining()}s</span>
+        </Show>
+      </div>
       <Show when={status() === "ready"}>
         <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2">
-            <span class="text-2xl font-mono font-bold tracking-[0.3em] text-[var(--color-text)] select-all">
-              {code()?.match(/.{1,3}/g)?.join(" ") || code()}
-            </span>
-            <button
-              data-testid="totp-copy"
-              onClick={copy}
-              class="p-1.5 rounded-lg text-[var(--color-accent-strong)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
-              title={t("entry.copyCode")}
-            >
-              <Show when={!copied()} fallback={<span class="copy-feedback"><IconCheck class="w-4 h-4 text-[var(--color-primary-strong)]" /></span>}>
-                <IconCopy class="w-4 h-4" />
-              </Show>
-            </button>
-          </div>
-          <span data-testid="totp-seconds" class="text-[10px] text-[var(--color-muted)]">{remaining()}s</span>
+          <span class="text-2xl font-mono font-bold tracking-[0.3em] text-[var(--color-text)] select-all">
+            {code()?.match(/.{1,3}/g)?.join(" ") || code()}
+          </span>
+          <button
+            data-testid="totp-copy"
+            onClick={copy}
+            class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer shrink-0 ml-2"
+            title={t("entry.copyCode")}
+          >
+            <Show when={!copied()} fallback={<span class="copy-feedback"><IconCheck class="w-5 h-5 text-[var(--color-primary-strong)]" /></span>}>
+              <IconCopy class="w-5 h-5" />
+            </Show>
+          </button>
         </div>
         <div class="mt-2 h-1 rounded-full bg-[var(--color-border)] overflow-hidden">
           <div data-testid="totp-bar" class="h-full rounded-full bg-[var(--color-accent)] transition-[width] duration-1000" style={{ width: `${pct()}%` }} />

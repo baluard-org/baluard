@@ -719,8 +719,8 @@ export default function CipherDetail(props) {
                           class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
                           title={t("entry.copyValue")}
                         >
-                          <Show when={copiedUriIdx() === idx()} fallback={<IconCopy class="w-4 h-4" />}>
-                            <span class="copy-feedback"><IconCheck class="w-4 h-4 text-[var(--color-primary-strong)]" /></span>
+                          <Show when={copiedUriIdx() === idx()} fallback={<IconCopy class="w-5 h-5" />}>
+                            <span class="copy-feedback"><IconCheck class="w-5 h-5 text-[var(--color-primary-strong)]" /></span>
                           </Show>
                         </button>
                         <ExternalLink
@@ -728,7 +728,7 @@ export default function CipherDetail(props) {
                           class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
                           title={t("entry.launchWebsite")}
                         >
-                          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
                         </ExternalLink>
                       </div>
                     );

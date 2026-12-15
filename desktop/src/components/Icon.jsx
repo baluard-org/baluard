@@ -209,7 +209,7 @@ export function IconChevronDown(props) {
 }
 
 export function IconDots(props) {
-  return <SVG {...props}><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 5v.01M12 12v.01M12 19v.01" /></SVG>;
+  return <SVG {...props} fill="currentColor" stroke="none"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></SVG>;
 }
 
 // Sun-with-rays (different from IconSun which is circle-only)

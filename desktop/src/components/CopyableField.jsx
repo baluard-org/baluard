@@ -35,9 +35,9 @@ export default function CopyableField(props) {
             title={props.showPassword ? t("common.hide") : t("common.show")}
           >
             <Show when={props.showPassword} fallback={
-              <IconEye class="w-4 h-4" />
+              <IconEye class="w-5 h-5" />
             }>
-              <IconEyeOff class="w-4 h-4" />
+              <IconEyeOff class="w-5 h-5" />
             </Show>
           </button>
         </Show>
@@ -47,10 +47,10 @@ export default function CopyableField(props) {
           title={t("common.copy")}
         >
           <Show when={copied()} fallback={
-            <IconCopy class="w-4 h-4" />
+            <IconCopy class="w-5 h-5" />
           }>
             <span class="copy-feedback">
-              <IconCheck class="w-4 h-4 text-[var(--color-primary-strong)]" />
+              <IconCheck class="w-5 h-5 text-[var(--color-primary-strong)]" />
             </span>
           </Show>
         </button>
