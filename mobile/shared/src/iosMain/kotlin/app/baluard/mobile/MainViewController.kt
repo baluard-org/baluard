@@ -17,5 +17,18 @@ fun MainViewController() = ComposeUIViewController {
     // Keep the vault root out of iCloud/iTunes backups before any vault
     // touch (the ciphertext must stay device-local).
     app.baluard.mobile.platform.AppPaths.excludeVaultRootFromBackup()
-    app.baluard.mobile.ui.App()
+    app.baluard.mobile.ui.App(
+        clientEnv = { iosClientEnvHeader() },
+    )
+}
+
+private fun iosClientEnvHeader(): String {
+    val lines = mutableListOf<String>()
+    val info = platform.Foundation.NSBundle.mainBundle.infoDictionary
+    val ver = info?.get("CFBundleShortVersionString") as? String ?: "unknown"
+    val build = info?.get("CFBundleVersion") as? String ?: "unknown"
+    lines += "app: $ver ($build)"
+    val dev = platform.UIKit.UIDevice.currentDevice
+    lines += "ios: ${dev.systemName} ${dev.systemVersion} (${dev.model})"
+    return lines.joinToString("\n", postfix = "\n")
 }

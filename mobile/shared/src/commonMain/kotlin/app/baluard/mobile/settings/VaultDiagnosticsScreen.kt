@@ -56,6 +56,7 @@ import kotlinx.serialization.json.jsonPrimitive
 @Composable
 fun VaultDiagnosticsScreen(
     vault: MobileVault,
+    vaultPath: String,
     repo: VaultRepository,
     clientEnv: () -> String,
     onBack: () -> Unit,
@@ -226,13 +227,28 @@ fun VaultDiagnosticsScreen(
                     (s.str("archived")?.toIntOrNull() ?: 0).takeIf { it > 0 }?.let { row(t("diag.archived"), it.toString()) }
                     (s.str("trashed")?.toIntOrNull() ?: 0).takeIf { it > 0 }?.let { row(t("diag.trashed"), it.toString()) }
 
+                    val envLines = remember(refreshKey) {
+                        clientEnv().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+                    }
+                    val bioRows = remember(vaultPath, refreshKey) {
+                        app.baluard.mobile.platform.Biometric().diagnostics(vaultPath)
+                    }
+                    envLines.forEach { line ->
+                        val idx = line.indexOf(':')
+                        if (idx > 0) {
+                            row(line.substring(0, idx).trim(), line.substring(idx + 1).trim())
+                        }
+                    }
+                    bioRows.forEach { (k, v) -> row(k, v) }
+
                     Spacer(Modifier.height(12.dp))
                     BaluardOutlinedButton(
                         text = if (copied.value) t("diag.copied") else t("diag.copy"),
                         onClick = {
                             s.str("report")?.let { report ->
                                 val env = clientEnv()
-                                val full = if (env.isBlank()) report else env + report
+                                val bioHeader = bioRows.joinToString("\n", postfix = "\n") { (k, v) -> "$k: $v" }
+                                val full = env + bioHeader + report
                                 clipboard.setText(AnnotatedString(full))
                                 copied.value = true
                                 scope.launch {

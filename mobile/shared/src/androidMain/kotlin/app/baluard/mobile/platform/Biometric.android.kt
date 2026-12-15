@@ -115,10 +115,12 @@ actual class Biometric actual constructor() {
                             val iv = okCipher.iv
                             val ct = okCipher.doFinal(kek)
                             storeBlob(alias, Base64.encodeToString(iv + ct, Base64.NO_WRAP))
+                            lastEnrollStatus = "ok"
                             onSuccess()
                         } catch (e: Exception) {
                             platformLogE(TAG, "enroll encryption/storage failed", e)
                             clearEnrollment(alias)
+                            lastEnrollStatus = "error: ${e.message ?: "enroll encrypt failed"}"
                             onError(ERROR_UNKNOWN, e.message ?: "enroll encrypt failed")
                         }
                     }
@@ -129,6 +131,7 @@ actual class Biometric actual constructor() {
             // re-enrolls; the UI must not keep a broken quick unlock).
             CrossProcessPrefs.remove(blobKey(alias))
                         platformLogE(TAG, "enroll auth error: code=$code message=$message")
+                        lastEnrollStatus = "authError $code: $message"
                         onError(code, message.toString())
                     }
                 },
@@ -204,15 +207,19 @@ actual class Biometric actual constructor() {
                         return
                     }
                     try {
-                        onSuccess(okCipher.doFinal(ct))
+                        val plain = okCipher.doFinal(ct)
+                        lastUnlockStatus = "ok"
+                        onSuccess(plain)
                     } catch (e: Exception) {
                         platformLogE(TAG, "unlock decryption failed", e)
+                        lastUnlockStatus = "error: ${e.message ?: "decrypt failed"}"
                         onError(ERROR_UNKNOWN, e.message ?: "decrypt failed")
                     }
                 }
 
                 override fun onAuthenticationError(code: Int, message: CharSequence) {
                     platformLogE(TAG, "unlock auth error: code=$code message=$message")
+                    lastUnlockStatus = "authError $code: $message"
                     onError(code, message.toString())
                 }
             },
@@ -292,8 +299,36 @@ actual class Biometric actual constructor() {
         }
     }
 
+    actual fun diagnostics(vaultKey: String): List<Pair<String, String>> {
+        val context = AppContextHolder.get()
+        val authStatus = context?.let {
+            BiometricManager.from(it).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        }
+        val authLabel = when (authStatus) {
+            BiometricManager.BIOMETRIC_SUCCESS -> "SUCCESS"
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE -> "NO_HARDWARE"
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE -> "HW_UNAVAILABLE"
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> "NONE_ENROLLED"
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> "SECURITY_UPDATE_REQUIRED"
+            null -> "no_context"
+            else -> "code($authStatus)"
+        }
+        val alias = aliasFor(vaultKey)
+        val hasBlob = blobFor(alias) != null
+        val hasKey = runCatching { keyStore().containsAlias(alias) }.getOrDefault(false)
+        val enrolled = authStatus == BiometricManager.BIOMETRIC_SUCCESS && hasBlob && hasKey
+        return listOf(
+            "Biometric available" to "${authStatus == BiometricManager.BIOMETRIC_SUCCESS} ($authLabel)",
+            "Biometric enrolled" to "$enrolled (blob=$hasBlob, key=$hasKey)",
+            "Last enroll" to (lastEnrollStatus ?: "none"),
+            "Last unlock" to (lastUnlockStatus ?: "none"),
+        )
+    }
+
     private companion object {
         const val TAG = "Biometric"
+        @Volatile var lastEnrollStatus: String? = null
+        @Volatile var lastUnlockStatus: String? = null
         // Synthetic codes for pre-prompt failures (real prompt errors use
         // the androidx BiometricPrompt codes, e.g. 5/10 = user cancel).
         const val ERROR_NOT_ENROLLED = -2

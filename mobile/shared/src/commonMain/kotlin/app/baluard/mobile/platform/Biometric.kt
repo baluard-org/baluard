@@ -57,4 +57,7 @@ expect class Biometric() {
         onSuccess: (kek: ByteArray) -> Unit,
         onError: (code: Int, message: String) -> Unit,
     )
+
+    /** Platform biometric/keychain diagnostics rows (redacted, safe to share). */
+    fun diagnostics(vaultKey: String): List<Pair<String, String>>
 }

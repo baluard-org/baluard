@@ -1085,6 +1085,7 @@ fun App(
                                 )
                                 Nav.Diagnostics -> VaultDiagnosticsScreen(
                                     vault = vault,
+                                    vaultPath = path,
                                     repo = repo,
                                     clientEnv = clientEnv,
                                     onBack = { nav = Nav.Settings },

@@ -270,6 +270,10 @@ class MainActivity : FragmentActivity() {
             val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
             lines += "battery optimization ignored: ${pm.isIgnoringBatteryOptimizations(packageName)}"
         }
+        runCatching {
+            val afm = getSystemService(android.view.autofill.AutofillManager::class.java)
+            lines += "autofill enabled: ${afm?.hasEnabledAutofillServices() ?: false}"
+        }
         return lines.joinToString("\n", postfix = "\n")
     }
 

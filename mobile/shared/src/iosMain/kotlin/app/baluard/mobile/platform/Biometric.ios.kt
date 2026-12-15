@@ -28,6 +28,9 @@ import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.create
+import platform.LocalAuthentication.LABiometryTypeFaceID
+import platform.LocalAuthentication.LABiometryTypeNone
+import platform.LocalAuthentication.LABiometryTypeTouchID
 import platform.LocalAuthentication.LAContext
 import platform.LocalAuthentication.LAErrorAppCancel
 import platform.LocalAuthentication.LAErrorSystemCancel
@@ -89,9 +92,14 @@ actual class Biometric actual constructor() {
 
     actual fun isEnrolled(vaultKey: String): Boolean {
         if (!isAvailable()) return false
+        val status = probeKekStatus(vaultKey)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    private fun probeKekStatus(vaultKey: String): Int {
         val account = accountForVault(vaultKey)
         return memScoped {
-            val query = baseQuery(SERVICE_KEK, account) ?: return@memScoped false
+            val query = baseQuery(SERVICE_KEK, account) ?: return@memScoped -1
             try {
                 // Attributes-only query probes existence without triggering biometric UI.
                 CFDictionaryAddValue(query, kSecReturnAttributes, kCFBooleanTrue)
@@ -99,7 +107,7 @@ actual class Biometric actual constructor() {
                 val result = alloc<CFTypeRefVar>()
                 val status = SecItemCopyMatching(query, result.ptr)
                 if (result.value != null) CFRelease(result.value)
-                status == errSecSuccess || status == errSecInteractionNotAllowed
+                status
             } finally {
                 CFRelease(query)
             }
@@ -121,6 +129,7 @@ actual class Biometric actual constructor() {
         val ctx = LAContext()
         if (!ctx.canEvaluatePolicy(LAPolicyDeviceOwnerAuthenticationWithBiometrics, error = null)) {
             kekCopy.fill(0)
+            lastEnrollStatus = "unavailable"
             onMain { onError(-1, "Biometric authentication is not available") }
             return
         }
@@ -132,6 +141,7 @@ actual class Biometric actual constructor() {
                 kekCopy.fill(0)
                 val code = mapLaErrorCode(err?.code)
                 val msg = err?.localizedDescription ?: "Biometric authentication failed"
+                lastEnrollStatus = "LAError ${err?.code}: $msg"
                 onMain { onError(code, msg) }
                 return@evaluatePolicy
             }
@@ -142,8 +152,10 @@ actual class Biometric actual constructor() {
             )
             kekCopy.fill(0)
             if (status == errSecSuccess) {
+                lastEnrollStatus = "ok (OSStatus 0)"
                 onMain { onSuccess() }
             } else {
+                lastEnrollStatus = "OSStatus $status"
                 onMain { onError(status, "Keychain store failed (OSStatus $status)") }
             }
         }
@@ -157,6 +169,7 @@ actual class Biometric actual constructor() {
     ) {
         val ctx = LAContext()
         if (!ctx.canEvaluatePolicy(LAPolicyDeviceOwnerAuthenticationWithBiometrics, error = null)) {
+            lastUnlockStatus = "unavailable"
             onMain { onError(-1, "Biometric authentication is not available") }
             return
         }
@@ -167,18 +180,21 @@ actual class Biometric actual constructor() {
             if (!success) {
                 val code = mapLaErrorCode(err?.code)
                 val msg = err?.localizedDescription ?: "Biometric authentication failed"
+                lastUnlockStatus = "LAError ${err?.code}: $msg"
                 onMain { onError(code, msg) }
                 return@evaluatePolicy
             }
             val account = accountForVault(vaultKey)
             val (status, bytes) = readKekItem(account, ctx)
             if (status == errSecSuccess && bytes != null) {
+                lastUnlockStatus = "ok (OSStatus 0)"
                 onMain {
                     val copy = bytes.copyOf()
                     bytes.fill(0)
                     onSuccess(copy)
                 }
             } else {
+                lastUnlockStatus = "OSStatus $status"
                 val code = if (status == errSecUserCanceled) CODE_USER_CANCELED else status
                 val msg = if (status == errSecItemNotFound) {
                     "Biometric key not found"
@@ -240,9 +256,38 @@ actual class Biometric actual constructor() {
         }
     }
 
+    actual fun diagnostics(vaultKey: String): List<Pair<String, String>> {
+        val ctx = LAContext()
+        val available = ctx.canEvaluatePolicy(LAPolicyDeviceOwnerAuthenticationWithBiometrics, error = null)
+        val biometryName = when (ctx.biometryType) {
+            LABiometryTypeFaceID -> "FaceID"
+            LABiometryTypeTouchID -> "TouchID"
+            LABiometryTypeNone -> "None"
+            else -> "Other(${ctx.biometryType})"
+        }
+        val probe = probeKekStatus(vaultKey)
+        val enrolled = available && (probe == errSecSuccess || probe == errSecInteractionNotAllowed)
+        val group = sharedKeychainAccessGroup() ?: "(default)"
+        val activeVaultSet = sharedUserDefaults().stringForKey("activeVaultPath") != null
+        return listOf(
+            "Biometric available" to "$available ($biometryName)",
+            "Biometric enrolled" to "$enrolled (probe OSStatus $probe)",
+            "Keychain access group" to group,
+            "Active vault pref" to if (activeVaultSet) "set" else "unset",
+            "Last enroll" to (lastEnrollStatus ?: "none"),
+            "Last unlock" to (lastUnlockStatus ?: "none"),
+        )
+    }
+
     private companion object {
         const val SERVICE_KEK = "app.baluard.mobile.kek"
         const val CODE_USER_CANCELED = 10
+
+        @kotlin.concurrent.Volatile
+        var lastEnrollStatus: String? = null
+
+        @kotlin.concurrent.Volatile
+        var lastUnlockStatus: String? = null
 
         fun mapLaErrorCode(laCode: Long?): Int = when (laCode) {
             LAErrorUserCancel, LAErrorAppCancel, LAErrorSystemCancel, LAErrorUserFallback ->
