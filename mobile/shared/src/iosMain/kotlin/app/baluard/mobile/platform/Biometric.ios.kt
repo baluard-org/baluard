@@ -98,17 +98,21 @@ actual class Biometric actual constructor() {
 
     private fun probeKekStatus(vaultKey: String): Int {
         val account = accountForVault(vaultKey)
+        // interactionNotAllowed prevents SecItemAuthDoQuery from blocking on coreauthd during scene-create.
+        val probeCtx = LAContext().apply { interactionNotAllowed = true }
         return memScoped {
             val query = baseQuery(SERVICE_KEK, account) ?: return@memScoped -1
+            val retainedCtx = CFBridgingRetain(probeCtx)
             try {
-                // Attributes-only query probes existence without triggering biometric UI.
                 CFDictionaryAddValue(query, kSecReturnAttributes, kCFBooleanTrue)
                 CFDictionaryAddValue(query, kSecMatchLimit, kSecMatchLimitOne)
+                CFDictionaryAddValue(query, kSecUseAuthenticationContext, retainedCtx)
                 val result = alloc<CFTypeRefVar>()
                 val status = SecItemCopyMatching(query, result.ptr)
                 if (result.value != null) CFRelease(result.value)
                 status
             } finally {
+                if (retainedCtx != null) CFRelease(retainedCtx)
                 CFRelease(query)
             }
         }

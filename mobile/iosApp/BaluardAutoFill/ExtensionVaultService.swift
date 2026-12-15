@@ -111,9 +111,12 @@ final class ExtensionVaultService {
         guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
             return false
         }
+        let probeCtx = LAContext()
+        probeCtx.interactionNotAllowed = true
         var query = Self.baseKekQuery(account: Self.sha256Hex(vaultPath))
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecUseAuthenticationContext as String] = probeCtx
         let status = SecItemCopyMatching(query as CFDictionary, nil)
         return status == errSecSuccess || status == errSecInteractionNotAllowed
     }
