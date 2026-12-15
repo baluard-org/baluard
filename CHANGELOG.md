@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.20.2 - 2026-12-15
+
+- Browser extensions: autofill credit cards into forms, map custom fields to matching HTML inputs, resume two-step login and 2FA flows across pages or revealed panels, enable optional auto-submit (off by default), and fill TOTP codes more reliably across Shadow DOM and segmented OTP inputs.
+- Desktop: keep entry card height steady when copying a field or TOTP code so the copy checkmark no longer shifts the view.
+
 ## 0.20.1 - 2026-12-15
 
 - Mobile (iOS): AutoFill extension launches cleanly from Safari and third-party apps, with keychain access groups stamped in entitlements, non-interactive biometric probing, and clear biometric enrollment diagnostics.
