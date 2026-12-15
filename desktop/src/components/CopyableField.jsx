@@ -31,7 +31,7 @@ export default function CopyableField(props) {
         <Show when={props.isPassword}>
           <button
             onClick={props.onToggleShow}
-            class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer"
+            class="inline-flex items-center justify-center p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer"
             title={props.showPassword ? t("common.hide") : t("common.show")}
           >
             <Show when={props.showPassword} fallback={
@@ -43,7 +43,7 @@ export default function CopyableField(props) {
         </Show>
         <button
           onClick={handleCopy}
-          class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer"
+          class="inline-flex items-center justify-center p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer"
           title={t("common.copy")}
         >
           <Show when={copied()} fallback={

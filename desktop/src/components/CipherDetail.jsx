@@ -716,7 +716,7 @@ export default function CipherDetail(props) {
                         </ExternalLink>
                         <button
                           onClick={async () => { await copyToClipboard(uri()); setCopiedUriIdx(idx()); setTimeout(() => setCopiedUriIdx((v) => (v === idx() ? null : v)), 1800); }}
-                          class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
+                          class="inline-flex items-center justify-center p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
                           title={t("entry.copyValue")}
                         >
                           <Show when={copiedUriIdx() === idx()} fallback={<IconCopy class="w-5 h-5" />}>
@@ -725,7 +725,7 @@ export default function CipherDetail(props) {
                         </button>
                         <ExternalLink
                           href={launchHref(uri())}
-                          class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
+                          class="inline-flex items-center justify-center p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors"
                           title={t("entry.launchWebsite")}
                         >
                           <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>

@@ -101,7 +101,7 @@ export default function TotpWidget(props) {
           <button
             data-testid="totp-copy"
             onClick={copy}
-            class="p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer shrink-0 ml-2"
+            class="inline-flex items-center justify-center p-2 rounded-lg text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-sidebar)] transition-colors cursor-pointer shrink-0 ml-2"
             title={t("entry.copyCode")}
           >
             <Show when={!copied()} fallback={<span class="copy-feedback"><IconCheck class="w-5 h-5 text-[var(--color-primary-strong)]" /></span>}>
