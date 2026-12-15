@@ -4,6 +4,21 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.20.1 - 2026-12-15
+
+- Mobile (iOS): AutoFill extension launches cleanly from Safari and third-party apps, with keychain access groups stamped in entitlements, non-interactive biometric probing, and clear biometric enrollment diagnostics.
+- Mobile: right-align the device-approval button and format card numbers with dashes.
+- Desktop: align the TOTP copy layout and enlarge entry card icons.
+
+## 0.20.0 - 2026-12-14
+
+- Desktop, CLI, and mobile: you can now convert an entry from one type to another. Turn an old login you no longer use into a secure note (or into an identity, card, bank account, and more) and keep its contents: fields that exist in both types carry over, secrets move into masked fields, whatever does not fit the new type lands in a labeled block at the end of the notes, and the confirmation dialog names every field and where it went before anything is written. Some conversions refuse on purpose: entries with passkeys (delete the passkey first), signing keys in any direction, and converting into an SSH key, because an empty key is useless.
+- Desktop and mobile: entry actions now live behind a menu on the entry screen. Convert, Share (desktop), Archive, and Delete sit in one place, and Archive and Delete always ask for confirmation before they act. On mobile this is the first release with archive and delete available from the entry screen at all.
+- Desktop, CLI, and mobile: converting an entry on two devices at the same time no longer wedges sync. Identical conversions merge cleanly, and divergent ones raise a normal sync conflict that names both types in plain language instead of an internal code.
+- Desktop, CLI, and mobile: fixing an entry from another device or the browser extension no longer wipes fields the request left out. An omitted password is salvaged into a masked field, an omitted authenticator key is kept, and payloads with a broken type are refused instead of half-applied.
+- Mobile (Android): every change you make (add, edit, convert, archive, delete, restore) now schedules the next sync push promptly, and emptying the trash arms sync again. Changes reach your other devices without waiting for an unrelated action.
+- Mobile (Android): the approval screen's button label no longer truncates, and the button and code sit centered.
+
 ## 0.19.0 - 2026-12-13
 
 - Desktop, CLI, and mobile: sync recovers on vaults whose history carried a broken merge. Some devices could get stuck forever refusing to sync (a repeated post-quantum downgrade error, or a fresh download failing with a policy violation) when vault history contained an interrupted device-key rotation. The bad merge is now verified in a way that lets every stuck device, and every future download, heal itself with a normal sync. No commands, no re-install.
