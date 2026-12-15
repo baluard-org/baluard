@@ -807,6 +807,7 @@ fun CopyableFieldRow(
     modifier: Modifier = Modifier,
     mono: Boolean = false,
     sensitive: Boolean = false,
+    displayValue: String = value,
     onCopy: (() -> Unit)? = null,
 ) {
     var revealed by remember(label) { mutableStateOf(!sensitive) }
@@ -839,7 +840,7 @@ fun CopyableFieldRow(
                 label = "RevealAnimation",
             ) { isRevealed ->
                 Text(
-                    text = if (isRevealed) colorizedSecret(value) else AnnotatedString("••••••••••••"),
+                    text = if (isRevealed) colorizedSecret(displayValue) else AnnotatedString("••••••••••••"),
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontWeight = FontWeight.Medium,
                     ),

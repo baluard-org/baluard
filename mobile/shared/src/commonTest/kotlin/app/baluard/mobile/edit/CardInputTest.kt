@@ -23,6 +23,12 @@ class CardInputTest {
     }
 
     @Test
+    fun cardNumberCustomDashSeparator() {
+        assertEquals("4111-1111-1111-1111", formatCardNumber("4111111111111111", separator = "-"))
+        assertEquals("3782-822463-10005", formatCardNumber("378282246310005", separator = "-"))
+    }
+
+    @Test
     fun cardNumberStripsNonDigits() {
         assertEquals("4111 1111", formatCardNumber("4111-1111x"))
     }

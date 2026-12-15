@@ -1682,6 +1682,28 @@ private fun ApprovalRequestsCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (state.requests.size == 1) {
+                BaluardOutlinedButton(
+                    text = t("standaloneApproval.deny"),
+                    enabled = !busy,
+                    onClick = {
+                        val first = state.requests.firstOrNull() ?: return@BaluardOutlinedButton
+                        busy = true
+                        scope.launch {
+                            runCatching { deny(first.reqId, first.epoch) }
+                                .onSuccess { refresh() }
+                                .onFailure { err ->
+                                    Toast.error(err.message ?: t(failedKey))
+                                }
+                            busy = false
+                        }
+                    },
+                    // weight keeps this beside the weighted Approve button;
+                    // the component's internal fillMaxWidth would otherwise
+                    // take the whole row and collapse Approve to zero width.
+                    modifier = Modifier.weight(1f),
+                )
+            }
             BaluardPrimaryButton(
                 text = t("standaloneApproval.approve"),
                 enabled = !busy && code.trim().isNotEmpty() && password.isNotEmpty(),
@@ -1711,28 +1733,6 @@ private fun ApprovalRequestsCard(
                 },
                 modifier = Modifier.weight(1f),
             )
-            if (state.requests.size == 1) {
-                BaluardOutlinedButton(
-                    text = t("standaloneApproval.deny"),
-                    enabled = !busy,
-                    onClick = {
-                        val first = state.requests.firstOrNull() ?: return@BaluardOutlinedButton
-                        busy = true
-                        scope.launch {
-                            runCatching { deny(first.reqId, first.epoch) }
-                                .onSuccess { refresh() }
-                                .onFailure { err ->
-                                    Toast.error(err.message ?: t(failedKey))
-                                }
-                            busy = false
-                        }
-                    },
-                    // weight keeps this beside the weighted Approve button;
-                    // the component's internal fillMaxWidth would otherwise
-                    // take the whole row and collapse Approve to zero width.
-                    modifier = Modifier.weight(1f),
-                )
-            }
         }
         if (state.requests.size > 1) {
             Spacer(Modifier.height(6.dp))

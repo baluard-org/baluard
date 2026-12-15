@@ -10,7 +10,7 @@ import app.baluard.mobile.data.MobileFolderInfo
 
 /** Groups digits for display: Amex (15 digits, 3[47] prefix) 4-6-5, else
  * groups of 4. Non-digits are stripped; the stored value stays raw. */
-internal fun formatCardNumber(raw: String): String {
+internal fun formatCardNumber(raw: String, separator: String = " "): String {
     val digits = raw.filter(Char::isDigit)
     if (digits.isEmpty()) return raw
     if (digits.length >= 2 && digits[0] == '3' && (digits[1] == '4' || digits[1] == '7')) {
@@ -20,9 +20,9 @@ internal fun formatCardNumber(raw: String): String {
             digits.drop(4).take(6),
             digits.drop(10).take(5),
         ).filter { it.isNotEmpty() }
-        return parts.joinToString(" ")
+        return parts.joinToString(separator)
     }
-    return digits.chunked(4).joinToString(" ")
+    return digits.chunked(4).joinToString(separator)
 }
 
 /** Card brand from the number prefix, desktop detectCardBrand parity. */

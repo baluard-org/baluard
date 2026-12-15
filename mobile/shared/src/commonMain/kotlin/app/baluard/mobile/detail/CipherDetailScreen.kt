@@ -87,6 +87,7 @@ import app.baluard.mobile.totp.TotpWidget
 import app.baluard.mobile.ui.components.BaluardCard
 import app.baluard.mobile.ui.components.CategoryBadge
 import app.baluard.mobile.ui.components.CipherAvatar
+import app.baluard.mobile.edit.formatCardNumber
 import app.baluard.mobile.ui.components.CopyableFieldRow
 import app.baluard.mobile.ui.components.SectionCard
 import app.baluard.mobile.ui.theme.BaluardTheme
@@ -392,11 +393,23 @@ fun CipherDetailScreen(
                                 rendered = true
                             }
                         } else {
+                            val isCardNumber = s.typeTag == "card" && row.spec.wireKey == "number"
+                            val copyValue = if (isCardNumber) {
+                                row.value.filter(Char::isDigit).ifEmpty { row.value }
+                            } else {
+                                row.value
+                            }
+                            val displayValue = if (isCardNumber) {
+                                formatCardNumber(row.value, separator = "-")
+                            } else {
+                                row.value
+                            }
                             CopyableFieldRow(
                                 label = t(row.spec.labelKey),
-                                value = row.value,
+                                value = copyValue,
                                 mono = row.spec.mono,
                                 sensitive = row.spec.sensitive,
+                                displayValue = displayValue,
                             )
                             rendered = true
                         }
