@@ -324,6 +324,132 @@ export async function handleInlineMatches(sender) {
   });
 }
 
+// ── Two-step fill sessions (tabId -> origin-pinned short-TTL session) ──
+const pendingFillSessions = new Map();
+const SESSION_STORAGE_KEY = "baluard_pending_fill_sessions";
+
+function persistPendingSessions() {
+  if (!chrome.storage?.session?.set) return;
+  try {
+    const obj = {};
+    const now = Date.now();
+    for (const [k, v] of pendingFillSessions.entries()) {
+      if (v && v.expiresAt > now) obj[String(k)] = v;
+    }
+    chrome.storage.session.set({ [SESSION_STORAGE_KEY]: obj }).catch?.(() => {});
+  } catch {
+    // Best-effort SW-restart persistence.
+  }
+}
+
+async function restorePendingFillSession(tabId, url) {
+  if (!chrome.storage?.session?.get) return null;
+  try {
+    const data = await chrome.storage.session.get([SESSION_STORAGE_KEY]);
+    const map = data?.[SESSION_STORAGE_KEY];
+    const s = map?.[String(tabId)];
+    if (!s) return null;
+    pendingFillSessions.set(tabId, s);
+    return getPendingFillSession(tabId, url);
+  } catch {
+    return null;
+  }
+}
+
+function unconcealedCustomFields(fields) {
+  if (!Array.isArray(fields)) return [];
+  return fields.filter((f) => {
+    if (!f) return false;
+    const t = String(f.field_type || f.type || "").toLowerCase();
+    return t !== "hidden" && !f.concealed;
+  });
+}
+
+export function setPendingFillSession(tabId, session) {
+  if (tabId == null || !session || !session.id || !session.origin) return;
+  const ttlMs = Number(session.ttlMs) > 0 ? Number(session.ttlMs) : 60000;
+  pendingFillSessions.set(tabId, {
+    id: session.id,
+    vaultSlug: session.vaultSlug || "",
+    origin: session.origin,
+    needPassword: Boolean(session.needPassword),
+    needTotp: Boolean(session.needTotp),
+    hasPassword: session.hasPassword !== undefined ? Boolean(session.hasPassword) : Boolean(session.needPassword),
+    hasTotp: session.hasTotp !== undefined ? Boolean(session.hasTotp) : Boolean(session.needTotp),
+    armed: session.armed !== undefined ? Boolean(session.armed) : true,
+    autoSubmit: Boolean(session.autoSubmit),
+    expiresAt: Date.now() + ttlMs,
+  });
+  persistPendingSessions();
+}
+
+export function getPendingFillSession(tabId, url) {
+  const session = pendingFillSessions.get(tabId);
+  if (!session) return null;
+  if (Date.now() > session.expiresAt) {
+    pendingFillSessions.delete(tabId);
+    persistPendingSessions();
+    return null;
+  }
+  if (!url || originOf(url) !== session.origin) {
+    // Origin changed: fail closed and discard session.
+    pendingFillSessions.delete(tabId);
+    persistPendingSessions();
+    return null;
+  }
+  if (!session.armed) return null;
+  if (!session.needPassword && !session.needTotp) {
+    pendingFillSessions.delete(tabId);
+    persistPendingSessions();
+    return null;
+  }
+  return session;
+}
+
+export function clearPendingFillSession(tabId) {
+  pendingFillSessions.delete(tabId);
+  persistPendingSessions();
+}
+
+async function resumePendingFill(tabId, url, session) {
+  // Strictly one-shot across navigations: clear before pushing so a
+  // subsequent same-origin page load can never re-push credentials.
+  clearPendingFillSession(tabId);
+  try {
+    let cred = {};
+    if (session.needPassword) {
+      const r = await send("vault.get", { id: session.id, url, vault_slug: session.vaultSlug });
+      cred = JSON.parse(r.payload || "{}");
+    }
+    let totpCode = "";
+    if (session.needTotp) {
+      try {
+        const t = await send("cipher.totp_code", { id: session.id, url, vault_slug: session.vaultSlug });
+        totpCode = JSON.parse(t.payload || "{}").code || "";
+      } catch {
+        totpCode = "";
+      }
+    }
+    const payload = {
+      type: "baluard-inline-fill",
+      kind: session.needPassword ? "login" : "totp",
+      expectedOrigin: session.origin,
+      totpCode,
+      autoSubmit: session.autoSubmit,
+      autoResume: true,
+      credential: {
+        username: "",
+        password: cred.password || "",
+        totpCode,
+        custom_fields: unconcealedCustomFields(cred.custom_fields),
+      },
+    };
+    chrome.tabs.sendMessage(tabId, payload, { frameId: 0 }).catch?.(() => {});
+  } catch {
+    clearPendingFillSession(tabId);
+  }
+}
+
 export async function handleInlineFill(sender, id, mode, hasTotpField, vaultSlug) {
   const url = senderUrl(sender);
   if (!url) throw err("no matching tab", "no-match");
@@ -350,6 +476,7 @@ export async function handleInlineFill(sender, id, mode, hasTotpField, vaultSlug
   // TOTP (Bitwarden-style: the code rides the clipboard to step 2 of a
   // two-step login). Entries without TOTP are never probed.
   const copyTotp = await settingEnabled("copyTotp");
+  const autoSubmit = await settingEnabled("autoSubmit");
   const wantsTotp =
     totpOnly || hasTotpField === true || (copyTotp && Boolean(cred.totp));
   let totpCode = "";
@@ -382,7 +509,7 @@ export async function handleInlineFill(sender, id, mode, hasTotpField, vaultSlug
   }
   const expectedOrigin = originOf(url);
   const payload = totpOnly
-    ? { kind: "totp", expectedOrigin, totpCode, copied, clipboardFallback, copyFailed }
+    ? { kind: "totp", expectedOrigin, totpCode, copied, clipboardFallback, copyFailed, autoSubmit }
     : {
         kind: "login",
         expectedOrigin,
@@ -390,10 +517,12 @@ export async function handleInlineFill(sender, id, mode, hasTotpField, vaultSlug
           username: cred.username || "",
           password: cred.password || "",
           totpCode,
+          custom_fields: unconcealedCustomFields(cred.custom_fields),
         },
         copied,
         clipboardFallback,
         copyFailed,
+        autoSubmit,
       };
   // Push the fill to the requesting tab only (B5: pinned to the exact
   // frame the request came from). Content script re-checks the ORIGIN at
@@ -403,6 +532,19 @@ export async function handleInlineFill(sender, id, mode, hasTotpField, vaultSlug
     { type: "baluard-inline-fill", ...payload },
     { frameId: sender.frameId ?? 0 }
   );
+  if (!totpOnly && sender.tab.id != null) {
+    setPendingFillSession(sender.tab.id, {
+      id,
+      vaultSlug: vaultSlug || "",
+      origin: expectedOrigin,
+      needPassword: false,
+      needTotp: false,
+      hasPassword: Boolean(cred.password),
+      hasTotp: Boolean(cred.totp),
+      armed: false,
+      autoSubmit,
+    });
+  }
   return JSON.stringify({ filled: true });
 }
 
@@ -456,6 +598,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     fromContentScript &&
     msg.action !== "inline.matches" &&
     msg.action !== "inline.fill" &&
+    msg.action !== "inline.stepPending" &&
     msg.action !== "inline.passkeys" &&
     msg.action !== "inline.pickPasskey" &&
     msg.action !== "passkey.createRequest" &&
@@ -497,6 +640,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then((payload) => sendResponse({ ok: true, payload }))
       .catch((e) => sendResponse({ ok: false, error: e.message, code: e.code }));
     return true;
+  }
+  if (msg.action === "inline.stepPending" && sender && sender.tab && (sender.frameId ?? 0) === 0) {
+    const existing = pendingFillSessions.get(sender.tab.id);
+    if (existing && Date.now() <= existing.expiresAt) {
+      const url = senderUrl(sender);
+      if (!url || originOf(url) !== existing.origin) {
+        clearPendingFillSession(sender.tab.id);
+      } else if (!existing.armed) {
+        existing.armed = true;
+        existing.needPassword = existing.hasPassword && Boolean(msg.needPassword);
+        existing.needTotp = existing.hasTotp && Boolean(msg.needTotp);
+      } else {
+        existing.needPassword = existing.needPassword && Boolean(msg.needPassword);
+        existing.needTotp = existing.needTotp && Boolean(msg.needTotp);
+      }
+      if (!existing.needPassword && !existing.needTotp) {
+        clearPendingFillSession(sender.tab.id);
+      } else {
+        persistPendingSessions();
+      }
+    }
+    sendResponse({ ok: true });
+    return false;
   }
   // Passkey ceremony routes (sender-gated content scripts). The client
   // answers "accepted" synchronously; results push over the bridge port.
@@ -695,6 +861,20 @@ chrome.tabs?.onUpdated?.addListener((tabId, change, tab) => {
   if (tab && tab.active && tab.url) {
     updateBadgeForTab(tabId, tab.url);
   }
+  if (change && change.status === "complete" && tab && tab.url) {
+    const session = getPendingFillSession(tabId, tab.url);
+    if (session) {
+      resumePendingFill(tabId, tab.url, session);
+    } else if (!pendingFillSessions.has(tabId)) {
+      restorePendingFillSession(tabId, tab.url).then((restored) => {
+        if (restored) resumePendingFill(tabId, tab.url, restored);
+      });
+    }
+  }
+});
+
+chrome.tabs?.onRemoved?.addListener((tabId) => {
+  clearPendingFillSession(tabId);
 });
 
 // ── Inline autofill: dynamic content-script registration ──
@@ -720,7 +900,7 @@ async function readSettings() {
 
 async function settingEnabled(name) {
   const settings = await readSettings();
-  return settings[name] !== false;
+  return settings[name] === true;
 }
 
 // Clipboard auto-clear seconds, validated by settings.js

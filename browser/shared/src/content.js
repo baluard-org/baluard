@@ -7,7 +7,7 @@
 //
 // Field detection + fill logic lives in autofill.js (shared with inline.js).
 
-import { fillLoginForm } from "./autofill.js";
+import { fillLoginForm, fillCardForm, watchForNextStep } from "./autofill.js";
 
 (() => {
   // Guard against double-injection in one frame.
@@ -31,7 +31,15 @@ import { fillLoginForm } from "./autofill.js";
       return;
     }
 
-    fillLoginForm(msg.credential);
+    if (msg.kind === "card" && msg.card) {
+      fillCardForm(msg.card);
+      return;
+    }
+    const stepResult = fillLoginForm(msg.credential, { autoSubmit: Boolean(msg.autoSubmit) });
+    watchForNextStep(msg.credential, stepResult, {
+      expectedOrigin: msg.expectedOrigin,
+      autoSubmit: Boolean(msg.autoSubmit),
+    });
   };
   chrome.runtime.onMessage.addListener(listener);
 })();

@@ -43,7 +43,7 @@ describe("fresh-install settings defaults", () => {
     const toggles = [
       ...document.querySelectorAll(".setting-row input[type=checkbox]"),
     ];
-    expect(toggles.length).toBe(4);
+    expect(toggles.length).toBe(5);
     // inlineAutofill + copyTotp default ON (1Password/Bitwarden parity).
     for (const input of toggles.slice(0, 2)) {
       expect(input.checked, "checkbox should be checked").toBe(true);
@@ -52,16 +52,20 @@ describe("fresh-install settings defaults", () => {
         "toggle knob should paint the on state"
       ).toBe(true);
     }
+    // autoSubmit defaults OFF.
+    const autoSubmit = toggles[2];
+    expect(autoSubmit.checked, "autoSubmit toggle should start off").toBe(false);
+    expect(autoSubmit.closest(".toggle").classList.contains("on")).toBe(false);
     // enablePasskeys defaults ON (1Password/Bitwarden parity): a fresh
     // install offers passkeys from the vault, and the badge + PK overlay
     // make interception visible. Users can turn it off.
-    const passkeys = toggles[2];
+    const passkeys = toggles[3];
     expect(passkeys.checked, "passkeys toggle should start on").toBe(true);
     expect(passkeys.closest(".toggle").classList.contains("on")).toBe(true);
     // defaultPasswordManager defaults ON (1Password General-toggle parity):
     // a fresh install claims the manager role; the browser's offer-to-save
     // prompt is turned off by the service worker via chrome.privacy.
-    const defaultManager = toggles[3];
+    const defaultManager = toggles[4];
     expect(defaultManager.checked, "default-manager toggle should start on").toBe(true);
     expect(defaultManager.closest(".toggle").classList.contains("on")).toBe(true);
   });

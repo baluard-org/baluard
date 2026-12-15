@@ -1,6 +1,8 @@
 // Extension settings (chrome.storage.local). No secrets, ever.
 //
-// Shape: { inlineAutofill: boolean, copyTotp: boolean, clipboardClearSeconds: number }
+// Shape: { inlineAutofill: boolean, copyTotp: boolean, autoSubmit: boolean,
+//          clipboardClearSeconds: number, enablePasskeys: boolean,
+//          defaultPasswordManager: boolean }
 // Default ON for parity with 1Password/Bitwarden: the inline menu never
 // auto-fills (icon click + entry click = two user gestures) and shows only
 // entry names/usernames (same metadata the toolbar badge already queries).
@@ -15,6 +17,7 @@ const SETTINGS_KEY = "settings";
 export const DEFAULT_SETTINGS = {
   inlineAutofill: true,
   copyTotp: true,
+  autoSubmit: false,
   clipboardClearSeconds: 60,
   // WebAuthn interception (passkeys). Default ON (1Password/Bitwarden
   // parity): the feature needs the desktop app's provider ceremonies (ADR

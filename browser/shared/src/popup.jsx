@@ -84,6 +84,7 @@ async function testTetherConnection() {
 const [tetherRelaysText, setTetherRelaysText] = createSignal("");
 const [inlineAutofill, setInlineAutofill] = createSignal(true);
 const [copyTotpEnabled, setCopyTotpEnabled] = createSignal(true);
+const [autoSubmitEnabled, setAutoSubmitEnabled] = createSignal(false);
 const [defaultMgrEnabled, setDefaultMgrEnabled] = createSignal(false);
 // Row renders only where the browser ships the control (Chrome-family and
 // Firefox do; the guard keeps honest UI on anything else).
@@ -631,6 +632,25 @@ async function fill(entry) {
       vault_slug: entry.vault_slug || "",
     });
     const cred = JSON.parse(payload || "{}");
+    const tabOrigin = originOf(tabUrl());
+    if (entry.from_search) {
+      const uris = Array.isArray(cred.kind?.data?.uris)
+        ? cred.kind.data.uris.map((u) => (typeof u === "string" ? u : u?.uri)).filter(Boolean)
+        : Array.isArray(cred.uris)
+          ? cred.uris.filter(Boolean)
+          : [];
+      const matchesTab = uris.some((u) => originOf(u) === tabOrigin);
+      if (uris.length > 0 && !matchesTab && typeof window.confirm === "function") {
+        if (!window.confirm(`"${entry.name || "Entry"}" does not match ${tabOrigin || "this page"}. Fill anyway?`)) {
+          return;
+        }
+      }
+    }
+    const safeCustomFields = Array.isArray(cred.custom_fields)
+      ? cred.custom_fields.filter(
+          (f) => f && String(f.field_type || f.type || "").toLowerCase() !== "hidden" && !f.concealed
+        )
+      : [];
     // Fetch the fresh code when the entry has TOTP configured (cred.totp is
     // only a presence flag here — the seed itself is never read or stored).
     // content.js fills it only when a TOTP field exists on the page.
@@ -639,7 +659,7 @@ async function fill(entry) {
       try {
         const t = await send("cipher.totp_code", {
           id: entry.id,
-          url: tabUrl(),
+          url: entry.from_search ? "" : tabUrl(),
           vault_slug: entry.vault_slug || "",
         });
         const raw = typeof t === "string" ? t : (t && t.payload) || "{}";
@@ -653,6 +673,8 @@ async function fill(entry) {
         clipboardCopy(totpCode).catch((e) => setError(e.message));
       }
     }
+    // Popup-initiated fills watch same-page dynamic steps via content.js,
+    // without creating a cross-navigation SW resume session (inline fill only).
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const tabId = tabs[0]?.id;
       if (tabId == null) return;
@@ -660,21 +682,32 @@ async function fill(entry) {
         target: { tabId, frameIds: [0] }, // top-frame only (Decision 9)
         files: ["content.js"],
       }, () => {
-        chrome.tabs.sendMessage(
-          tabId,
-          {
-            type: "baluard-fill",
-            // B1: origin (scheme+host+port), not hostname — blocks the
-            // https -> http downgrade fill. content.js compares location.origin.
-            expectedOrigin: originOf(tabUrl()),
-            credential: {
-              username: cred.username || "",
-              password: cred.password || "",
-              totpCode,
-            },
-          },
-          { frameId: 0 }
-        );
+        if (chrome.runtime.lastError) return;
+        const isCardEntry = cred.kind?.type === "card" || entry.cipher_type === "card";
+        const message = isCardEntry
+          ? {
+              type: "baluard-fill",
+              kind: "card",
+              expectedOrigin: tabOrigin,
+              card: {
+                ...(cred.kind?.data || {}),
+                custom_fields: safeCustomFields,
+              },
+            }
+          : {
+              type: "baluard-fill",
+              // B1: origin (scheme+host+port), not hostname — blocks the
+              // https -> http downgrade fill. content.js compares location.origin.
+              expectedOrigin: tabOrigin,
+              credential: {
+                username: cred.username || "",
+                password: cred.password || "",
+                totpCode,
+                custom_fields: safeCustomFields,
+              },
+              autoSubmit: !entry.from_search && autoSubmitEnabled(),
+            };
+        chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
         window.close();
       });
     });
@@ -920,6 +953,7 @@ async function loadSettings() {
   const s = await getSettings();
   setInlineAutofill(Boolean(s.inlineAutofill));
   setCopyTotpEnabled(Boolean(s.copyTotp));
+  setAutoSubmitEnabled(Boolean(s.autoSubmit));
   setClipboardClear(normalizeClearSeconds(s.clipboardClearSeconds));
   setPasskeysEnabled(Boolean(s.enablePasskeys));
   setDefaultMgrEnabled(Boolean(s.defaultPasswordManager));
@@ -1459,6 +1493,11 @@ async function toggleCopyTotp() {
   setCopyTotpEnabled(Boolean(next.copyTotp));
 }
 
+async function toggleAutoSubmit() {
+  const next = await updateSettings({ autoSubmit: !autoSubmitEnabled() });
+  setAutoSubmitEnabled(Boolean(next.autoSubmit));
+}
+
 // Change the clipboard auto-clear choice (select). Honored by the SW
 // offscreen copy, this popup's Firefox fallback, and the inline fallback.
 function changeClipboardClear(ev) {
@@ -1743,6 +1782,21 @@ function App() {
                 checked={copyTotpEnabled()}
                 onChange={toggleCopyTotp}
                 aria-label={t("copyTotpTitle")}
+              />
+              <span class="toggle-knob" aria-hidden="true"></span>
+            </span>
+          </label>
+          <label class="setting-row">
+            <div class="setting-text">
+              <div class="setting-name">{t("autoSubmitTitle")}</div>
+              <div class="state-desc">{t("autoSubmitDesc")}</div>
+            </div>
+            <span class={`toggle ${autoSubmitEnabled() ? "on" : ""}`}>
+              <input
+                type="checkbox"
+                checked={autoSubmitEnabled()}
+                onChange={toggleAutoSubmit}
+                aria-label={t("autoSubmitTitle")}
               />
               <span class="toggle-knob" aria-hidden="true"></span>
             </span>
@@ -2566,6 +2620,7 @@ function App() {
             <For each={searchActive() ? searchResults() || [] : matches()}>
             {(m) => {
               const isLogin = () => !m.cipher_type || m.cipher_type === "login";
+              const isCard = () => m.cipher_type === "card";
               const expanded = () => expandedCards()[cardKey(m)];
               return (
               <div class="match-card">
@@ -2628,7 +2683,7 @@ function App() {
                       </svg>
                     </button>
                   </div>
-                  <Show when={isLogin()}>
+                  <Show when={isLogin() || isCard()}>
                     <button class="btn-primary-mini" onClick={() => fill(m)}>
                       <svg version="1.1" xmlns="http://www.w3.org/2000/svg" style="display: block; margin-right: 4px;" viewBox="398 241 1210 1186" width="12" height="12" fill="currentColor" aria-hidden="true">
                         <path fill-rule="evenodd" d="M 1122.13 596.276 C 1165.63 593.389 1180.97 627.138 1210.25 652.948 C 1218.84 660.529 1225.32 672.212 1227.69 683.437 C 1234.94 717.702 1215.22 733.967 1193.57 755.648 L 1153.64 795.602 L 1001.65 947.544 L 693.63 1255.53 L 593.963 1355.23 C 576.65 1372.55 559.163 1390.32 541.54 1407.32 C 533.773 1414.81 523.021 1418.82 512.584 1421.01 C 499.334 1421.92 480.812 1420.85 470.686 1411.27 C 449.043 1390.77 409.712 1361.26 403.906 1331.16 C 397.263 1296.71 424.914 1276.08 446.213 1254.75 L 496.249 1204.71 L 672.873 1028.09 L 953.028 747.921 L 1044.14 656.732 C 1059.82 641.056 1075.75 624.734 1091.82 609.474 C 1099.99 601.726 1111.19 598.066 1122.13 596.276 z M 1127.27 639.072 C 1130.08 639.359 1133.73 639.84 1136.09 641.516 C 1147.37 649.832 1155.79 661.024 1166.09 670.677 C 1173.19 677.334 1186.13 687.382 1185.86 697.879 C 1185.8 700.277 1179.44 708.003 1177.59 709.874 C 1135.59 752.344 1093.09 794.372 1050.88 836.621 C 1049.09 838.417 1049.71 837.984 1047.35 837.845 L 985.97 776.392 L 1077.24 685.135 C 1086.67 675.699 1117.43 642.611 1127.27 639.072 z" />

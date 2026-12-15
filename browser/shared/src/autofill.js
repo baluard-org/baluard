@@ -10,10 +10,19 @@
 // Fill the best-detected login form with one credential. Fills the first
 // visible password field + the best username field before it (same form).
 // When cred.totpCode is set, also fills the first detected TOTP field.
-export function fillLoginForm(cred) {
+export function fillLoginForm(cred, options = {}) {
   const password = cred.password || "";
   const username = cred.username || "";
   const totpCode = cred.totpCode || "";
+  const customFields = cred.customFields || cred.custom_fields || [];
+  const filledSet = new Set();
+  const result = {
+    filledUser: false,
+    filledPassword: false,
+    filledTotp: false,
+    filledCustom: 0,
+    lastFilledField: null,
+  };
 
   // B10: TOTP-detected fields are NEVER password or username candidates,
   // even when styled type=password (Bitwarden's Citrix bug, inverse form:
@@ -25,15 +34,34 @@ export function fillLoginForm(cred) {
     const userOnly = visibleInputs("text")
       .concat(visibleInputs("email"))
       .filter((i) => !isTotpField(i));
-    if (username && userOnly.length > 0) {
-      setNativeValue(userOnly[0], username);
+    const userTarget = userOnly.find(isUsernameField) || userOnly[0];
+    if (username && userTarget) {
+      setNativeValue(userTarget, username);
+      filledSet.add(userTarget);
+      result.filledUser = true;
+      if (isUsernameField(userTarget)) {
+        result.lastFilledField = userTarget;
+      }
     }
-    if (totpCode) fillTotpField(totpCode);
-    return;
+    if (totpCode && fillTotpField(totpCode, filledSet)) {
+      result.filledTotp = true;
+      result.lastFilledField =
+        findTotpFields()[0] || findSegmentedTotpGroups()[0]?.[0] || result.lastFilledField;
+    }
+    if (customFields.length > 0) {
+      result.filledCustom = fillCustomFields(customFields, { exclude: filledSet });
+    }
+    if (options.autoSubmit && result.lastFilledField && (result.filledTotp || isUsernameField(result.lastFilledField))) {
+      submitLoginForm(result.lastFilledField);
+    }
+    return result;
   }
 
   const pwField = passwords[0];
   setNativeValue(pwField, password);
+  filledSet.add(pwField);
+  result.filledPassword = true;
+  result.lastFilledField = pwField;
 
   // Find the username field: the last visible text-like input BEFORE the
   // password field in DOM order, within the same form.
@@ -51,8 +79,8 @@ export function fillLoginForm(cred) {
       .filter((i) => isTextLike(i) && isVisible(i) && !isTotpField(i));
     userField = candidates[candidates.length - 1] || null;
   }
+  // Fallback: any visible text-like input preceding the password.
   if (!userField) {
-    // Fallback: any visible text-like input preceding the password.
     const all = visibleInputs("text").concat(visibleInputs("email"));
     userField =
       all.find(
@@ -63,28 +91,521 @@ export function fillLoginForm(cred) {
   }
   if (username && userField) {
     setNativeValue(userField, username);
+    filledSet.add(userField);
+    result.filledUser = true;
   }
 
-  if (totpCode) fillTotpField(totpCode);
+  if (totpCode && fillTotpField(totpCode, filledSet)) {
+    result.filledTotp = true;
+    result.lastFilledField =
+      findTotpFields()[0] || findSegmentedTotpGroups()[0]?.[0] || result.lastFilledField;
+  }
 
-  // Deliberately NO auto-submit: modern logins often do client-side
-  // validation; the user presses Enter when the page is ready.
+  if (customFields.length > 0) {
+    result.filledCustom = fillCustomFields(customFields, { exclude: filledSet });
+  }
+
+  if (options.autoSubmit && result.lastFilledField) {
+    submitLoginForm(result.lastFilledField);
+  }
+  return result;
+}
+
+const SUBMIT_LABEL_RE = /^(sign\s*in|log\s*in|submit|next|continue|verify)$/i;
+const NON_SUBMIT_RE =
+  /\b(show|hide|reveal|toggle|visibility|eye|google|apple|github|microsoft|facebook|sso|oauth|forgot|reset|cancel|back|close)\b/i;
+
+function isLikelyNonSubmit(btn) {
+  const text = [
+    btn.getAttribute("aria-label"),
+    btn.getAttribute("title"),
+    btn.textContent,
+    btn.value,
+    btn.className,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return NON_SUBMIT_RE.test(text);
+}
+
+function findSubmitButton(form, anchor) {
+  const scope = form || anchor.closest?.("div, section, main") || document;
+  const qsa =
+    scope === document
+      ? Document.prototype.querySelectorAll.bind(document)
+      : Element.prototype.querySelectorAll.bind(scope);
+  const explicit = Array.from(qsa('button[type="submit"], input[type="submit"]')).filter(
+    (b) => isVisible(b) && !isLikelyNonSubmit(b)
+  );
+  if (explicit.length > 0) return explicit[0];
+  const typeless = Array.from(qsa("button:not([type])")).filter(
+    (b) => isVisible(b) && !isLikelyNonSubmit(b)
+  );
+  if (typeless.length > 0) return typeless[0];
+  const buttons = Array.from(qsa("button, input[type='button']")).filter(
+    (b) => isVisible(b) && !isLikelyNonSubmit(b)
+  );
+  return buttons.find((b) => SUBMIT_LABEL_RE.test((b.textContent || b.value || "").trim())) || null;
+}
+
+function invokeRequestSubmit(form) {
+  if (typeof form.requestSubmit === "function") {
+    form.requestSubmit();
+  } else if (
+    typeof HTMLFormElement !== "undefined" &&
+    typeof HTMLFormElement.prototype.requestSubmit === "function"
+  ) {
+    HTMLFormElement.prototype.requestSubmit.call(form);
+  } else {
+    EventTarget.prototype.dispatchEvent.call(
+      form,
+      new Event("submit", { bubbles: true, cancelable: true })
+    );
+  }
+}
+
+// Submit the login form safely without calling bare form.submit() (which
+// bypasses SPA submit handlers and HTML5 validation).
+export function submitLoginForm(anchor) {
+  if (!anchor) return false;
+  const form = anchor.form || anchor.closest?.("form") || null;
+  if (form) {
+    const rawAction = form.getAttribute("action");
+    if (rawAction && rawAction.trim()) {
+      try {
+        if (new URL(rawAction, location.href).origin !== location.origin) return false;
+      } catch {
+        return false;
+      }
+    }
+  }
+  const btn = findSubmitButton(form, anchor);
+  if (btn) {
+    const isDisabled = () => btn.disabled || btn.getAttribute("aria-disabled") === "true";
+    if (!isDisabled()) {
+      btn.click();
+      return true;
+    }
+    const startOrigin = location.origin;
+    // Wake client-side validation (e.g. React/Angular) then retry once.
+    anchor.dispatchEvent(
+      new KeyboardEvent("keyup", { bubbles: true, cancelable: true, composed: true, key: "a" })
+    );
+    setTimeout(() => {
+      if (location.origin !== startOrigin || !anchor.isConnected) return;
+      if (!isDisabled()) {
+        btn.click();
+      } else if (form) {
+        invokeRequestSubmit(form);
+      }
+    }, 250);
+    return true;
+  }
+  if (form) {
+    invokeRequestSubmit(form);
+    return true;
+  }
+  anchor.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+    })
+  );
+  anchor.dispatchEvent(
+    new KeyboardEvent("keyup", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      key: "Enter",
+      code: "Enter",
+      keyCode: 13,
+    })
+  );
+  return true;
+}
+
+// Collect elements matching `selector` across `root` and any open Shadow DOMs.
+export function queryAllSelector(selector, root = document) {
+  const results = [];
+  const qsa = (node, sel) => {
+    if (node.nodeType === 9) return Document.prototype.querySelectorAll.call(node, sel);
+    if (node.nodeType === 11) return DocumentFragment.prototype.querySelectorAll.call(node, sel);
+    return Element.prototype.querySelectorAll.call(node, sel);
+  };
+  const walk = (node) => {
+    if (!node || typeof node.querySelectorAll !== "function") return;
+    for (const el of qsa(node, selector)) results.push(el);
+    for (const el of qsa(node, "*")) {
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(root);
+  return results;
+}
+
+export function deepActiveElement(root = document) {
+  let active = root.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active || null;
 }
 
 export function visibleInputs(type) {
-  return Array.from(
-    Document.prototype.querySelectorAll.call(document, `input[type="${type}"]`)
-  ).filter(isVisible);
+  return queryAllSelector(`input[type="${type}"]`).filter(isVisible);
 }
 
-// Fill the first detected TOTP field with a code. Returns whether a field
-// was found. Segmented boxes (maxlength<=1) are already excluded from
-// detection: writing a full code into one would silently truncate and
-// corrupt whatever the user types next.
-export function fillTotpField(totpCode) {
+// Fill the first detected TOTP field (or segmented OTP group) with a code.
+// Returns whether a target was found.
+export function fillTotpField(totpCode, filledSet = null) {
   const field = findTotpFields()[0];
-  if (field) setNativeValue(field, totpCode);
-  return Boolean(field);
+  if (field) {
+    setNativeValue(field, totpCode);
+    if (filledSet) filledSet.add(field);
+    return true;
+  }
+  const group = findSegmentedTotpGroups()[0];
+  if (group && group.length > 0) {
+    fillSegmentedTotpGroup(group, totpCode);
+    if (filledSet) {
+      for (const el of group) filledSet.add(el);
+    }
+    return true;
+  }
+  return false;
+}
+
+const SKIP_INPUT_TYPES = new Set(["hidden", "submit", "button", "reset", "image", "file"]);
+
+export function getFieldLabelText(el) {
+  if (!el) return "";
+  const root = el.getRootNode?.() || document;
+  const parts = [];
+  if (el.id && typeof root.querySelectorAll === "function") {
+    const escapedId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id;
+    try {
+      for (const lbl of root.querySelectorAll(`label[for="${escapedId}"]`)) {
+        if (lbl.textContent) parts.push(lbl.textContent.trim());
+      }
+    } catch {
+      // Ignore invalid selector edge cases.
+    }
+  }
+  const wrapping = el.closest?.("label");
+  if (wrapping && wrapping.textContent) parts.push(wrapping.textContent.trim());
+  const labelledBy = el.getAttribute?.("aria-labelledby");
+  if (labelledBy && typeof root.getElementById === "function") {
+    for (const refId of labelledBy.trim().split(/\s+/)) {
+      const ref = root.getElementById(refId);
+      if (ref && ref.textContent) parts.push(ref.textContent.trim());
+    }
+  }
+  return parts.join(" ").trim();
+}
+
+export function setSelectValue(el, value) {
+  const target = String(value ?? "").trim().toLowerCase();
+  if (!target) return false;
+  const options = Array.from(el.options || []);
+  const match =
+    options.find((o) => (o.value || "").trim().toLowerCase() === target) ||
+    options.find((o) => (o.textContent || "").trim().toLowerCase() === target);
+  if (!match) return false;
+  el.value = match.value;
+  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  flashFilledField(el);
+  return true;
+}
+
+export function setCheckableValue(el, value) {
+  const s = String(value ?? "").trim().toLowerCase();
+  const checked = s === "true" || s === "1" || s === "yes" || s === "on";
+  if (el.checked !== checked) {
+    el.checked = checked;
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  flashFilledField(el);
+  return true;
+}
+
+export function fillControlValue(el, value) {
+  if (!el) return false;
+  if (el.tagName === "SELECT") return setSelectValue(el, value);
+  const type = (el.type || "text").toLowerCase();
+  if (type === "checkbox" || type === "radio") return setCheckableValue(el, value);
+  setNativeValue(el, String(value ?? ""));
+  return true;
+}
+
+export function fillCustomFields(customFields, options = {}) {
+  if (!Array.isArray(customFields) || customFields.length === 0) return 0;
+  const exclude = options.exclude || new Set();
+  const candidates = queryAllSelector("input, select, textarea").filter((el) => {
+    if (!isVisible(el) || exclude.has(el)) return false;
+    if (el.readOnly || el.disabled) return false;
+    if (el.tagName === "INPUT" && SKIP_INPUT_TYPES.has((el.type || "text").toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+  if (candidates.length === 0) return 0;
+
+  let filled = 0;
+  for (const cf of customFields) {
+    if (!cf || typeof cf !== "object") continue;
+    const rawName = String(cf.name || "").trim();
+    const value = cf.value === undefined || cf.value === null ? "" : String(cf.value);
+    if (!rawName || !value) continue;
+    const lowerName = rawName.toLowerCase();
+    const normName = normalizeHint(rawName);
+
+    const match =
+      candidates.find((el) => !exclude.has(el) && (el.id || "").trim().toLowerCase() === lowerName) ||
+      candidates.find((el) => !exclude.has(el) && (el.name || "").trim().toLowerCase() === lowerName) ||
+      candidates.find(
+        (el) => !exclude.has(el) && (el.getAttribute("aria-label") || "").trim().toLowerCase() === lowerName
+      ) ||
+      candidates.find(
+        (el) => !exclude.has(el) && (el.getAttribute("placeholder") || "").trim().toLowerCase() === lowerName
+      ) ||
+      candidates.find((el) => !exclude.has(el) && getFieldLabelText(el).toLowerCase() === lowerName) ||
+      (normName
+        ? candidates.find((el) => {
+            if (exclude.has(el)) return false;
+            const hay = [
+              el.id,
+              el.name,
+              el.getAttribute("aria-label"),
+              el.getAttribute("placeholder"),
+              getFieldLabelText(el),
+            ]
+              .filter(Boolean)
+              .map(normalizeHint);
+            return hay.includes(normName);
+          })
+        : null);
+
+    if (match && fillControlValue(match, value)) {
+      exclude.add(match);
+      filled++;
+    }
+  }
+  return filled;
+}
+
+// Watch for dynamically revealed/inserted step-2 fields (password or TOTP)
+const activeNextStepStops = new WeakMap();
+
+// Watch for dynamically revealed step-2 fields (password or TOTP)
+// on the same page within a short TTL and origin-pinned boundary.
+export function watchForNextStep(cred, step1Result, options = {}) {
+  if (!cred || !step1Result || !options.expectedOrigin) return () => {};
+  let needPassword = !step1Result.filledPassword && Boolean(cred.password);
+  let needTotp = Boolean(cred.totpCode) && !step1Result.filledTotp;
+  if (!needPassword && !needTotp) return () => {};
+
+  const doc = document;
+  const prevStop = activeNextStepStops.get(doc);
+  if (prevStop) prevStop();
+
+  const expectedOrigin = options.expectedOrigin;
+  const ttlMs = Number(options.ttlMs) > 0 ? Number(options.ttlMs) : 60000;
+  let observer = null;
+  let timer = null;
+  let debounceTimer = null;
+
+  const stop = () => {
+    if (activeNextStepStops.get(doc) === stop) {
+      activeNextStepStops.delete(doc);
+    }
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+  };
+
+  const tryResume = () => {
+    debounceTimer = null;
+    if (!expectedOrigin || location.origin !== expectedOrigin) {
+      stop();
+      return;
+    }
+    let lastField = null;
+    if (needPassword) {
+      const passwords = visibleInputs("password").filter((i) => !isTotpField(i));
+      if (passwords.length > 0) {
+        setNativeValue(passwords[0], cred.password);
+        needPassword = false;
+        lastField = passwords[0];
+        const customFields = cred.customFields || cred.custom_fields || [];
+        if (customFields.length > 0) {
+          fillCustomFields(customFields, { exclude: new Set([passwords[0]]) });
+        }
+      }
+    }
+    if (needTotp && fillTotpField(cred.totpCode)) {
+      needTotp = false;
+      lastField = findTotpFields()[0] || findSegmentedTotpGroups()[0]?.[0] || lastField;
+    }
+    if (options.autoSubmit && lastField) {
+      submitLoginForm(lastField);
+    }
+    if (!needPassword && !needTotp) {
+      stop();
+    }
+  };
+
+  const scheduleResume = () => {
+    if (debounceTimer) return;
+    debounceTimer = setTimeout(tryResume, 0);
+  };
+
+  activeNextStepStops.set(doc, stop);
+  if (typeof MutationObserver === "function" && doc.documentElement) {
+    observer = new MutationObserver(scheduleResume);
+    observer.observe(doc.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden", "disabled"],
+    });
+  }
+  timer = setTimeout(stop, ttlMs);
+  return stop;
+}
+
+// ── Credit card detection & fill ──
+const CARD_FIELD_RULES = [
+  ["cc-name", /\b(card\s*holder(\s*name)?|name\s*on\s*card|(credit\s*)?card\s*name|cc\s*name)\b/i],
+  ["cc-number", /\b(card\s*num(ber)?|cc\s*num(ber)?|card\s*no|credit\s*card(?!\s*(name|holder|exp|cvv|cvc|code)))\b/i],
+  ["cc-exp-month", /\b(exp\s*month|cc\s*exp\s*month|card\s*month)\b/i],
+  ["cc-exp-year", /\b(exp\s*year|cc\s*exp\s*year|card\s*year)\b/i],
+  ["cc-exp", /\b(expir(y|ation)?|exp\s*date|cc\s*exp|mm\s*\/\s*yy(yy)?)\b/i],
+  ["cc-csc", /\b(cvv|cvc|csc|cid|cvn|security\s*code|card\s*code)\b/i],
+];
+
+function classifyCardField(el) {
+  const acTokens = (el.getAttribute("autocomplete") || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const tok of acTokens) {
+    if (tok.startsWith("cc-")) return tok;
+  }
+  const hints = [
+    el.name,
+    el.id,
+    el.getAttribute("aria-label"),
+    el.getAttribute("placeholder"),
+    getFieldLabelText(el),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/[_-]+/g, " ");
+  if (!hints) return null;
+  for (const [kind, re] of CARD_FIELD_RULES) {
+    if (re.test(hints)) return kind;
+  }
+  return null;
+}
+
+function formatCardExp(expMonth, expYear, el) {
+  const mmRaw = String(expMonth || "").replace(/\D+/g, "");
+  const yyRaw = String(expYear || "").replace(/\D+/g, "");
+  if (!mmRaw || !yyRaw) return "";
+  const mm = mmRaw.padStart(2, "0");
+  const yyyy = yyRaw.length === 2 ? `20${yyRaw}` : yyRaw;
+  const yy = yyyy.slice(-2);
+  const ml = parseInt(el.getAttribute("maxlength"), 10);
+  if (Number.isFinite(ml) && ml === 4) return `${mm}${yy}`;
+  const ph = (el.getAttribute("placeholder") || "").toLowerCase();
+  const useFullYear = ph.includes("yyyy") || (Number.isFinite(ml) && ml >= 7 && ml <= 9);
+  return useFullYear ? `${mm}/${yyyy}` : `${mm}/${yy}`;
+}
+
+export function fillCardForm(card) {
+  if (!card || typeof card !== "object") return { filledFields: 0 };
+  const candidates = queryAllSelector("input, select").filter((el) => {
+    if (!isVisible(el) || el.readOnly || el.disabled) return false;
+    if (el.tagName === "INPUT" && SKIP_INPUT_TYPES.has((el.type || "text").toLowerCase())) {
+      return false;
+    }
+    return true;
+  });
+
+  const expMonth = String(card.exp_month || "").replace(/\D+/g, "");
+  const expMonthPadded = expMonth ? expMonth.padStart(2, "0") : "";
+  const expYearRaw = String(card.exp_year || "").replace(/\D+/g, "");
+  const expYear4 = expYearRaw.length === 2 ? `20${expYearRaw}` : expYearRaw;
+  const expYear2 = expYear4.slice(-2);
+
+  const filledSet = new Set();
+  let filledFields = 0;
+
+  for (const el of candidates) {
+    const kind = classifyCardField(el);
+    if (!kind) continue;
+
+    let ok = false;
+    if (kind === "cc-name" && card.cardholder_name) {
+      ok = fillControlValue(el, card.cardholder_name);
+    } else if (kind === "cc-given-name" && card.cardholder_name) {
+      const first = String(card.cardholder_name).trim().split(/\s+/)[0] || "";
+      if (first) ok = fillControlValue(el, first);
+    } else if (kind === "cc-family-name" && card.cardholder_name) {
+      const parts = String(card.cardholder_name).trim().split(/\s+/);
+      const last = parts.length > 1 ? parts.slice(1).join(" ") : "";
+      if (last) ok = fillControlValue(el, last);
+    } else if (kind === "cc-number" && card.number) {
+      ok = fillControlValue(el, card.number);
+    } else if (kind === "cc-csc" && card.code) {
+      ok = fillControlValue(el, card.code);
+    } else if (kind === "cc-type" && card.brand) {
+      ok = fillControlValue(el, card.brand);
+    } else if (kind === "cc-exp") {
+      const formatted = formatCardExp(expMonth, expYear4, el);
+      if (formatted) ok = fillControlValue(el, formatted);
+    } else if (kind === "cc-exp-month" && expMonthPadded) {
+      if (el.tagName === "SELECT") {
+        ok = setSelectValue(el, expMonthPadded) || setSelectValue(el, String(Number(expMonth)));
+      } else {
+        ok = fillControlValue(el, expMonthPadded);
+      }
+    } else if (kind === "cc-exp-year" && expYear4) {
+      if (el.tagName === "SELECT") {
+        ok = setSelectValue(el, expYear4) || setSelectValue(el, expYear2);
+      } else {
+        const ml = parseInt(el.getAttribute("maxlength"), 10);
+        ok = fillControlValue(el, Number.isFinite(ml) && ml === 2 ? expYear2 : expYear4);
+      }
+    }
+
+    if (ok) {
+      filledSet.add(el);
+      filledFields++;
+    }
+  }
+
+  const customFields = card.customFields || card.custom_fields || [];
+  if (customFields.length > 0) {
+    filledFields += fillCustomFields(customFields, { exclude: filledSet });
+  }
+  return { filledFields };
 }
 
 export function isTextLike(input) {
@@ -108,7 +629,7 @@ export function isVisible(el) {
     if (style.opacity !== undefined && style.opacity !== "" && Number(style.opacity) < 0.1) {
       return false;
     }
-    cur = cur.parentElement;
+    cur = cur.parentElement || (cur.parentNode && cur.parentNode.nodeType === 11 ? cur.parentNode.host : null);
   }
   return true;
 }
@@ -122,8 +643,8 @@ export function setNativeValue(el, value) {
   } catch {
     el.value = value;
   }
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
   flashFilledField(el);
 }
 
@@ -277,7 +798,13 @@ export function totpFieldTier(input) {
     .trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (acTokens.includes("one-time-code")) return 0;
   if (acTokens.some((t) => t.startsWith("cc-"))) return -1;
-  const idAttrs = [input.name, input.id].filter(Boolean);
+  const idAttrs = [
+    input.name,
+    input.id,
+    input.getAttribute("data-testid"),
+    input.getAttribute("data-qa"),
+    input.getAttribute("data-test"),
+  ].filter(Boolean);
   const textAttrs = [input.getAttribute("placeholder"), input.getAttribute("aria-label")].filter(Boolean);
   // camelCase must split ("phoneVerificationCode" -> phone + verification +
   // code) or glued identifiers slip past the token guards.
@@ -318,12 +845,109 @@ export function isTotpField(input) {
 // within a tier): a weak match earlier in the document must not steal
 // fields[0] from an explicit autocomplete=one-time-code box.
 export function findTotpFields() {
-  return Array.from(Document.prototype.querySelectorAll.call(document, "input"))
+  return queryAllSelector("input")
     .filter((i) => isVisible(i))
     .map((i) => ({ input: i, tier: totpFieldTier(i) }))
     .filter((e) => e.tier >= 0)
     .sort((a, b) => a.tier - b.tier)
     .map((e) => e.input);
+}
+
+function isSingleDigitBox(input) {
+  if (!input || input.tagName !== "INPUT" || !isVisible(input)) return false;
+  const type = (input.type || "text").toLowerCase();
+  if (!(isTextLike(input) || type === "number" || type === "password")) return false;
+  if (input.readOnly || input.disabled) return false;
+  const ml = parseInt(input.getAttribute("maxlength"), 10);
+  const size = parseInt(input.getAttribute("size"), 10);
+  return (Number.isFinite(ml) && ml === 1) || (Number.isFinite(size) && size === 1 && !Number.isFinite(ml));
+}
+
+const TOTP_IGNORE_RES = Array.from(TOTP_IGNORE_TOKENS).map((bad) => new RegExp(`\\b${bad}\\b`));
+
+function isSegmentedOtpGroup(group) {
+  if (group.length < 4 || group.length > 8) return false;
+  let hasSignal = false;
+  for (const el of group) {
+    const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+    if (ac.includes("cc-")) return false;
+    if (ac.includes("one-time-code")) hasSignal = true;
+    const hints = [
+      el.name,
+      el.id,
+      el.getAttribute("aria-label"),
+      el.getAttribute("data-testid"),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    for (const badRe of TOTP_IGNORE_RES) {
+      if (badRe.test(hints)) return false;
+    }
+    if (
+      TOTP_NAME_RE.test(normalizeHint(hints)) ||
+      /\b(otp|code|pin|2fa|mfa|otc|digit)\b/.test(hints) ||
+      (el.getAttribute("inputmode") || "").toLowerCase() === "numeric" ||
+      (el.getAttribute("pattern") || "").includes("[0-9]") ||
+      (el.getAttribute("pattern") || "").includes("\\d")
+    ) {
+      hasSignal = true;
+    }
+  }
+  return hasSignal;
+}
+
+export function findSegmentedTotpGroups() {
+  const inputs = queryAllSelector("input").filter(isVisible);
+  const groups = [];
+  let current = [];
+  const flush = () => {
+    if (isSegmentedOtpGroup(current)) groups.push(current);
+    current = [];
+  };
+  for (const input of inputs) {
+    if (!isSingleDigitBox(input)) {
+      flush();
+      continue;
+    }
+    const prev = current[current.length - 1];
+    if (
+      current.length === 0 ||
+      (prev.form && prev.form === input.form) ||
+      prev.parentElement === input.parentElement
+    ) {
+      current.push(input);
+    } else {
+      flush();
+      current.push(input);
+    }
+  }
+  flush();
+  return groups;
+}
+
+export function findSegmentedTotpGroup(input) {
+  if (!isSingleDigitBox(input)) return [];
+  return findSegmentedTotpGroups().find((g) => g.includes(input)) || [];
+}
+
+export function isSegmentedTotpField(input) {
+  if (!isSingleDigitBox(input)) return false;
+  return findSegmentedTotpGroup(input).length > 0;
+}
+
+export function fillSegmentedTotpGroup(group, totpCode) {
+  const code = String(totpCode || "");
+  const count = Math.min(group.length, code.length);
+  for (let i = 0; i < count; i++) {
+    group[i].dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, composed: true, key: code[i] })
+    );
+    setNativeValue(group[i], code[i]);
+    group[i].dispatchEvent(
+      new KeyboardEvent("keyup", { bubbles: true, cancelable: true, composed: true, key: code[i] })
+    );
+  }
 }
 
 // Username-ish hints. Word-boundary regex so "mailchimp" does not count as

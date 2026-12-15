@@ -64,6 +64,11 @@ describe("getSettings", () => {
     const s = await getSettings();
     expect(s.clipboardClearSeconds).toBe(60);
   });
+
+  it("autoSubmit defaults to OFF", async () => {
+    const s = await getSettings();
+    expect(s.autoSubmit).toBe(false);
+  });
 });
 
 describe("updateSettings", () => {

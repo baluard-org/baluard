@@ -18,6 +18,9 @@ import {
   buildError,
   senderUrl,
   passkeyBadge,
+  setPendingFillSession,
+  getPendingFillSession,
+  clearPendingFillSession,
 } from "../src/background.js";
 import { originOf } from "../src/url.js";
 
@@ -239,5 +242,53 @@ describe("version handshake gate (B7)", () => {
     await assertion;
     // Real timers for afterEach restore; flush the rejection chain.
     await p.catch(() => {});
+  });
+});
+
+describe("Phase 4 two-step pendingFillSession (background.js)", () => {
+  it("stores, enforces origin pinning, and expires pending fill sessions", () => {
+    clearPendingFillSession(42);
+    setPendingFillSession(42, {
+      id: "item-1",
+      vaultSlug: "personal",
+      origin: "https://login.example.com",
+      needPassword: true,
+      needTotp: true,
+      autoSubmit: false,
+      ttlMs: 60000,
+    });
+    expect(getPendingFillSession(42, "https://login.example.com/step2")).toMatchObject({
+      id: "item-1",
+      needPassword: true,
+    });
+    // Cross-origin navigation clears/rejects the session (fail closed).
+    expect(getPendingFillSession(42, "https://evil.example/step2")).toBeNull();
+    expect(getPendingFillSession(42, "https://login.example.com/step2")).toBeNull();
+  });
+
+  it("expires sessions past TTL and ignores unarmed sessions", () => {
+    vi.useFakeTimers();
+    clearPendingFillSession(43);
+    setPendingFillSession(43, {
+      id: "item-2",
+      origin: "https://login.example.com",
+      needPassword: true,
+      needTotp: false,
+      armed: false,
+      ttlMs: 1000,
+    });
+    expect(getPendingFillSession(43, "https://login.example.com/step2")).toBeNull();
+
+    setPendingFillSession(43, {
+      id: "item-2",
+      origin: "https://login.example.com",
+      needPassword: true,
+      needTotp: false,
+      armed: true,
+      ttlMs: 1000,
+    });
+    expect(getPendingFillSession(43, "https://login.example.com/step2")).toBeTruthy();
+    vi.advanceTimersByTime(1001);
+    expect(getPendingFillSession(43, "https://login.example.com/step2")).toBeNull();
   });
 });

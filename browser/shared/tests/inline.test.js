@@ -5,7 +5,7 @@
 // must not mount the shadow host before any qualifying focus happens
 // (zero page surface until a login field is focused).
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import "../src/inline.js";
 import { statusKeyFor, otpRingState } from "../src/inline.js";
 
@@ -68,5 +68,38 @@ describe("inline.js import", () => {
     // guard flag is what actually protects production double-injection.
     await import("../src/inline.js");
     expect(window.__baluardInline).toBe(true);
+  });
+
+  it("shows the icon immediately when an eligible TOTP input is already focused at startup", async () => {
+    document.body.innerHTML = "";
+    const otp = document.createElement("input");
+    otp.type = "text";
+    otp.setAttribute("autocomplete", "one-time-code");
+    otp.getBoundingClientRect = () => ({ width: 120, height: 28, top: 10, left: 10, right: 130, bottom: 38 });
+    document.body.appendChild(otp);
+    otp.focus();
+
+    delete window.__baluardInline;
+    vi.resetModules();
+    await import("../src/inline.js");
+
+    const host = document.querySelector("[data-baluard-inline]");
+    expect(host).not.toBeNull();
+  });
+
+  it("handles focusin from an open Shadow DOM input via composedPath", async () => {
+    document.body.innerHTML = "";
+    const shadowHost = document.createElement("div");
+    document.body.appendChild(shadowHost);
+    const shadow = shadowHost.attachShadow({ mode: "open" });
+    const otp = document.createElement("input");
+    otp.type = "text";
+    otp.setAttribute("autocomplete", "one-time-code");
+    otp.getBoundingClientRect = () => ({ width: 120, height: 28, top: 10, left: 10, right: 130, bottom: 38 });
+    shadow.appendChild(otp);
+
+    otp.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+    const host = document.querySelector("[data-baluard-inline]");
+    expect(host).not.toBeNull();
   });
 });

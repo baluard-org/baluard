@@ -16,7 +16,22 @@
 // The icon shows on focus of username/password fields only — no continuous
 // form scanning, no fingerprintable page-load probing.
 
-import { fillLoginForm, isUsernameField, isTotpField, findTotpFields, setNativeValue, isVisible } from "./autofill.js";
+import {
+  fillLoginForm,
+  fillTotpField,
+  watchForNextStep,
+  submitLoginForm,
+  isUsernameField,
+  isTotpField,
+  isSegmentedTotpField,
+  findSegmentedTotpGroup,
+  fillSegmentedTotpGroup,
+  findTotpFields,
+  findSegmentedTotpGroups,
+  setNativeValue,
+  isVisible,
+  deepActiveElement,
+} from "./autofill.js";
 import { getSettings, normalizeClearSeconds } from "./settings.js";
 
 // Status mapping for the inline dropdown. Exported for unit tests (the
@@ -502,8 +517,8 @@ export function otpRingState(period, nowSec) {
       closeMenu();
       return;
     }
-    const mode = isTotpField(menuField) ? "totp" : "login";
-    const hasTotpField = findTotpFields().length > 0;
+    const mode = isTotpField(menuField) || isSegmentedTotpField(menuField) ? "totp" : "login";
+    const hasTotpField = findTotpFields().length > 0 || findSegmentedTotpGroups().length > 0;
     const anchor = menuField;
     closeMenu();
     try {
@@ -552,13 +567,33 @@ export function otpRingState(period, nowSec) {
         menuField.isConnected &&
         ((menuField.type || "").toLowerCase() === menuFieldType)
       ) {
-        setNativeValue(menuField, msg.totpCode);
+        const segGroup = findSegmentedTotpGroup(menuField);
+        if (segGroup.length > 0) {
+          fillSegmentedTotpGroup(segGroup, msg.totpCode);
+        } else {
+          setNativeValue(menuField, msg.totpCode);
+        }
         reportCopy(msg, menuField, msg.totpCode);
+        if (msg.autoSubmit) submitLoginForm(menuField);
+      } else if (msg.autoResume && !menuField && fillTotpField(msg.totpCode)) {
+        const totpTarget = findTotpFields()[0] || findSegmentedTotpGroups()[0]?.[0];
+        if (msg.autoSubmit && totpTarget) submitLoginForm(totpTarget);
       } else {
         showStatus(t("fillFailed"), anchor);
       }
     } else {
-      fillLoginForm(msg.credential);
+      const stepResult = fillLoginForm(msg.credential, { autoSubmit: Boolean(msg.autoSubmit) });
+      watchForNextStep(msg.credential, stepResult, {
+        expectedOrigin: msg.expectedOrigin,
+        autoSubmit: Boolean(msg.autoSubmit),
+      });
+      if (!msg.autoResume) {
+        const needPassword = !stepResult.filledPassword && Boolean(msg.credential?.password);
+        const needTotp = Boolean(msg.credential?.totpCode) && !stepResult.filledTotp;
+        chrome.runtime
+          .sendMessage({ action: "inline.stepPending", needPassword, needTotp })
+          .catch(() => {});
+      }
       if (msg.credential && msg.credential.totpCode) {
         reportCopy(msg, anchor, msg.credential.totpCode);
       }
@@ -614,26 +649,25 @@ export function otpRingState(period, nowSec) {
     };
   }
 
+  const eventTargetEl = (e) => (e.composedPath && e.composedPath()[0]) || e.target;
+
+  const isEligibleInput = (el) =>
+    Boolean(
+      el &&
+        el.tagName === "INPUT" &&
+        isVisible(el) &&
+        (isUsernameField(el) || isTotpField(el) || isSegmentedTotpField(el))
+    );
+
   // ── Page events ──
   // focusin bubbles (unlike blur) and sees shadow-piercing composed targets.
   document.addEventListener(
     "focusin",
     (e) => {
-      const el = e.target;
-      if (
-        el &&
-        el.tagName === "INPUT" &&
-        isVisible(el) &&
-        (isUsernameField(el) || isTotpField(el))
-      ) {
+      const el = eventTargetEl(e);
+      if (isEligibleInput(el)) {
         showIcon(el);
-      } else if (
-        menuOpen &&
-        el &&
-        el.tagName === "INPUT" &&
-        !isUsernameField(el) &&
-        !isTotpField(el)
-      ) {
+      } else if (menuOpen && el && el.tagName === "INPUT" && !isEligibleInput(el)) {
         closeMenu();
       }
     },
@@ -643,15 +677,10 @@ export function otpRingState(period, nowSec) {
   document.addEventListener(
     "focusin",
     (e) => {
+      const el = eventTargetEl(e);
       // Focus left login fields entirely (and is not our own UI) -> hide.
-      if (targetInput && e.target !== targetInput && !host.contains(e.target)) {
-        if (
-          !(
-            e.target &&
-            e.target.tagName === "INPUT" &&
-            (isUsernameField(e.target) || isTotpField(e.target))
-          )
-        ) {
+      if (targetInput && el !== targetInput && !host.contains(el)) {
+        if (!isEligibleInput(el)) {
           hideIcon();
         }
       }
@@ -659,13 +688,19 @@ export function otpRingState(period, nowSec) {
     true
   );
 
+  // Handle inputs that were already autofocused before document_idle ran.
+  const initialActive = deepActiveElement();
+  if (isEligibleInput(initialActive)) {
+    showIcon(initialActive);
+  }
+
   // Click away closes the menu (the host sits outside the page's DOM tree,
   // so a page click can never land inside it — but clicks on empty space
   // must still close).
   document.addEventListener(
     "click",
     (e) => {
-      if (menuOpen && !host.contains(e.target)) closeMenu();
+      if (menuOpen && !host.contains(eventTargetEl(e))) closeMenu();
     },
     true
   );
