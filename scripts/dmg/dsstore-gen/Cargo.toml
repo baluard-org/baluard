@@ -2,9 +2,9 @@
 
 [package]
 name = "dsstore-gen"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [dependencies]
-cargo-codesign = "0.4.3"
+plist = "1.10.0"
