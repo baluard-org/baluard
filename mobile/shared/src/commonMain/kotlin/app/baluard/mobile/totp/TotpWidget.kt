@@ -149,7 +149,7 @@ fun TotpWidget(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = t("detail.copy"),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                         }

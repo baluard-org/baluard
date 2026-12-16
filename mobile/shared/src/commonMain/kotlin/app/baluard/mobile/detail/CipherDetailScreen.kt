@@ -615,7 +615,7 @@ fun CipherDetailScreen(
                                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = t("detail.openInBrowser"),
                                     tint = BaluardTheme.colors.textPrimary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             IconButton(
@@ -629,7 +629,7 @@ fun CipherDetailScreen(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = t("common.copy"),
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                         }

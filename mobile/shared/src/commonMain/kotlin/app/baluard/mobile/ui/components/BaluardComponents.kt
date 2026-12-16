@@ -865,7 +865,7 @@ fun CopyableFieldRow(
                         imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                         contentDescription = if (revealed) t("detail.hide") else t("detail.reveal"),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
@@ -881,7 +881,7 @@ fun CopyableFieldRow(
                     imageVector = Icons.Default.ContentCopy,
                     contentDescription = t("detail.copy"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
