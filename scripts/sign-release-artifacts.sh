@@ -40,7 +40,7 @@ fi
 
 shopt -s nullglob
 files=()
-for f in *.AppImage *.deb *.rpm *.tar.gz *.zip *.exe; do
+for f in *.AppImage *.deb *.rpm *.tar.gz *.zip *.exe *.dmg; do
   [[ -f "$f" ]] || continue
   files+=("$f")
 done

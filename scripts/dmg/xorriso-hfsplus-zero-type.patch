@@ -1,0 +1,29 @@
+From 90661be9942fbc0efbfa7b854e728ec88dff33d1 Mon Sep 17 00:00:00 2001
+From: James Edwards-Jones <git@jamedjo.co.uk>
+Date: Thu, 9 Jul 2026 12:26:53 +0100
+Subject: [PATCH] Replace '????' as default HFS+ creator and type
+
+Setting this to 0 is the current macOS default, whereas '????' sets a
+FinderInfo extended attribute and can break code signing.
+---
+ libisofs/hfsplus.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/libisofs/hfsplus.c b/libisofs/hfsplus.c
+index 15dda3f..9364799 100644
+--- a/libisofs/hfsplus.c
++++ b/libisofs/hfsplus.c
+@@ -911,8 +911,8 @@ iso_msg_debug(t->image->id,
+ 			      return ret;
+ 			    else 
+ 			      {
+-				memcpy (common->file_type, "????", 4);
+-				memcpy (common->file_creator, "????", 4);
++				memset (common->file_type, 0, 4);
++				memset (common->file_creator, 0, 4);
+ 			      }
+ 			  }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "dsstore-gen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cargo-codesign = "0.4.3"

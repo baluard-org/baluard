@@ -255,6 +255,9 @@ for attempt in 1 2 3 4 5; do
 done
 [[ "$stapled" -eq 1 ]] || fail "staple (see $LOGDIR/macos-aarch64-staple.log)"
 
+echo "== dmg =="
+"$ROOT/scripts/build-macos-dmg.sh" "$STAGE" "$VERSION"
+
 echo "== zips =="
 python3 - "$STAGE" "$ROOT/dist" "$VERSION" <<'PYEOF'
 import hashlib, os, sys, zipfile
@@ -289,5 +292,5 @@ tar -C "$STAGE" -czf "$DIST/$TAR_NAME" Baluard.app
   || fail "updater signature (see $LOGDIR/macos-aarch64-tarsig.log)"
 [[ -f "$DIST/$TAR_NAME.sig" ]] || fail "updater .sig missing after signing"
 
-ls -la "$DIST/$TAR_NAME" "$DIST/$TAR_NAME.sig" "$DIST/baluard-$VERSION-macos-aarch64.zip"
+ls -la "$DIST/$TAR_NAME" "$DIST/$TAR_NAME.sig" "$DIST/baluard-$VERSION-macos-aarch64.zip" "$DIST/Baluard_${VERSION}_aarch64.dmg"
 echo "ALL_OK ($VERSION)"
