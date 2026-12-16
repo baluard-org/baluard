@@ -16,6 +16,7 @@ STABLE_ASSETS=(
   Baluard-extension-chrome.zip
   Baluard-extension-firefox.zip
   Baluard-macos-aarch64.zip
+  Baluard-arm64.dmg
   Baluard-arm64.app.tar.gz
   SHA256SUMS
   updater.pub
@@ -27,13 +28,15 @@ UPDATER_PAYLOAD=(Baluard-amd64.AppImage Baluard-arm64.app.tar.gz Baluard-amd64-s
 
 # The stage-release-assets require list, derived: everything except the
 # checksums (the staging script generates and signs those itself) plus the
-# three updater signature files.
+# three updater signature files. The dmg sig is stamped alongside them but
+# the dmg is not an updater payload (install-only, ADR 0126).
 STABLE_REQUIRE=()
 for _n in "${STABLE_ASSETS[@]}"; do
   [[ "$_n" == SHA256SUMS ]] && continue
   STABLE_REQUIRE+=("$_n")
 done
 for _n in "${UPDATER_PAYLOAD[@]}"; do STABLE_REQUIRE+=("$_n.sig"); done
+STABLE_REQUIRE+=("Baluard-arm64.dmg.sig")
 
 # baluard-packages clone content that lives only in the clone: excluded
 # from the sync mirror, and asserted present after every sync (a lost

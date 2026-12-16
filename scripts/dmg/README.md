@@ -10,9 +10,17 @@ for local tests.
 ## Pipeline
 
 1. Stage the volume root: the stapled `Baluard.app`, an `Applications`
-   symlink, `.background/bg.tiff` (1x+2x multi-representation, baked once with
-   tiffutil on the smoke VM), and a generated `.DS_Store`
+   symlink, `.background/bg.tiff`, and a generated `.DS_Store`
    (window 660x400, icon 128, app at 180/200, Applications at 480/200).
+   `bg.tiff` is a 1x+2x multi-representation TIFF baked once with tiffutil
+   on the smoke VM; Finder draws plain PNGs 1px per point, so a bare @2x
+   PNG gets cropped to its top-left quarter on Retina. Re-bake:
+   `rsvg-convert -w 660 -h 368 background.svg -o 1x.png`,
+   `rsvg-convert -w 1320 -h 736 background.svg -o 2x.png`, then on any Mac
+   `tiffutil -cathidpicheck 1x.png 2x.png -out bg.tiff`. The art carries a
+   light label band (y 530-600 @2x) because Finder always draws dark icon
+   labels over picture backgrounds on Sequoia dark mode; no `.DS_Store`
+   key changes that.
    `.DS_Store` bytes come from `scripts/dmg/dsstore-gen`, a standalone Rust
    helper wrapping cargo-codesign's `DsStoreBuilder` (Apache-2.0). Finder
    resolves the background alias by volume name + in-volume path, so the
