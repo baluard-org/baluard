@@ -77,7 +77,7 @@ shopt -s nullglob
 if [[ "$ONLY_SUMS" -eq 1 ]]; then
 	targets=("$DIR/SHA256SUMS")
 else
-	targets=("$DIR"/*.AppImage "$DIR"/*.app.tar.gz "$DIR"/*-setup.exe "$DIR"/*-portable.zip "$DIR"/SHA256SUMS)
+	targets=("$DIR"/*.AppImage "$DIR"/*.app.tar.gz "$DIR"/*-setup.exe "$DIR"/*-portable.zip "$DIR"/*.dmg "$DIR"/SHA256SUMS)
 fi
 for artifact in "${targets[@]}"; do
 	base="$(basename "$artifact")"

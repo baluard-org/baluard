@@ -200,7 +200,7 @@ PATH="$BIN:$PATH" "$STAGE" \
 # self-update targets their stable names; they must be renamed in, not
 # dropped or passed through unmapped.
 check_set Baluard-cli-amd64.zip Baluard-cli-darwin-arm64.zip Baluard-arm64.dmg \
-  Baluard-arm64.app.tar.gz Baluard-arm64.app.tar.gz.sig Baluard-cli-windows-x86_64.zip \
+  Baluard-arm64.dmg.sig Baluard-arm64.app.tar.gz Baluard-arm64.app.tar.gz.sig Baluard-cli-windows-x86_64.zip \
   updater.pub SHA256SUMS SHA256SUMS.sig
 if [[ ! -f "$OUT/Baluard-cli-windows-x86_64.zip" ]]; then
   echo "FAIL: windows CLI zip missing from the release set" >&2

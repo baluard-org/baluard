@@ -104,6 +104,7 @@ while IFS= read -r f; do
     # build-macos-aarch64-deliverable.sh)
     "baluard-${VER}-macos-aarch64.zip")
                                               target="Baluard-macos-aarch64.zip" ;;
+    *"${VER}"*aarch64.dmg.sig)                target="Baluard-arm64.dmg.sig" ;;
     *"${VER}"*aarch64.dmg)                    target="Baluard-arm64.dmg" ;;
     # produced and consumed inside the repo trees; never uploaded
     *.deb.sig | *.rpm.sig | *.tar.gz.sig | *.zip.sig) ;;
