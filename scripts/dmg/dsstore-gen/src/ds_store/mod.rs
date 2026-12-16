@@ -47,11 +47,11 @@ mod types;
 pub(crate) use types::*;
 
 use alias::{AliasKind, AliasTag, AliasV2};
-use allocator::{block_address, log2, next_power_of_two, AllocatorInfo, Bud1Prelude, Dsdb};
+use allocator::{AllocatorInfo, Bud1Prelude, Dsdb, block_address, log2, next_power_of_two};
 use bookmark::Bookmark;
 
 /// Canonical background image filename inside the DMG's `.background/` folder.
-pub const DMG_BG_FILENAME: &str = "bg.png";
+pub const DMG_BG_FILENAME: &str = "bg.tiff";
 
 /// A complete `.DS_Store` file: a set of records that encode to the buddy-allocator B-tree format.
 #[derive(Debug, Clone, PartialEq)]

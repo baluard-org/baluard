@@ -15,6 +15,12 @@
   <rect width="1320" height="736" fill="url(#bg)"/>
   <rect width="1320" height="736" fill="url(#glow)"/>
 
+  <!-- Finder always draws dark labels over picture backgrounds (no .DS_Store
+       key can change that on Sequoia), so the label row gets a light band:
+       covers label centers from 543px to 574px @2x, above the 622px line
+       where the status bar starts when bwsp bar-suppression is ignored -->
+  <rect x="0" y="530" width="1320" height="70" fill="#dfe7e1"/>
+
   <!-- install guidance sits in the gap between the two icons
        (icon centers at 180pt/480pt = 360px/960px, edges at 488px/832px) -->
   <g stroke="#b3e55c" stroke-opacity="0.9" stroke-width="7" stroke-linecap="round" fill="none">
@@ -22,7 +28,7 @@
     <polyline points="712,372 744,398 712,424"/>
   </g>
   <g font-family="Noto Sans" font-weight="600" fill="#f3f4f6" text-anchor="middle">
-    <text x="660" y="486" font-size="31">Drag Baluard</text>
-    <text x="660" y="528" font-size="31">into Applications</text>
+    <text x="660" y="466" font-size="28">Drag Baluard</text>
+    <text x="660" y="504" font-size="28">into Applications</text>
   </g>
 </svg>

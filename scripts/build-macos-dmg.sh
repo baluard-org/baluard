@@ -62,7 +62,7 @@ STAGE="$WORK/stage"
 mkdir -p "$STAGE/.background"
 cp -R "$APP_SRC/Baluard.app" "$STAGE/Baluard.app"
 ln -s /Applications "$STAGE/Applications"
-cp -p "$ROOT/scripts/dmg/bg.png" "$STAGE/.background/bg.png"
+cp -p "$ROOT/scripts/dmg/bg.tiff" "$STAGE/.background/bg.tiff"
 
 GEN="$ROOT/scripts/dmg/dsstore-gen/target/release/dsstore-gen"
 if [[ ! -x "$GEN" ]]; then

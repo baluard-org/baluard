@@ -10,7 +10,8 @@ for local tests.
 ## Pipeline
 
 1. Stage the volume root: the stapled `Baluard.app`, an `Applications`
-   symlink, `.background/bg.png`, and a generated `.DS_Store`
+   symlink, `.background/bg.tiff` (1x+2x multi-representation, baked once with
+   tiffutil on the smoke VM), and a generated `.DS_Store`
    (window 660x400, icon 128, app at 180/200, Applications at 480/200).
    `.DS_Store` bytes come from `scripts/dmg/dsstore-gen`, a standalone Rust
    helper wrapping cargo-codesign's `DsStoreBuilder` (Apache-2.0). Finder

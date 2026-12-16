@@ -42,6 +42,14 @@ impl BinaryEncode for WindowSettings {
             "ShowStatusBar".to_string(),
             PlistValue::Boolean(self.show_status_bar),
         );
+        // Finder-written dmg window dicts carry these; the path bar otherwise
+        // eats vertical space the background art depends on.
+        dict.insert("ShowPathbar".to_string(), PlistValue::Boolean(false));
+        dict.insert(
+            "PreviewPaneVisibility".to_string(),
+            PlistValue::Boolean(false),
+        );
+        dict.insert("SidebarWidth".to_string(), PlistValue::Real(180.0));
         dict.insert(
             "ShowTabView".to_string(),
             PlistValue::Boolean(self.show_tab_view),
@@ -104,17 +112,6 @@ impl BinaryEncode for IconViewSettings {
             "iconSize".to_string(),
             PlistValue::Real(f64::from(self.icon_size)),
         );
-        // Finder derives icon-label contrast from these colors, not from the
-        // background image: white labels, both known encodings (extra plist
-        // keys are ignored by Finder).
-        dict.insert("textColorRed".to_string(), PlistValue::Real(1.0));
-        dict.insert("textColorGreen".to_string(), PlistValue::Real(1.0));
-        dict.insert("textColorBlue".to_string(), PlistValue::Real(1.0));
-        let mut text_color = Vec::with_capacity(8);
-        for channel in [0xFFFFu16; 4] {
-            text_color.extend_from_slice(&channel.to_be_bytes());
-        }
-        dict.insert("textColor".to_string(), PlistValue::Data(text_color));
         dict.insert(
             "labelOnBottom".to_string(),
             PlistValue::Boolean(self.label_on_bottom),
