@@ -8,6 +8,11 @@ import { onSettled } from "solid-js";
 // container listener still handles Escape first and stops propagation.
 const escStack = [];
 
+/** True while any FocusTrap is open; Escape consumers below the modal layer must yield. */
+export function isTrapActive() {
+  return escStack.length > 0;
+}
+
 /**
  * Trap keyboard focus inside a modal dialog.
  *

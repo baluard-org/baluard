@@ -147,7 +147,9 @@ describe("VaultDiagnostics", () => {
     btn.click();
     await vi.waitFor(() => expect(clipboardMock).toHaveBeenCalled());
     expect(clipboardMock.mock.calls[0][0].endsWith(SNAPSHOT.report)).toBe(true);
-    expect(toastMock).toHaveBeenCalledWith("diag.copied");
+    // Inline feedback (button label swap), not a toast.
+    await vi.waitFor(() => expect(findByText("diag.copied")).toBeTruthy());
+    expect(toastMock).not.toHaveBeenCalled();
   });
 
   it("the copy header carries the app version", async () => {

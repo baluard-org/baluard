@@ -1,7 +1,6 @@
 import { Show, For, createSignal, createEffect } from "solid-js";
 import { getVersion } from "@tauri-apps/api/app";
 import { daemon } from "../lib/daemon.js";
-import { toastSuccess } from "../context/toastSignal.js";
 import { useI18n } from "../i18n/index.jsx";
 import { useVaultSwitcher } from "../context/VaultSwitcherContext.jsx";
 import { copyToClipboard } from "../lib/clipboard.js";
@@ -83,10 +82,9 @@ export default function VaultDiagnostics() {
     try {
       await copyToClipboard(header + s.report, { autoClearMs: 0 });
       setCopied(true);
-      toastSuccess(t("diag.copied"));
       setTimeout(() => setCopied(false), 3000);
     } catch {
-      // Clipboard denied: leave the report on screen, no toast.
+      // Clipboard denied: leave the report on screen.
     }
   };
 

@@ -238,6 +238,7 @@
   --color-warning: #fcd34d;       /* derived: app's dark warning tone */
   --color-danger: #ef4444;
   --color-success: #10b981;
+  --color-info: #75b3f8;          /* widget sky, matches --color-digit */
   /* Strong variants: for text/icons on tinted surfaces (WCAG 1.4.3). Dark
      aliases the base tones (they already clear 4.5:1 everywhere); light
      darkens the green family to pass on all four surfaces. */
@@ -276,6 +277,7 @@
   --color-warning: #7a5308;       /* ochre darkened for >=4.6:1 on all surfaces */
   --color-danger: #993a33;        /* widget brick red, >=4.7:1 as text */
   --color-success: #376346;       /* button green darkened for >=4.6:1 on surface */
+  --color-info: #334199;          /* widget pill indigo, matches --color-digit */
   /* Strong variants for text/icons on tinted surfaces (WCAG 1.4.3) */
   --color-primary-strong: #274634;
   --color-accent-strong: #94400a; /* widget orange, text-safe */
@@ -584,6 +586,7 @@ select option {
   .motion-list-enter,
   .vault-enter,
   .toast-enter,
+  .toast-container__card--leaving .toast-container__toast,
   .animate-conflict-panel,
   .copy-feedback,
   .animate-shake,
@@ -607,21 +610,84 @@ select option {
   }
 }
 
-/* Toast notification animations */
+/* Toast notifications: a hand of cards anchored top-center.
+
+   Rows render oldest-first inside the flex-col container, so each newer
+   card paints over the previous one; older cards peek a uniform strip
+   above (their top edge, like ranked cards in a held hand), edges
+   aligned, no rotation. The enter animation lives on the inner .toast
+   element so its keyframes compose with the wrapper instead of
+   overwriting it. */
+.toast-container__card + .toast-container__card {
+  margin-top: -30px;
+}
+.toast-container__card {
+  width: 100%;
+}
+
+.toast-container__toast {
+  background-color: var(--color-card);
+  border-color: var(--color-border);
+  color: var(--color-text);
+  border-left: 3px solid var(--toast-accent, var(--color-border));
+  /* Content row sits in the top 32px so each card's peeked strip
+     shows its icon + first line above the card stacked in front. */
+  min-height: 56px;
+}
+/* Base type tokens are already text-safe on surfaces in both themes. */
+.toast-container__toast--success { --toast-accent: var(--color-success); }
+.toast-container__toast--warning { --toast-accent: var(--color-warning); }
+.toast-container__toast--error   { --toast-accent: var(--color-danger); }
+.toast-container__toast--info    { --toast-accent: var(--color-info, var(--color-digit)); }
+.toast-container__toast-icon { color: var(--toast-accent); }
+.toast-container__toast-close {
+  color: var(--color-text-muted);
+}
+/* Only the front card of the stack shows its close button; the others
+   peel from the top (dismiss or Escape), revealing the next one. */
+.toast-container__card:not(:last-child) .toast-container__toast-close {
+  visibility: hidden;
+}
+.toast-container__toast-close:hover {
+  color: var(--color-text);
+}
+.platform-mac .toast-container {
+  top: 32px;
+}
+
 @keyframes toastIn {
   from {
     opacity: 0;
-    transform: translateX(20px) scale(0.96);
+    transform: translateY(-12px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: translateY(0) scale(1);
   }
 }
 
 .toast-enter {
   will-change: transform, opacity;
   animation: toastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Close: the card fades and lifts slightly while the container's measured
+   height collapse (inline style, set by ToastContainer) closes the stack. */
+@keyframes toastOut {
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+  }
+}
+.toast-container__card {
+  transition: height 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.toast-container__card--leaving {
+  overflow: hidden;
+  pointer-events: none;
+}
+.toast-container__card--leaving .toast-container__toast {
+  animation: toastOut 0.18s ease-out forwards;
 }
 
 /* Conflict resolution panel — slides down from the top (modal toast) */

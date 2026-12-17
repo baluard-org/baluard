@@ -975,6 +975,7 @@
     "processing": "Procesando...",
     "keyringMissing": "El desbloqueo rápido necesita el servicio de llavero del sistema, que no está instalado. Instálalo con:",
     "copy": "Copiar al portapapeles",
+    "copied": "Copiado",
     "hide": "Ocultar",
     "show": "Mostrar",
     "default": "Predeterminado",

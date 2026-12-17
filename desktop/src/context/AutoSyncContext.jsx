@@ -1,5 +1,7 @@
 import { createSignal, createContext, useContext, onSettled, createEffect } from "solid-js";
 import { daemon } from "../lib/daemon.js";
+import { toastError } from "./toastSignal.js";
+import { useI18n } from "../i18n/index.jsx";
 import { fetchPendingConflict, toPendingConflict } from "../lib/conflictFlow.js";
 import { useConflictResolution } from "./ConflictResolutionContext.jsx";
 import { useVaultSwitcher } from "./VaultSwitcherContext.jsx";
@@ -27,6 +29,7 @@ export function AutoSyncProvider(props) {
   // duplicate. Lives here (not in ConflictResolutionContext) because the poll
   // cadence + NeedsDecision trigger belong to the sync coordinator.
   const conflicts = useConflictResolution();
+  const { t } = useI18n();
   const [active, setActive] = createSignal(false);
   const [state, setState] = createSignal("idle");
   const [lastSync, setLastSync] = createSignal(null);
@@ -91,7 +94,11 @@ export function AutoSyncProvider(props) {
       const nextLastSync = s.last_sync ?? null;
       const nextPullSeq = s.pull_seq ?? 0;
       setActive(s.active);
+      // One toast per offline episode: announce the transition into
+      // offline only; recovery stays silent (the dot turning green is enough).
+      const wasOffline = state() === "offline";
       setState(s.state);
+      if (s.state === "offline" && !wasOffline) toastError(t("autosync.offline"));
       setLastSync(nextLastSync);
       setPending(s.pending ?? 0);
       if (lastSeenPullSeq !== null && nextPullSeq > lastSeenPullSeq) {

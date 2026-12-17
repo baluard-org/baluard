@@ -38,8 +38,14 @@ vi.mock("../context/toastSignal.js", () => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
+  toastInfo: vi.fn(),
+  pauseToast: vi.fn(),
+  resumeToast: vi.fn(),
   dismiss: vi.fn(),
-  toasts: { length: 0 },
+  beginExit: vi.fn(() => false),
+  leaving: () => new Set(),
+  setToastExitAnimator: vi.fn(),
+  toasts: () => [],
 }));
 
 export function mockI18n({ t } = {}) {

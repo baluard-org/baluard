@@ -3,7 +3,8 @@ import { useI18n } from "../i18n/index.jsx";
 import { daemon } from "../lib/daemon.js";
 import { sanitizeError } from "../lib/utils.js";
 import { toastError, toastSuccess } from "../context/toastSignal.js";
-import { copyToClipboard } from "../lib/clipboard.js";
+import { useCopyFeedback } from "../lib/useCopyFeedback.js";
+import { IconCheck } from "./Icon.jsx";
 import ConfirmModal from "./ConfirmModal.jsx";
 import { Button, Input } from "./Primitives.jsx";
 import { Transition } from "../lib/transition";
@@ -15,6 +16,7 @@ import { Transition } from "../lib/transition";
  */
 export default function ContactsTab() {
   const { t } = useI18n();
+  const [cardCopied, copyCardValue] = useCopyFeedback();
   const [contacts, setContacts] = createSignal([]);
   const [myCard, setMyCard] = createSignal(null); // {card, verification_code}
   const [showFullCard, setShowFullCard] = createSignal(false);
@@ -121,11 +123,15 @@ export default function ContactsTab() {
                 </Button>
                 <Button
                   onClick={async () => {
-                    await copyToClipboard(myCard().card);
-                    toastSuccess(t("contacts.cardCopied"));
+                    await copyCardValue(myCard().card);
                   }}
                 >
-                  {t("contacts.copyCard")}
+                  <Show when={cardCopied()} fallback={t("contacts.copyCard")}>
+                    <span class="copy-feedback inline-flex items-center gap-1">
+                      <IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" />
+                      {t("common.copied")}
+                    </span>
+                  </Show>
                 </Button>
               </div>
             </div>

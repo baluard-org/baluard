@@ -14,6 +14,7 @@
     "processing": "Traitement...",
     "keyringMissing": "Le déverrouillage rapide nécessite le service de trousseau système, qui n'est pas installé. Installez-le avec :",
     "copy": "Copier dans le presse-papiers",
+    "copied": "Copié",
     "hide": "Masquer",
     "show": "Afficher",
     "default": "Par défaut",

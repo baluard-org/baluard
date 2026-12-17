@@ -3,8 +3,9 @@ import { useI18n } from "../i18n/index.jsx";
 import { daemon } from "../lib/daemon.js";
 import { sanitizeError } from "../lib/utils.js";
 import { toastError, toastSuccess } from "../context/toastSignal.js";
+import { useCopyFeedback } from "../lib/useCopyFeedback.js";
+import { IconCheck } from "./Icon.jsx";
 import { recipientOutboxPath } from "../lib/outbox.js";
-import { copyToClipboard } from "../lib/clipboard.js";
 import FocusTrap from "./FocusTrap.jsx";
 import { useVault } from "../context/VaultContext.jsx";
 import ConfirmModal from "./ConfirmModal.jsx";
@@ -20,6 +21,7 @@ import SearchableTagSelect from "./SearchableTagSelect.jsx";
  */
 export default function OutboxesTab() {
   const { t } = useI18n();
+  const [secretCopied, copySecret] = useCopyFeedback();
   const vault = useVault();
   const [outboxes, setOutboxes] = createSignal([]);
   const [contacts, setContacts] = createSignal([]);
@@ -400,11 +402,15 @@ export default function OutboxesTab() {
                   </code>
                   <Button
                     onClick={async () => {
-                      await copyToClipboard(loginData(opened().item).password);
-                      toastSuccess(t("outbox.copiedToast"));
+                      await copySecret(loginData(opened().item).password);
                     }}
                   >
-                    {t("outbox.copySecret")}
+                    <Show when={secretCopied()} fallback={t("outbox.copySecret")}>
+                      <span class="copy-feedback inline-flex items-center gap-1">
+                        <IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" />
+                        {t("common.copied")}
+                      </span>
+                    </Show>
                   </Button>
                 </div>
               </div>

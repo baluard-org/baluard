@@ -2,12 +2,12 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { useI18n } from "../i18n/index.jsx";
 import { daemon } from "../lib/daemon.js";
 import { sanitizeError, generatePassphrase } from "../lib/utils.js";
-import { toastError, toastSuccess } from "../context/toastSignal.js";
-import { copyToClipboard } from "../lib/clipboard.js";
+import { IconCopy, IconCheck } from "./Icon.jsx";
+import { toastError } from "../context/toastSignal.js";
+import { useCopyFeedback } from "../lib/useCopyFeedback.js";
 import ConfirmModal from "./ConfirmModal.jsx";
 import FocusTrap from "./FocusTrap.jsx";
 import { Button, Input, Toggle } from "./Primitives.jsx";
-import { IconCopy } from "./Icon.jsx";
 
 const WINDOW_PRESETS = [14, 30, 90, 365];
 
@@ -27,6 +27,7 @@ export default function LegacyTab() {
   const [contactName, setContactName] = createSignal("");
   const [letter, setLetter] = createSignal("");
   const [passphrase, setPassphrase] = createSignal("");
+  const [copied, copyValue] = useCopyFeedback();
   const [savedIt, setSavedIt] = createSignal(false);
   const [kit, setKit] = createSignal(null); // {kit_id, kit_armor} shown once
   const [confirmKind, setConfirmKind] = createSignal(null); // deny|disarm
@@ -189,10 +190,12 @@ export default function LegacyTab() {
                     {passphrase()}
                   </code>
                   <Button
-                    onClick={async () => { await copyToClipboard(passphrase()); toastSuccess(t("generator.copied")); }}
+                    onClick={async () => { await copyValue(passphrase()); }}
                     aria-label={t("common.copy")}
                   >
-                    <IconCopy class="w-4 h-4" />
+                    <Show when={copied()} fallback={<IconCopy class="w-4 h-4" />}>
+                      <span class="copy-feedback"><IconCheck class="w-4 h-4" /></span>
+                    </Show>
                   </Button>
                 </Show>
               </div>
@@ -323,8 +326,13 @@ export default function LegacyTab() {
               <Button variant="primary" onClick={downloadKit} data-testid="legacy-kit-download">
                 {t("legacy.kitDownload")}
               </Button>
-              <Button onClick={async () => { await copyToClipboard(kit()?.kit_armor || ""); toastSuccess(t("generator.copied")); }}>
-                {t("legacy.kitCopy")}
+              <Button onClick={async () => { await copyValue(kit()?.kit_armor || ""); }}>
+                <Show when={copied()} fallback={t("legacy.kitCopy")}>
+                  <span class="copy-feedback inline-flex items-center gap-1">
+                    <IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" />
+                    {t("common.copied")}
+                  </span>
+                </Show>
               </Button>
               <Button onClick={() => setKit(null)}>{t("entry.close")}</Button>
             </div>

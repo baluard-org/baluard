@@ -14,6 +14,7 @@ vi.mock("../lib/conflictFlow.js", () => ({
   toPendingConflict: vi.fn(),
   resolveConflict: vi.fn(),
 }));
+vi.mock("../i18n/index.jsx", () => ({ useI18n: () => ({ t: (k) => k }) }));
 
 import { ConflictResolutionProvider, useConflictResolution } from "../context/ConflictResolutionContext.jsx";
 import { mockSampleConflict } from "../lib/conflictMocks.js";

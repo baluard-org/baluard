@@ -3,7 +3,8 @@ import { useI18n } from "../i18n/index.jsx";
 import { daemon } from "../lib/daemon.js";
 import { sanitizeError } from "../lib/utils.js";
 import { toastError, toastSuccess } from "../context/toastSignal.js";
-import { copyToClipboard } from "../lib/clipboard.js";
+import { useCopyFeedback } from "../lib/useCopyFeedback.js";
+import { IconCheck } from "./Icon.jsx";
 import FocusTrap from "./FocusTrap.jsx";
 import { Button } from "./Primitives.jsx";
 import { Transition } from "../lib/transition";
@@ -21,6 +22,7 @@ import { Transition } from "../lib/transition";
  */
 export default function ShareDialog(props) {
   const { t } = useI18n();
+  const [passphraseCopied, copyPassphraseValue] = useCopyFeedback();
   let dialogRef;
   const [expiry, setExpiry] = createSignal(7 * 86400);
   const [includeTotp, setIncludeTotp] = createSignal(false);
@@ -115,8 +117,7 @@ export default function ShareDialog(props) {
     if (!r?.passphrase) return;
     // Shared utility, not a raw write: auto-clears after 30s and marks
     // the clipboard concealed so OS history skips it.
-    await copyToClipboard(r.passphrase);
-    toastSuccess(t("share.passphraseCopied"));
+    await copyPassphraseValue(r.passphrase);
   }
 
   return (
@@ -243,7 +244,14 @@ export default function ShareDialog(props) {
                   <p class="text-xs font-bold text-[var(--color-text)] mb-1">{t("share.passphraseLabel")}</p>
                   <div class="flex items-center gap-2">
                     <code class="flex-1 text-xs font-mono break-all text-[var(--color-text)]">{result().passphrase}</code>
-                    <Button onClick={copyPassphrase}>{t("share.copyPassphrase")}</Button>
+                    <Button onClick={copyPassphrase}>
+                      <Show when={passphraseCopied()} fallback={t("share.copyPassphrase")}>
+                        <span class="copy-feedback inline-flex items-center gap-1">
+                          <IconCheck class="w-3.5 h-3.5 text-[var(--color-primary-strong)]" />
+                          {t("common.copied")}
+                        </span>
+                      </Show>
+                    </Button>
                   </div>
                   <p class="text-[11px] text-[var(--color-muted)] mt-2">{t("share.separateChannels")}</p>
                 </div>

@@ -14,6 +14,7 @@
     "processing": "Processando...",
     "keyringMissing": "O Desbloqueio Rápido precisa do serviço de chaveiro do sistema, que não está instalado. Instale-o com:",
     "copy": "Copiar para a área de transferência",
+    "copied": "Copiado",
     "hide": "Ocultar",
     "show": "Mostrar",
     "default": "Padrão",
