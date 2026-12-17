@@ -18,6 +18,9 @@ sealed interface EntryListKind {
     /** Entries in one folder. */
     data class Folder(val id: String) : EntryListKind
 
+    /** Entries with no folder at all. */
+    data object NoFolder : EntryListKind
+
     /** Entries carrying one tag. */
     data class Tag(val tag: String) : EntryListKind
 

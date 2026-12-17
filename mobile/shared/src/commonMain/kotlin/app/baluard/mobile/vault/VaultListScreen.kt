@@ -158,6 +158,7 @@ fun EntryListScreen(
         is EntryListKind.Type -> t(typeLabelKey(normalizeTypeTag(kind.tag)))
         is EntryListKind.Folder -> folders.firstOrNull { it.id == kind.id }?.name
             ?: t("home.noFolder")
+        EntryListKind.NoFolder -> t("home.noFolder")
         is EntryListKind.Tag -> kind.tag
         is EntryListKind.Collection -> kind.name
         EntryListKind.Archive -> t("home.archive")

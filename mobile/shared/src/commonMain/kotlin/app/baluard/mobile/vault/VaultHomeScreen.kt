@@ -872,7 +872,7 @@ fun VaultHomeScreen(
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     val sorted = folders.sortedBy { it.name.lowercase() }
-                    sorted.forEachIndexed { index, folder ->
+                    sorted.forEach { folder ->
                         val count = ciphers.count { it.folderId == folder.id }
                         SectionLinkRow(
                             label = folder.name,
@@ -881,14 +881,19 @@ fun VaultHomeScreen(
                             iconColor = BaluardTheme.colors.textPrimary,
                             onClick = { onOpenKind(EntryListKind.Folder(folder.id)) },
                         )
-                        if (index < sorted.size - 1) {
-                            BaluardDivider(
-                                modifier = Modifier.padding(start = 58.dp, end = 14.dp),
-                                thickness = 0.7.dp,
-                                alpha = 0.35f,
-                            )
-                        }
+                        BaluardDivider(
+                            modifier = Modifier.padding(start = 58.dp, end = 14.dp),
+                            thickness = 0.7.dp,
+                            alpha = 0.35f,
+                        )
                     }
+                    SectionLinkRow(
+                        label = t("home.noFolder"),
+                        count = ciphers.count { it.folderId == null },
+                        icon = Icons.Default.Folder,
+                        iconColor = BaluardTheme.colors.textPrimary,
+                        onClick = { onOpenKind(EntryListKind.NoFolder) },
+                    )
                 }
             }
 

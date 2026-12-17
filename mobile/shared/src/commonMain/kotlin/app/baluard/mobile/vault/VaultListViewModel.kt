@@ -201,6 +201,7 @@ class VaultListViewModel(private val repo: VaultRepository) {
         EntryListKind.Favorites -> _ciphers.value.filter { it.favorite }
         is EntryListKind.Type -> _ciphers.value.filter { it.cipherType == kind.tag }
         is EntryListKind.Folder -> _ciphers.value.filter { it.folderId == kind.id }
+        EntryListKind.NoFolder -> _ciphers.value.filter { it.folderId == null }
         is EntryListKind.Tag -> _ciphers.value.filter { it.tags.contains(kind.tag) }
         is EntryListKind.Collection -> _ciphers.value.filter { it.collectionId == kind.id }
         EntryListKind.Archive -> _archived.value
