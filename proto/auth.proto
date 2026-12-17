@@ -23,4 +23,5 @@ message GatewayResponse {
   uint32 ipc_version = 5;      // daemon's current IPC protocol version
   uint32 ipc_min_version = 6;  // oldest client version the daemon accepts
   uint32 ipc_max_version = 7;  // newest client version the daemon accepts
+  bool mutated = 8;            // true when a tracked vault mutation succeeded
 }

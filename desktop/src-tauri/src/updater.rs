@@ -51,6 +51,15 @@ fn channel_for_version(version: &str) -> &'static str {
     }
 }
 
+fn effective_channel(version: &str, opt_in: Option<&str>) -> &'static str {
+    match opt_in {
+        Some("preview") => "preview",
+        Some("beta") => "beta",
+        Some("stable") => "stable",
+        _ => channel_for_version(version),
+    }
+}
+
 // The channel manifest is republished the same day as every release, so a
 // pub_date older than this means the channel was rolled back to an old,
 // still-validly-signed manifest; refusing it makes a rollback
@@ -109,7 +118,8 @@ fn app_version(app: &AppHandle) -> String {
 }
 
 fn builder(app: &AppHandle) -> Result<tauri_plugin_updater::UpdaterBuilder, String> {
-    let channel = channel_for_version(&app_version(app));
+    let prefs = crate::load_desktop_prefs();
+    let channel = effective_channel(&app_version(app), prefs.updater_channel.as_deref());
     let endpoint = channel_endpoint(channel)?;
     app.updater_builder()
         .endpoints(vec![endpoint])
@@ -127,10 +137,14 @@ fn update_info(update: &tauri_plugin_updater::Update) -> UpdateInfo {
 
 #[tauri::command]
 pub(crate) async fn updater_status(app: AppHandle) -> UpdaterStatus {
+    let prefs = tauri::async_runtime::spawn_blocking(crate::load_desktop_prefs)
+        .await
+        .unwrap_or_default();
+    let version = app_version(&app);
     UpdaterStatus {
         configured: configured(&app),
-        channel: channel_for_version(&app_version(&app)),
-        version: app_version(&app),
+        channel: effective_channel(&version, prefs.updater_channel.as_deref()),
+        version,
     }
 }
 

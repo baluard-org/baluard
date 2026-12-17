@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { initDeepLink, flushPendingEntry } from "./lib/deepLink.js";
 import { useI18n } from "./i18n/index.jsx";
-import { daemon, showWindow, getDesktopPrefs, setTrayP2p } from "./lib/daemon.js";
+import { daemon, showWindow, getDesktopPrefs, updateDesktopPrefs, setTrayP2p } from "./lib/daemon.js";
 import { toastInfo } from "./context/toastSignal.js";
 import { disableAutofill } from "./lib/disableAutofill.js";
 import { useAuth } from "./context/AuthContext.jsx";
@@ -190,10 +190,74 @@ export default function App() {
         // must default to showing, never to a permanently invisible app.
         let startHidden = false;
         let runInBackgroundPref = true;
+        let trayHintShownPref = false;
         try {
           const prefs = await getDesktopPrefs();
           startHidden = prefs.start_hidden === true;
           runInBackgroundPref = prefs.run_in_background !== false;
+          trayHintShownPref = prefs.tray_hint_shown === true;
+
+          // One-time migration/hydration between localStorage and desktop-prefs.json
+          // so both Tauri 1.x and the future Rune client read one store.
+          const migratePatch = {};
+          const lsTheme = localStorage.getItem("baluard-theme");
+          if (prefs.theme && prefs.theme !== "system") {
+            localStorage.setItem("baluard-theme", prefs.theme);
+          } else if (lsTheme && lsTheme !== "system") {
+            migratePatch.theme = lsTheme;
+          }
+
+          const lsLocale = localStorage.getItem("baluard-locale");
+          if (prefs.locale && prefs.locale !== "en") {
+            localStorage.setItem("baluard-locale", prefs.locale);
+          } else if (lsLocale && lsLocale !== "en") {
+            migratePatch.locale = lsLocale;
+          }
+
+          const lsUpdateAuto = localStorage.getItem("baluard.updateChecks");
+          if (prefs.updater_auto_checks === false) {
+            localStorage.setItem("baluard.updateChecks", "off");
+          } else if (lsUpdateAuto === "off") {
+            migratePatch.updater_auto_checks = false;
+          }
+
+          const lsLastCheck = Number(localStorage.getItem("baluard.updateLastCheck"));
+          if (prefs.updater_last_check_at) {
+            localStorage.setItem("baluard.updateLastCheck", String(prefs.updater_last_check_at));
+          } else if (Number.isFinite(lsLastCheck) && lsLastCheck > 0) {
+            migratePatch.updater_last_check_at = lsLastCheck;
+          }
+
+          const lsTrayHint = localStorage.getItem("baluard.trayHint.v1") === "1";
+          if (prefs.tray_hint_shown) {
+            localStorage.setItem("baluard.trayHint.v1", "1");
+          } else if (lsTrayHint) {
+            migratePatch.tray_hint_shown = true;
+            trayHintShownPref = true;
+          }
+
+          const lsCloneWarned = localStorage.getItem("baluard.clone2faDismissed");
+          if (prefs.clone_warned && Object.keys(prefs.clone_warned).length > 0) {
+            localStorage.setItem("baluard.clone2faDismissed", JSON.stringify(prefs.clone_warned));
+          } else if (lsCloneWarned) {
+            try {
+              const parsed = JSON.parse(lsCloneWarned);
+              if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 0) {
+                migratePatch.clone_warned = parsed;
+              }
+            } catch {}
+          }
+
+          const lsCategoriesCollapsed = localStorage.getItem("baluard-categories-collapsed") === "true";
+          if (prefs.categories_collapsed) {
+            localStorage.setItem("baluard-categories-collapsed", "true");
+          } else if (lsCategoriesCollapsed) {
+            migratePatch.categories_collapsed = true;
+          }
+
+          if (Object.keys(migratePatch).length > 0) {
+            updateDesktopPrefs(migratePatch).catch(() => {});
+          }
         } catch {}
         // Fail visible: a hidden window with no tray icon strands the user
         // (GNOME without an SNI host renders no tray at all), so there the
@@ -215,9 +279,11 @@ export default function App() {
           if (
             !isMac &&
             runInBackgroundPref &&
+            !trayHintShownPref &&
             !localStorage.getItem("baluard.trayHint.v1")
           ) {
             localStorage.setItem("baluard.trayHint.v1", "1");
+            updateDesktopPrefs({ tray_hint_shown: true }).catch(() => {});
             toastInfo(t("app.trayHint"));
           }
         } catch {

@@ -4,6 +4,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { persistDesktopPrefs } from "./prefsSync";
 
 const OPT_OUT_KEY = "baluard.updateChecks";
 const LAST_CHECK_KEY = "baluard.updateLastCheck";
@@ -36,6 +37,10 @@ export function listenMenuCheckUpdates(cb) {
   return listen("menu:check-updates", () => cb());
 }
 
+export function setUpdaterChannel(channel) {
+  return invoke("set_updater_channel", { channel: channel ?? null });
+}
+
 export function autoChecksEnabled(store = window.localStorage) {
   return store.getItem(OPT_OUT_KEY) !== "off";
 }
@@ -45,6 +50,9 @@ export function setAutoChecksEnabled(enabled, store = window.localStorage) {
     store.removeItem(OPT_OUT_KEY);
   } else {
     store.setItem(OPT_OUT_KEY, "off");
+  }
+  if (typeof window !== "undefined" && store === window.localStorage) {
+    persistDesktopPrefs({ updater_auto_checks: !!enabled });
   }
 }
 
@@ -68,6 +76,9 @@ export function lastCheckAt(store = window.localStorage) {
 
 export function noteCheckNow(now = Date.now(), store = window.localStorage) {
   store.setItem(LAST_CHECK_KEY, String(now));
+  if (typeof window !== "undefined" && store === window.localStorage) {
+    persistDesktopPrefs({ updater_last_check_at: now });
+  }
 }
 
 // A background check is due when the last one is older than the interval

@@ -240,6 +240,7 @@ fn error_response(msg: impl Into<String>) -> Vec<u8> {
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
         ipc_min_version: baluard_core::IPC_PROTOCOL_MIN,
         ipc_max_version: baluard_core::IPC_PROTOCOL_MAX,
+        mutated: false,
     }
     .encode_to_vec()
 }
@@ -253,6 +254,7 @@ pub(crate) fn err_response(msg: impl Into<String>) -> GatewayResponse {
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
         ipc_min_version: baluard_core::IPC_PROTOCOL_MIN,
         ipc_max_version: baluard_core::IPC_PROTOCOL_MAX,
+        mutated: false,
     }
 }
 
@@ -515,6 +517,7 @@ pub(crate) fn ok_resp(payload: impl Into<String>, token: Option<&str>) -> Gatewa
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
         ipc_min_version: baluard_core::IPC_PROTOCOL_MIN,
         ipc_max_version: baluard_core::IPC_PROTOCOL_MAX,
+        mutated: false,
     }
 }
 
@@ -3190,7 +3193,7 @@ async fn route_request_inner(
         state.touch_activity();
     }
 
-    let resp = match req.action.as_str() {
+    let mut resp = match req.action.as_str() {
         // Host-only actions were already tripped by HOST_ONLY_ACTIONS above
         // (before the token gate). Any further routing bug fails closed via
         // the default-deny token check or the `_ =>` arm below.
@@ -3676,7 +3679,7 @@ async fn route_request_inner(
 
     // Schedule cover commit + arm auto-sync after successful vault
     // mutations (shared with the bridge policy's mobile dispatcher).
-    after_mutation(state, &req.action, &resp).await;
+    after_mutation(state, &req.action, &mut resp).await;
 
     // Zeroize any remaining sensitive data in the request
     req.payload.zeroize();
@@ -4503,6 +4506,61 @@ mod tests {
         };
         let resp = route_request(req, &state).await;
         assert!(resp.success, "vault.info must pass on a contact view");
+        assert!(!resp.mutated, "read action must not set mutated");
+    }
+
+    #[tokio::test]
+    async fn mutated_flag_tracks_successful_tracked_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_dir = dir.path().join("v");
+        let (handle, _secrets) =
+            baluard_core::vault::creation::VaultCreator::new(&vault_dir, "test password 123", "t")
+                .kdf_profile(baluard_core::types::KdfProfile::MobileLow)
+                .initialize_git(false)
+                .execute()
+                .unwrap();
+        let state = std::sync::Arc::new(VaultState::new(handle.path.clone()));
+        drop(handle);
+        state.unlock("test password 123").await.unwrap();
+        let token = state.get_session_token().await.unwrap();
+
+        let ok_mut = route_request(
+            GatewayRequest {
+                action: "folder.create".to_string(),
+                payload: serde_json::json!({ "name": "Work" }).to_string(),
+                session_token: token.clone(),
+                ..Default::default()
+            },
+            &state,
+        )
+        .await;
+        assert!(ok_mut.success, "folder.create failed: {}", ok_mut.error_message);
+        assert!(ok_mut.mutated, "successful tracked mutation must set mutated=true");
+
+        let read_resp = route_request(
+            GatewayRequest {
+                action: "vault.info".to_string(),
+                session_token: token.clone(),
+                ..Default::default()
+            },
+            &state,
+        )
+        .await;
+        assert!(read_resp.success);
+        assert!(!read_resp.mutated, "read must set mutated=false");
+
+        let bad_mut = route_request(
+            GatewayRequest {
+                action: "vault.delete".to_string(),
+                payload: serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }).to_string(),
+                session_token: token,
+                ..Default::default()
+            },
+            &state,
+        )
+        .await;
+        assert!(!bad_mut.success);
+        assert!(!bad_mut.mutated, "failed mutation must set mutated=false");
     }
 
     /// BL0009: the export gate must decide from the DECODED payload. serde

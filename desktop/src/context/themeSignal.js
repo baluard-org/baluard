@@ -1,5 +1,6 @@
 import { createSignal, createEffect, createRoot } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
+import { persistDesktopPrefs } from "../lib/prefsSync";
 
 const mql = typeof window !== "undefined" && typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: light)") : null;
 
@@ -68,6 +69,7 @@ createRoot(() => {
     (t) => {
       applyTheme(t);
       try { localStorage.setItem("baluard-theme", t); } catch { /* noop */ }
+      persistDesktopPrefs({ theme: t });
     },
   );
 });

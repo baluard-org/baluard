@@ -4,6 +4,7 @@ members = [
     "crates/baluard-tether",
     "crates/baluard-tether-smoke",
     "crates/baluard-proto",
+    "crates/baluard-daemon-client",
     "crates/baluard-runtime",
     "crates/baluard-relay",
     "crates/baluard-uniffi",

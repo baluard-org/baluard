@@ -137,7 +137,7 @@ describe("daemon wrapper", () => {
   });
 
   it("dispatches baluard:local-mutation on mutation action success", async () => {
-    vi.mocked(invoke).mockResolvedValue({ success: true, payload: "" });
+    vi.mocked(invoke).mockResolvedValue({ success: true, payload: "", mutated: true });
     let captured = null;
     const listener = (e) => {
       captured = e.type;
@@ -152,7 +152,7 @@ describe("daemon wrapper", () => {
   });
 
   it("does NOT dispatch the event for non-mutation actions", async () => {
-    vi.mocked(invoke).mockResolvedValue({ success: true, payload: "" });
+    vi.mocked(invoke).mockResolvedValue({ success: true, payload: "", mutated: false });
     let fired = false;
     const listener = () => {
       fired = true;
@@ -171,6 +171,7 @@ describe("daemon wrapper", () => {
       success: false,
       error: "nope",
       payload: "",
+      mutated: true,
     });
     let fired = false;
     const listener = () => {

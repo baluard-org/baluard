@@ -4,17 +4,29 @@
 //! deserializes GatewayResponse. Length-delimited wire protocol
 //! matching the daemon's handler.
 
-use anyhow::{Context, Result, bail};
-use baluard_core::ipc::IpcStream;
+use anyhow::Result;
+use baluard_daemon_client::TokenStore;
+use std::path::{Path, PathBuf};
 
 /// Response frame ceiling (32MB — bounds allocation against bogus frames
 /// while allowing large vaults in CLI commands like `trash list`).
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
-use prost::Message;
-use std::io::Write;
-use std::path::PathBuf;
-use std::time::Duration;
-use zeroize::Zeroize;
+
+struct CliTokenStore;
+
+impl TokenStore for CliTokenStore {
+    fn get_token(&self, socket_path: Option<&Path>, _slug: Option<&str>) -> Option<String> {
+        get_session_token(socket_path.and_then(|p| p.to_str()))
+    }
+
+    fn set_token(&self, socket_path: Option<&Path>, _slug: Option<&str>, token: &str, alias: bool) {
+        set_session_token(token, socket_path.and_then(|p| p.to_str()), alias);
+    }
+
+    fn clear_token(&self, socket_path: Option<&Path>, _slug: Option<&str>) {
+        clear_session_token(socket_path.and_then(|p| p.to_str()));
+    }
+}
 
 /// Get the default socket path for this platform.
 fn default_socket_path() -> PathBuf {
@@ -356,127 +368,28 @@ fn request_with_session(
     let socket = socket_path
         .map(PathBuf::from)
         .unwrap_or_else(default_socket_path);
-    let mut stream = IpcStream::connect(&socket)
-        .with_context(|| format!("Cannot connect to daemon at {}", socket.display()))?;
-    // Bounded like every other client: without this, a daemon that dies
-    // mid-response would hang the CLI forever on the frame read.
-    stream.set_timeouts(Duration::from_secs(30), Duration::from_secs(5))?;
-
-    let mut req = GatewayRequest {
-        action: action.to_string(),
-        payload: payload.to_string(),
-        session_token,
-        slug: slug.to_string(),
-        ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
-    };
-    let mut body = req.encode_to_vec();
-
-    // Write varint-length-prefixed frame
-    let mut header = Vec::with_capacity(10);
-    encode_varint(body.len() as u64, &mut header);
-    stream.write_all(&header)?;
-    stream.write_all(&body)?;
-    stream.flush()?;
-
-    // Shutdown write side so daemon sees EOF on its read
-    stream.shutdown()?;
-
-    // Zeroize wire bytes and request payload (password may be in payload)
-    body.zeroize();
-    req.payload.zeroize();
-    req.session_token.zeroize();
-
-    // Read exactly one length-prefixed response frame; read_to_end would
-    // hang on Windows, where the client cannot half-close the pipe.
-    let buf = stream.read_frame(MAX_RESPONSE)?;
-
-    // Decode varint length with bounds checking
-    let (resp_len, offset) = decode_varint_checked(&buf).context("Invalid response varint")?;
-
-    let resp_len_usize =
-        usize::try_from(resp_len).context("Response frame length overflows usize")?;
-    let resp_end = offset
-        .checked_add(resp_len_usize)
-        .context("Response frame offset overflows usize")?;
-    if resp_end > buf.len() {
-        bail!(
-            "Response frame truncated: declared {} bytes but only {} available",
-            resp_len,
-            buf.len() - offset
-        );
-    }
-
-    let resp_data = &buf[offset..resp_end];
-    let response =
-        GatewayResponse::decode(resp_data).context("Failed to decode daemon response")?;
-
-    // Reverse handshake gate: a daemon whose IPC range excludes this
-    // client would misparse every payload, so refuse up front with a
-    // clean message. All-zero means a pre-field daemon (version 1).
-    check_daemon_ipc_range(
-        response.ipc_version,
-        response.ipc_min_version,
-        response.ipc_max_version,
+    let response = baluard_daemon_client::send_request_with_limit(
+        &socket,
+        action,
+        payload,
+        &session_token,
+        slug,
+        MAX_RESPONSE,
     )?;
 
     // R7-2: Store session token from daemon if present. The alias flag
     // rides with it: only session-establishing calls may rewrite the
     // slugless key (see set_session_token).
     if persist_response_token && !response.session_token.is_empty() {
-        set_session_token(&response.session_token, socket_path, alias_token);
+        CliTokenStore.set_token(
+            socket_path.map(Path::new),
+            None,
+            &response.session_token,
+            alias_token,
+        );
     }
 
     Ok(response)
-}
-
-/// Reverse IPC gate: refuse when the daemon's supported range excludes
-/// this client's protocol version. All-zero fields mean a pre-field
-/// daemon, which speaks version 1.
-fn check_daemon_ipc_range(cur: u32, min: u32, max: u32) -> Result<()> {
-    let (cur, min, max) = if cur == 0 && min == 0 && max == 0 {
-        (1, 1, 1)
-    } else {
-        (cur, min, max)
-    };
-    if !(min..=max).contains(&baluard_core::IPC_PROTOCOL_VERSION) {
-        bail!(
-            "daemon speaks IPC protocol {cur} (supports {min}-{max}); this client speaks {}; update Baluard",
-            baluard_core::IPC_PROTOCOL_VERSION
-        );
-    }
-    Ok(())
-}
-
-fn encode_varint(mut value: u64, buf: &mut Vec<u8>) {
-    loop {
-        let byte = (value & 0x7F) as u8;
-        value >>= 7;
-        if value == 0 {
-            buf.push(byte);
-            break;
-        }
-        buf.push(byte | 0x80);
-    }
-}
-
-/// Decode a varint with overflow and bounds checking.
-fn decode_varint_checked(data: &[u8]) -> Result<(u64, usize)> {
-    let mut value: u64 = 0;
-    let mut shift: u32 = 0;
-    let mut i = 0;
-    while i < data.len() {
-        let byte = data[i];
-        value |= ((byte & 0x7F) as u64) << shift;
-        i += 1;
-        if byte & 0x80 == 0 {
-            return Ok((value, i));
-        }
-        shift += 7;
-        if shift >= 70 {
-            bail!("Varint overflow in response");
-        }
-    }
-    bail!("Incomplete varint in response (truncated)");
 }
 
 #[cfg(test)]

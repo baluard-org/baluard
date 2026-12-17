@@ -10,6 +10,8 @@ description = "Core library for Baluard: crypto, vault format, git sync, key lif
 workspace = true
 
 [dependencies]
+baluard-proto = { path = "../baluard-proto" }
+baluard-daemon-client = { path = "../baluard-daemon-client" }
 argon2.workspace = true
 aes-gcm.workspace = true
 hkdf.workspace = true

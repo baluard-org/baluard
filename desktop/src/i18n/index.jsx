@@ -11,6 +11,7 @@
 import { createSignal, createContext, useContext } from "solid-js";
 
 import en from "./locales/en.json";
+import { persistDesktopPrefs } from "../lib/prefsSync";
 
 const LOCALE_RE = /^[a-z]{2,3}(-[A-Z]{2})?$/;
 
@@ -85,6 +86,7 @@ export function I18nProvider(props) {
     setDict(flat);
     setLocaleSignal(l);
     try { localStorage.setItem(STORAGE_KEY, l); } catch { /* noop */ }
+    persistDesktopPrefs({ locale: l });
   }
 
   async function setLocale(l) {
@@ -95,6 +97,7 @@ export function I18nProvider(props) {
       setDict(enDict);
       setLocaleSignal("en");
       try { localStorage.setItem(STORAGE_KEY, "en"); } catch { /* noop */ }
+      persistDesktopPrefs({ locale: "en" });
       return;
     }
 

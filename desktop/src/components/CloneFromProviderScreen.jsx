@@ -13,6 +13,7 @@ import {
   validateCustomGitUrl,
 } from "../lib/cloneFlow.js";
 import { daemon } from "../lib/daemon.js";
+import { persistDesktopPrefs } from "../lib/prefsSync.js";
 import { providerLabel as providerLabelT } from "../lib/providers.js";
 import { createProviderConnect } from "../lib/providerConnect.js";
 import { sanitizeError } from "../lib/utils.js";
@@ -126,6 +127,7 @@ export default function CloneFromProviderScreen(props) {
     try {
       localStorage.setItem(WARNED_KEY, JSON.stringify(next));
     } catch {}
+    persistDesktopPrefs({ clone_warned: next });
   }
 
   function back() {

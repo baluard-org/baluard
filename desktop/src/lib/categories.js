@@ -1,3 +1,5 @@
+import { persistDesktopPrefs } from "./prefsSync";
+
 export const CATEGORIES_COLLAPSED_KEY = "baluard-categories-collapsed";
 
 export function categoriesCollapsed(store) {
@@ -13,6 +15,9 @@ export function setCategoriesCollapsed(collapsed, store) {
     (store || globalThis.localStorage).setItem(CATEGORIES_COLLAPSED_KEY, String(collapsed));
   } catch {
     // The in-memory preference still applies when storage is blocked.
+  }
+  if (!store) {
+    persistDesktopPrefs({ categories_collapsed: !!collapsed });
   }
 }
 

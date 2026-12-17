@@ -122,17 +122,23 @@ fn decode_varint(data: &[u8]) -> Result<(u64, usize), String> {
 }
 
 pub(crate) fn send_request(action: &str, payload: &str) -> Result<String, String> {
-    send_request_with_token(action, payload, "", "").map(|(data, _)| data)
+    send_request_with_token(action, payload, "", "").map(|r| r.payload)
 }
 
-/// Send a Protobuf request with session token + slug. Returns (payload, optional_new_token).
+struct IpcReply {
+    payload: String,
+    session_token: Option<String>,
+    mutated: bool,
+}
+
+/// Send a Protobuf request with session token + slug.
 /// `slug` (Phase 6 / M2): target vault; empty = active vault.
 fn send_request_with_token(
     action: &str,
     payload: &str,
     token: &str,
     slug: &str,
-) -> Result<(String, Option<String>), String> {
+) -> Result<IpcReply, String> {
     let socket = default_socket_path();
     let mut stream = baluard_core::ipc::IpcStream::connect(&socket)
         .map_err(|e| format!("Cannot connect to daemon at {}: {}", socket.display(), e))?;
@@ -192,7 +198,11 @@ fn send_request_with_token(
         } else {
             Some(resp.session_token)
         };
-        Ok((resp.payload, new_token))
+        Ok(IpcReply {
+            payload: resp.payload,
+            session_token: new_token,
+            mutated: resp.mutated,
+        })
     } else {
         log::warn!(
             "daemon error: action={} error={}",
@@ -510,6 +520,7 @@ struct DaemonResponse {
     success: bool,
     payload: String,
     error: String,
+    mutated: bool,
 }
 
 fn session_store_unavailable() -> DaemonResponse {
@@ -517,6 +528,7 @@ fn session_store_unavailable() -> DaemonResponse {
         success: false,
         payload: String::new(),
         error: "Vault session store is unavailable; restart the desktop app".into(),
+        mutated: false,
     }
 }
 
@@ -536,6 +548,7 @@ async fn daemon_request(
             success: false,
             payload: String::new(),
             error: format!("Action '{action}' is not available in the desktop app"),
+            mutated: false,
         };
     }
     // D2: raw backup-transport paths are daemon/CLI-only; the webview uses
@@ -547,6 +560,7 @@ async fn daemon_request(
             success: false,
             payload: String::new(),
             error: "This operation is only available through the command line".into(),
+            mutated: false,
         };
     }
 
@@ -624,13 +638,16 @@ async fn daemon_request(
 
     // spawn_blocking returns Result<inner, JoinError>; flatten so the inner
     // socket result drives the same token bookkeeping below.
-    let socket_result: Result<(String, Option<String>), String> = match result {
+    let socket_result: Result<IpcReply, String> = match result {
         Ok(inner) => inner,
         Err(join_err) => Err(format!("IPC task failed: {join_err}")),
     };
 
     match socket_result {
-        Ok((data, new_token)) => {
+        Ok(reply) => {
+            let data = reply.payload;
+            let new_token = reply.session_token;
+            let mutated = reply.mutated;
             log::debug!(
                 "[desktop] <- action={action} success=true payload_len={}",
                 data.len()
@@ -683,6 +700,7 @@ async fn daemon_request(
                 success: true,
                 payload: data,
                 error: String::new(),
+                mutated,
             }
         }
         Err(e) => {
@@ -722,6 +740,7 @@ async fn daemon_request(
                 success: false,
                 payload: String::new(),
                 error: e,
+                mutated: false,
             }
         }
     }
@@ -1479,7 +1498,7 @@ async fn export_save_plain(app: AppHandle, format: String) -> Result<ExportSaveR
         } else {
             r#"{"format":"baluard"}"#.to_string()
         };
-        let (data, _) = send_request_with_token("vault.export", &payload, &token, &slug)?;
+        let data = send_request_with_token("vault.export", &payload, &token, &slug)?.payload;
         // The response payload IS the exported plaintext; scrub it once the
         // 0600 write lands (the whole-vault-plaintext lesson from §9).
         let data = zeroize::Zeroizing::new(data);
@@ -1536,7 +1555,7 @@ async fn backup_save_encrypted(
             })
             .to_string(),
         );
-        let (data, _) = send_request_with_token("vault.export", &payload, &token, &slug)?;
+        let data = send_request_with_token("vault.export", &payload, &token, &slug)?.payload;
         drop(payload);
         let v: serde_json::Value =
             serde_json::from_str(&data).map_err(|e| format!("Unexpected export response: {e}"))?;
@@ -1610,7 +1629,7 @@ async fn backup_import_encrypted(
             })
             .to_string(),
         );
-        let (data, _) = send_request_with_token("vault.import", &payload, &token, &slug)?;
+        let data = send_request_with_token("vault.import", &payload, &token, &slug)?.payload;
         drop(payload);
         Ok(Some(data))
     })
@@ -1648,9 +1667,17 @@ fn default_true() -> bool {
     true
 }
 
+fn default_system() -> String {
+    "system".to_string()
+}
+
+fn default_en() -> String {
+    "en".to_string()
+}
+
 /// App-global desktop preferences. Plaintext on disk; no secrets.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct DesktopPrefs {
+pub(crate) struct DesktopPrefs {
     /// Keep Baluard running after the window closes: close hides to the tray
     /// (daemon + browser extension stay alive). Off, closing quits the app.
     /// Default on — it preserves the pre-setting close behavior, and the
@@ -1682,6 +1709,31 @@ struct DesktopPrefs {
     /// See the `render` module for the decision order.
     #[serde(default)]
     compatible_rendering: Option<bool>,
+    /// UI theme ("system", "light", or "dark").
+    #[serde(default = "default_system")]
+    theme: String,
+    /// UI locale tag (e.g. "en", "es", "fr", "pt").
+    #[serde(default = "default_en")]
+    locale: String,
+    /// Automatic update check opt-out (D79): true unless the user disables it.
+    #[serde(default = "default_true")]
+    updater_auto_checks: bool,
+    /// Unix epoch ms of the last update check, if any.
+    #[serde(default)]
+    updater_last_check_at: Option<u64>,
+    /// Optional updater channel opt-in ("stable", "beta", "preview").
+    /// `None` derives the channel from the running version.
+    #[serde(default)]
+    pub(crate) updater_channel: Option<String>,
+    /// One-time non-Mac tray close hint shown.
+    #[serde(default)]
+    tray_hint_shown: bool,
+    /// Per-provider 2FA clone warning dismissals.
+    #[serde(default)]
+    clone_warned: std::collections::HashMap<String, bool>,
+    /// Sidebar categories collapsed state.
+    #[serde(default)]
+    categories_collapsed: bool,
 }
 
 // Manual Default: the derived impl would give run_in_background = false,
@@ -1696,6 +1748,14 @@ impl Default for DesktopPrefs {
             start_hidden: false,
             compatible_rendering: None,
             allow_screenshots: false,
+            theme: default_system(),
+            locale: default_en(),
+            updater_auto_checks: true,
+            updater_last_check_at: None,
+            updater_channel: None,
+            tray_hint_shown: false,
+            clone_warned: std::collections::HashMap::new(),
+            categories_collapsed: false,
         }
     }
 }
@@ -1714,7 +1774,7 @@ fn desktop_prefs_path() -> std::path::PathBuf {
 /// Load desktop prefs; missing/corrupt file falls back to the default
 /// (run-in-background on). Never propagates an error — a bad prefs file must
 /// not block app launch.
-fn load_desktop_prefs() -> DesktopPrefs {
+pub(crate) fn load_desktop_prefs() -> DesktopPrefs {
     match std::fs::read_to_string(desktop_prefs_path()) {
         Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
         Err(_) => DesktopPrefs::default(),
@@ -1732,7 +1792,36 @@ mod desktop_prefs_tests {
 
     #[test]
     fn in_memory_default_is_run_in_background_on() {
-        assert!(DesktopPrefs::default().run_in_background);
+        let d = DesktopPrefs::default();
+        assert!(d.run_in_background);
+        assert!(d.updater_auto_checks);
+        assert_eq!(d.theme, "system");
+        assert_eq!(d.locale, "en");
+    }
+
+    #[test]
+    fn empty_json_object_matches_in_memory_default() {
+        let parsed: DesktopPrefs = serde_json::from_str("{}").unwrap();
+        let def = DesktopPrefs::default();
+        assert_eq!(parsed.run_in_background, def.run_in_background);
+        assert_eq!(parsed.theme, def.theme);
+        assert_eq!(parsed.locale, def.locale);
+        assert_eq!(parsed.updater_auto_checks, def.updater_auto_checks);
+        assert_eq!(parsed.updater_last_check_at, def.updater_last_check_at);
+        assert_eq!(parsed.updater_channel, def.updater_channel);
+        assert_eq!(parsed.tray_hint_shown, def.tray_hint_shown);
+        assert_eq!(parsed.clone_warned, def.clone_warned);
+        assert_eq!(parsed.categories_collapsed, def.categories_collapsed);
+    }
+
+    #[test]
+    fn normalize_updater_channel_rejects_unknown_values() {
+        assert_eq!(super::normalize_updater_channel(None).unwrap(), None);
+        assert_eq!(
+            super::normalize_updater_channel(Some("preview".into())).unwrap(),
+            Some("preview".into())
+        );
+        assert!(super::normalize_updater_channel(Some("evil-tag".into())).is_err());
     }
 
     #[test]
@@ -1954,6 +2043,69 @@ async fn relay_host_status(app: tauri::AppHandle) -> Option<String> {
     let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
     let guard = hosted.lock().ok()?;
     guard.as_ref().map(|h| h.listen.to_string())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DesktopPrefsPatch {
+    theme: Option<String>,
+    locale: Option<String>,
+    updater_auto_checks: Option<bool>,
+    updater_last_check_at: Option<u64>,
+    tray_hint_shown: Option<bool>,
+    clone_warned: Option<std::collections::HashMap<String, bool>>,
+    categories_collapsed: Option<bool>,
+}
+
+fn normalize_updater_channel(channel: Option<String>) -> Result<Option<String>, String> {
+    match channel.as_deref() {
+        None => Ok(None),
+        Some("stable" | "beta" | "preview") => Ok(channel),
+        Some(other) => Err(format!("Unsupported updater channel: {other}")),
+    }
+}
+
+/// Patch WebView-migrated desktop preferences in desktop-prefs.json.
+#[tauri::command]
+async fn update_desktop_prefs(patch: DesktopPrefsPatch) -> Result<DesktopPrefs, String> {
+    let mut prefs = tauri::async_runtime::spawn_blocking(load_desktop_prefs)
+        .await
+        .unwrap_or_default();
+    if let Some(theme) = patch.theme {
+        prefs.theme = theme;
+    }
+    if let Some(locale) = patch.locale {
+        prefs.locale = locale;
+    }
+    if let Some(auto) = patch.updater_auto_checks {
+        prefs.updater_auto_checks = auto;
+    }
+    if let Some(last) = patch.updater_last_check_at {
+        prefs.updater_last_check_at = Some(last);
+    }
+    if let Some(shown) = patch.tray_hint_shown {
+        prefs.tray_hint_shown = shown;
+    }
+    if let Some(warned) = patch.clone_warned {
+        prefs.clone_warned.extend(warned);
+    }
+    if let Some(collapsed) = patch.categories_collapsed {
+        prefs.categories_collapsed = collapsed;
+    }
+    let saved = prefs.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || save_desktop_prefs(&saved)).await;
+    Ok(prefs)
+}
+
+/// Opt into or clear an explicit updater channel ("stable", "beta", "preview", or null).
+#[tauri::command]
+async fn set_updater_channel(channel: Option<String>) -> Result<(), String> {
+    let normalized = normalize_updater_channel(channel)?;
+    let mut prefs = tauri::async_runtime::spawn_blocking(load_desktop_prefs)
+        .await
+        .unwrap_or_default();
+    prefs.updater_channel = normalized;
+    let _ = tauri::async_runtime::spawn_blocking(move || save_desktop_prefs(&prefs)).await;
+    Ok(())
 }
 
 /// Load the stored desktop prefs (window-behavior toggles) for the UI.
@@ -2672,6 +2824,8 @@ pub fn run() {
             updater_status,
             updater_check,
             updater_install,
+            update_desktop_prefs,
+            set_updater_channel,
             show_window,
             exit_app,
             update_tray_icon,

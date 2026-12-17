@@ -52,9 +52,7 @@ pub const BALUARD_VERSION_LEGACY_V2: u8 = 2;
 /// and refuse with an update-the-app message outside it. A wire break
 /// bumps CURRENT and MAX together; raise MIN only once every shipped
 /// client speaks the new floor.
-pub const IPC_PROTOCOL_VERSION: u32 = 1;
-pub const IPC_PROTOCOL_MIN: u32 = 1;
-pub const IPC_PROTOCOL_MAX: u32 = 1;
+pub use baluard_proto::{IPC_PROTOCOL_MAX, IPC_PROTOCOL_MIN, IPC_PROTOCOL_VERSION};
 
 /// True when OS-keyring access must be skipped: in-process unit tests
 /// (`cfg(test)`), mobile targets where Swift/Kotlin own Keychain/Keystore

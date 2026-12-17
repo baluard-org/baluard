@@ -27,6 +27,7 @@ fn ok_resp(payload: impl Into<String>, token: Option<&str>) -> GatewayResponse {
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
         ipc_min_version: baluard_core::IPC_PROTOCOL_MIN,
         ipc_max_version: baluard_core::IPC_PROTOCOL_MAX,
+        mutated: false,
     }
 }
 
@@ -39,6 +40,7 @@ fn err_response(msg: impl Into<String>) -> GatewayResponse {
         ipc_version: baluard_core::IPC_PROTOCOL_VERSION,
         ipc_min_version: baluard_core::IPC_PROTOCOL_MIN,
         ipc_max_version: baluard_core::IPC_PROTOCOL_MAX,
+        mutated: false,
     }
 }
 
@@ -1193,8 +1195,9 @@ pub async fn tracked_mutation_followup(state: &SharedVaultState, ship_remote_cop
 }
 
 /// Daemon route tail: fire the followup for successful tracked mutations.
-pub async fn after_mutation(state: &SharedVaultState, action: &str, resp: &GatewayResponse) {
+pub async fn after_mutation(state: &SharedVaultState, action: &str, resp: &mut GatewayResponse) {
     if resp.success && classify_action(action) == ActionClass::Tracked {
+        resp.mutated = true;
         tracked_mutation_followup(state, true).await;
     }
 }
