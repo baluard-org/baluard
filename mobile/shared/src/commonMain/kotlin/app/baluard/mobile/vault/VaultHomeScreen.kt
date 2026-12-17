@@ -1625,7 +1625,8 @@ private fun ApprovalRequestsCard(
             slideInVertically(tween(260, easing = EaseOutCubic)) { it / 12 },
         exit = fadeOut(tween(180)),
     ) {
-    SectionCard(
+        Column {
+        SectionCard(
         title = t(titleKey, state.requests.size),
         modifier = Modifier.padding(horizontal = 16.dp),
         trailing = {
@@ -1761,6 +1762,7 @@ private fun ApprovalRequestsCard(
             }
         }
     }
+        Spacer(Modifier.height(14.dp))
+        }
     }
-    Spacer(Modifier.height(14.dp))
 }
