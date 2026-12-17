@@ -1,9 +1,11 @@
 //! Portable-build entry point (Windows). Sets the portable environment:
 //! all state on the drive next to the executable, a per-copy IPC pipe so
 //! an installed Baluard (or a second portable copy) is never touched, and
-//! the bundled WebView2 runtime when one ships in the zip. With no
-//! arguments it launches the desktop app; any arguments forward to the
-//! CLI, so one executable serves both entry points. `--apply-update <dir>`
+//! a startup WebView2 gate (ADR0128): the machine's runtime is checked
+//! against the SDK floor and the bundled Microsoft bootstrapper installs
+//! the Evergreen runtime per-user when absent. With no arguments it
+//! launches the desktop app; any arguments forward to the CLI, so one
+//! executable serves both entry points. `--apply-update <dir>`
 //! is an internal mode: the desktop app extracts a verified release zip to
 //! a staging folder and re-runs the launcher with it, and this process
 //! swaps the files in place (old files renamed aside, `data\` untouched)
@@ -21,7 +23,14 @@ use windows_sys::Win32::Foundation::HANDLE;
 const DESKTOP_EXE: &str = "baluard-desktop.exe";
 const CLI_EXE: &str = "baluard.exe";
 const WEBVIEW2_DIR: &str = "WebView2";
+const BOOTSTRAP_EXE: &str = "MicrosoftEdgeWebview2Setup.exe";
 const DATA_DIR_NAME: &str = "data";
+/// Minimum supported runtime: webview2-com-sys 0.39.1 vendors SDK
+/// 1.0.3800.47, whose documented full-API floor is runtime
+/// 145.0.3800.47 (learn.microsoft.com webview2 release-notes
+/// sdk/1-0-3800-47). Bump with the dependency; the launcher crate must
+/// carry the same crate version as the desktop lockfile.
+const MIN_WEBVIEW2_VERSION: &str = "145.0.3800.47";
 
 /// Environment the launcher removes from its own process before applying
 /// the portable values, so a parent shell carrying stale BALUARD_* or
@@ -36,6 +45,11 @@ const INHERITED_KEYS: &[&str] = &[
     "BALUARD_NO_UPDATE_CHECK",
     "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
     "WEBVIEW2_USER_DATA_FOLDER",
+    // A hostile parent could otherwise steer runtime selection or inject
+    // browser flags (e.g. a remote debugging port) into the vault UI.
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+    "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+    "WEBVIEW2_CHANNEL_SEARCH_KIND",
 ];
 
 /// Which program to start for this invocation.
@@ -88,9 +102,9 @@ fn instance_tail(exe_dir: &Path) -> String {
 /// Environment applied to this process before spawning anything, so every
 /// child inherits the portable posture: state on the drive, per-copy pipe,
 /// keyring off (tokens fall back to a file in data\), CLI update checks
-/// off, and the bundled WebView2 runtime when present. The browser-executable
-/// override is set only when the bundled runtime folder exists: pointing it
-/// at a missing folder would defeat the Evergreen fallback.
+/// off, and the in-folder runtime hatch when valid. The browser-executable
+/// override is set only when the hatch holds a loader-usable runtime:
+/// pointing it at a missing folder would defeat the Evergreen fallback.
 fn env_pairs(exe_dir: &Path, has_webview: bool) -> Vec<(&'static str, String)> {
     let data_dir = exe_dir.join("data");
     let mut pairs = vec![
@@ -126,6 +140,90 @@ fn exe_dir() -> Result<PathBuf, String> {
     exe.parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| "executable has no parent directory".to_string())
+}
+
+/// In-folder fixed-runtime hatch: valid only when the loader-consumed exe
+/// is actually present, so a stale or half-deleted folder cannot win
+/// resolution (the update swap removes it after the ADR0128 migration).
+fn hatch_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let dir = exe_dir.join(WEBVIEW2_DIR);
+    dir.join("msedgewebview2.exe").is_file().then_some(dir)
+}
+
+/// Stale-bundle migration on normal launches: the in-app update swap of a
+/// pre-gate build (0.20.x) ran from the OLD launcher binary, which has no
+/// removal step, so the bundled folder can survive the swap until this
+/// launch. Bootstrapper + folder together mark the copy as default shape
+/// and the folder as a leftover bundle; a folder without the bootstrapper
+/// is a user escape hatch and stays.
+fn remove_stale_runtime(exe_dir: &Path) {
+    if !exe_dir.join(BOOTSTRAP_EXE).is_file() {
+        return;
+    }
+    let target = exe_dir.join(WEBVIEW2_DIR);
+    if target.symlink_metadata().is_ok() {
+        // Best effort: a leftover the gate cannot see through still fails
+        // the hatch validation, never silently wins resolution.
+        let _ = std::fs::remove_dir_all(&target);
+    }
+}
+
+/// Leading run of digits and dots: runtime version strings can carry a
+/// channel suffix ("143.0.x.y-beta"), which never compares.
+fn parse_runtime_version(s: &str) -> Option<Vec<u32>> {
+    let num = s
+        .trim()
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .next()?;
+    let mut parts = Vec::new();
+    for part in num.split('.') {
+        if part.is_empty() {
+            return None;
+        }
+        parts.push(part.parse().ok()?);
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Lexicographic compare with zero padding: a higher major wins outright
+/// (146.0.0.0 beats floor 145.0.3800.47 even though its later components
+/// are smaller), and a truncated version only fails against nonzero
+/// floor components at its end.
+fn version_meets_floor(found: &[u32], floor: &[u32]) -> bool {
+    for (i, m) in floor.iter().enumerate() {
+        match found.get(i).copied().unwrap_or(0).cmp(m) {
+            std::cmp::Ordering::Less => return false,
+            std::cmp::Ordering::Greater => return true,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    true
+}
+
+/// Startup decision for the WebView2 runtime (ADR0128). Absent offers
+/// install only; below floor offers install plus run-anyway; an in-folder
+/// runtime that wins resolution offers run-anyway only, because
+/// installing the Evergreen runtime cannot change that folder's
+/// precedence.
+#[derive(Debug, PartialEq)]
+enum GateAction {
+    Proceed,
+    OfferInstall,
+    OfferInstallOrRun,
+    OfferRunAnyway,
+}
+
+fn gate_action(version: Option<&str>, hatch: bool) -> GateAction {
+    let floor = parse_runtime_version(MIN_WEBVIEW2_VERSION).expect("MIN_WEBVIEW2_VERSION parses");
+    let meets = version
+        .and_then(parse_runtime_version)
+        .is_some_and(|v| version_meets_floor(&v, &floor));
+    match (meets, hatch, version.is_some()) {
+        (true, _, _) => GateAction::Proceed,
+        (false, _, false) => GateAction::OfferInstall,
+        (false, true, true) => GateAction::OfferRunAnyway,
+        (false, false, true) => GateAction::OfferInstallOrRun,
+    }
 }
 
 /// In-place update swap. On Windows a running executable can be RENAMED
@@ -199,6 +297,9 @@ mod update {
     /// before the first rename lets cleanup_previous restore the exact old
     /// tree if this process dies mid-swap.
     pub fn apply_update(staging: &Path, install: &Path) -> Result<(), String> {
+        // Read before the swap: the loop empties staging, so a post-hoc
+        // check would never see a zip-shipped runtime folder.
+        let staged_runtime = staging.join(super::WEBVIEW2_DIR).is_dir();
         if !staging.join(super::DESKTOP_EXE).is_file() {
             return Err("update package is incomplete (no desktop app inside)".into());
         }
@@ -260,6 +361,16 @@ mod update {
             let _ = std::fs::remove_file(&journal);
             let _ = std::fs::remove_dir_all(&backup_dir);
             let _ = std::fs::remove_dir_all(staging);
+            if !staged_runtime {
+                // ADR0128 migration: a pre-gate zip's bundled runtime must
+                // not survive the swap, or an unpatched Chromium keeps
+                // winning resolution. Best effort: if removal fails, the
+                // gate's below-floor dialog still catches the folder.
+                let target = install.join(super::WEBVIEW2_DIR);
+                if target.symlink_metadata().is_ok() {
+                    fs_retry("remove stale bundled runtime", || remove_any(&target)).ok();
+                }
+            }
             Ok(())
         } else {
             result
@@ -330,28 +441,62 @@ mod update {
 #[cfg(windows)]
 mod win {
     use super::*;
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+        CERT_QUERY_FORMAT_FLAG_BINARY, CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_CERT_INFO_PARAM,
+        CertCloseStore, CertFreeCertificateContext, CertGetNameStringW,
+        CertGetSubjectCertificateFromStore, CryptMsgClose, CryptMsgGetParam, CryptQueryObject,
+        HCERTSTORE,
+    };
+    use windows_sys::Win32::Security::WinTrust::{
+        WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+        WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    };
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
-    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+        IDNO, IDOK, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
+        MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MB_YESNOCANCEL, MessageBoxW,
     };
 
-    fn message_box(text: &str) {
-        let wide = |s: &str| {
-            s.encode_utf16()
-                .chain(std::iter::once(0))
-                .collect::<Vec<u16>>()
-        };
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    }
+
+    fn message_box_ex(text: &str, style: u32) -> i32 {
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
                 wide(text).as_ptr(),
                 wide("Baluard portable").as_ptr(),
-                MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
-            );
+                style | MB_SETFOREGROUND | MB_TOPMOST,
+            )
         }
+    }
+
+    fn message_box(text: &str) {
+        message_box_ex(text, MB_OK | MB_ICONERROR);
+    }
+
+    fn to_wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().collect()
+    }
+
+    fn wide_path(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn fatal_gui(text: &str) -> ! {
@@ -415,6 +560,451 @@ mod win {
         message_box("Baluard is updating. Try again in a minute.");
     }
 
+    /// Machine runtime resolution through the WebView2 loader, statically
+    /// linked here (webview2-com-sys): the same lookup order and answer
+    /// the desktop's own environment creation will see. An explicit folder
+    /// probes the in-folder hatch. Error covers both absent and unusable.
+    fn query_runtime_version(folder: Option<&Path>) -> Result<String, String> {
+        use webview2_com_sys::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
+        use windows_core::{PCWSTR, PWSTR};
+        let mut pw: PWSTR = PWSTR::null();
+        let folder = folder.map(|p| windows_core::HSTRING::from_wide(&to_wide(p)));
+        let result = match &folder {
+            Some(h) => unsafe { GetAvailableCoreWebView2BrowserVersionString(h, &mut pw) },
+            None => unsafe {
+                GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut pw)
+            },
+        };
+        if let Err(e) = result {
+            return Err(e.to_string());
+        }
+        if pw.is_null() {
+            return Err("loader returned no version".to_string());
+        }
+        let version = unsafe { pw.to_string() }.map_err(|e| e.to_string())?;
+        unsafe {
+            windows_sys::Win32::System::Com::CoTaskMemFree(pw.as_ptr().cast());
+        }
+        Ok(version)
+    }
+
+    /// Stale-bundle migration on normal launches: the in-app update swap
+    /// of a pre-gate build (0.20.x) ran from the OLD launcher binary, which
+    /// has no removal step, so the bundled folder can survive the swap
+    /// until this launch. Bootstrapper + folder together mark the copy as
+    /// default shape and the folder as a leftover bundle; a folder without
+    /// the bootstrapper is a user escape hatch and stays.
+    fn ensure_runtime(exe_dir: &Path) {
+        let hatch = hatch_dir(exe_dir);
+        let mut hatch_in_use = hatch.is_some();
+        let version = match query_runtime_version(hatch.as_deref()) {
+            Ok(v) => Some(v),
+            Err(_) if hatch_in_use => {
+                // Broken hatch folder: stop pointing the child at it and
+                // resolve the machine runtime instead.
+                unsafe { std::env::remove_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER") };
+                hatch_in_use = false;
+                query_runtime_version(None).ok()
+            }
+            Err(_) => None,
+        };
+        match gate_action(version.as_deref(), hatch_in_use) {
+            GateAction::Proceed => {}
+            GateAction::OfferInstall => {
+                let text = "Baluard needs the Microsoft WebView2 runtime to show its interface, and this machine does not have it.\n\nInstall it now? It installs for your Windows user only, needs no admin rights, and needs internet once. Baluard starts when it finishes.";
+                if message_box_ex(text, MB_OKCANCEL | MB_ICONWARNING) != IDOK {
+                    std::process::exit(1);
+                }
+                finish_install(exe_dir, false);
+            }
+            GateAction::OfferInstallOrRun => {
+                let text = format!(
+                    "This machine has an older Microsoft WebView2 runtime.\n\nFound version {}, but Baluard needs {} or newer.\n\nYes: install the current runtime (recommended). No: start anyway, some things may not work. Cancel: do not start Baluard.",
+                    version.unwrap_or_default(),
+                    MIN_WEBVIEW2_VERSION
+                );
+                match message_box_ex(&text, MB_YESNOCANCEL | MB_ICONWARNING) {
+                    IDYES => finish_install(exe_dir, true),
+                    IDNO => {}
+                    _ => std::process::exit(1),
+                }
+            }
+            GateAction::OfferRunAnyway => {
+                let text = format!(
+                    "This copy of Baluard portable carries an older bundled WebView2 runtime.\n\nFound version {}, but Baluard needs {} or newer. It may not work correctly.\n\nStart anyway?",
+                    version.unwrap_or_default(),
+                    MIN_WEBVIEW2_VERSION
+                );
+                if message_box_ex(&text, MB_YESNO | MB_ICONWARNING) != IDYES {
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
+    /// Run the bootstrapper, then re-check from scratch: a policy-frozen
+    /// Edge Updater can exit 0 without changing anything, so the process
+    /// exit code proves nothing. With a runnable older runtime
+    /// (run_anyway_escape), a failed or no-op install falls back to the
+    /// run-anyway prompt instead of a hard block.
+    fn finish_install(exe_dir: &Path, run_anyway_escape: bool) {
+        let installed = install_runtime(exe_dir);
+        let version = query_runtime_version(None).ok();
+        if installed && matches!(gate_action(version.as_deref(), false), GateAction::Proceed) {
+            return;
+        }
+        let found = version.unwrap_or_else(|| "none".to_string());
+        let policy_note = "If this machine is managed by an organization, its policy may block or pin the runtime.";
+        if run_anyway_escape {
+            let reason = if installed {
+                format!(
+                    "The WebView2 runtime did not update (found {found}, need {MIN_WEBVIEW2_VERSION} or newer)."
+                )
+            } else {
+                format!("The WebView2 install did not finish (found {found}).")
+            };
+            let text = format!(
+                "{reason}\n\n{policy_note}\n\nStart anyway with the older runtime? Some things may not work."
+            );
+            if message_box_ex(&text, MB_YESNO | MB_ICONWARNING) == IDYES {
+                return;
+            }
+            std::process::exit(1);
+        }
+        message_box(&format!(
+            "The WebView2 runtime is still not usable after installing (found {found}, need {MIN_WEBVIEW2_VERSION} or newer).\n\n{policy_note} Baluard cannot start without it."
+        ));
+        std::process::exit(1);
+    }
+
+    fn install_runtime(exe_dir: &Path) -> bool {
+        let _install_lock = match acquire_install_lock(exe_dir) {
+            Ok(handle) => handle,
+            Err(()) => {
+                message_box("A WebView2 install is already running. Try again in a minute.");
+                return false;
+            }
+        };
+        let src = exe_dir.join(BOOTSTRAP_EXE);
+        if !src.is_file() {
+            message_box(
+                "The WebView2 installer is missing from this copy of Baluard portable.\n\nInstall the runtime from microsoft.com (search: WebView2 runtime) and start Baluard again.",
+            );
+            return false;
+        }
+        let temp =
+            std::env::temp_dir().join(format!("baluard-webview2-{}.exe", std::process::id()));
+        if let Err(e) = std::fs::copy(&src, &temp) {
+            message_box(&format!(
+                "Could not stage the WebView2 installer for verification: {e}"
+            ));
+            return false;
+        }
+        let locked = match lock_deny_write(&temp) {
+            Ok(handle) => handle,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp);
+                message_box(&format!(
+                    "Could not lock the WebView2 installer for verification: {e}"
+                ));
+                return false;
+            }
+        };
+        // Verify-then-run on the same locked handle: on a
+        // writable-install-folder drive, a check on a fresh copy could be
+        // swapped before execution.
+        if let Err(e) = unsafe { verify_microsoft_signed(&temp, locked) } {
+            let _ = unsafe { CloseHandle(locked) };
+            let _ = std::fs::remove_file(&temp);
+            message_box(&format!(
+                "The bundled WebView2 installer failed its signature check and was not run.\n\n{e}\n\nThis copy of Baluard portable may be damaged or tampered with. Re-download it from baluard.app."
+            ));
+            return false;
+        }
+        let mut text = "Installing the Microsoft WebView2 runtime.\n\nThis can take a minute or two and shows no window of its own; Baluard opens when it finishes.".to_string();
+        if unsafe { is_elevated_process() } {
+            text.push_str(
+                "\n\nNote: Baluard was started from an elevated session, so the runtime installs for all users of this machine.",
+            );
+        }
+        message_box_ex(&text, MB_OK | MB_ICONINFORMATION);
+        let outcome = run_silent_installer(&temp);
+        let _ = unsafe { CloseHandle(locked) };
+        let _ = std::fs::remove_file(&temp);
+        match outcome {
+            Ok(0) => true,
+            Ok(code) => {
+                message_box(&format!(
+                    "The WebView2 installer did not finish (exit code {code}).\n\nCheck your internet connection; if this machine is managed, policy or antivirus software may be blocking the installer. Start Baluard again to retry."
+                ));
+                false
+            }
+            Err(e) => {
+                message_box(&format!(
+                    "The WebView2 installer did not finish ({e}).\n\nCheck your internet connection; if this machine is managed, policy or antivirus software may be blocking the installer. Start Baluard again to retry."
+                ));
+                false
+            }
+        }
+    }
+
+    /// Per-copy install mutex: a second launcher run must not start a
+    /// second bootstrapper for the same copy.
+    fn acquire_install_lock(exe_dir: &Path) -> Result<HANDLE, ()> {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name = format!(
+            "Local\\baluard-portable-webview2-{}",
+            super::instance_tail(exe_dir)
+        );
+        let handle = unsafe { CreateMutexW(std::ptr::null_mut(), 0, wide(&name).as_ptr()) };
+        if handle.is_null() {
+            return Err(());
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(handle) };
+            return Err(());
+        }
+        Ok(handle)
+    }
+
+    /// Handle held deny-write across verification AND the installer run:
+    /// the file another process could swap is the file being executed.
+    fn lock_deny_write(path: &Path) -> Result<HANDLE, String> {
+        use windows_sys::Win32::Foundation::{GENERIC_READ, GetLastError, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+        };
+        let handle = unsafe {
+            CreateFileW(
+                wide_path(path).as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(format!("{} (error {})", path.display(), unsafe {
+                GetLastError()
+            }));
+        }
+        Ok(handle)
+    }
+
+    fn run_silent_installer(temp: &Path) -> Result<u32, String> {
+        const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
+        let start = Instant::now();
+        let mut child = Command::new(temp)
+            .args(["/silent", "/install"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("start installer: {e}"))?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status.code().unwrap_or(1).max(0) as u32),
+                Ok(None) if start.elapsed() < INSTALL_TIMEOUT => {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    return Err("installer timed out".to_string());
+                }
+                Err(e) => return Err(format!("wait installer: {e}")),
+            }
+        }
+    }
+
+    /// Authenticode verify + Microsoft signer pin on the locked handle.
+    /// WinVerifyTrust alone accepts any trusted publisher, so the gate is
+    /// the subject name. WTD_REVOKE_NONE: offline machines must not hang
+    /// on CRL fetches, and the subject pin carries the trust decision.
+    unsafe fn verify_microsoft_signed(path: &Path, locked: HANDLE) -> Result<(), String> {
+        let wide = wide_path(path);
+        let mut file_info = WINTRUST_FILE_INFO {
+            cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+            pcwszFilePath: wide.as_ptr(),
+            hFile: locked,
+            pgKnownSubject: std::ptr::null_mut(),
+        };
+        let mut trust = WINTRUST_DATA {
+            cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+            pPolicyCallbackData: std::ptr::null_mut(),
+            pSIPClientData: std::ptr::null_mut(),
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_NONE,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            Anonymous: WINTRUST_DATA_0 {
+                pFile: &mut file_info,
+            },
+            dwStateAction: WTD_STATEACTION_VERIFY,
+            hWVTStateData: std::ptr::null_mut(),
+            pwszURLReference: std::ptr::null_mut(),
+            dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+            dwUIContext: 0,
+            pSignatureSettings: std::ptr::null_mut(),
+        };
+        let action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        // SAFETY: trust points at file_info, which outlives both calls.
+        let status = unsafe {
+            WinVerifyTrust(
+                std::ptr::null_mut(),
+                &action as *const _ as *mut _,
+                &mut trust as *mut _ as *mut core::ffi::c_void,
+            )
+        };
+        trust.dwStateAction = WTD_STATEACTION_CLOSE;
+        unsafe {
+            let _ = WinVerifyTrust(
+                std::ptr::null_mut(),
+                &action as *const _ as *mut _,
+                &mut trust as *mut _ as *mut core::ffi::c_void,
+            );
+        }
+        if status != 0 {
+            return Err(format!("Authenticode verification failed (0x{status:08X})"));
+        }
+        unsafe { signer_is_microsoft(&wide) }
+    }
+
+    unsafe fn signer_is_microsoft(path_wide: &[u16]) -> Result<(), String> {
+        let mut encoding: u32 = 0;
+        let mut content: u32 = 0;
+        let mut format: u32 = 0;
+        let mut store: HCERTSTORE = std::ptr::null_mut();
+        let mut msg: *mut core::ffi::c_void = std::ptr::null_mut();
+        let ok = unsafe {
+            CryptQueryObject(
+                CERT_QUERY_OBJECT_FILE,
+                path_wide.as_ptr() as *const core::ffi::c_void,
+                CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+                CERT_QUERY_FORMAT_FLAG_BINARY,
+                0,
+                &mut encoding,
+                &mut content,
+                &mut format,
+                &mut store,
+                &mut msg,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || msg.is_null() {
+            return Err("the installer carries no embedded signature".to_string());
+        }
+        let result = unsafe { signer_name_from_msg(store, msg, encoding) };
+        unsafe {
+            let _ = CryptMsgClose(msg);
+            let _ = CertCloseStore(store, 0);
+        }
+        result
+    }
+
+    unsafe fn signer_name_from_msg(
+        store: HCERTSTORE,
+        msg: *const core::ffi::c_void,
+        encoding: u32,
+    ) -> Result<(), String> {
+        let mut size: u32 = 0;
+        if unsafe {
+            CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_CERT_INFO_PARAM,
+                0,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        } == 0
+            || size == 0
+        {
+            return Err("no signer information in the installer signature".to_string());
+        }
+        // u64-aligned: CERT_INFO has 8-byte alignment; the raw Vec<u8>
+        // cast would hand the API a misaligned pointer.
+        let mut buf = vec![0u64; size.div_ceil(8) as usize];
+        if unsafe {
+            CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_CERT_INFO_PARAM,
+                0,
+                buf.as_mut_ptr().cast::<u8>() as *mut core::ffi::c_void,
+                &mut size,
+            )
+        } == 0
+        {
+            return Err("could not read the installer signer information".to_string());
+        }
+        let cert = unsafe {
+            CertGetSubjectCertificateFromStore(
+                store,
+                encoding,
+                buf.as_ptr().cast::<u8>() as *const CERT_INFO,
+            )
+        };
+        if cert.is_null() {
+            return Err("the signer certificate is not present in the installer".to_string());
+        }
+        let mut name_buf = [0u16; 256];
+        let chars = unsafe {
+            CertGetNameStringW(
+                cert,
+                CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                0,
+                std::ptr::null(),
+                name_buf.as_mut_ptr(),
+                name_buf.len() as u32,
+            )
+        };
+        unsafe {
+            let _ = CertFreeCertificateContext(cert);
+        }
+        if chars <= 1 {
+            return Err("could not read the signer name".to_string());
+        }
+        let name = String::from_utf16_lossy(&name_buf[..chars as usize - 1]);
+        // Exact subject pin: starts_with would admit lookalike O names.
+        if name != "Microsoft Corporation" {
+            return Err(format!("signer is \"{name}\", not Microsoft Corporation"));
+        }
+        Ok(())
+    }
+
+    /// The launcher never elevates itself; an already-elevated parent
+    /// shell would turn the bootstrapper into a per-machine install, and
+    /// the dialog must say so.
+    unsafe fn is_elevated_process() -> bool {
+        use windows_sys::Win32::Security::{
+            AllocateAndInitializeSid, CheckTokenMembership, FreeSid, PSID, SECURITY_NT_AUTHORITY,
+        };
+        use windows_sys::Win32::System::SystemServices::{
+            DOMAIN_ALIAS_RID_ADMINS, SECURITY_BUILTIN_DOMAIN_RID,
+        };
+        let mut sid: PSID = std::ptr::null_mut();
+        if unsafe {
+            AllocateAndInitializeSid(
+                &SECURITY_NT_AUTHORITY,
+                2,
+                SECURITY_BUILTIN_DOMAIN_RID as u32,
+                DOMAIN_ALIAS_RID_ADMINS as u32,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                &mut sid,
+            )
+        } == 0
+        {
+            return false;
+        }
+        let mut member: i32 = 0;
+        let ok = unsafe { CheckTokenMembership(std::ptr::null_mut(), sid, &mut member) };
+        unsafe { FreeSid(sid) };
+        ok != 0 && member != 0
+    }
+
     pub fn run() -> ! {
         let exe_dir = match super::exe_dir() {
             Ok(dir) => dir,
@@ -423,7 +1013,11 @@ mod win {
         for key in INHERITED_KEYS {
             unsafe { std::env::remove_var(key) };
         }
-        let has_webview = exe_dir.join(WEBVIEW2_DIR).is_dir();
+        // In-app updates from a pre-gate build leave the stale bundle until
+        // this launch; must precede env_pairs so the override never points
+        // at the folder being removed.
+        remove_stale_runtime(&exe_dir);
+        let has_webview = hatch_dir(&exe_dir).is_some();
         for (key, value) in env_pairs(&exe_dir, has_webview) {
             // SAFETY: single-threaded startup, before any child spawns.
             unsafe { std::env::set_var(key, value) };
@@ -448,6 +1042,7 @@ mod win {
                     Err("update-in-progress-timeout") => update_in_progress_box(),
                     Err(e) => fatal_gui(e),
                 }
+                ensure_runtime(&exe_dir);
                 if let Err(e) = spawn_desktop(&exe_dir) {
                     fatal_gui(&e);
                 }
@@ -484,6 +1079,19 @@ mod win {
                     std::process::exit(1);
                 }
                 let _ = lock; // held until process exit
+                // Fresh hatch state: the swap may have removed the stale
+                // runtime folder (ADR0128 migration). The override is
+                // cleared first because env_pairs only sets, never unsets:
+                // a var pointing at the removed folder would defeat the
+                // Evergreen resolution below.
+                unsafe {
+                    std::env::remove_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER");
+                }
+                for (key, value) in env_pairs(&exe_dir, hatch_dir(&exe_dir).is_some()) {
+                    // SAFETY: single-threaded startup, before any child spawns.
+                    unsafe { std::env::set_var(key, value) };
+                }
+                ensure_runtime(&exe_dir);
                 if let Err(e) = spawn_desktop(&exe_dir) {
                     fatal_gui(&e);
                 }
@@ -541,6 +1149,73 @@ mod tests {
     fn desktop_mode_without_args() {
         assert_eq!(entry_mode(&[]), EntryMode::Desktop);
         assert_eq!(entry_mode(&["vault".into(), "list".into()]), EntryMode::Cli);
+    }
+
+    #[test]
+    fn runtime_versions_parse_with_channel_suffixes() {
+        assert_eq!(
+            parse_runtime_version("145.0.3800.47"),
+            Some(vec![145, 0, 3800, 47])
+        );
+        assert_eq!(
+            parse_runtime_version("143.0.2903.86-beta"),
+            Some(vec![143, 0, 2903, 86])
+        );
+        assert_eq!(
+            parse_runtime_version("145.0.3800.47 (x64)"),
+            Some(vec![145, 0, 3800, 47])
+        );
+        assert_eq!(parse_runtime_version("no version here"), None);
+        assert_eq!(parse_runtime_version("145."), None);
+        assert_eq!(parse_runtime_version(""), None);
+    }
+
+    #[test]
+    fn floor_comparison_pads_missing_components() {
+        let floor = [145, 0, 3800, 47];
+        assert!(version_meets_floor(&[145, 0, 3800, 47], &floor));
+        assert!(version_meets_floor(&[145, 0, 3801, 0], &floor));
+        assert!(version_meets_floor(&[146, 0, 0, 0], &floor));
+        // Truncated: "145" pads to 145.0.0.0, under the floor's build.
+        assert!(!version_meets_floor(&[145], &floor));
+        assert!(!version_meets_floor(&[144, 99, 9999, 99], &floor));
+        assert!(!version_meets_floor(&[145, 0, 3800, 46], &floor));
+    }
+
+    #[test]
+    fn hatch_requires_the_loader_exe() {
+        let root = std::env::temp_dir().join(format!("baluard-hatch-test-{}", std::process::id()));
+        let dir = root.join("WebView2");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(hatch_dir(&root), None);
+        std::fs::write(dir.join("msedgewebview2.exe"), b"stub").unwrap();
+        assert_eq!(hatch_dir(&root), Some(dir.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn gate_actions_map_the_matrix() {
+        // Meeting floor always proceeds, hatch or not.
+        assert_eq!(
+            gate_action(Some("145.0.3800.47"), false),
+            GateAction::Proceed
+        );
+        assert_eq!(gate_action(Some("146.0.0.0"), true), GateAction::Proceed);
+        // Absent runtime: install only, never a run-anyway.
+        assert_eq!(gate_action(None, false), GateAction::OfferInstall);
+        // Broken hatch (no version) behaves as absent.
+        assert_eq!(gate_action(None, true), GateAction::OfferInstall);
+        // Below floor on the machine: install with run-anyway escape.
+        assert_eq!(
+            gate_action(Some("131.0.2903.86"), false),
+            GateAction::OfferInstallOrRun
+        );
+        // Below floor in the winning folder: run-anyway only, installing
+        // cannot change folder precedence.
+        assert_eq!(
+            gate_action(Some("131.0.2903.86"), true),
+            GateAction::OfferRunAnyway
+        );
     }
 
     #[test]
@@ -681,6 +1356,63 @@ mod update_tests {
             !install.join("baluard.exe").exists(),
             "rejected swap must not touch the install"
         );
+    }
+
+    #[test]
+    fn apply_update_removes_stale_runtime_folder() {
+        let staging = tempdir("stage-slim");
+        let install = tempdir("install-slim");
+        write_file(&staging.join("baluard-desktop.exe"), "new-desktop");
+        write_file(&install.join("baluard-desktop.exe"), "old-desktop");
+        write_file(&install.join("WebView2/msedgewebview2.exe"), "old-runtime");
+
+        update::apply_update(&staging, &install).expect("swap succeeds");
+
+        assert_eq!(
+            std::fs::read_to_string(install.join("baluard-desktop.exe")).unwrap(),
+            "new-desktop"
+        );
+        assert!(
+            !install.join("WebView2").exists(),
+            "a pre-gate zip's bundled runtime must not survive the swap"
+        );
+    }
+
+    #[test]
+    fn apply_update_keeps_a_zip_shipped_runtime_folder() {
+        let staging = tempdir("stage-bundled");
+        let install = tempdir("install-bundled");
+        write_file(&staging.join("baluard-desktop.exe"), "new-desktop");
+        write_file(&staging.join("WebView2/msedgewebview2.exe"), "new-runtime");
+        write_file(&install.join("WebView2/msedgewebview2.exe"), "old-runtime");
+
+        update::apply_update(&staging, &install).expect("swap succeeds");
+
+        assert_eq!(
+            std::fs::read_to_string(install.join("WebView2/msedgewebview2.exe")).unwrap(),
+            "new-runtime",
+            "an escape-hatch bundle build keeps its runtime folder"
+        );
+    }
+
+    #[test]
+    fn stale_runtime_removal_follows_the_copy_shape() {
+        // Default shape (bootstrapper present): the folder is a leftover
+        // bundle from a pre-gate in-app update and goes.
+        let default_shape = tempdir("stale-default");
+        write_file(&default_shape.join(BOOTSTRAP_EXE), "bootstrap");
+        write_file(
+            &default_shape.join("WebView2/msedgewebview2.exe"),
+            "old-runtime",
+        );
+        remove_stale_runtime(&default_shape);
+        assert!(!default_shape.join("WebView2").exists());
+
+        // Escape-hatch shape (no bootstrapper): a user-supplied folder stays.
+        let hatch = tempdir("stale-hatch");
+        write_file(&hatch.join("WebView2/msedgewebview2.exe"), "user-runtime");
+        remove_stale_runtime(&hatch);
+        assert!(hatch.join("WebView2/msedgewebview2.exe").is_file());
     }
 
     #[test]

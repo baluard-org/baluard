@@ -207,7 +207,7 @@ fi
 # 9. --deep: prove bytes, not just presence. Downloads SHA256SUMS, verifies
 #    its minisign signature against the committed updater.pub (tauri's .sig
 #    is base64-wrapped, so decode first), and checksums the named assets —
-#    everything except the 463 MB portable zip by default; --all includes
+#    everything except the portable zip by default; --all includes
 #    it, --checksum <name> adds single assets on top.
 if $DEEP; then
   command -v rsign >/dev/null 2>&1 \

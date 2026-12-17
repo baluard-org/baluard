@@ -2000,7 +2000,9 @@ async fn relay_host_start(
     let bound = listener.local_addr().map_err(|e| e.to_string())?;
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
-    let mut guard = hosted.lock().map_err(|_| "relay state poisoned".to_string())?;
+    let mut guard = hosted
+        .lock()
+        .map_err(|_| "relay state poisoned".to_string())?;
     if guard.is_some() {
         return Err("Relay is already running".into());
     }
@@ -2009,13 +2011,9 @@ async fn relay_host_start(
     let mut config = baluard_relay::RelayConfig::new(bound);
     config.trust_proxy = trust_proxy.unwrap_or(false);
     tokio::spawn(async move {
-        let _ = baluard_relay::serve_on(
-            listener,
-            config,
-            async {
-                let _ = stop_rx.await;
-            },
-        )
+        let _ = baluard_relay::serve_on(listener, config, async {
+            let _ = stop_rx.await;
+        })
         .await;
     });
     *guard = Some(HostedRelay {
@@ -2028,7 +2026,9 @@ async fn relay_host_start(
 #[tauri::command]
 async fn relay_host_stop(app: tauri::AppHandle) -> Result<(), String> {
     let hosted = app.state::<std::sync::Mutex<Option<HostedRelay>>>();
-    let mut guard = hosted.lock().map_err(|_| "relay state poisoned".to_string())?;
+    let mut guard = hosted
+        .lock()
+        .map_err(|_| "relay state poisoned".to_string())?;
     match guard.take() {
         Some(hosted) => {
             let _ = hosted.stop.send(());
@@ -2308,7 +2308,38 @@ async fn set_compatible_rendering(value: Option<bool>) {
 // ── App entry ──
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// True once the Tauri app reports Ready: past that point, Windows panics
+/// go to the default handler instead of the startup error box.
+#[cfg(target_os = "windows")]
+static STARTUP_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn run() {
+    // Windows: the launcher spawns the desktop detached and exits, so a
+    // failed webview environment creation would panic and die silently
+    // behind windows_subsystem="windows" (ADR0128 fallback dialog). The
+    // hook covers startup only: past Ready, panics go to the default
+    // handler (workers must not pop modal boxes), and the default hook
+    // stays chained so logging is not lost.
+    #[cfg(target_os = "windows")]
+    {
+        static STARTUP_DONE: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !STARTUP_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+                let detail = info
+                    .payload()
+                    .downcast_ref::<String>()
+                    .map(|s| s.as_str())
+                    .or_else(|| info.payload().downcast_ref::<&str>().copied())
+                    .unwrap_or("unknown error");
+                native_error_box(&format!(
+                    "Baluard failed to start.\n\n{detail}\n\nIf this mentions the WebView2 runtime, try reinstalling it from microsoft.com (search: WebView2 runtime)."
+                ));
+            }
+            default_hook(info);
+        }));
+    }
     // Linux: decide the WebKitGTK rendering workaround first (see the
     // `render` module). Must precede the Builder: set_var is unsafe in
     // edition 2024 and only safe pre-thread-spawn, and WebKitGTK reads the
@@ -2853,6 +2884,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            // The startup panic hook stops covering panics once the app
+            // is Ready: worker threads panicking later must not pop modal
+            // boxes.
+            #[cfg(target_os = "windows")]
+            if let tauri::RunEvent::Ready = event {
+                STARTUP_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             // macOS: clicking the dock icon while the app is already running
             // (its window hidden to tray on close) fires RunEvent::Reopen.
             // Without this handler the app stays hidden — only the tray icon
@@ -2896,6 +2934,28 @@ pub fn run() {
                 let _ = (app_handle, &event);
             }
         });
+}
+
+/// Native error dialog for the detached-launch case: there is no window
+/// and no terminal to report a failed webview environment through.
+#[cfg(target_os = "windows")]
+fn native_error_box(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+    };
+    let wide = |s: &str| {
+        s.encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<u16>>()
+    };
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide(text).as_ptr(),
+            wide("Baluard").as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
 }
 
 #[cfg(test)]

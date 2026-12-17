@@ -17,7 +17,16 @@ path = "src/main.rs"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
+    "Win32_System_Com",
     "Win32_System_Console",
-    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+# Same crate version as the desktop lockfile: the loader bindings and the
+# MIN_WEBVIEW2_VERSION floor must move together (ADR0128).
+webview2-com-sys = "=0.39.1"
+windows-core = "=0.62.2"
