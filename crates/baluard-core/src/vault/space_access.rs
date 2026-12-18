@@ -211,6 +211,27 @@ impl<'a> SpaceAccessMut<'a> {
                 // member's devices, so the wholesale strip removes
                 // exactly their wraps and nothing else.
                 keywraps = self.as_view().strip_member_keywraps();
+                // BL0128: the demoted admin memorized the Root Key, so
+                // stripping wraps is not enough — the root and SMK die
+                // here exactly as in member_remove_with_reason. The
+                // runtime route rotates the collections they could open
+                // and re-issues the recovery kit.
+                self.0.keys_mut().rotate_root_key_internal(&[])?;
+                if crate::vault::space_meta::status(&self.0.path, self.0.unlocked().root()?)
+                    .map(|s| s.prepared)
+                    .unwrap_or(false)
+                {
+                    if let Some(old_smk) = self.0.unlocked().smk.clone() {
+                        let _ =
+                            crate::vault::space_meta::write_smk_pending(&self.0.path, &old_smk);
+                    }
+                    if let Ok((_, new_smk)) =
+                        crate::vault::space_meta::rotate(&self.0.path, self.0.unlocked().root()?)
+                        && self.0.reseal_meta_after_smk_rotate(new_smk)
+                    {
+                        crate::vault::space_meta::clear_smk_pending(&self.0.path);
+                    }
+                }
             } else if new_role == MemberRole::Admin {
                 let root = self.0.unlocked().root()?.clone();
                 let recipient_keys: std::collections::HashMap<Uuid, ([u8; 32], Option<Vec<u8>>)> =
@@ -410,7 +431,45 @@ impl<'a> SpaceAccessMut<'a> {
     /// stay.
     pub fn group_delete(&mut self, id: Uuid) -> Result<(), BaluardError> {
         self.as_view().assert_group_admin()?;
-        crate::vault::groups::delete_group(&self.0.path, self.0.unlocked().sgk()?, &id)
+        // BL0128: enumerate the affected collections BEFORE the group
+        // file (and its grant bookkeeping) is gone.
+        let affected: Vec<Uuid> = self
+            .as_view()
+            .collections_list()?
+            .into_iter()
+            .filter(|(_, _, grants)| {
+                grants
+                    .iter()
+                    .any(|g| {
+                        matches!(
+                            g.target,
+                            crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
+                        )
+                    })
+            })
+            .map(|(cid, _, _)| cid)
+            .collect();
+        // BL0128: rotate BEFORE the destructive step (the group file,
+        // its gkwraps and grant bookkeeping die here) — a crash then
+        // leaves the pending marker as the retry state, never an
+        // unrotated key with nothing to retry from.
+        if !affected.is_empty() {
+            let sgk = self.0.unlocked().sgk()?.clone();
+            self.as_view().converge_pending_sweeps(&sgk)?;
+            for cid in &affected {
+                if let Some(rotation) = crate::vault::collections::rotate_key_for_removal(
+                    &self.0.path,
+                    &sgk,
+                    cid,
+                    None,
+                )? {
+                    self.as_view().reencrypt_after_sweep(&rotation)?;
+                }
+            }
+            crate::vault::collections::clear_sweep_pending(&self.0.path);
+        }
+        crate::vault::groups::delete_group(&self.0.path, self.0.unlocked().sgk()?, &id)?;
+        Ok(())
     }
 
     /// Add a member to a group: membership row + gkwrap mint.
@@ -430,6 +489,55 @@ impl<'a> SpaceAccessMut<'a> {
     /// dies.
     pub fn group_member_remove(&mut self, id: Uuid, member_id: Uuid) -> Result<(), BaluardError> {
         self.as_view().assert_group_admin()?;
+        // Membership first: a call naming a non-member must not rotate
+        // and re-encrypt every collection the group holds.
+        let group = crate::vault::groups::parse_group_file(&self.0.path, &id)?;
+        if !group.members.contains(&member_id) {
+            return Err(VaultError::InvalidOperation(
+                "That person is not in this group.".into(),
+            )
+            .into());
+        }
+        // BL0128: the evicted member derived every CK the group could
+        // open, so each collection holding a live group grant re-keys —
+        // BEFORE the membership is pruned, so a crash leaves the
+        // pending marker as the retry state. Crash-window note: between
+        // the rotation and the prune, a committed tree would carry the
+        // new CK wrapped under the old GK, so an autosync landing in
+        // that window could hand the evicted member the new CK from
+        // history; the retry state is explicit and any retry rotates
+        // again, killing that CK.
+        let sgk = self.0.unlocked().sgk()?.clone();
+        let affected: Vec<Uuid> = self
+            .as_view()
+            .collections_list()?
+            .into_iter()
+            .filter(|(_, _, grants)| {
+                grants
+                    .iter()
+                    .any(|g| {
+                        matches!(
+                            g.target,
+                            crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
+                        )
+                    })
+            })
+            .map(|(cid, _, _)| cid)
+            .collect();
+        if !affected.is_empty() {
+            self.as_view().converge_pending_sweeps(&sgk)?;
+            for cid in &affected {
+                if let Some(rotation) = crate::vault::collections::rotate_key_for_removal(
+                    &self.0.path,
+                    &sgk,
+                    cid,
+                    None,
+                )? {
+                    self.as_view().reencrypt_after_sweep(&rotation)?;
+                }
+            }
+            crate::vault::collections::clear_sweep_pending(&self.0.path);
+        }
         crate::vault::groups::remove_group_member(
             &self.0.path,
             self.0.unlocked().sgk()?,
@@ -539,7 +647,33 @@ impl<'a> SpaceAccessMut<'a> {
                 crate::vault::collections::clear_sweep_pending(&self.0.path);
             }
             crate::vault::collections::GrantTarget::Group { .. } => {
+                // BL0128: revoke-by-rotation for groups too. The evicted
+                // members derived the CK through the gkwrap/ckwrap chain
+                // and hold it from a clone, so deleting the grant row is
+                // not enough — the key itself dies and every stored
+                // entry re-encrypts, same contract as the member arm.
+                // Rotation runs BEFORE the row is removed: a crash in
+                // between leaves the grant row (and the group's ckwrap,
+                // re-minted under the new CK by the rotation) in place,
+                // so the group keeps working access and a retry simply
+                // converges - never a live key with no marker and no
+                // grant row to retry from.
+                self.as_view().converge_pending_sweeps(&sgk)?;
+                let Some(rotation) = crate::vault::collections::rotate_key_for_removal(
+                    &self.0.path,
+                    &sgk,
+                    &id,
+                    None,
+                )?
+                else {
+                    return Err(VaultError::InvalidOperation(
+                        "That collection no longer exists.".into(),
+                    )
+                    .into());
+                };
                 crate::vault::collections::revoke_grant(&self.0.path, &sgk, &id, &target)?;
+                self.as_view().reencrypt_after_sweep(&rotation)?;
+                crate::vault::collections::clear_sweep_pending(&self.0.path);
             }
         }
         Ok(())

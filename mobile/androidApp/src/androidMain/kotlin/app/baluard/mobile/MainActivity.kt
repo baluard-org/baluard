@@ -192,7 +192,7 @@ class MainActivity : FragmentActivity() {
             // Plain extras carry no secret (an id is useless without the
             // unlocked vault), so unlike the save handoff they need no
             // sandbox token despite the exported activity.
-            openCipherVault = intent?.getStringExtra(EXTRA_OPEN_VAULT_PATH)
+            openCipherVault = trustedOpenPath(intent)
             openCipherId = intent?.getStringExtra(EXTRA_OPEN_CIPHER_ID)
             if (BuildConfig.BALUARD_E2E) {
                 android.util.Log.e(
@@ -282,9 +282,26 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         extractAutofillSave(intent)?.let { autofillSavePrefill = it }
         extractPasskeyRequest(intent)?.let { passkeyRequest = it }
-        intent?.getStringExtra(EXTRA_OPEN_VAULT_PATH)?.let { openCipherVault = it }
+        // BL0128: the registry-gated path extra serves the autofill
+        // pick handoff on a warm app too. Settings removal never acts on
+        // this path (App passes the session's own path), so a forged
+        // extra can at most switch the visible vault.
+        trustedOpenPath(intent)?.let { openCipherVault = it }
         intent?.getStringExtra(EXTRA_OPEN_CIPHER_ID)?.let { openCipherId = it }
     }
+
+    /**
+     * BL0128: the plain OPEN_VAULT_PATH extra is attacker-settable by any
+     * app (exported launcher). Honor it only when it names a vault the
+     * registry discovered (marker-checked scan of the app sandbox), so a
+     * forged extra can never key a fabricated directory.
+     */
+    private fun trustedOpenPath(intent: Intent?): String? =
+        intent?.getStringExtra(EXTRA_OPEN_VAULT_PATH)?.takeIf { candidate ->
+            candidate.isNotBlank() &&
+                app.baluard.mobile.platform.VaultRegistry.listVaults()
+                    .any { it.path == candidate }
+        }
 
     private fun extractAutofillSave(intent: Intent?): AutofillSavePrefill? {
         // Spoof guard (peer-review finding #3, revision): MainActivity is

@@ -186,6 +186,13 @@ class AuthViewModel(private val repo: VaultRepository) {
     fun vault(): MobileVault? = session.activeEntry()?.vault?.mobile
 
     /**
+     * The path of the vault the SESSION belongs to, or null when locked.
+     * Settings surfaces must remove and seal THIS path — never an
+     * intent-supplied path, which can re-key a running app (BL0128).
+     */
+    fun sessionVaultPath(): String? = session.activePath()
+
+    /**
      * Adopt a vault handle produced outside [openAndUnlock]: the onboarding
      * create flow (plan §5.5), the provider/enroll flow, and the
      * recovery-phrase enroll flow (§5.4). The handle arrives already unlocked

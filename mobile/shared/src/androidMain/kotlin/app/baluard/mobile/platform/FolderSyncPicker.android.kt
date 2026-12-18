@@ -96,6 +96,17 @@ private fun pushMirrorToSaf(context: Context, mirrorDir: File, treeUri: Uri) {
     copyDirEntriesToDocTree(context, children, root, inRefs = false)
 }
 
+// BL0128: a provider supplies display names, and `File(dir, name)`
+// joins them verbatim — a name carrying a separator or a dot-dot
+// segment would write outside the mirror. Only plain file names are
+// mirrored, and every target must stay inside the destination.
+internal fun safeMirrorName(name: String): String? {
+    if (name.isEmpty() || name == "." || name == "..") return null
+    if (name.contains('/') || name.contains('\\')) return null
+    if (name != File(name).name) return null
+    return name
+}
+
 internal fun copyDocTreeToDir(
     context: Context,
     doc: DocumentFile,
@@ -104,14 +115,19 @@ internal fun copyDocTreeToDir(
 ) {
     val children = doc.listFiles()
         .sortedBy { if (it.name == "refs" || it.name == "HEAD") 1 else 0 }
+    val dstRoot = dstDir.canonicalFile
     for (child in children) {
-        val name = child.name ?: continue
+        val name = safeMirrorName(child.name ?: continue) ?: continue
         val nextInRefs = inRefs || name == "refs" || name == "HEAD"
         if (child.isDirectory) {
             val sub = File(dstDir, name).apply { mkdirs() }
             copyDocTreeToDir(context, child, sub, nextInRefs)
         } else if (child.isFile) {
             val target = File(dstDir, name)
+            val prefix = if (dstRoot.path.endsWith(File.separator)) dstRoot.path
+                else dstRoot.path + File.separator
+            val canonical = runCatching { target.canonicalFile.path }.getOrNull() ?: continue
+            if (!canonical.startsWith(prefix)) continue
             val skipByMtime = !nextInRefs
                 && target.exists()
                 && child.lastModified() > 0L

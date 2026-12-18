@@ -101,7 +101,7 @@ class BaluardAccessibilityService : AccessibilityService() {
         }
         // URL-bar text is trusted only for known browsers (a hostile app
         // can name a view id url_bar); everything else fills as its package.
-        val target = (if (A11yUri.isBrowserPackage(pkg)) scrapeUri(root) else null)
+        val target = (if (A11yUri.isTrustedBrowserPackage(pkg, applicationContext)) scrapeUri(root) else null)
         ?: A11yUri.forPackage(pkg)
         val intent = Intent(this, AutofillActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -143,7 +143,7 @@ class BaluardAccessibilityService : AccessibilityService() {
         // Origin re-check: the fill was armed for a scraped target; the
         // current screen must still scrape to the same one, so credentials
         // can never land on a page navigated to after the pick.
-        if ((fill.target.startsWith("https://") || fill.target.startsWith("http://")) && A11yUri.isBrowserPackage(fill.targetPackage)) {
+        if ((fill.target.startsWith("https://") || fill.target.startsWith("http://")) && A11yUri.isTrustedBrowserPackage(fill.targetPackage, applicationContext)) {
             if (scrapeUri(root) != fill.target) {
                 AutofillA11yBridge.clear()
                 return

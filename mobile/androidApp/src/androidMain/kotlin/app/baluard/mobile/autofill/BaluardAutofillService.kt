@@ -184,7 +184,7 @@ class BaluardAutofillService : AutofillService() {
         var password: String? = null
         var webDomain: String? = null
         var webScheme: String? = null
-        val browser = A11yUri.isBrowserPackage(packageName)
+        val browser = A11yUri.isTrustedBrowserPackage(packageName, applicationContext)
         var packageName: String? = null
 
         for (context in request.fillContexts) {
@@ -237,7 +237,7 @@ class BaluardAutofillService : AutofillService() {
      * classification logic stays unit-testable (plan P3).
      */
     private fun parseForm(structure: AssistStructure): AutofillFormParser.Form? =
-        AutofillFormParser.parse(structure)
+        AutofillFormParser.parse(structure, applicationContext)
 
     /** Own-app fill requests must never get datasets. Some OEM builds
      *  deliver the fill structure with a null activityComponent, so the

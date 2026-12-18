@@ -2245,6 +2245,7 @@ pub fn handle_members(
             } else {
                 println!("No change: already {}.", role);
             }
+            print_kit_reissue(&data)?;
             Ok(())
         }
         MemberAction::ReplaceDevice {
@@ -2313,6 +2314,7 @@ pub fn handle_members(
                 "Forge seats struck: {}. Collection keys rotated (new epoch).",
                 data["seats_struck"].as_u64().unwrap_or(0)
             );
+            print_kit_reissue(&data)?;
             for s in data["unstruck_seats"]
                 .as_array()
                 .cloned()
@@ -4592,6 +4594,22 @@ fn parse_profile(s: &str) -> Result<KdfProfile, Box<dyn std::error::Error>> {
 /// Gate for irreversible member operations. --yes skips; a terminal
 /// gets a typed confirmation; anything else (scripts without --yes)
 /// refuses rather than guessing.
+/// BL0128: demotions and removals rotate the Root Key, which kills the
+/// recovery kit. The daemon re-issues one; its phrase prints once here
+/// because nothing else will ever show it.
+fn print_kit_reissue(data: &serde_json::Value) -> Result<(), anyhow::Error> {
+    if let Some(e) = data["kit_reissue_failed"].as_str() {
+        println!(
+            "WARNING: the recovery kit could not be re-issued ({e}); treat the old kit phrase as live until a re-issue succeeds."
+        );
+    }
+    if let Some(phrase) = data["new_kit_phrase"].as_str() {
+        println!("The recovery kit was re-issued. New kit phrase (shown once, save it now):");
+        println!("{phrase}");
+    }
+    Ok(())
+}
+
 pub fn confirm_destructive(
     yes: bool,
     word: &str,

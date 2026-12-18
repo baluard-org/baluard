@@ -1060,6 +1060,9 @@ internal val PT: Map<String, String> = mapOf(
         "people.transferDone" to "Propriedade transferida",
         "people.resetCodeTitle" to "Código de redefinição de uso único",
         "people.resetCodeBody" to "Entregue este código ao membro. Ele entra novamente com ele e define uma nova senha.",
+        "people.kitPhraseTitle" to "Nova frase do kit de recuperação",
+        "people.kitPhraseBody" to "O kit de recuperação foi reemitido após esta alteração. Salve a nova frase agora; a antiga já não abre o kit.",
+        "people.kitReissueFailed" to "Não foi possível reemitir o kit de recuperação. Trate a frase antiga como válida até que consiga.",
 
 
         // §4.8-9 CRUD de pastas compartilhadas.

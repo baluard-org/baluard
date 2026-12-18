@@ -662,7 +662,7 @@ const val EXTRA_VAULT_PATH = "baluard.autofill.extra.VAULT_PATH"
             // submit). Pinned ids stay as the fallback for structures the
             // form parser cannot read.
             val parsed = intent?.getParcelableExtra<AssistStructure>(AutofillManager.EXTRA_ASSIST_STRUCTURE)
-                ?.let { AutofillFormParser.parse(it) }
+                ?.let { AutofillFormParser.parse(it, applicationContext) }
             // Per-slot fallback: a structure slot the parser could not see
             // keeps the request-time pinned id instead of dropping the fill.
             val ids = FormParser.resolveFillIds(

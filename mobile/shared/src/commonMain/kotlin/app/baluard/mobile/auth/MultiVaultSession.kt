@@ -83,6 +83,9 @@ class MultiVaultSession(
     /** The active entry (handle + KEK), or null. */
     fun activeEntry(): SessionEntry? = sessions.values.lastOrNull()
 
+    /** The active session's vault path (the newest adopted entry). */
+    fun activePath(): String? = sessions.entries.lastOrNull()?.key
+
     /**
      * Adopt an already-unlocked handle (onboarding create, recovery enroll,
      * and the unlock flows). Replacing the same path locks and wipes the old

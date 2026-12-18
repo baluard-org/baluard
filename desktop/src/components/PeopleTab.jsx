@@ -91,6 +91,7 @@ const [verifyBusy, setVerifyBusy] = createSignal(false);
   const [removeOverride, setRemoveOverride] = createSignal(false);
   const [lastRemoveError, setLastRemoveError] = createSignal(null);
   const [resetCode, setResetCode] = createSignal(null);
+  const [kitPhrase, setKitPhrase] = createSignal(null);
   const [replaceResult, setReplaceResult] = createSignal(null);
   const [notices, setNotices] = createSignal([]);
   const [transport, setTransport] = createSignal([]);
@@ -460,6 +461,10 @@ const [verifyBusy, setVerifyBusy] = createSignal(false);
         } else {
           toastSuccess(t("people.removedToast"));
         }
+        if (res.new_kit_phrase) setKitPhrase(res.new_kit_phrase);
+        if (res.kit_reissue_failed) {
+          toastError(`${t("people.kitReissueFailed")}: ${res.kit_reissue_failed}`);
+        }
       } else if (action.kind === "reset") {
         const res = JSON.parse(await daemon("members.reset", { member_id: id }));
         setResetCode(res.reset_code);
@@ -468,7 +473,13 @@ const [verifyBusy, setVerifyBusy] = createSignal(false);
         await daemon("members.transfer", { member_id: id });
         toastSuccess(t("people.transferDone"));
       } else if (action.kind === "demote") {
-        await daemon("members.set_role", { member_id: id, role: action.role });
+        const res = JSON.parse(
+          await daemon("members.set_role", { member_id: id, role: action.role }),
+        );
+        if (res.new_kit_phrase) setKitPhrase(res.new_kit_phrase);
+        if (res.kit_reissue_failed) {
+          toastError(`${t("people.kitReissueFailed")}: ${res.kit_reissue_failed}`);
+        }
         toastSuccess(t("people.roleChanged"));
       } else if (action.kind === "claim") {
         const selfId = members().find((r) => r.is_self)?.id;
@@ -546,6 +557,27 @@ const [verifyBusy, setVerifyBusy] = createSignal(false);
           <div class="flex items-center gap-2">
             <code class="text-xs text-[var(--color-text)] break-all flex-1 font-mono">{resetCode()}</code>
             <CopyButton value={resetCode()} />
+          </div>
+        </section>
+      </Show>
+
+      {/* Re-issued kit phrase: shown once, hand back to the kit owner */}
+      <Show when={kitPhrase()}>
+        <section class="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5">
+          <h3 class="text-sm font-bold text-[var(--color-text)] mb-1">{t("people.kitPhraseTitle")}</h3>
+          <p class="text-xs text-[var(--color-muted)] mb-3">{t("people.kitPhraseBody")}</p>
+          <div class="flex items-center gap-2">
+            <code class="text-xs text-[var(--color-text)] break-all flex-1 font-mono">{kitPhrase()}</code>
+            <CopyButton value={kitPhrase()} />
+          </div>
+          <div class="mt-3 text-right">
+            <button
+              type="button"
+              class="text-xs px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[var(--color-text)]"
+              onClick={() => setKitPhrase(null)}
+            >
+              {t("common.close")}
+            </button>
           </div>
         </section>
       </Show>

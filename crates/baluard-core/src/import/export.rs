@@ -468,6 +468,23 @@ pub fn export_bw_json(
 }
 
 /// Export ciphers as BW-compatible CSV (logins only).
+/// BL0128: neutralize spreadsheet formula triggers. A cell whose first
+/// character is `=`, `+`, `-`, `@`, tab, or CR evaluates as a formula or
+/// control sequence when the export opens in a spreadsheet, so such
+/// cells gain a leading `'` (the standard OWASP mitigation). The CSV is
+/// a viewing format; the JSON export stays byte-faithful for re-import.
+fn csv_safe_cell(value: &str) -> String {
+    if value
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r' | '\n'))
+    {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    }
+}
+
 pub fn export_bw_csv(ciphers: &[Cipher]) -> Result<String, String> {
     let mut wtr = csv::Writer::from_writer(Vec::new());
 
@@ -489,20 +506,20 @@ pub fn export_bw_csv(ciphers: &[Cipher]) -> Result<String, String> {
                 let uri = data.uris.first().map(|u| u.uri.as_str()).unwrap_or("");
                 wtr.write_record([
                     "1",
-                    &cipher.name,
-                    cipher.notes.as_deref().unwrap_or(""),
-                    uri,
-                    data.username.as_deref().unwrap_or(""),
-                    data.password.as_deref().unwrap_or(""),
-                    data.totp_uri.as_deref().unwrap_or(""),
+                    &csv_safe_cell(&cipher.name),
+                    &csv_safe_cell(cipher.notes.as_deref().unwrap_or("")),
+                    &csv_safe_cell(uri),
+                    &csv_safe_cell(data.username.as_deref().unwrap_or("")),
+                    &csv_safe_cell(data.password.as_deref().unwrap_or("")),
+                    &csv_safe_cell(data.totp_uri.as_deref().unwrap_or("")),
                 ])
                 .map_err(|e| format!("CSV write error: {e}"))?;
             }
             CipherKind::SecureNote => {
                 wtr.write_record([
                     "2",
-                    &cipher.name,
-                    cipher.notes.as_deref().unwrap_or(""),
+                    &csv_safe_cell(&cipher.name),
+                    &csv_safe_cell(cipher.notes.as_deref().unwrap_or("")),
                     "",
                     "",
                     "",
@@ -544,6 +561,30 @@ mod tests {
             archived: false,
             tags: vec![],
         }
+    }
+
+    #[test]
+    fn bw_csv_neutralizes_formula_leading_cells_bl0128() {
+        let ciphers = vec![make_cipher(
+            "00000000-0000-0000-0000-000000000003",
+            "=HYPERLINK(\"https://evil.example\")",
+            CipherKind::Login(LoginData {
+                username: Some("+15551234567".into()),
+                password: Some("- LeadingDashPass".into()),
+                uris: vec![LoginUri::new("https://example.com".into())],
+                totp_uri: None,
+                autofill_on_page_load: false,
+                password_revision_date: None,
+                fido2_credentials: None,
+                favicon: None,
+            }),
+        )];
+        let csv = export_bw_csv(&ciphers).unwrap();
+        let row = csv.lines().nth(1).unwrap();
+        assert!(row.contains("'=HYPERLINK"), "name neutralized: {row}");
+        assert!(row.contains("'+15551234567"), "username neutralized");
+        assert!(row.contains("'- LeadingDashPass"), "password neutralized");
+        assert!(row.contains("https://example.com"), "plain uri untouched");
     }
 
     #[test]

@@ -10253,14 +10253,15 @@ impl SyncEngine {
             let diff = repo
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
                 .map_err(|e| SyncError::Git(format!("net diff: {e}")))?;
-            // The cipher-domain map only feeds the entries/ branch.
+            // The domain map feeds the entries/ branch and the
+            // BL0128 dual-domain shadowing check.
             let build_domains = diff
                 .deltas()
                 .any(|d| {
                     d.new_file()
                         .path()
                         .or_else(|| d.old_file().path())
-                        .is_some_and(|p| p.starts_with("entries/"))
+                        .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
                 });
             let scope = Self::collection_scope_for_tree(
                 repo,
@@ -10269,7 +10270,18 @@ impl SyncEngine {
                 member_id,
                 build_domains,
             )?;
+            // BL0128: paths this commit removes under ciphers/ — a
+            // legitimate cross-domain move deletes the old location in
+            // the same commit.
+            let deleted_ciphers: std::collections::HashSet<String> = diff
+                .deltas()
+                .filter(|d| d.status() == git2::Delta::Deleted)
+                .filter_map(|d| d.old_file().path())
+                .filter_map(|p| p.to_str().map(str::to_owned))
+                .filter(|p| p.starts_with("ciphers/") && p.ends_with(".enc"))
+                .collect();
             for delta in diff.deltas() {
+                Self::check_cipher_domain_shadowing(role, &delta, &scope, &deleted_ciphers)?;
                 Self::check_delta_path(
                     repo,
                     &delta,
@@ -10520,6 +10532,91 @@ impl SyncEngine {
     /// this device's own registry bump (last_seen_epoch on its own entry)
     /// — the per-commit epoch bump must not wedge lower roles, while
     /// adding, removing, or rekeying registry entries stays admin-only.
+    /// BL0128: a member holding a write grant on any collection can
+    /// seal an envelope offline and plant `<uuid>.enc` into that
+    /// collection's directory; with the same id present in another key
+    /// domain, every device then resolves the planted copy (the
+    /// cipher_file_path resolution rule) and reads land on planted
+    /// content. Refuse an add that creates a second location for an id
+    /// unless this commit also removes the other location — a
+    /// legitimate cross-domain move does exactly that, while a crash
+    /// mid-move re-commits both shapes only from the moving device's
+    /// own converged worktree. Owner/Admin bypass: they hold the SGK
+    /// regardless and manage moves by the existing rule.
+    fn check_cipher_domain_shadowing(
+        role: crate::sync::policy::CommitRole,
+        delta: &git2::DiffDelta,
+        scope: &crate::sync::policy::CollectionScope,
+        deleted: &std::collections::HashSet<String>,
+    ) -> Result<(), BaluardError> {
+        if role == crate::sync::policy::CommitRole::Admin
+            || role == crate::sync::policy::CommitRole::Owner
+        {
+            return Ok(());
+        }
+        let Some(path) = delta.new_file().path() else {
+            return Ok(());
+        };
+        if delta.status() == git2::Delta::Deleted {
+            return Ok(());
+        }
+        let p = path.to_string_lossy();
+        if !p.starts_with("ciphers/") || !p.ends_with(".enc") {
+            return Ok(());
+        }
+        let stem = p
+            .strip_prefix("ciphers/")
+            .and_then(|s| s.strip_suffix(".enc"))
+            .unwrap_or("");
+        // The id is enough: the map walk below compares every domain it
+        // lives in, including this delta's own.
+        let id = match uuid::Uuid::parse_str(stem) {
+            Ok(id) => id,
+            Err(_) => match stem.split_once('/') {
+                Some((_dir, stem2)) => match uuid::Uuid::parse_str(stem2) {
+                    Ok(id) => id,
+                    Err(_) => return Ok(()),
+                },
+                None => return Ok(()),
+            },
+        };
+        for (other_id, domain) in &scope.cipher_domains {
+            if *other_id != id {
+                continue;
+            }
+            let other_path = match domain {
+                crate::sync::policy::CipherDomain::Flat => {
+                    format!("ciphers/{other_id}.enc")
+                }
+                crate::sync::policy::CipherDomain::Collection(dir) => {
+                    format!("ciphers/{dir}/{other_id}.enc")
+                }
+            };
+            // fx1's map folds trash locations into the same domains, so
+            // a deletion of either the ciphers/ shape or its trash twin
+            // releases the id.
+            let trash_twin = match domain {
+                crate::sync::policy::CipherDomain::Flat => {
+                    format!("trash/{other_id}.enc")
+                }
+                crate::sync::policy::CipherDomain::Collection(dir) => {
+                    format!("trash/{dir}/{other_id}.enc")
+                }
+            };
+            if other_path == p.as_ref()
+                || deleted.contains(&other_path)
+                || deleted.contains(&trash_twin)
+            {
+                continue;
+            }
+            return Err(VaultError::InvalidOperation(String::from(
+                "this entry already lives in another key domain; move it with a single edit that removes the old copy",
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_delta_path(
         repo: &Repository,
@@ -16731,6 +16828,107 @@ mod tests {
             "expected DirtyWorktree, got {err:?}"
         );
         assert_eq!(std::fs::read(&roster_path).unwrap(), edited.as_bytes());
+    }
+
+    #[test]
+    fn bl0128_member_cannot_plant_a_second_key_domain_for_an_id() {
+        use std::collections::HashSet;
+
+        let (dir, engine) = make_test_repo();
+        let repo = engine.init_repo().unwrap();
+
+        // Parent tree: one flat cipher and another id inside a collection.
+        let flat_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-0000000000a1").unwrap();
+        let other_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-0000000000b2").unwrap();
+        std::fs::create_dir_all(dir.path().join("ciphers/dirB")).unwrap();
+        std::fs::write(
+            dir.path().join(format!("ciphers/{flat_id}.enc")),
+            b"flat",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(format!("ciphers/dirB/{other_id}.enc")),
+            b"other",
+        )
+        .unwrap();
+        engine.commit_all_unfiltered(&repo, "parent").unwrap();
+        let parent_commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let parent_tree = parent_commit.tree().unwrap();
+        // The walk builds the domain map from the parent's layout.
+        let scope = SyncEngine::collection_scope_for_tree(
+            &repo,
+            &parent_tree,
+            Some(&parent_tree),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(scope.cipher_domains.contains(&(flat_id, crate::sync::policy::CipherDomain::Flat)));
+        assert!(scope
+            .cipher_domains
+            .contains(&(other_id, crate::sync::policy::CipherDomain::Collection("dirB".into()))));
+
+        let editor = crate::sync::policy::CommitRole::Editor;
+
+        // C1: the member adds a copy of the flat id into dirA — a second
+        // domain for an id whose other location is NOT removed. The
+        // added delta must refuse.
+        std::fs::create_dir_all(dir.path().join("ciphers/dirA")).unwrap();
+        std::fs::write(
+            dir.path().join(format!("ciphers/dirA/{flat_id}.enc")),
+            b"planted",
+        )
+        .unwrap();
+        engine.commit_all_unfiltered(&repo, "plant").unwrap();
+        let c1_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let diff = repo
+            .diff_tree_to_tree(Some(&parent_tree), Some(&c1_tree), None)
+            .unwrap();
+        let mut refused = false;
+        for delta in diff.deltas() {
+            if SyncEngine::check_cipher_domain_shadowing(editor, &delta, &scope, &HashSet::new())
+                .is_err()
+            {
+                refused = true;
+            }
+        }
+        assert!(refused, "the planted second-domain copy must refuse");
+
+        // C2: a legitimate cross-domain move — the commit also deletes
+        // the old location, so the same added delta passes.
+        std::fs::remove_file(dir.path().join(format!("ciphers/{flat_id}.enc"))).unwrap();
+        engine.commit_all_unfiltered(&repo, "move").unwrap();
+        let c2_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let diff = repo
+            .diff_tree_to_tree(Some(&parent_tree), Some(&c2_tree), None)
+            .unwrap();
+        // The walk passes the COMMIT-wide deleted set, not a per-delta one.
+        let deleted: HashSet<String> = diff
+            .deltas()
+            .filter(|d| d.status() == git2::Delta::Deleted)
+            .filter_map(|d| d.old_file().path())
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .collect();
+        for delta in diff.deltas() {
+            SyncEngine::check_cipher_domain_shadowing(editor, &delta, &scope, &deleted)
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "a move that removes the old location must pass: {e} ({})",
+                        delta.new_file().path().unwrap().display()
+                    )
+                });
+        }
+
+        // Editing the id in place (same domain) passes: diff C1 vs C2
+        // touches only the flat deletion, which exits early; exercise
+        // the same-domain branch by re-adding the identical path.
+        let diff = repo
+            .diff_tree_to_tree(Some(&c1_tree), Some(&c2_tree), None)
+            .unwrap();
+        for delta in diff.deltas() {
+            SyncEngine::check_cipher_domain_shadowing(editor, &delta, &scope, &HashSet::new())
+                .unwrap();
+        }
     }
 
     #[test]

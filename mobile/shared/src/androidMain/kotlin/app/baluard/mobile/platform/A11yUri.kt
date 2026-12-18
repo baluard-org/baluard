@@ -38,6 +38,73 @@ object A11yUri {
 
     fun isBrowserPackage(pkg: String?): Boolean = pkg != null && pkg in BROWSER_PACKAGES
 
+    // BL0128: package-name membership is not peer authentication — a
+    // sideloaded app can carry a known browser's package id, so the
+    // name allowlist is honored only when the installed package's
+    // signing certificate matches a fingerprint pinned for that
+    // package (the bundled fido2 privileged lists). Browsers without
+    // pinned fingerprints keep filling as androidapp://<package>
+    // through the app-trust prompt instead of claiming web domains.
+    private val pinnedLock = Any()
+    private var pinnedCache: Map<String, Set<String>>? = null
+
+    fun isTrustedBrowserPackage(pkg: String?, context: android.content.Context): Boolean {
+        if (pkg == null || pkg !in BROWSER_PACKAGES) return false
+        val pinned = pinnedBrowserFingerprints(context)[pkg] ?: return false
+        val actual = signingFingerprints(context, pkg)
+        return actual.any { it in pinned }
+    }
+
+    private fun pinnedBrowserFingerprints(context: android.content.Context): Map<String, Set<String>> {
+        synchronized(pinnedLock) { pinnedCache?.let { return it } }
+        val out = mutableMapOf<String, MutableSet<String>>()
+        for (asset in listOf("fido2_privileged_google.json", "fido2_privileged_community.json")) {
+            runCatching {
+                context.assets.open(asset).bufferedReader().use { it.readText() }
+            }.onSuccess { text ->
+                runCatching {
+                    val arr = org.json.JSONArray(text)
+                    for (i in 0 until arr.length()) {
+                        val info = arr.getJSONObject(i).optJSONObject("info") ?: continue
+                        val pn = info.optString("package_name")
+                        val sigs = info.optJSONArray("signatures") ?: continue
+                        val set = out.getOrPut(pn) { mutableSetOf() }
+                        for (j in 0 until sigs.length()) {
+                            val fp = sigs.getJSONObject(j).optString("cert_fingerprint_sha256")
+                            if (fp.isNotEmpty()) set.add(fp.replace(":", "").lowercase())
+                        }
+                    }
+                }
+            }
+        }
+        synchronized(pinnedLock) { pinnedCache = out }
+        return out
+    }
+
+    private fun signingFingerprints(context: android.content.Context, pkg: String): Set<String> {
+        val pm = context.packageManager
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                val info = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                    ?: return@runCatching emptySet<String>()
+                val chains =
+                    if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+                    else signingInfo.signingCertificateHistory
+                chains.map { sha256Hex(it.toByteArray()) }.toSet()
+            } else {
+                @Suppress("DEPRECATION")
+                val sigs = pm.getPackageInfo(pkg, android.content.pm.PackageManager.GET_SIGNATURES)
+                    .signatures.orEmpty()
+                sigs.map { sha256Hex(it.toByteArray()) }.toSet()
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { String.format("%02x", it) }
+
     /** Whether [viewIdResourceName] belongs to a known browser address bar.
      *  Handles both bare idEntry names (autofill) and full view IDs (a11y). */
     fun isUrlBar(viewIdResourceName: String?): Boolean {

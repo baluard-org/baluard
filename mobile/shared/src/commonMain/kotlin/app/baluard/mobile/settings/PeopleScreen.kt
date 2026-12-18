@@ -138,6 +138,7 @@ fun PeopleScreen(
     var lastRemoveError by remember { mutableStateOf<String?>(null) }
     var offboardBusy by remember { mutableStateOf(false) }
     var resetResult by remember { mutableStateOf<VaultRepository.MobileResetResult?>(null) }
+    var kitPhrase by remember { mutableStateOf<String?>(null) }
 
     // G26 stolen-device replace: confirm dialog + one-time result dialog.
     var replaceTarget by remember { mutableStateOf<MobileMemberInfo?>(null) }
@@ -219,6 +220,8 @@ fun PeopleScreen(
                         } else {
                             Toast.success(t("people.removedToast"))
                         }
+                        report.newKitPhrase?.let { kitPhrase = it }
+                        report.kitReissueFailed?.let { Toast.error(t("people.kitReissueFailed") + " " + it) }
                     }
                     closeOffboard()
                 }
@@ -972,6 +975,36 @@ fun PeopleScreen(
         )
     }
 
+    // Re-issued kit phrase: shown once after a guardian demotion or
+    // removal; the old phrase no longer opens the kit.
+    kitPhrase?.let { phrase ->
+        AlertDialog(
+            onDismissRequest = { kitPhrase = null },
+            title = { Text(t("people.kitPhraseTitle")) },
+            text = {
+                Column {
+                    Text(t("people.kitPhraseBody"), style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        phrase,
+                        fontFamily = BaluardMono,
+                        fontSize = 14.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    copyToClipboard(phrase)
+                    Toast.success(t("people.codeCopied"))
+                    kitPhrase = null
+                }) { Text(t("people.copyCode")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { kitPhrase = null }) { Text(t("common.close")) }
+            },
+        )
+    }
+
     // ── G26 stolen-device replace: confirm, then the one-time code. ──
     replaceTarget?.let { m ->
         AlertDialog(
@@ -1197,7 +1230,20 @@ fun PeopleScreen(
                         scope.launch {
                             roleBusy = true
                             try {
-                                repo.memberSetRole(vault, m.id, rolePick)
+                                run {
+                                    val raw = repo.memberSetRole(vault, m.id, rolePick)
+                                    val o = runCatching {
+                                        kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
+                                    }.getOrNull()
+                                    val phrase = (o?.get("new_kit_phrase") as? kotlinx.serialization.json.JsonPrimitive)
+                                        ?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+                                    if (phrase != null) kitPhrase = phrase
+                                    val failed = (o?.get("kit_reissue_failed") as? kotlinx.serialization.json.JsonPrimitive)
+                                        ?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.content
+                                    if (failed != null) {
+                                        Toast.error(t("people.kitReissueFailed") + " " + failed)
+                                    }
+                                }
                                 roleTarget = null
                                 refreshAll()
                             } catch (e: kotlinx.coroutines.CancellationException) {

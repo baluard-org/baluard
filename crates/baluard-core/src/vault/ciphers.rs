@@ -380,13 +380,18 @@ impl<'a> CiphersMut<'a> {
                 {
                     stale.push(flat);
                 }
-                // Non-admins only hold write scope on collections the
-                // gate above checked; sweeping other members' domains is
-                // an admin surface.
+                // Non-admins sweep only domains they hold write scope
+                // on (a crashed move of their own strands a stale copy
+                // their retry commit must delete under the BL0128
+                // shadowing rule). Other members' domains stay an admin
+                // surface.
                 let dirs = if is_admin {
                     crate::vault::collections::load_dir_map(&self.0.path)
                 } else {
-                    Vec::new()
+                    crate::vault::collections::load_dir_map(&self.0.path)
+                        .into_iter()
+                        .filter(|(_, id)| self.0.spaces().assert_collection_write(id).is_ok())
+                        .collect()
                 };
                 for (d, _) in dirs {
                     let p = self.0.path.join(format!("ciphers/{d}/{cipher_id}.enc"));

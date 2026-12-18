@@ -247,6 +247,13 @@ fun App(
             var path by remember(vaultPath) {
             mutableStateOf(
                 vaultPath?.takeIf { it.isNotBlank() }
+                    // BL0128: a plain intent extra is attacker-settable, so
+                    // it keys the app only when it names a vault the
+                    // registry discovered (marker-checked); else ignored.
+                    ?.takeIf { candidate ->
+                        app.baluard.mobile.platform.VaultRegistry.listVaults()
+                            .any { it.path == candidate }
+                    }
                     ?: app.baluard.mobile.platform.VaultRegistry.loadActiveVault()
                         ?.takeIf { AppPaths.vaultExists(it) }
                     ?: AppPaths.defaultVaultPath()
@@ -969,7 +976,10 @@ fun App(
                                     coordinator = sync,
                                     viewModel = settingsVm,
                                     vaultTimeoutToken = autoLockToken,
-                                    vaultPath = path,
+                                    // Removal and sealing act on the vault the
+                                    // SESSION belongs to, never on a plain
+                                    // intent-supplied path (BL0128).
+                                    vaultPath = auth.sessionVaultPath() ?: path,
                                     authViewModel = auth,
                                     onIconsChanged = { saveRevision++ },
                                     onVaultRemoved = {

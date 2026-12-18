@@ -1085,6 +1085,9 @@ internal val FR: Map<String, String> = mapOf(
     "people.transferDone" to "Propriété transférée",
     "people.resetCodeTitle" to "Code de réinitialisation à usage unique",
     "people.resetCodeBody" to "Transmettez ce code au membre. La personne rejoint avec lui et définit un nouveau mot de passe.",
+    "people.kitPhraseTitle" to "Nouvelle phrase du kit de récupération",
+    "people.kitPhraseBody" to "Le kit de récupération a été réémis après cette modification. Enregistrez la nouvelle phrase maintenant ; l'ancienne n'ouvre plus le kit.",
+    "people.kitReissueFailed" to "Impossible de réémettre le kit de récupération. Considérez l'ancienne phrase comme valide jusqu'à la réussite.",
 
 
     // §4.8-9 collection CRUD.

@@ -28,7 +28,7 @@ object AutofillFormParser {
             get() = AutofillResponseBuilder.TargetFields(usernameId, passwordId)
     }
 
-    fun parse(structure: AssistStructure): Form? {
+    fun parse(structure: AssistStructure, context: android.content.Context): Form? {
         val rows = mutableListOf<FlatField>()
         for (i in 0 until structure.windowNodeCount) {
             val window = structure.getWindowNodeAt(i)
@@ -45,7 +45,7 @@ object AutofillFormParser {
             }
         }
         val packageName = structure.activityComponent?.packageName
-        val parsed = FormParser.parse(rows, packageName, A11yUri.isBrowserPackage(packageName))
+        val parsed = FormParser.parse(rows, packageName, A11yUri.isTrustedBrowserPackage(packageName, context))
             ?: return null
         return Form(
             usernameId = parsed.usernameId as? AutofillId,

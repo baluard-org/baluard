@@ -1107,6 +1107,8 @@ class VaultRepository {
         val newEpoch: Long,
         val seatsStruck: List<String>,
         val unstruckSeats: List<String>,
+        val newKitPhrase: String? = null,
+        val kitReissueFailed: String? = null,
     )
 
     /** Parse the members.reset response; null on malformed input. */
@@ -1133,6 +1135,12 @@ class VaultRepository {
     }.getOrNull()
 
     /** Parse the members.remove report; null on malformed input. */
+    /** A JSON string field that is absent or JsonNull maps to null. */
+    private fun primitiveString(v: kotlinx.serialization.json.JsonElement?): String? =
+        (v as? kotlinx.serialization.json.JsonPrimitive)
+            ?.takeIf { it !is kotlinx.serialization.json.JsonNull }
+            ?.content
+
     fun parseRemoveReport(raw: String): MobileRemoveReport? = runCatching {
         val o = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject
         fun strList(key: String): List<String> =
@@ -1146,6 +1154,10 @@ class VaultRepository {
             newEpoch = (o["new_epoch"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L,
             seatsStruck = strList("seats_struck"),
             unstruckSeats = strList("unstruck_seats"),
+            // JsonNull is a JsonPrimitive whose content is "null"; only a
+            // real string may reach the kit dialog.
+            newKitPhrase = primitiveString(o["new_kit_phrase"]),
+            kitReissueFailed = primitiveString(o["kit_reissue_failed"]),
         )
     }.getOrNull()
 

@@ -787,10 +787,10 @@ impl<'a> SpacesHandle<'a> {
         let offline_override = v["offline_override"].as_bool().unwrap_or(false);
 
         // Pre-flight under a READ lock: the record must still be live,
-        // the actor must manage, the repo must not be the leaver's, and
-        // the collections to rotate are captured BEFORE the removal
-        // prunes the leaver's grants.
-        let (_vault_id, rotate_ids, had_kit) = {
+        // the actor must manage, and the repo must not be the leaver's.
+        // The leaver's openable set and the kit fact are snapshotted
+        // inside remove_members_exec, before the removal prunes the rows.
+        {
             let guard = self.0.inner.read().await;
             let handle = guard.as_ref().ok_or("Vault is locked")?;
             if !handle.is_unlocked() {
@@ -821,25 +821,7 @@ impl<'a> SpacesHandle<'a> {
                                 .into(),
                         );
             }
-            let leaver_collections = Self::leaver_openable_collections(handle, member_id)?;
-            // Only a guardian's departure forces the kit re-issue: a
-            // child leaving must not stage a doomed two-admin ask.
-            let leaver_is_guardian =
-                baluard_core::vault::members::member_file_by_id(&handle.path, member_id)
-                    .map(|m| {
-                        matches!(
-                            m.role,
-                            baluard_core::vault::members::MemberRole::Owner
-                                | baluard_core::vault::members::MemberRole::Admin
-                        )
-                    })
-                    .unwrap_or(false);
-            let had_kit = leaver_is_guardian
-                && baluard_core::vault::recovery_kit::kit_exists(&handle.path)
-                    .map_err(|e| e.to_string())?;
-            (vault_id, leaver_collections, had_kit)
-        };
-        let drop_ids = rotate_ids;
+        }
 
         // The removal ceremony (strike + tombstone "left" + rotation).
         let mut report = self
@@ -848,38 +830,6 @@ impl<'a> SpacesHandle<'a> {
         let mut parsed: serde_json::Value =
             serde_json::from_str(&report).map_err(|e| e.to_string())?;
 
-        // Family extras under a fresh write lock: rotate every
-        // collection the leaver could open (the CK survives the Root
-        // Key rotation — S3-7c) and re-issue the kit (the old phrase
-        // unwraps the fresh Root Key until replaced).
-        // The removal has already executed, so failures cannot abort.
-        // They surface in the response instead of vanishing:
-        // `rotation_failed` lists collections still keyed for the
-        // leaver, and `kit_reissue_failed` says the old phrase must be
-        // treated as live until a re-issue succeeds.
-        let mut kit_phrase = None;
-        let mut rotation_failed: Vec<String> = Vec::new();
-        let mut kit_reissue_failed: Option<String> = None;
-        {
-            let mut guard = self.0.inner.write().await;
-            let handle = guard.as_mut().ok_or("Vault is locked")?;
-            if handle.is_unlocked() {
-                for cid in &drop_ids {
-                    if let Err(e) = handle
-                        .spaces_mut()
-                        .collection_rotate_key(*cid, Some(member_id))
-                    {
-                        rotation_failed.push(format!("{cid}: {e}"));
-                    }
-                }
-                if had_kit {
-                    match handle.spaces().space_recovery_kit_enable() {
-                        Ok(phrase) => kit_phrase = Some(phrase),
-                        Err(e) => kit_reissue_failed = Some(e.to_string()),
-                    }
-                }
-            }
-        }
         {
             let guard = self.0.inner.read().await;
             if let Some(handle) = guard.as_ref() {
@@ -888,19 +838,6 @@ impl<'a> SpacesHandle<'a> {
         }
         if let Some(obj) = parsed.as_object_mut() {
             obj.insert("reason".into(), serde_json::Value::String("left".into()));
-            obj.insert(
-                "collections_rotated".into(),
-                serde_json::json!(drop_ids.len() - rotation_failed.len()),
-            );
-            if !rotation_failed.is_empty() {
-                obj.insert("rotation_failed".into(), serde_json::json!(rotation_failed));
-            }
-            if let Some(p) = kit_phrase {
-                obj.insert("new_kit_phrase".into(), serde_json::Value::String(p));
-            }
-            if let Some(e) = kit_reissue_failed {
-                obj.insert("kit_reissue_failed".into(), serde_json::Value::String(e));
-            }
         }
         report = parsed.to_string();
         Ok(report)
@@ -1039,7 +976,7 @@ impl<'a> SpacesHandle<'a> {
         // member_remove runs, so strikes can never happen for an
         // unauthorized caller or an invalid batch (a Viewer must not be
         // able to strip a member's repo access).
-        let (vault_id, usernames) = {
+        let (vault_id, usernames, leaver_sets, had_kit) = {
             let guard = self.0.inner.read().await;
             let handle = guard.as_ref().ok_or("Vault is locked")?;
             if !handle.is_unlocked() {
@@ -1050,6 +987,35 @@ impl<'a> SpacesHandle<'a> {
                 .member_remove_precheck(&ids)
                 .map_err(|e| e.to_string());
             let vault_id = handle.vault_id;
+            // BL0128: snapshot the openable sets and the kit fact BEFORE
+            // the removal tombstones the rows — the rotation below needs
+            // the pre-removal view.
+            let snapshot: Result<
+                (Vec<(uuid::Uuid, Vec<uuid::Uuid>)>, bool),
+                String,
+            > = (|| {
+                let mut leaver_sets: Vec<(uuid::Uuid, Vec<uuid::Uuid>)> = Vec::new();
+                let mut had_kit = false;
+                for id in &ids {
+                    leaver_sets
+                        .push((*id, Self::leaver_openable_collections(handle, *id)?));
+                    if baluard_core::vault::members::member_file_by_id(&handle.path, *id)
+                        .map(|m| {
+                            matches!(
+                                m.role,
+                                baluard_core::vault::members::MemberRole::Owner
+                                    | baluard_core::vault::members::MemberRole::Admin
+                            )
+                        })
+                        .unwrap_or(false)
+                        && baluard_core::vault::recovery_kit::kit_exists(&handle.path)
+                            .map_err(|e| e.to_string())?
+                    {
+                        had_kit = true;
+                    }
+                }
+                Ok((leaver_sets, had_kit))
+            })();
             drop(guard);
             if let Err(e) = &outcome {
                 // Quorum refusal: the pending ask must reach the other
@@ -1057,7 +1023,16 @@ impl<'a> SpacesHandle<'a> {
                 self.ship_pending_approval().await;
                 return Err(e.clone());
             }
-            (vault_id, outcome.unwrap())
+            let (leaver_sets, had_kit) = match snapshot {
+                Ok(v) => v,
+                Err(e) => {
+                    // Snapshot failure: still ship the pending ask before
+                    // bailing, so the other admins never miss it.
+                    self.ship_pending_approval().await;
+                    return Err(e);
+                }
+            };
+            (vault_id, outcome.unwrap(), leaver_sets, had_kit)
         };
 
         // Strike seats before the rotation. A failure refuses the whole
@@ -1091,16 +1066,40 @@ impl<'a> SpacesHandle<'a> {
         }
 
         // The rotation: local crypto + git only, under the write lock.
-        let report = {
+        let (report, rotated, rotation_failed, kit_phrase, kit_reissue_failed) = {
             let mut guard = self.0.inner.write().await;
             let handle = guard.as_mut().ok_or("Vault is locked")?;
             if !handle.is_unlocked() {
                 return Err("Vault is locked. Unlock first.".into());
             }
-            handle
+            let report = handle
                 .spaces_mut()
                 .member_remove_with_reason(&ids, reason)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            // BL0128: the removed guardians memorized every CK they
+            // could open, and the kit phrase unwraps the fresh Root Key
+            // until re-issued. Failures surface in the response and
+            // cannot abort — the removal has already executed.
+            let mut rotation_failed: Vec<String> = Vec::new();
+            let mut rotated = 0usize;
+            for (member, collections) in &leaver_sets {
+                for cid in collections {
+                    match handle.spaces_mut().collection_rotate_key(*cid, Some(*member)) {
+                        Ok(true) => rotated += 1,
+                        Ok(false) => {}
+                        Err(e) => rotation_failed.push(format!("{cid}: {e}")),
+                    }
+                }
+            }
+            let mut kit_phrase = None;
+            let mut kit_reissue_failed: Option<String> = None;
+            if had_kit {
+                match handle.spaces().space_recovery_kit_enable() {
+                    Ok(phrase) => kit_phrase = Some(phrase),
+                    Err(e) => kit_reissue_failed = Some(e.to_string()),
+                }
+            }
+            (report, rotated, rotation_failed, kit_phrase, kit_reissue_failed)
         };
         // P8c-2 review: a member added between the pre-flight and the
         // rotation would be offboarded with a seat no one struck —
@@ -1122,6 +1121,10 @@ impl<'a> SpacesHandle<'a> {
             "new_epoch": report.new_epoch,
             "seats_struck": seats_struck,
             "unstruck_seats": unstruck_seats,
+            "collections_rotated": rotated,
+            "rotation_failed": rotation_failed,
+            "new_kit_phrase": kit_phrase,
+            "kit_reissue_failed": kit_reissue_failed,
         })
         .to_string())
     }
@@ -1867,11 +1870,83 @@ impl<'a> SpacesHandle<'a> {
             self.ship_pending_approval().await;
             return Err(e.to_string());
         }
-        handle
+        // BL0128: a demoted admin memorized the Root Key (core rotates
+        // root + SMK on the demotion arm) and every CK they could open.
+        // Snapshot the openable set and the kit fact BEFORE the role
+        // flip tombstones nothing but re-reads the row as non-admin.
+        // On an unflipped vault every member holds the Root Key wrap by
+        // design, so demotion rotates nothing — the core arm skips the
+        // rotation too.
+        let flipped = baluard_core::vault::space_meta::shape_flipped(&handle.path);
+        let (demote_collections, had_kit) = {
+            let was_admin = matches!(
+                baluard_core::vault::members::member_file_by_id(&handle.path, uuid)
+                    .map(|row| row.role)
+                    .unwrap_or(baluard_core::vault::members::MemberRole::Viewer),
+                baluard_core::vault::members::MemberRole::Owner
+                    | baluard_core::vault::members::MemberRole::Admin
+            );
+            let demoting = was_admin
+                && flipped
+                && !matches!(
+                    parsed,
+                    baluard_core::vault::members::MemberRole::Admin
+                );
+            let collections = if demoting {
+                Self::leaver_openable_collections(handle, uuid)?
+            } else {
+                Vec::new()
+            };
+            let kit = demoting
+                && baluard_core::vault::recovery_kit::kit_exists(&handle.path)
+                    .map_err(|e| e.to_string())?;
+            (collections, kit)
+        };
+        let mut result = handle
             .spaces_mut()
             .member_set_role(uuid, parsed)
             .map(|v| v.to_string())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        if !demote_collections.is_empty() || had_kit {
+            // The demotion executed; failures surface in the response
+            // and cannot abort (same contract as the removal).
+            let mut rotation_failed: Vec<String> = Vec::new();
+            let mut rotated = 0usize;
+            for cid in &demote_collections {
+                match handle.spaces_mut().collection_rotate_key(*cid, None) {
+                    Ok(true) => rotated += 1,
+                    Ok(false) => {}
+                    Err(e) => rotation_failed.push(format!("{cid}: {e}")),
+                }
+            }
+            let mut kit_phrase = None;
+            let mut kit_reissue_failed: Option<String> = None;
+            if had_kit {
+                match handle.spaces().space_recovery_kit_enable() {
+                    Ok(phrase) => kit_phrase = Some(phrase),
+                    Err(e) => kit_reissue_failed = Some(e.to_string()),
+                }
+            }
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&result)
+                && let Some(obj) = v.as_object_mut()
+            {
+                obj.insert(
+                    "collections_rotated".into(),
+                    serde_json::json!(rotated),
+                );
+                if !rotation_failed.is_empty() {
+                    obj.insert("rotation_failed".into(), serde_json::json!(rotation_failed));
+                }
+                if let Some(p) = kit_phrase {
+                    obj.insert("new_kit_phrase".into(), serde_json::Value::String(p));
+                }
+                if let Some(e) = kit_reissue_failed {
+                    obj.insert("kit_reissue_failed".into(), serde_json::Value::String(e));
+                }
+                result = v.to_string();
+            }
+        }
+        Ok(result)
     }
 
     /// Family-spaces §2: record the vault's purpose — `org` from a

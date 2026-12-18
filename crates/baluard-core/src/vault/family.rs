@@ -942,6 +942,163 @@ mod tests {
     }
 
     #[test]
+    fn bl0128_admin_demotion_rotates_the_root_key() {
+        use crate::vault::members::{MemberFile, MemberRole, TrustLevel};
+        let (_temp, mut handle, _pw) = family_vault();
+        let (_shared, _kit) = setup_family_vault(&mut handle).unwrap();
+        let path = handle.path.clone();
+        let member_id = uuid::Uuid::new_v4();
+        crate::vault::members::write_member(
+            &path,
+            &MemberFile {
+                id: member_id,
+                display_name: "Demoted Admin".into(),
+                email: None,
+                role: MemberRole::Admin,
+                trust: TrustLevel::Channel,
+                identity_signing_pubkey: None,
+                identity_signing_pubkey_previous: None,
+                identity_rotation_signature: None,
+                identity_rotated_at: None,
+                reset: None,
+                removed: None,
+                removed_reason: None,
+                transport_username: None,
+                identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+        let epoch_before = handle.unlocked().current_epoch;
+        handle
+            .spaces_mut()
+            .member_set_role(member_id, MemberRole::Viewer)
+            .unwrap();
+        assert!(
+            handle.unlocked().current_epoch > epoch_before,
+            "demotion must rotate the Root Key (BL0128)"
+        );
+        // The demoted member's row flipped before the rotation.
+        let row = crate::vault::members::list_members(&path)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == member_id)
+            .unwrap();
+        assert_eq!(row.role, MemberRole::Viewer);
+    }
+
+    #[test]
+    fn bl0128_group_revoke_rotates_the_collection_key() {
+        let (_temp, mut handle, _pw) = family_vault();
+        let (_shared, _kit) = setup_family_vault(&mut handle).unwrap();
+        let cid = handle.spaces_mut().collection_create("Grouped").unwrap();
+        let group = handle.spaces_mut().group_create("Editors").unwrap();
+        handle
+            .spaces_mut()
+            .collection_grant(
+                cid,
+                crate::vault::collections::GrantTarget::Group { id: group },
+                crate::vault::collections::CollectionAccess::Write,
+                None,
+            )
+            .unwrap();
+        let sgk = handle.unlocked().sgk().unwrap().clone();
+        let ck_before = {
+            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
+                .unwrap();
+            crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
+        };
+        handle
+            .spaces_mut()
+            .collection_revoke(
+                cid,
+                crate::vault::collections::GrantTarget::Group { id: group },
+            )
+            .unwrap();
+        let ck_after = {
+            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
+                .unwrap();
+            crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
+        };
+        assert_ne!(
+            *ck_before, *ck_after,
+            "revoking a group grant must rotate the collection key (BL0128)"
+        );
+    }
+
+    #[test]
+    fn bl0128_group_member_remove_rotates_affected_collections() {
+        use crate::vault::members::{MemberFile, MemberRole, TrustLevel};
+        let (_temp, mut handle, _pw) = family_vault();
+        let (_shared, _kit) = setup_family_vault(&mut handle).unwrap();
+        let path = handle.path.clone();
+        let member_id = uuid::Uuid::new_v4();
+        let wrap_bytes = x25519_dalek::PublicKey::from([2u8; 32]);
+        let hex_wrap_pub: String =
+            wrap_bytes.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        crate::vault::members::write_member(
+            &path,
+            &MemberFile {
+                id: member_id,
+                display_name: "Grouped Member".into(),
+                email: None,
+                role: MemberRole::Editor,
+                trust: TrustLevel::Channel,
+                identity_signing_pubkey: None,
+                identity_signing_pubkey_previous: None,
+                identity_rotation_signature: None,
+                identity_rotated_at: None,
+                reset: None,
+                removed: None,
+                removed_reason: None,
+                transport_username: None,
+                identity_wrap_pubkey: Some(hex_wrap_pub),
+                identity_hybrid_wrap_pubkey: None,
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+        let cid = handle.spaces_mut().collection_create("Gkwrap").unwrap();
+        let group = handle.spaces_mut().group_create("Writers").unwrap();
+        handle
+            .spaces_mut()
+            .collection_grant(
+                cid,
+                crate::vault::collections::GrantTarget::Group { id: group },
+                crate::vault::collections::CollectionAccess::Write,
+                None,
+            )
+            .unwrap();
+        crate::vault::groups::add_group_member(
+            &handle.path,
+            &handle.unlocked().sgk().unwrap().clone(),
+            &group,
+            &member_id,
+        )
+        .unwrap();
+        let sgk = handle.unlocked().sgk().unwrap().clone();
+        let ck_before = {
+            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
+                .unwrap();
+            crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
+        };
+        handle
+            .spaces_mut()
+            .group_member_remove(group, member_id)
+            .unwrap();
+        let ck_after = {
+            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
+                .unwrap();
+            crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
+        };
+        assert_ne!(
+            *ck_before, *ck_after,
+            "leaving a group must rotate collections the group could open (BL0128)"
+        );
+    }
+
+    #[test]
     fn member_set_role_cycles_demotes_and_guards() {
         use crate::vault::members::{MemberFile, MemberRole, TrustLevel};
         let (_temp, mut handle, _pw) = family_vault();

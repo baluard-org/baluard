@@ -1094,6 +1094,9 @@ internal val EN: Map<String, String> = mapOf(
         "people.transferDone" to "Ownership transferred",
         "people.resetCodeTitle" to "One-time reset code",
         "people.resetCodeBody" to "Give this code to the member. They re-join with it and set a new password.",
+        "people.kitPhraseTitle" to "New recovery kit phrase",
+        "people.kitPhraseBody" to "The recovery kit was re-issued after this change. Save the new phrase now; the old one no longer opens the kit.",
+        "people.kitReissueFailed" to "The recovery kit could not be re-issued. Treat the old kit phrase as live until it succeeds.",
 
 
         // §4.8-9 collection CRUD.
