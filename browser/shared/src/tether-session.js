@@ -25,10 +25,12 @@ const FRAME_TIMEOUT_MS = 10_000;
  * `pins` is the persisted tetherPairing.pins record (state, pairing_id_b64,
  * session_rid_b64, phone_ident_b64, phone_static_b64); `relays` is the
  * configured relay URL list; `openRelay(url)` returns a TetherRelay-shaped
- * client; `call(op, payload)` is the wasm bridge.
+ * client; `call(op, payload)` is the wasm bridge; `identSeedB64` is the
+ * pairing identity seed whose signature the phone requires on session
+ * frame 1 (ADR 0114 item 3) before any application frame.
  * Resolves `{ rttMs, pong }` or throws Error("failed").
  */
-export async function runTetherPing({ call, now, pins, relays, openRelay, frameTimeoutMs = FRAME_TIMEOUT_MS }) {
+export async function runTetherPing({ call, now, pins, relays, openRelay, identSeedB64, frameTimeoutMs = FRAME_TIMEOUT_MS }) {
   if (!pins || !Array.isArray(relays) || relays.length === 0) {
     throw new Error("failed");
   }
@@ -51,6 +53,13 @@ export async function runTetherPing({ call, now, pins, relays, openRelay, frameT
       if (phase === "handshake") {
         phase = "session";
         await call("tether_session_recv", { msg_b64: b64 });
+        // Mandatory device-auth frame 1; the phone refuses every
+        // application frame until it lands.
+        if (!identSeedB64) throw new Error("failed");
+        const auth = await call("tether_session_frame1", {
+          ident_seed_b64: identSeedB64,
+        });
+        relay.send(b64ToBytes(auth.frame_b64));
         const ping = await call("tether_session_seal", {
           plaintext_b64: bytesToB64(new TextEncoder().encode(JSON.stringify({ t: "ping", ts: now() }))),
         });

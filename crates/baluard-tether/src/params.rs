@@ -90,6 +90,32 @@ pub fn session_prologue(suite: u8, pairing_id: &[u8; 16], rendezvous_id: &[u8; 1
     out
 }
 
+/// Session transport frame 1 carries exactly `nonce echo ||
+/// signature` (ADR item 3); the signature is Ed25519 for suite 1.
+pub const SESSION_FRAME1_LEN: usize = 32 + 64;
+/// Session msg1 payload: `version || unix-ms` (ADR item 3).
+pub const SESSION_MSG1_LEN: usize = 1 + 8;
+/// Length of the fresh CSPRNG nonce the responder mints into msg2 and
+/// the initiator echoes at counter 0.
+pub const SESSION_NONCE_LEN: usize = 32;
+/// Hard deadline from msg2 to the extension's frame 1 (ADR item 3).
+pub const SESSION_FRAME1_DEADLINE_MS: u64 = 10_000;
+/// Seen-msg1 ephemeral cache window (ADR item 3).
+pub const SESSION_EPHEMERAL_TTL_MS: u64 = 60_000;
+/// Bound on the ephemeral cache so a flood prunes instead of growing.
+pub const SESSION_EPHEMERAL_CACHE_MAX: usize = 256;
+
+/// Session transport frame 1 signature input (ADR item 3): fixed
+/// context, initiator role tag, suite and the Noise handshake hash.
+/// The nonce echo is checked separately against the msg2 payload.
+pub fn session_frame1_sig_input(suite: u8, handshake_hash: &[u8; 32], role: u8) -> Vec<u8> {
+    let mut out = len_prefixed(DEVICE_AUTH_CONTEXT);
+    out.push(role);
+    out.push(suite);
+    out.extend_from_slice(handshake_hash);
+    out
+}
+
 /// Frame 1 signature input (pairing note step 7). `timestamp` rides as
 /// big-endian unix-ms.
 #[allow(clippy::too_many_arguments)]
@@ -245,5 +271,23 @@ mod tests {
         assert_eq!(ack[h + 2], SUITE_V1);
         assert_eq!(ack[h + 3], EXT_ALG_ED25519);
         assert_eq!(ack.len(), h + 4 + 32 + 16 + 32 + 32 + 16 + 16);
+    }
+
+    #[test]
+    fn session_frame1_input_has_exact_layout() {
+        let hash = [5u8; 32];
+        for role in [ROLE_EXTENSION, ROLE_PHONE] {
+            let input = session_frame1_sig_input(SUITE_V1, &hash, role);
+            assert_eq!(input[0], DEVICE_AUTH_CONTEXT.len() as u8);
+            assert_eq!(
+                &input[1..1 + DEVICE_AUTH_CONTEXT.len()],
+                DEVICE_AUTH_CONTEXT
+            );
+            let h = 1 + DEVICE_AUTH_CONTEXT.len();
+            assert_eq!(input[h], role);
+            assert_eq!(input[h + 1], SUITE_V1);
+            assert_eq!(&input[h + 2..h + 34], &hash);
+            assert_eq!(input.len(), h + 34);
+        }
     }
 }

@@ -1403,7 +1403,11 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_answer(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_frame1(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_open(): Int
+
+  external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_request(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobiletether_session_seal(): Int
 
@@ -2315,12 +2319,27 @@ internal object UniffiLib {
   external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_answer(
     `ptr`: Long,
     `msg1`: RustBuffer.ByValue,
+    `nowMs`: Long,
     uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_frame1(
+    `ptr`: Long,
+    `frame`: RustBuffer.ByValue,
+    `nowMs`: Long,
+    uniffi_out_err: Pointer,
+  ): Unit
 
   external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_open(
     `ptr`: Long,
     `frame`: RustBuffer.ByValue,
+    uniffi_out_err: Pointer,
+  ): RustBuffer.ByValue
+
+  external fun uniffi_baluard_uniffi_fn_method_mobiletether_session_request(
+    `ptr`: Long,
+    `plaintext`: RustBuffer.ByValue,
+    `nowMs`: Long,
     uniffi_out_err: Pointer,
   ): RustBuffer.ByValue
 
@@ -3329,10 +3348,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_poll() and 0xFFFF) != 38567) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_answer() and 0xFFFF) != 56520) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_answer() and 0xFFFF) != 57864) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_frame1() and 0xFFFF) != 51623) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_open() and 0xFFFF) != 23014) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_request() and 0xFFFF) != 59858) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_session_seal() and 0xFFFF) != 13333) {
@@ -4999,14 +5024,40 @@ public interface MobileTetherInterface {
    * Answers one extension session handshake with msg2. Each call
    * arms a fresh responder from the per-pairing static, so every
    * Test-connection click and every retried handshake works, and a
-   * junk msg1 cannot wedge later sessions.
+   * junk msg1 cannot wedge later sessions. The replay cache is
+   * pairing-wide, so a replayed msg1 is refused on any session.
    */
-  fun `sessionAnswer`(`msg1`: kotlin.ByteArray): kotlin.ByteArray
+  fun `sessionAnswer`(
+    `msg1`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  ): kotlin.ByteArray
+
+  /**
+   * Verifies the extension's signed transport frame 1 (ADR item 3).
+   * Until this succeeds the session refuses every application frame;
+   * any failure poisons the session and the shell closes the room.
+   */
+  fun `sessionFrame1`(
+    `frame`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  )
 
   /**
    * Opens one sealed frame from the extension.
    */
   fun `sessionOpen`(`frame`: kotlin.ByteArray): kotlin.ByteArray
+
+  /**
+   * Handles one decrypted application frame: the extension's ping
+   * gets its pong, every other plaintext is a tether request that
+   * the gate answers with a sealed status reply (decision 5b
+   * step 1 default-deny; no vault path exists on this surface).
+   * Returns the sealed bytes to put on the relay.
+   */
+  fun `sessionRequest`(
+    `plaintext`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  ): kotlin.ByteArray
 
   /**
    * Seals one application frame for the extension.
@@ -5284,21 +5335,46 @@ open class MobileTether :
    * Answers one extension session handshake with msg2. Each call
    * arms a fresh responder from the per-pairing static, so every
    * Test-connection click and every retried handshake works, and a
-   * junk msg1 cannot wedge later sessions.
+   * junk msg1 cannot wedge later sessions. The replay cache is
+   * pairing-wide, so a replayed msg1 is refused on any session.
    */
   @Throws(TetherException::class)
-  override fun `sessionAnswer`(`msg1`: kotlin.ByteArray): kotlin.ByteArray =
+  override fun `sessionAnswer`(
+    `msg1`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  ): kotlin.ByteArray =
     FfiConverterByteArray.lift(
       callWithHandle {
         uniffiRustCallWithError(TetherException) { _status ->
           UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_answer(
             it,
             FfiConverterByteArray.lower(`msg1`),
+            FfiConverterULong.lower(`nowMs`),
             _status,
           )
         }
       },
     )
+
+  /**
+   * Verifies the extension's signed transport frame 1 (ADR item 3).
+   * Until this succeeds the session refuses every application frame;
+   * any failure poisons the session and the shell closes the room.
+   */
+  @Throws(TetherException::class)
+  override fun `sessionFrame1`(
+    `frame`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  ) = callWithHandle {
+    uniffiRustCallWithError(TetherException) { _status ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_frame1(
+        it,
+        FfiConverterByteArray.lower(`frame`),
+        FfiConverterULong.lower(`nowMs`),
+        _status,
+      )
+    }
+  }
 
   /**
    * Opens one sealed frame from the extension.
@@ -5311,6 +5387,31 @@ open class MobileTether :
           UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_open(
             it,
             FfiConverterByteArray.lower(`frame`),
+            _status,
+          )
+        }
+      },
+    )
+
+  /**
+   * Handles one decrypted application frame: the extension's ping
+   * gets its pong, every other plaintext is a tether request that
+   * the gate answers with a sealed status reply (decision 5b
+   * step 1 default-deny; no vault path exists on this surface).
+   * Returns the sealed bytes to put on the relay.
+   */
+  @Throws(TetherException::class)
+  override fun `sessionRequest`(
+    `plaintext`: kotlin.ByteArray,
+    `nowMs`: kotlin.ULong,
+  ): kotlin.ByteArray =
+    FfiConverterByteArray.lift(
+      callWithHandle {
+        uniffiRustCallWithError(TetherException) { _status ->
+          UniffiLib.uniffi_baluard_uniffi_fn_method_mobiletether_session_request(
+            it,
+            FfiConverterByteArray.lower(`plaintext`),
+            FfiConverterULong.lower(`nowMs`),
             _status,
           )
         }

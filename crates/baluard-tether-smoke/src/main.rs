@@ -109,20 +109,32 @@ async fn run(
             .map_err(|e| SimError::Io(format!("pairing out:{e}")))?;
         std::fs::write(format!("{path}.rid"), base16(pin.session_rid.expose()))
             .map_err(|e| SimError::Io(format!("rid out:{e}")))?;
+        std::fs::write(format!("{path}.extkey"), base16(&pin.ext_key))
+            .map_err(|e| SimError::Io(format!("ext key out:{e}")))?;
+        std::fs::write(format!("{path}.extalg"), format!("{:02x}", pin.ext_alg))
+            .map_err(|e| SimError::Io(format!("ext alg out:{e}")))?;
     }
 
-    // Session phase: answer the extension's NK initiator, then echo
-    // one ping.
+    // Session phase: answer the extension's NK initiator, verify its
+    // signed device-auth frame, then echo one ping.
     let pairing_id: [u8; 16] = *pin.pairing_id.expose();
     let session_rid: [u8; 16] = *pin.session_rid.expose();
     let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-    let mut session = PhoneSession::new(&static_seed, &prologue)
-        .map_err(|e| SimError::Protocol(format!("session:{e}")))?;
+    let mut session = PhoneSession::new(
+        &static_seed,
+        &prologue,
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    )
+    .map_err(|e| SimError::Protocol(format!("session:{e}")))?;
     let session_msg1 = next_binary(&mut rx).await?;
     let msg2 = session
-        .answer(&session_msg1)
+        .answer(&session_msg1, now_ms())
         .map_err(|e| SimError::Protocol(format!("session answer:{e}")))?;
     send(&mut tx, msg2).await?;
+    let auth_frame = next_binary(&mut rx).await?;
+    session
+        .verify_frame1(&auth_frame, now_ms(), pin.ext_alg, &pin.ext_key)
+        .map_err(|e| SimError::Protocol(format!("device auth:{e}")))?;
 
     // Echo session frames until the peer closes; a close right after
     // the handshake is the pairing-only smoke shape and still passes.
@@ -179,8 +191,12 @@ async fn run_resume(args: ResumeArgs, url: &str) -> Result<(), SimError> {
         .try_into()
         .map_err(|_| SimError::Protocol("static len".into()))?;
     let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-    let mut session = PhoneSession::new(&static_seed, &prologue)
-        .map_err(|e| SimError::Protocol(format!("session:{e}")))?;
+    let mut session = PhoneSession::new(
+        &static_seed,
+        &prologue,
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    )
+    .map_err(|e| SimError::Protocol(format!("session:{e}")))?;
 
     let request = url
         .into_client_request()
@@ -193,9 +209,14 @@ async fn run_resume(args: ResumeArgs, url: &str) -> Result<(), SimError> {
 
     let session_msg1 = next_binary(&mut rx).await?;
     let msg2 = session
-        .answer(&session_msg1)
+        .answer(&session_msg1, now_ms())
         .map_err(|e| SimError::Protocol(format!("answer:{e}")))?;
     send(&mut tx, msg2).await?;
+
+    let auth_frame = next_binary(&mut rx).await?;
+    session
+        .verify_frame1(&auth_frame, now_ms(), args.ext_alg, &args.ext_key)
+        .map_err(|e| SimError::Protocol(format!("device auth:{e}")))?;
 
     let ping = next_binary(&mut rx).await?;
     let plaintext = session
@@ -218,6 +239,10 @@ struct ResumeArgs {
     pairing_hex: String,
     rid_hex: String,
     static_hex: String,
+    /// The pinned extension identity (alg byte plus key) the resume
+    /// mode verifies the device-auth frame against.
+    ext_alg: u8,
+    ext_key: Vec<u8>,
 }
 
 fn serde_json_strip_ts(ping_json: &str) -> Option<String> {
@@ -289,10 +314,16 @@ fn main() {
                 let pairing_hex = args.next().unwrap_or_default();
                 let rid_hex = args.next().unwrap_or_default();
                 let static_hex = args.next().unwrap_or_default();
+                let ext_alg_hex = args.next().unwrap_or_default();
+                let ext_key_hex = args.next().unwrap_or_default();
+                let ext_alg = u8::from_str_radix(&ext_alg_hex, 16).unwrap_or(1);
+                let ext_key = hex_decode(&ext_key_hex).unwrap_or_default();
                 resume = Some(ResumeArgs {
                     pairing_hex,
                     rid_hex,
                     static_hex,
+                    ext_alg,
+                    ext_key,
                 });
             }
             other => {
@@ -305,7 +336,9 @@ fn main() {
         Some(u) => u,
         None => {
             eprintln!("usage: phone-sim --qr-hex <hex> --url ws://host:port/p/<rid>");
-            eprintln!("       phone-sim --resume <pair-hex> <rid-hex> <static-hex> --url <url>");
+            eprintln!(
+                "       phone-sim --resume <pair-hex> <rid-hex> <static-hex> <ext-alg-hex> <ext-key-hex> --url <url>"
+            );
             std::process::exit(2);
         }
     };

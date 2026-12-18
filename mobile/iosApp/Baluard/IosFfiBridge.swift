@@ -234,14 +234,40 @@ private final class SwiftTetherWrapper: MobileTetherInterface {
         return BaluardShared.MobileTetherSas(msg3: toKotlinByteArray(r.msg3), sas: r.sas, fingerprint: r.fingerprint)
     }
     func poll(nowMs: UInt64) { try! inner.poll(nowMs: nowMs) }
-    func sessionAnswer(msg1: KotlinByteArray) -> KotlinByteArray {
-        toKotlinByteArray(try! inner.sessionAnswer(msg1: toData(msg1)))
+    // Session failures are normal paths (a junk handshake or a
+    // failed device-auth frame must redial, never trap), so these
+    // three fail soft: an empty frame makes the serve loop's idle or
+    // auth-frame timeout fire and the next dial arms fresh state.
+    // iOS stays out of scope for tether v1 (ADR 0114 decision 1).
+    func sessionAnswer(msg1: KotlinByteArray, nowMs: UInt64) -> KotlinByteArray {
+        guard let r = try? inner.sessionAnswer(msg1: toData(msg1), nowMs: nowMs) else {
+            return KotlinByteArray(size: 0)
+        }
+        return toKotlinByteArray(r)
+    }
+    func sessionFrame1(frame: KotlinByteArray, nowMs: UInt64) {
+        try? inner.sessionFrame1(frame: toData(frame), nowMs: nowMs)
+    }
+    func sessionRequest(plaintext: KotlinByteArray, nowMs: UInt64) -> KotlinByteArray {
+        guard let r = try? inner.sessionRequest(plaintext: toData(plaintext), nowMs: nowMs) else {
+            return KotlinByteArray(size: 0)
+        }
+        return toKotlinByteArray(r)
     }
     func sessionOpen(frame: KotlinByteArray) -> KotlinByteArray {
-        toKotlinByteArray(try! inner.sessionOpen(frame: toData(frame)))
+        // A failed frame 1 poisons the Rust session, so opens return
+        // Phase on the next frame; fail soft (empty) instead of
+        // trapping — the serve loop redials from the timeouts.
+        guard let r = try? inner.sessionOpen(frame: toData(frame)) else {
+            return KotlinByteArray(size: 0)
+        }
+        return toKotlinByteArray(r)
     }
     func sessionSeal(plaintext: KotlinByteArray) -> KotlinByteArray {
-        toKotlinByteArray(try! inner.sessionSeal(plaintext: toData(plaintext)))
+        guard let r = try? inner.sessionSeal(plaintext: toData(plaintext)) else {
+            return KotlinByteArray(size: 0)
+        }
+        return toKotlinByteArray(r)
     }
     func sessionStaticB64() -> String { try! inner.sessionStaticB64() }
 }

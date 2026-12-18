@@ -84,7 +84,7 @@ function drawQr(canvas, qrB64) {
   }
 }
 
-async function getIdentitySeed() {
+export async function getIdentitySeed() {
   const stored = await chrome.storage.local.get([SEED_KEY]);
   if (stored[SEED_KEY]) return stored[SEED_KEY];
   const bytes = new Uint8Array(32);

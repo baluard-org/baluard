@@ -22,6 +22,9 @@ private const val CEREMONY_TTL_MS = 120_000L
 /** How long the phone parks in the session room waiting for a ping. */
 private const val SESSION_IDLE_MS = 30_000L
 
+/** Slightly past the phone's 10 s frame-1 deadline (ADR item 3). */
+private const val AUTH_FRAME_IDLE_MS = 12_000L
+
 fun b64(bytes: ByteArray): String = Base64.encode(bytes)
 
 fun unb64(text: String): ByteArray = Base64.decode(text)
@@ -165,7 +168,17 @@ class TetherPairingFlow(
                     // floor instead of parking the phone at the cap.
                     if (now() - connectedAt > SESSION_IDLE_MS) backoffMs = 1_000L
                     val msg1 = sock.receive(SESSION_IDLE_MS) ?: continue
-                    sock.send(ffi.sessionAnswer(msg1))
+                    sock.send(ffi.sessionAnswer(msg1, now().toULong()))
+                    // The extension's signed device-auth frame must
+                    // arrive before any application frame (ADR 0114
+                    // item 3); a junk or missing frame faults the room
+                    // and the next dial arms a fresh responder.
+                    // The phone's own frame-1 deadline is 10 s; a
+                    // peer that stalls past ~12 s would poison the
+                    // session anyway, so do not hold the room for the
+                    // full idle window.
+                    val authFrame = sock.receive(AUTH_FRAME_IDLE_MS) ?: break
+                    ffi.sessionFrame1(authFrame, now().toULong())
                     if (faults > 0) {
                         faults = 0
                         onFaults(0)
@@ -173,8 +186,11 @@ class TetherPairingFlow(
                     backoffMs = 1_000L
                     while (true) {
                         val frame = sock.receive(SESSION_IDLE_MS) ?: break
+                        // One Rust-side handler per frame: pings echo,
+                        // requests get the gated status reply (5b
+                        // step 1 default-deny; no vault path yet).
                         val plaintext = ffi.sessionOpen(frame)
-                        sock.send(ffi.sessionSeal(echoPong(plaintext.decodeToString()).encodeToByteArray()))
+                        sock.send(ffi.sessionRequest(plaintext, now().toULong()))
                     }
                     break
                 }

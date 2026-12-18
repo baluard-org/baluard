@@ -4,6 +4,7 @@ import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.j
 import { parseRelayList } from "./tether-relay.js";
 import { TetherRelay } from "./tether-relay.js";
 import { runTetherPing } from "./tether-session.js";
+import { getIdentitySeed } from "./pairing.js";
 import { loadWasmCore } from "./wasm-core.js";
 import { supportsDeviceFlow } from "./git-provider.js";
 import { originOf } from "./url.js";
@@ -75,6 +76,7 @@ async function testTetherConnection() {
       pins: record.pins,
       relays,
       openRelay: (url) => new TetherRelay(url),
+      identSeedB64: await getIdentitySeed(),
     });
     setTetherPingState("ok");
   } catch (e) {

@@ -39,8 +39,9 @@ const PINS = {
 const RELAYS = ["wss://relay.example.invalid"];
 
 describe("runTetherPing", () => {
-  it("completes handshake, pings, and reports the pong", async () => {
-    // The simulated phone answers positionally: msg2 after msg1, pong after ping.
+  it("completes handshake, signs frame 1, pings, and reports the pong", async () => {
+    // The simulated phone answers positionally: msg2 after msg1, pong
+    // after the signed device-auth frame 1 plus the ping.
     const MSG2 = new Uint8Array([4, 5, 6]);
     const PONGFRAME = new Uint8Array([7, 8]);
     let relay = null;
@@ -49,12 +50,18 @@ describe("runTetherPing", () => {
       if (n === 2) setTimeout(() => relay.deliver(PONGFRAME), 5);
     });
     let sealCount = 0;
+    let frame1Count = 0;
     const call = async (op, payload) => {
       if (op === "tether_session_init_pins") {
         expect(payload.pins.pairing_id_b64).toBe(PINS.pairing_id_b64);
         return { session_msg1_b64: b64(new Uint8Array([1, 2, 3])) };
       }
       if (op === "tether_session_recv") return { ok: true };
+      if (op === "tether_session_frame1") {
+        frame1Count += 1;
+        expect(payload.ident_seed_b64).toBe("c2VlZA==");
+        return { frame_b64: b64(new Uint8Array([8])) };
+      }
       if (op === "tether_session_seal") {
         sealCount += 1;
         const plain = JSON.parse(new TextDecoder().decode(unb64(payload.plaintext_b64)));
@@ -74,14 +81,37 @@ describe("runTetherPing", () => {
       pins: PINS,
       relays: RELAYS,
       openRelay: () => relay,
+      identSeedB64: "c2VlZA==",
       frameTimeoutMs: 1_000,
     });
     expect(result.pong.t).toBe("pong");
+    expect(frame1Count).toBe(1);
     expect(sealCount).toBe(1);
-    // msg1 then the sealed ping went out over the relay, in order.
-    expect(relay.sent.length).toBe(2);
+    // msg1, the signed device-auth frame, then the sealed ping went
+    // out over the relay, in order.
+    expect(relay.sent.length).toBe(3);
     expect(unb64(b64(relay.sent[0]))).toEqual(new Uint8Array([1, 2, 3]));
-    expect(relay.sent[1]).toEqual(new Uint8Array([9]));
+    expect(relay.sent[1]).toEqual(new Uint8Array([8]));
+    expect(relay.sent[2]).toEqual(new Uint8Array([9]));
+  });
+
+  it("refuses to run without the pairing identity seed", async () => {
+    const relay = fakeRelay((n) => {
+      if (n === 1) setTimeout(() => relay.deliver(new Uint8Array([4])), 5);
+    });
+    await expect(
+      runTetherPing({
+        call: async (op) => {
+          if (op === "tether_session_init_pins") return { session_msg1_b64: b64(new Uint8Array([1])) };
+          if (op === "tether_session_recv") return { ok: true };
+          throw new Error("unexpected " + op);
+        },
+        now: () => 0,
+        pins: PINS,
+        relays: RELAYS,
+        openRelay: () => relay,
+      }),
+    ).rejects.toThrow("failed");
   });
 
   it("rejects expired pins and empty relays without touching the relay", async () => {

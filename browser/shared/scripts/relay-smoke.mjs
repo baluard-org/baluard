@@ -195,6 +195,8 @@ async function main() {
       pairingHex,
       ridHex,
       staticHex,
+      readFileSync(`${staticFile}.extalg`, "utf8").trim(),
+      readFileSync(`${staticFile}.extkey`, "utf8").trim(),
       "--url",
       relayUrlFor(relays[0], ridToB64url(ridHex)),
     ]);
@@ -209,6 +211,7 @@ async function main() {
       pins: pins.pins,
       relays,
       openRelay: (url) => new TetherRelay(url),
+      identSeedB64: b64(identSeed),
       frameTimeoutMs: 15_000,
     });
     console.log("[smoke] popup ping rtt:", pong.rttMs, "ms");

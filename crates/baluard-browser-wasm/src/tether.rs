@@ -15,7 +15,8 @@ use baluard_tether::keys::TetherIdentityKey;
 use baluard_tether::keys::TetherPairingSecret;
 use baluard_tether::params::SUITE_V1;
 use baluard_tether::params::session_prologue;
-use baluard_tether::session::complete_initiator;
+use baluard_tether::params::{ROLE_EXTENSION, SESSION_FRAME1_LEN, session_frame1_sig_input};
+use baluard_tether::session::complete_initiator_ext;
 use baluard_tether::session::session_initiator;
 use serde_json::json;
 use std::cell::RefCell;
@@ -94,6 +95,9 @@ struct TetherState {
     pairing: Option<ExtensionPairing>,
     session_hs: Option<snow::HandshakeState>,
     session: Option<snow::TransportState>,
+    /// Handshake hash plus the responder nonce from msg2; the frame-1
+    /// signature and echo come from here (ADR item 3).
+    session_auth: Option<([u8; 32], [u8; 32])>,
 }
 
 thread_local! {
@@ -221,8 +225,8 @@ pub(crate) fn handle_tether_op(op: &str, req: &serde_json::Value) -> Result<Stri
                     pins.pairing_id.expose(),
                     pins.session_rid.expose(),
                 );
-                let (hs, msg1) =
-                    session_initiator(&pins.phone_static, &prologue).map_err(pairing_err)?;
+                let (hs, msg1) = session_initiator(&pins.phone_static, &prologue, now_of(req)?)
+                    .map_err(pairing_err)?;
                 Ok::<(Vec<u8>, snow::HandshakeState), String>((msg1, hs))
             })?;
             TETHER.with(|cell| {
@@ -245,7 +249,8 @@ pub(crate) fn handle_tether_op(op: &str, req: &serde_json::Value) -> Result<Stri
                 .try_into()
                 .map_err(|_| "phone_static_b64 must be 32 bytes".to_string())?;
             let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-            let (hs, msg1) = session_initiator(&phone_static, &prologue).map_err(pairing_err)?;
+            let (hs, msg1) =
+                session_initiator(&phone_static, &prologue, now_of(req)?).map_err(pairing_err)?;
             TETHER.with(|cell| {
                 cell.borrow_mut().session_hs = Some(hs);
             });
@@ -256,11 +261,47 @@ pub(crate) fn handle_tether_op(op: &str, req: &serde_json::Value) -> Result<Stri
             let hs = TETHER
                 .with(|cell| cell.borrow_mut().session_hs.take())
                 .ok_or("no pending session handshake")?;
-            let transport = complete_initiator(hs, &msg2).map_err(|e| format!("snow:{e}"))?;
+            let (transport, hash, nonce) =
+                complete_initiator_ext(hs, &msg2).map_err(|e| format!("snow:{e}"))?;
             TETHER.with(|cell| {
-                cell.borrow_mut().session = Some(transport);
+                let mut state = cell.borrow_mut();
+                state.session = Some(transport);
+                state.session_auth = Some((hash, nonce));
             });
             Ok(json!({ "ok": true }).to_string())
+        }
+        "tether_session_frame1" => {
+            // Mandatory device-auth frame (ADR item 3): sign the
+            // handshake hash with the pairing identity and echo the
+            // responder nonce at counter 0. The phone refuses every
+            // application frame until this lands.
+            let ident_seed = b64_decode(req, "ident_seed_b64")?;
+            let seed: [u8; 32] = ident_seed
+                .try_into()
+                .map_err(|_| "ident_seed_b64 must be 32 bytes".to_string())?;
+            let ident = TetherIdentityKey::from_seed(seed);
+            TETHER
+                .with(|cell| {
+                    let mut state = cell.borrow_mut();
+                    let (hash, nonce) = state
+                        .session_auth
+                        .as_ref()
+                        .ok_or("no pending session auth")?;
+                    let sig = ident.sign(&session_frame1_sig_input(SUITE_V1, hash, ROLE_EXTENSION));
+                    let mut frame = [0u8; SESSION_FRAME1_LEN];
+                    frame[..32].copy_from_slice(nonce);
+                    frame[32..].copy_from_slice(&sig);
+                    let transport = state.session.as_mut().ok_or("no open session")?;
+                    let mut buf = vec![0u8; SESSION_FRAME1_LEN + 128];
+                    let n = transport
+                        .write_message(&frame, &mut buf)
+                        .map_err(|e| format!("snow:{e}"))?;
+                    // The gate opens only once the frame is actually
+                    // on the wire; a failed write leaves a retry.
+                    state.session_auth = None;
+                    Ok::<Vec<u8>, String>(buf[..n].to_vec())
+                })
+                .map(|sealed| json!({ "frame_b64": b64_encode(&sealed) }).to_string())
         }
         "tether_session_seal" => {
             let plaintext = b64_decode(req, "plaintext_b64")?;
@@ -284,6 +325,11 @@ fn with_session<T>(
 ) -> Result<T, String> {
     TETHER.with(|cell| {
         let mut state = cell.borrow_mut();
+        // Application frames stay gated until frame 1 is signed and
+        // sent (the phone refuses them otherwise).
+        if state.session_auth.is_some() {
+            return Err("session not authenticated".to_string());
+        }
         let session = state.session.as_mut().ok_or("no open session")?;
         f(session)
     })
@@ -320,7 +366,6 @@ mod tests {
     use baluard_tether::ceremony::PhonePairing;
     use baluard_tether::params::session_prologue;
     use baluard_tether::qr::QrPayload;
-    use baluard_tether::session::{complete_responder, session_responder};
 
     const EXT_SEED: [u8; 32] = [0xa5; 32];
     const PHONE_STATIC: [u8; 32] = [0x5a; 32];
@@ -433,11 +478,50 @@ mod tests {
         let init = call("tether_session_init", json!({ "now_ms": now })).unwrap();
         let session_msg1 = unb64(&init, "session_msg1_b64");
 
+        // The phone side is the real PhoneSession so the frame-1 gate
+        // is exercised end to end.
         let prologue =
             session_prologue(SUITE_V1, pin.pairing_id.expose(), pin.session_rid.expose());
-        let responder = session_responder(&PHONE_STATIC, &prologue).unwrap();
-        let (mut pair, _hash) = complete_responder(responder, &session_msg1).unwrap();
-        call("tether_session_recv", json!({ "msg_b64": b64(&pair.msg2) })).unwrap();
+        let mut phone_session = baluard_tether::session::PhoneSession::new(
+            &PHONE_STATIC,
+            &prologue,
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        )
+        .unwrap();
+        let msg2 = phone_session.answer(&session_msg1, now).unwrap();
+        call("tether_session_recv", json!({ "msg_b64": b64(&msg2) })).unwrap();
+
+        // Application frames are refused until frame 1 is signed.
+        assert!(
+            call(
+                "tether_session_seal",
+                json!({ "plaintext_b64": b64(b"get /ciphers") }),
+            )
+            .is_err()
+        );
+
+        let (hash, nonce) = phone_session.pending_auth().unwrap();
+        let sig = TetherIdentityKey::from_seed(EXT_SEED).sign(&session_frame1_sig_input(
+            SUITE_V1,
+            &hash,
+            ROLE_EXTENSION,
+        ));
+        let mut frame1 = [0u8; SESSION_FRAME1_LEN];
+        frame1[..32].copy_from_slice(&nonce);
+        frame1[32..].copy_from_slice(&sig);
+        let sent = call(
+            "tether_session_frame1",
+            json!({ "ident_seed_b64": b64(&EXT_SEED), "now_ms": now + 50 }),
+        )
+        .unwrap();
+        phone_session
+            .verify_frame1(
+                &unb64(&sent, "frame_b64"),
+                now + 60,
+                baluard_tether::params::EXT_ALG_ED25519,
+                &TetherIdentityKey::from_seed(EXT_SEED).public_bytes(),
+            )
+            .unwrap();
 
         let sealed = call(
             "tether_session_seal",
@@ -445,9 +529,10 @@ mod tests {
         )
         .unwrap();
         let frame = unb64(&sealed, "frame_b64");
-        assert_eq!(phone_read(&mut pair, &frame), b"get /ciphers");
+        let opened = phone_session.open(&frame).unwrap();
+        assert_eq!(opened, b"get /ciphers");
 
-        let reply_frame = phone_write(&mut pair, b"rows:[]");
+        let reply_frame = phone_session.seal(b"rows:[]").unwrap();
         let reply = call(
             "tether_session_open",
             json!({ "frame_b64": b64(&reply_frame) }),
@@ -458,23 +543,6 @@ mod tests {
         call("tether_confirm_session", json!({ "now_ms": now })).unwrap();
         let pins = call("tether_pins", json!({ "now_ms": now })).unwrap();
         assert_eq!(pins["pins"]["state"], "final");
-    }
-
-    fn phone_read(pair: &mut baluard_tether::session::TransportStatePair, frame: &[u8]) -> Vec<u8> {
-        let mut buf = vec![0u8; frame.len()];
-        let n = pair.phone.read_message(frame, &mut buf).unwrap();
-        buf.truncate(n);
-        buf
-    }
-
-    fn phone_write(
-        pair: &mut baluard_tether::session::TransportStatePair,
-        plaintext: &[u8],
-    ) -> Vec<u8> {
-        let mut buf = vec![0u8; plaintext.len() + 128];
-        let n = pair.phone.write_message(plaintext, &mut buf).unwrap();
-        buf.truncate(n);
-        buf
     }
 
     #[test]

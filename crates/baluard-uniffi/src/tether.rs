@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex};
 
 use baluard_tether::ceremony::PhonePairing;
 use baluard_tether::params::{SUITE_V1, session_prologue};
+use baluard_tether::request::{
+    GateDecision, REQUEST_MAX_BYTES, RequestGate, RequestStatus, decode_request, encode_reply,
+};
+use baluard_tether::session::ReplayCache;
 use baluard_tether::{PhoneSession, QrPayload, TetherIdentityKey};
 
 /// Record returned by [`MobileTether::begin`].
@@ -65,6 +69,7 @@ fn short_reason(e: &baluard_tether::PairingError) -> String {
         E::TagFailure => "tag".into(),
         E::LengthViolation => "length".into(),
         E::Signature => "signature".into(),
+        E::Replay => "replay".into(),
         E::TimestampSkew => "skew".into(),
         E::TtlExpired => "ttl".into(),
         E::Qr(qr) => format!("qr:{qr}"),
@@ -78,6 +83,17 @@ struct TetherState {
     session: Option<PhoneSession>,
     session_static: Option<[u8; 32]>,
     pin: Option<MobileTetherPin>,
+    /// Seen msg1 ephemerals shared by every responder session of this
+    /// pairing (ADR item 3; a fresh session must not lose the cache).
+    replay_cache: ReplayCache,
+    /// Request gate: single-use ids, bounded pending slots,
+    /// default-deny until the consent surface lands (decision 5b
+    /// step 1).
+    gate: RequestGate,
+}
+
+fn fresh_replay_cache() -> ReplayCache {
+    std::sync::Arc::new(std::sync::Mutex::new(Vec::new()))
 }
 
 /// One phone-side tether pairing. Create a fresh instance per
@@ -98,6 +114,8 @@ impl MobileTether {
                 session: None,
                 session_static: None,
                 pin: None,
+                replay_cache: fresh_replay_cache(),
+                gate: RequestGate::default(),
             }),
         })
     }
@@ -126,6 +144,8 @@ impl MobileTether {
                     pairing_id_b64,
                     session_rid_b64,
                 }),
+                replay_cache: fresh_replay_cache(),
+                gate: RequestGate::default(),
             }),
         }))
     }
@@ -196,6 +216,7 @@ impl MobileTether {
     pub fn on_ack(&self, ack: Vec<u8>, now_ms: u64) -> Result<MobileTetherPin, TetherError> {
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
         use base64::Engine as _;
+
         let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
         let record = {
             let pairing = st.pairing.as_mut().ok_or_else(|| failed("phase"))?;
@@ -224,6 +245,7 @@ impl MobileTether {
     pub fn session_static_b64(&self) -> Result<String, TetherError> {
         let st = self.st.lock().map_err(|_| failed("lock"))?;
         use base64::Engine as _;
+
         st.session_static
             .map(|s| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s))
             .ok_or_else(|| failed("phase"))
@@ -244,21 +266,81 @@ impl MobileTether {
     /// Answers one extension session handshake with msg2. Each call
     /// arms a fresh responder from the per-pairing static, so every
     /// Test-connection click and every retried handshake works, and a
-    /// junk msg1 cannot wedge later sessions.
-    pub fn session_answer(&self, msg1: Vec<u8>) -> Result<Vec<u8>, TetherError> {
+    /// junk msg1 cannot wedge later sessions. The replay cache is
+    /// pairing-wide, so a replayed msg1 is refused on any session.
+    pub fn session_answer(&self, msg1: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, TetherError> {
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
         let pin = st.pin.as_ref().ok_or_else(|| failed("phase"))?;
         let static_key = st.session_static.as_ref().ok_or_else(|| failed("phase"))?;
         let pairing_id: [u8; 16] = b64_bytes(&pin.pairing_id_b64)?;
         let session_rid: [u8; 16] = b64_bytes(&pin.session_rid_b64)?;
         let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-        let mut session =
-            PhoneSession::new(static_key, &prologue).map_err(|e| failed(short_reason(&e)))?;
+        let mut session = PhoneSession::new(static_key, &prologue, st.replay_cache.clone())
+            .map_err(|e| failed(short_reason(&e)))?;
         let msg2 = session
-            .answer(&msg1)
+            .answer(&msg1, now_ms)
             .map_err(|e| failed(short_reason(&e)))?;
         st.session = Some(session);
         Ok(msg2)
+    }
+
+    /// Verifies the extension's signed transport frame 1 (ADR item 3).
+    /// Until this succeeds the session refuses every application frame;
+    /// any failure poisons the session and the shell closes the room.
+    pub fn session_frame1(&self, frame: Vec<u8>, now_ms: u64) -> Result<(), TetherError> {
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        let (ext_alg, ext_key) = match st.pin.as_ref() {
+            Some(p) => (p.ext_alg, p.ext_key.clone()),
+            None => return Err(failed("phase")),
+        };
+        st.session
+            .as_mut()
+            .ok_or_else(|| failed("phase"))?
+            .verify_frame1(&frame, now_ms, ext_alg, &ext_key)
+            .map_err(|e| failed(short_reason(&e)))
+    }
+
+    /// Handles one decrypted application frame: the extension's ping
+    /// gets its pong, every other plaintext is a tether request that
+    /// the gate answers with a sealed status reply (decision 5b
+    /// step 1 default-deny; no vault path exists on this surface).
+    /// Returns the sealed bytes to put on the relay.
+    pub fn session_request(&self, plaintext: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, TetherError> {
+        // The ping contract predates the envelope: echo the ts.
+        if plaintext.starts_with(b"{")
+            && let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&plaintext)
+            && msg.get("t").and_then(|t| t.as_str()) == Some("ping")
+        {
+            let ts = msg.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+            let pong = format!(r#"{{"t":"pong","ts":{ts}}}"#);
+            return self.session_seal(pong.into_bytes());
+        }
+        if plaintext.len() > REQUEST_MAX_BYTES {
+            let id = [0u8; 16];
+            let reply = encode_reply(&id, RequestStatus::Bad);
+            return self.session_seal(reply);
+        }
+        let (id, status) = match decode_request(&plaintext) {
+            Ok(req) => {
+                let decision = self
+                    .st
+                    .lock()
+                    .map_err(|_| failed("lock"))?
+                    .gate
+                    .admit(&req, now_ms);
+                let st = match decision {
+                    GateDecision::Reject(status) => status,
+                    // Unreachable in wave 1 (the gate takes no
+                    // pending slot while consent is inactive); step 3
+                    // replaces this arm with the prompt flow.
+                    GateDecision::NeedConsent { .. } => RequestStatus::Blocked,
+                };
+                (req.id, st)
+            }
+            Err(_) => ([0u8; 16], RequestStatus::Bad),
+        };
+        let reply = encode_reply(&id, status);
+        self.session_seal(reply)
     }
 
     /// Seals one application frame for the extension.
@@ -284,6 +366,7 @@ impl MobileTether {
 
 fn b64_bytes(s: &str) -> Result<[u8; 16], TetherError> {
     use base64::Engine as _;
+
     let v = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s)
         .map_err(|e| failed(format!("b64:{e}")))?;
@@ -292,6 +375,7 @@ fn b64_bytes(s: &str) -> Result<[u8; 16], TetherError> {
 
 fn b64_bytes_32(s: &str) -> Result<[u8; 32], TetherError> {
     use base64::Engine as _;
+
     let v = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s)
         .map_err(|e| failed(format!("b64:{e}")))?;
@@ -307,58 +391,46 @@ mod tests {
     use baluard_tether::{CeremonyRid, TetherPairingSecret};
     use base64::Engine as _;
 
+    /// Real unix-ms scale so the session msg1 skew checks hold.
+    const SESSION_NOW: u64 = 1_800_000_000_000;
+
+    /// Drives the extension side to a verified session: msg1 out, msg2
+    /// back, signed frame 1 to the phone. Returns the extension
+    /// transport ready for application frames.
+    fn ext_open_session(
+        phone: &MobileTether,
+        ext: &mut ExtensionPairing,
+        pin: &MobileTetherPin,
+        ext_ident: &TetherIdentityKey,
+    ) -> snow::TransportState {
+        let (hs, msg1) = ext_session_msg1(ext, pin);
+        let msg2 = phone.session_answer(msg1, SESSION_NOW).unwrap();
+        let (mut transport, hash, nonce) =
+            baluard_tether::session::complete_initiator_ext(hs, &msg2).unwrap();
+        let sig = ext_ident.sign(&baluard_tether::params::session_frame1_sig_input(
+            SUITE_V1,
+            &hash,
+            baluard_tether::params::ROLE_EXTENSION,
+        ));
+        let mut frame = [0u8; baluard_tether::params::SESSION_FRAME1_LEN];
+        frame[..32].copy_from_slice(&nonce);
+        frame[32..].copy_from_slice(&sig);
+        let mut sealed = vec![0u8; 256];
+        let n = transport.write_message(&frame, &mut sealed).unwrap();
+        phone
+            .session_frame1(sealed[..n].to_vec(), SESSION_NOW + 100)
+            .unwrap();
+        transport
+    }
+
     #[test]
     fn phone_object_pairs_and_sessions_against_an_extension() {
-        let ext_ident = TetherIdentityKey::from_seed(std::array::from_fn(|i| (i * 7) as u8));
-        let (mut ext, qr) = ExtensionPairing::begin(
-            CeremonyRid::new([0x11; 16]),
-            TetherPairingSecret::new([0x22; 16]),
-            vec!["wss://relay.example.invalid".into()],
-            ext_ident,
-            1_000,
-        )
-        .unwrap();
-        let qr_bytes = qr.encode().unwrap();
-
-        let phone = MobileTether::new();
-        let begin = phone.begin(qr_bytes, 1_100).unwrap();
-        assert_eq!(
-            begin.relays,
-            vec!["wss://relay.example.invalid".to_string()]
-        );
-        let msg2 = ext.on_msg1(&begin.msg1, 1_200).unwrap();
-
-        let sas = phone.on_msg2(msg2, 1_300).unwrap();
-        ext.on_msg3(&sas.msg3, 1_400).unwrap();
-
-        let f1 = phone.frame1(1_450).unwrap();
-        let prompt = ext.on_frame1(&f1, 1_500).unwrap();
-        assert_eq!(prompt.digits, sas.sas);
-
-        let approval = phone.confirm(1_600).unwrap();
-        assert!(ext.on_approval(&approval, 1_650).unwrap().is_none());
-        let ack = ext.on_user_confirmed(1_700).unwrap().unwrap();
-        let pin = phone.on_ack(ack, 1_800).unwrap();
-        assert_eq!(pin.pairing_id_b64.len(), 22);
-        assert!(phone.is_paired());
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
 
         // NK session over the phone's per-pairing static, exactly the
-        // relay choreography the shells drive.
-        let ext_pins = ext.pins().expect("extension pins committed");
-        let pairing_id: [u8; 16] = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(&pin.pairing_id_b64)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let session_rid: [u8; 16] = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(&pin.session_rid_b64)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-        let (hs, msg1) = session_initiator(&ext_pins.phone_static, &prologue).unwrap();
-        let msg2 = phone.session_answer(msg1).unwrap();
-        let mut ext_transport = baluard_tether::session::complete_initiator(hs, &msg2).unwrap();
+        // relay choreography the shells drive: msg1 out, msg2 back,
+        // signed frame 1, then application frames.
+        let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
 
         let mut sealed = vec![0u8; 128];
         let n = ext_transport.write_message(b"ping", &mut sealed).unwrap();
@@ -371,6 +443,51 @@ mod tests {
     }
 
     #[test]
+    fn session_request_answers_ping_and_denies_the_rest() {
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
+        let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
+
+        // The ping contract rides the same surface: the phone seals
+        // the pong, the extension opens it.
+        let pong = phone
+            .session_request(br#"{"t":"ping","ts":42}"#.to_vec(), SESSION_NOW)
+            .unwrap();
+        let mut buf = vec![0u8; 256];
+        let n = ext_transport.read_message(&pong, &mut buf).unwrap();
+        assert_eq!(&buf[..n], br#"{"t":"pong","ts":42}"#);
+
+        // A default-deny request gets a sealed status reply whose id
+        // echoes the request's.
+        let mut wire = Vec::new();
+        {
+            use baluard_tether::cbor::{write_bytes, write_map_header, write_text, write_uint};
+            write_map_header(&mut wire, 6);
+            write_text(&mut wire, "t");
+            write_text(&mut wire, "req");
+            write_text(&mut wire, "v");
+            write_uint(&mut wire, 1);
+            write_text(&mut wire, "id");
+            write_bytes(&mut wire, &[0xAB; 16]);
+            write_text(&mut wire, "ts_ms");
+            write_uint(&mut wire, SESSION_NOW - 1_000);
+            write_text(&mut wire, "action");
+            write_text(&mut wire, "vault.get");
+            write_text(&mut wire, "deadline_ms");
+            write_uint(&mut wire, 10_000);
+        }
+        let reply = phone.session_request(wire, SESSION_NOW).unwrap();
+        let n = ext_transport.read_message(&reply, &mut buf).unwrap();
+        let decoded = baluard_tether::request::decode_reply_status(&buf[..n]).unwrap();
+        assert_eq!(
+            decoded,
+            (
+                [0xABu8; 16],
+                baluard_tether::request::RequestStatus::Blocked
+            )
+        );
+    }
+
+    #[test]
     fn phone_object_refuses_work_outside_the_ceremony() {
         let phone = MobileTether::new();
         assert!(phone.frame1(1).is_err());
@@ -379,18 +496,20 @@ mod tests {
         assert!(!phone.is_paired());
     }
 
-    /// Drives the full ceremony and returns (phone, ext, pin).
+    /// Drives the full ceremony and returns (phone, ext, pin, the
+    /// extension identity used, for session frame-1 signing).
     fn paired_pair() -> (
         std::sync::Arc<MobileTether>,
         ExtensionPairing,
         MobileTetherPin,
+        TetherIdentityKey,
     ) {
         let ext_ident = TetherIdentityKey::from_seed(std::array::from_fn(|i| (i * 7) as u8));
         let (mut ext, qr) = ExtensionPairing::begin(
             CeremonyRid::new([0x11; 16]),
             TetherPairingSecret::new([0x22; 16]),
             vec!["wss://relay.example.invalid".into()],
-            ext_ident,
+            ext_ident.clone(),
             1_000,
         )
         .unwrap();
@@ -406,7 +525,7 @@ mod tests {
         assert!(ext.on_approval(&approval, 1_650).unwrap().is_none());
         let ack = ext.on_user_confirmed(1_700).unwrap().unwrap();
         let pin = phone.on_ack(ack, 1_800).unwrap();
-        (phone, ext, pin)
+        (phone, ext, pin, ext_ident)
     }
 
     fn ext_session_msg1(
@@ -425,7 +544,7 @@ mod tests {
             .try_into()
             .unwrap();
         let prologue = session_prologue(SUITE_V1, &pairing_id, &session_rid);
-        session_initiator(&pins.phone_static, &prologue).unwrap()
+        session_initiator(&pins.phone_static, &prologue, SESSION_NOW).unwrap()
     }
 
     /// R5/B2: a second session handshake must work, and a junk msg1
@@ -433,12 +552,10 @@ mod tests {
     /// once, so one bad frame killed sessions forever).
     #[test]
     fn phone_answers_multiple_session_handshakes_and_survives_junk() {
-        let (phone, ext, pin) = paired_pair();
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
 
         // First session: normal ping/pong.
-        let (hs, msg1) = ext_session_msg1(&ext, &pin);
-        let msg2 = phone.session_answer(msg1).unwrap();
-        let mut ext_transport = baluard_tether::session::complete_initiator(hs, &msg2).unwrap();
+        let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
         let mut sealed = vec![0u8; 128];
         let n = ext_transport.write_message(b"ping", &mut sealed).unwrap();
         assert_eq!(phone.session_open(sealed[..n].to_vec()).unwrap(), b"ping");
@@ -452,10 +569,10 @@ mod tests {
         // responder once, so one bad frame wedged sessions forever).
         let (_hs3, mut msg1c) = ext_session_msg1(&ext, &pin);
         msg1c[7] ^= 0xFF;
-        assert!(phone.session_answer(msg1c).is_err());
-        let (hs4, msg1d) = ext_session_msg1(&ext, &pin);
-        let msg2d = phone.session_answer(msg1d).unwrap();
-        let mut t4 = baluard_tether::session::complete_initiator(hs4, &msg2d).unwrap();
+        assert!(phone.session_answer(msg1c, SESSION_NOW).is_err());
+
+        // Fresh handshake after the junk: the frame-1 gate applies.
+        let mut t4 = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
         let mut sealed4 = vec![0u8; 128];
         let n4 = t4.write_message(b"after junk", &mut sealed4).unwrap();
         assert_eq!(
@@ -463,10 +580,9 @@ mod tests {
             b"after junk"
         );
 
-        // Second full Test-connection click: fresh handshake, fresh state.
-        let (hs2, msg1b) = ext_session_msg1(&ext, &pin);
-        let msg2b = phone.session_answer(msg1b).unwrap();
-        let mut t2 = baluard_tether::session::complete_initiator(hs2, &msg2b).unwrap();
+        // Second full Test-connection click: fresh handshake, fresh
+        // state.
+        let mut t2 = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
         let mut sealed2 = vec![0u8; 128];
         let n2 = t2.write_message(b"ping2", &mut sealed2).unwrap();
         assert_eq!(
@@ -480,7 +596,7 @@ mod tests {
     /// session-capable object from prefs alone.
     #[test]
     fn pin_carries_session_static_and_resume_answers_sessions() {
-        let (phone, ext, pin) = paired_pair();
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
         let static_b64 = phone.session_static_b64().unwrap();
         assert_eq!(static_b64.len(), 43); // 32 bytes url-safe b64
         // The record carries only public ids; the static is not a field.
@@ -505,9 +621,7 @@ mod tests {
         .unwrap();
         assert!(resumed.is_paired());
 
-        let (hs, msg1) = ext_session_msg1(&ext, &pin);
-        let msg2 = resumed.session_answer(msg1).unwrap();
-        let mut ext_transport = baluard_tether::session::complete_initiator(hs, &msg2).unwrap();
+        let mut ext_transport = ext_open_session(&resumed, &mut ext, &pin, &ext_ident);
         let mut sealed = vec![0u8; 128];
         let n = ext_transport
             .write_message(b"late ping", &mut sealed)

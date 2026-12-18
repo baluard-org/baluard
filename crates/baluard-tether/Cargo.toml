@@ -25,3 +25,7 @@ workspace = true
 # rand_core_06 and snow land on the same import with no JS bindings.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["custom"] }
+
+[dev-dependencies]
+# Drift guard: the request class table must cover the bridge allowlist.
+baluard-core = { path = "../baluard-core" }

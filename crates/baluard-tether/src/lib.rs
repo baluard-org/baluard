@@ -18,6 +18,7 @@ pub mod handshake;
 pub mod keys;
 pub mod params;
 pub mod qr;
+pub mod request;
 pub mod sas;
 pub mod session;
 
@@ -25,7 +26,7 @@ pub use ceremony::{ExtensionPins, PhonePin, PinState, SasPrompt};
 pub use keys::{CeremonyRid, PairingId, SessionRid};
 pub use keys::{PairingError, TetherIdentityKey, TetherPairingSecret};
 pub use qr::{MAX_QR_BYTES, MAX_RELAY_URL, QrError, QrPayload};
-pub use session::{PhoneSession, session_initiator};
+pub use session::{PhoneSession, ReplayCache, session_initiator};
 
 use rand_core_06::{OsRng, RngCore};
 

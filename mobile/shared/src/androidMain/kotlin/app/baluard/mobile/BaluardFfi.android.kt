@@ -298,8 +298,10 @@ actual class MobileTether(internal val inner: UniffiMobileTether) : MobileTether
     actual override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin = mapUniffiErrors { inner.onAck(ack, nowMs).toCommon() }
     actual override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas = mapUniffiErrors { inner.onMsg2(msg2, nowMs).toCommon() }
     actual override fun poll(nowMs: kotlin.ULong) = mapUniffiErrors { inner.poll(nowMs) }
-    actual override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionAnswer(msg1) }
+    actual override fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.sessionAnswer(msg1, nowMs) }
+    actual override fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong) = mapUniffiErrors { inner.sessionFrame1(frame, nowMs) }
     actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionOpen(frame) }
+    actual override fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.sessionRequest(plaintext, nowMs) }
     actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionSeal(plaintext) }
     actual override fun sessionStaticB64(): kotlin.String = mapUniffiErrors { inner.sessionStaticB64() }
     actual override fun close() = inner.close()

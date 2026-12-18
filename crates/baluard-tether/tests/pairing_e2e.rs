@@ -115,27 +115,43 @@ fn full_pairing_happy_path_with_pins_and_nk_session() {
     );
 
     // Step 10: the NK session runs over the pinned statics with the
-    // approval-carried ids in the prologue. The extension initiates.
+    // approval-carried ids in the prologue. The extension initiates and
+    // MUST prove its identity with signed frame 1 before any
+    // application frame (ADR item 3).
     let prologue = session_prologue(SUITE_V1, pin.pairing_id.expose(), pin.session_rid.expose());
-    let (mut initiator, msg1) = session::session_initiator(&pins_static, &prologue).unwrap();
-    let responder_hs = session::session_responder(&PHONE_STATIC, &prologue).unwrap();
-
+    let (initiator, msg1) = session::session_initiator(&pins_static, &prologue, now + 200).unwrap();
+    let mut phone_session = session::PhoneSession::new(
+        &PHONE_STATIC,
+        &prologue,
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    )
+    .unwrap();
+    let msg2 = phone_session.answer(&msg1, now + 200).unwrap();
+    let (mut initiator, hash, nonce) = session::complete_initiator_ext(initiator, &msg2).unwrap();
+    let sig = ext_identity().sign(&baluard_tether::params::session_frame1_sig_input(
+        SUITE_V1,
+        &hash,
+        baluard_tether::params::ROLE_EXTENSION,
+    ));
+    let mut frame1 = [0u8; baluard_tether::params::SESSION_FRAME1_LEN];
+    frame1[..32].copy_from_slice(&nonce);
+    frame1[32..].copy_from_slice(&sig);
     let mut buf = vec![0u8; 65535];
-    let mut responder_hs = responder_hs;
-    responder_hs.read_message(&msg1, &mut buf).unwrap();
-    let m2 = responder_hs.write_message(&[], &mut buf).unwrap();
-    let msg2 = buf[..m2].to_vec();
-    let mut responder = responder_hs.into_transport_mode().unwrap();
-    let mut initiator = initiator
-        .read_message(&msg2, &mut buf)
-        .and_then(|_| initiator.into_transport_mode())
+    let out = initiator.write_message(&frame1, &mut buf).unwrap();
+    phone_session
+        .verify_frame1(
+            &buf[..out],
+            now + 210,
+            EXT_ALG_ED25519,
+            &ext_identity().public_bytes(),
+        )
         .unwrap();
+
     let out = initiator.write_message(b"open", &mut buf).unwrap();
     let open_wire = buf[..out].to_vec();
-    let n = responder.read_message(&open_wire, &mut buf).unwrap();
-    assert_eq!(&buf[..n], b"open");
-    let out = responder.write_message(b"ok", &mut buf).unwrap();
-    let ok_wire = buf[..out].to_vec();
+    let opened = phone_session.open(&open_wire).unwrap();
+    assert_eq!(opened, b"open");
+    let ok_wire = phone_session.seal(b"ok").unwrap();
     let n = initiator.read_message(&ok_wire, &mut buf).unwrap();
     assert_eq!(&buf[..n], b"ok");
 

@@ -213,8 +213,10 @@ interface MobileTetherInterface {
     fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
     fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
     fun poll(nowMs: kotlin.ULong)
-    fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
+    fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
+    fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong)
     fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
+    fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
     fun sessionStaticB64(): kotlin.String
 }
@@ -425,8 +427,10 @@ expect class MobileTether : MobileTetherInterface {
     override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
     override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
     override fun poll(nowMs: kotlin.ULong)
-    override fun sessionAnswer(msg1: kotlin.ByteArray): kotlin.ByteArray
+    override fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
+    override fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong)
     override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
+    override fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
     override fun sessionStaticB64(): kotlin.String
     fun close()

@@ -24,6 +24,9 @@ pub enum PairingError {
     LengthViolation,
     /// A frame signature failed verification.
     Signature,
+    /// A session msg1 replayed an ephemeral still inside the cache
+    /// window (ADR item 3).
+    Replay,
     /// A frame-1 timestamp fell outside the allowed skew.
     TimestampSkew,
     /// The ceremony TTL expired; the record is terminal.
@@ -44,6 +47,7 @@ impl std::fmt::Display for PairingError {
             PairingError::TagFailure => write!(f, "handshake tag check failed"),
             PairingError::LengthViolation => write!(f, "wrong frame or payload length"),
             PairingError::Signature => write!(f, "frame signature verification failed"),
+            PairingError::Replay => write!(f, "handshake replayed a cached ephemeral"),
             PairingError::TimestampSkew => write!(f, "frame timestamp outside the skew"),
             PairingError::TtlExpired => write!(f, "ceremony ttl expired"),
             PairingError::Qr(e) => write!(f, "qr payload rejected: {e}"),
