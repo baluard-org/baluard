@@ -388,18 +388,58 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
     //     a page URL (the inline-fill flow includes it). The hostname
     //     matcher is the SAME one bridge.match uses, so a credential stored
     //     for one site cannot be fetched for a lookalike/downgraded page.
-    //     Requests without a URL (popup, extension-owned UI) are allowed;
-    //     URI-less ciphers stay fillable from the popup (user picked them)
-    //     and are logged.
-    if (req.action.as_str() == "vault.get" || req.action.as_str() == "cipher.totp_code")
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload)
-        && let Some(url) = v.get("url").and_then(|x| x.as_str())
-        && !url.is_empty()
-    {
-        let action = req.action.clone();
-        if let Err(reason) = bridge_read_matches_page(&state, &v, url).await {
-            log::warn!("[daemon] bridge {action} denied: {reason}");
-            return err_response(format!("bridge read refused: {reason}"));
+    //     BL0131: a read WITHOUT a URL is honored only for an id the daemon
+    //     surfaced to this pairing (bridge.search or bridge.match rows),
+    //     so an entry-by-entry sweep from a compromised extension cannot
+    //     skip the origin binding by omitting the URL.
+    if req.action.as_str() == "vault.get" || req.action.as_str() == "cipher.totp_code" {
+        // The wire routes accept a bare-id payload (no JSON object) for
+        // both reads; fall back to the raw trimmed payload as the id so
+        // that form cannot skip the binding below.
+        let (v, bare_id) = match serde_json::from_str::<serde_json::Value>(&req.payload) {
+            Ok(v) => (v, None),
+            Err(_) => (
+                serde_json::Value::Null,
+                Some(req.payload.trim().to_string()),
+            ),
+        };
+        let url = v.get("url").and_then(|x| x.as_str()).unwrap_or("");
+        if !url.is_empty() {
+            let action = req.action.clone();
+            if let Err(reason) = bridge_read_matches_page(&state, &v, url).await {
+                log::warn!("[daemon] bridge {action} denied: {reason}");
+                return err_response(format!("bridge read refused: {reason}"));
+            }
+        } else {
+            // A slug-scoped request already passed the 4b surfaced-id
+            // binding against its own vault; do not demand the active
+            // slug here.
+            let foreign_slug = v
+                .get("vault_slug")
+                .and_then(|x| x.as_str())
+                .map(|s| !s.is_empty() && s != active_slug)
+                .unwrap_or(false);
+            let id = bare_id
+                .or_else(|| v.get("id").and_then(|x| x.as_str()).map(String::from))
+                .unwrap_or_default();
+            if !id.is_empty() && !foreign_slug {
+                let surfaced = host
+                    .bridge()
+                    .read()
+                    .await
+                    .search_hit_slug(&pairing_id, &id)
+                    .is_some_and(|s| s == active_slug);
+                if !surfaced {
+                    log::warn!(
+                        "[daemon] bridge {}: id {} was not surfaced to this pairing",
+                        req.action,
+                        id
+                    );
+                    return err_response(
+                        "bridge reads without a page URL are limited to entries the desktop surfaced",
+                    );
+                }
+            }
         }
     }
 
@@ -1286,8 +1326,9 @@ pub async fn handle_bridge_search(
         ));
         matches.push(meta);
     }
-    // Popup-picked foreign reads (no page URL) are only honored for ids the
-    // daemon itself surfaced in this search window.
+    // Popup-picked reads without a page URL are only honored for ids the
+    // daemon itself surfaced (BL0131): bridge.search rows and bridge.match
+    // rows share this memory, and the latest surfaced set supersedes.
     host.bridge()
         .write()
         .await
@@ -2531,9 +2572,62 @@ mod mobile_dispatcher_tests {
     }
 
     #[tokio::test]
+    async fn bare_id_no_url_read_is_bound_bl0131() {
+        let sb = crate::test_support::lock_env();
+        let (host, id) = paired_vault(&sb).await;
+        let stub = StubDispatcher::new();
+        // The bare-id payload form (no JSON object) must hit the same
+        // surfaced-id binding as the object form.
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "cipher.totp_code".into(),
+                payload: "3f2b1c9e-0000-4000-8000-000000000001".into(),
+                ..Default::default()
+            },
+            &host,
+            id.clone(),
+            &stub,
+        )
+        .await;
+        assert!(!resp.success, "unsurfaced bare id must be refused");
+        assert_eq!(stub.count(), 0);
+        // Surfaced, the request reaches the dispatcher.
+        host.bridge().write().await.record_search_hits(
+            &id,
+            vec![(
+                "3f2b1c9e-0000-4000-8000-000000000001".to_string(),
+                "t".to_string(),
+            )],
+        );
+        let resp = route_bridge_request(
+            GatewayRequest {
+                action: "cipher.totp_code".into(),
+                payload: "3f2b1c9e-0000-4000-8000-000000000001".into(),
+                ..Default::default()
+            },
+            &host,
+            id,
+            &stub,
+        )
+        .await;
+        assert!(
+            resp.success,
+            "surfaced bare id refused: {}",
+            resp.error_message
+        );
+        assert_eq!(stub.count(), 1);
+    }
+
+    #[tokio::test]
     async fn vault_get_reaches_dispatcher_and_strips_session_token() {
         let sb = crate::test_support::lock_env();
         let (host, id) = paired_vault(&sb).await;
+        // BL0131: a no-URL read must name a surfaced id; "x" is the
+        // dispatcher-reach probe, so surface it first.
+        host.bridge()
+            .write()
+            .await
+            .record_search_hits(&id, vec![("x".to_string(), "t".to_string())]);
         let stub = StubDispatcher::new();
         let resp = route_bridge_request(
             GatewayRequest {

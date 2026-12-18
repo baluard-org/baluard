@@ -1449,6 +1449,8 @@
     "createEditors": "Editors too",
     "pendingTitle": "Waiting for approval",
     "pendingItem": "{have} of {need} approvals",
+    "pendingConfirmTitle": "Confirm approval",
+    "pendingConfirmBody": "Approve {op} for {name}? This grants owner rights to {name}.",
     "opRotate": "Key rotation",
     "opRemove": "Member removal",
     "opTransfer": "Ownership transfer",

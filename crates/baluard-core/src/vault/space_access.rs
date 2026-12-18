@@ -3016,12 +3016,7 @@ impl<'a> SpaceAccessView<'a> {
 
         let mut xb = x25519_secret.to_bytes();
         let mut eb = ed25519_signing.to_bytes();
-        let inner = super::device_privkey::privkey_json_zeroized(
-            device_id,
-            &xb,
-            &eb,
-            &hybrid_seed,
-        );
+        let inner = super::device_privkey::privkey_json_zeroized(device_id, &xb, &eb, &hybrid_seed);
         zeroize::Zeroize::zeroize(&mut xb);
         zeroize::Zeroize::zeroize(&mut eb);
 
@@ -3035,7 +3030,7 @@ impl<'a> SpaceAccessView<'a> {
         let kit_signer = crate::vault::recovery_kit::kit_signing_key(&kit_phrase);
         let mut signer_bytes = kit_signer.to_bytes();
         let mut rs_value = serde_json::json!({
-            "ed25519_private": hex::encode(&signer_bytes),
+            "ed25519_private": hex::encode(signer_bytes),
         });
         zeroize::Zeroize::zeroize(&mut signer_bytes);
         // Zeroizing on the String: every error return between here and

@@ -2,7 +2,10 @@
 //!
 //! Lets a paired browser extension (via the `baluard-nmh` native-messaging host
 //! proxy) read/write a narrow allowlist of vault actions without ever seeing
-//! the master password or the per-vault session token.
+//! the per-vault session token. The one deliberate exception is the
+//! passkey.verify route, where the extension relays a master password the
+//! user typed into its own popout (rate-capped, documented in the security
+//! white paper).
 //!
 //! See `docs/adr/0092-browser-extension.md` for the full design (Decisions 1-25).
 //!

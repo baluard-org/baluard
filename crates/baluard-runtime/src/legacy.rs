@@ -267,9 +267,7 @@ pub async fn open_contact_view(
         let ek = zeroize::Zeroizing::new({
             if ek_raw.len() != 32 {
                 zeroize::Zeroize::zeroize(&mut *ek_raw);
-                return Err(
-                    VaultError::Corrupt("kit escrow key is not 32 bytes".into()).into(),
-                );
+                return Err(VaultError::Corrupt("kit escrow key is not 32 bytes".into()).into());
             }
             let mut a = [0u8; 32];
             a.copy_from_slice(ek_raw.as_slice());

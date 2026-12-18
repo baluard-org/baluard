@@ -1214,6 +1214,8 @@ internal val EN: Map<String, String> = mapOf(
     "space.createEditors" to "Editors too",
     "space.pendingTitle" to "Waiting for approval",
     "space.pendingItem" to "{0} of {1} approvals",
+    "space.pendingConfirmTitle" to "Confirm approval",
+    "space.pendingConfirmBody" to "Approve {0} for {1}? This grants owner rights to {1}.",
     "space.opRotate" to "Key rotation",
     "space.opRemove" to "Member removal",
     "space.opTransfer" to "Ownership transfer",

@@ -1449,6 +1449,8 @@
     "createEditors": "Editores también",
     "pendingTitle": "Esperando aprobación",
     "pendingItem": "{have} de {need} aprobaciones",
+    "pendingConfirmTitle": "Confirmar aprobación",
+    "pendingConfirmBody": "¿Aprobar {op} para {name}? Esto otorga derechos de propietario a {name}.",
     "opRotate": "Rotación de clave",
     "opRemove": "Eliminación de miembro",
     "opTransfer": "Transferencia de propiedad",

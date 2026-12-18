@@ -13,7 +13,8 @@ use std::sync::Arc;
 use baluard_core::bridge::pairing::{PairingEntry, PairingFile, PairingId, PairingSecret};
 use baluard_core::bridge::token::{
     BRIDGE_SEARCH_HIT_MEMORY, BridgeTokenEntry, MATCH_RATE_LIMIT_PER_MINUTE,
-    READ_RATE_LIMIT_PER_MINUTE, READ_RATE_WINDOW_SECONDS, is_allowed,
+    READ_RATE_LIMIT_PER_DAY, READ_RATE_LIMIT_PER_MINUTE, READ_RATE_WINDOW_DAY_SECONDS,
+    READ_RATE_WINDOW_SECONDS, is_allowed,
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
@@ -428,6 +429,19 @@ impl BridgeRegistry {
             entry.window_started_at = now;
             entry.reads_in_window = 0;
         }
+        // Rolling 24 h ceiling (BL0131): drop stamps older than a day,
+        // then charge this read. Revokes when the day is full.
+        while entry
+            .read_stamps
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) > READ_RATE_WINDOW_DAY_SECONDS)
+        {
+            entry.read_stamps.pop_front();
+        }
+        entry.read_stamps.push_back(now);
+        if entry.read_stamps.len() > READ_RATE_LIMIT_PER_DAY as usize {
+            return false;
+        }
         entry.reads_in_window = entry.reads_in_window.saturating_add(1);
         entry.reads_in_window <= READ_RATE_LIMIT_PER_MINUTE
     }
@@ -453,15 +467,24 @@ impl BridgeRegistry {
         is_allowed(action)
     }
 
-    /// Replace a pairing's remembered search hits (cipher id -> vault slug).
-    /// One search window supersedes the previous set entirely.
+    /// Merge surfaced ids (cipher id -> vault slug) into the pairing's
+    /// memory. Search and match rows share one set so a popup flow that
+    /// mixes both keeps every row it showed; the oldest entries evict at
+    /// [BRIDGE_SEARCH_HIT_MEMORY].
     pub fn record_search_hits(&mut self, pairing_id: &PairingId, hits: Vec<(String, String)>) {
         let Some(entry) = self.tokens.get_mut(pairing_id) else {
             return;
         };
-        entry.search_hits.clear();
-        for (id, slug) in hits.into_iter().take(BRIDGE_SEARCH_HIT_MEMORY) {
+        for (id, slug) in hits {
+            if !entry.search_hits.contains_key(&id) {
+                entry.hit_order.push_back(id.clone());
+            }
             entry.search_hits.insert(id, slug);
+        }
+        while entry.search_hits.len() > BRIDGE_SEARCH_HIT_MEMORY
+            && let Some(old) = entry.hit_order.pop_front()
+        {
+            entry.search_hits.remove(&old);
         }
     }
 
@@ -553,6 +576,34 @@ mod tests {
         let verified = reg.verify_token(&token);
         assert_eq!(verified, Some(id));
         assert!(reg.verify_token("deadbeef").is_none());
+    }
+
+    #[tokio::test]
+    async fn charge_read_day_cap_revokes_at_201_bl0131() {
+        let _sb = sandbox();
+        let mut reg = BridgeRegistry::default();
+        reg.start_pair("chrome-daycap");
+        reg.approve_pending(None).unwrap();
+        let (id, _token) = reg.complete_pair("test", "chrome").unwrap();
+        // Seed stamps spread over the trailing 23 hours so the per-minute
+        // window stays idle and only the day cap can trip.
+        {
+            let e = reg.tokens.get_mut(&id).unwrap();
+            for i in 0..READ_RATE_LIMIT_PER_DAY as u64 {
+                e.read_stamps
+                    .push_back(BridgeTokenEntry::now() - 23 * 3600 - i);
+            }
+        }
+        assert!(!reg.charge_read(&id)); // 201st read of the day -> revoke
+        // The failed read left its stamp; drop it and one old stamp, and
+        // the day has room again (199 + this read = 200, not over).
+        {
+            let e = reg.tokens.get_mut(&id).unwrap();
+            e.read_stamps.pop_front();
+            e.read_stamps.pop_front();
+            assert_eq!(e.read_stamps.len(), READ_RATE_LIMIT_PER_DAY as usize - 1);
+        }
+        assert!(reg.charge_read(&id));
     }
 
     #[tokio::test]

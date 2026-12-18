@@ -35,6 +35,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import app.baluard.mobile.MobileVault
+import app.baluard.mobile.data.MobileMemberInfo
 import app.baluard.mobile.data.MobilePendingOp
 import app.baluard.mobile.data.MobileSpaceSettings
 import app.baluard.mobile.data.MobileSpaceStatus
@@ -69,6 +70,20 @@ fun SpaceScreen(
     var spaceSettings by remember(vault) { mutableStateOf<MobileSpaceSettings?>(null) }
     var spaceBusy by remember(vault) { mutableStateOf(false) }
     var pendingOps by remember(vault) { mutableStateOf(listOf<MobilePendingOp>()) }
+    var members by remember(vault) { mutableStateOf<List<MobileMemberInfo>>(emptyList()) }
+    var confirmOp by remember(vault) { mutableStateOf<MobilePendingOp?>(null) }
+
+    // BL0132: a quorum approver must see WHO gains ownership before
+    // confirming. The ask only carries ids; resolve them against the
+    // member list the repository already serves this role.
+    fun memberName(id: String?): String =
+        members.firstOrNull { it.id == id }?.name ?: t("shared.unknownMember", id ?: "")
+
+    fun opSubject(op: MobilePendingOp): String? = when (op.kind) {
+        "transfer_ownership" -> memberName(op.transferTarget)
+        "ownership_claim" -> memberName(op.claimantId)
+        else -> null
+    }
     var spacePolicies by remember(vault) { mutableStateOf(mapOf<String, String>()) }
     var spaceTeam by remember(vault) { mutableStateOf<MobileSpaceStatus?>(null) }
     var teamBusy by remember(vault) { mutableStateOf(false) }
@@ -91,6 +106,7 @@ fun SpaceScreen(
     LaunchedEffect(vault) {
         spaceSettings = repo.spaceSettingsGet(vault)
         pendingOps = repo.approvalsPending(vault)
+        members = repo.listMembers(vault)
         spacePolicies = repo.policiesList(vault)
         spaceTeam = repo.spaceStatus(vault)
         runCatching {
@@ -428,6 +444,54 @@ fun SpaceScreen(
                             Text(t("space.teamUpgrade"))
                         }
                     }
+                }
+                confirmOp?.let { op ->
+                    AlertDialog(
+                        onDismissRequest = { confirmOp = null },
+                        title = { Text(t("space.pendingConfirmTitle")) },
+                        text = {
+                            Text(
+                                t(
+                                    "space.pendingConfirmBody",
+                                    t(s4OpLabel(op.kind)),
+                                    opSubject(op) ?: t("shared.unknownMember", ""),
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val target = op
+                                confirmOp = null
+                                scope.launch {
+                                    try {
+                                        val to = target.transferTarget
+                                        val claimant = target.claimantId
+                                        when {
+                                            target.kind == "transfer_ownership" && to != null -> {
+                                                repo.memberTransfer(vault, to)
+                                                pendingOps = repo.approvalsPending(vault)
+                                            }
+                                            target.kind == "ownership_claim" && claimant != null -> {
+                                                repo.memberClaim(vault, claimant)
+                                                pendingOps = repo.approvalsPending(vault)
+                                            }
+                                            else -> Toast.error(t("shared.unknownMember", ""))
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        Toast.error(e.message ?: t("error.generic"))
+                                    }
+                                }
+                            }) { Text(t("people.approve")) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmOp = null }) {
+                                Text(t("common.cancel"))
+                            }
+                        },
+                    )
                 }
                 if (showFlipConfirm) {
                     AlertDialog(
@@ -828,25 +892,22 @@ fun SpaceScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(t(s4OpLabel(op.kind)), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = buildString {
+                                    append(t(s4OpLabel(op.kind)))
+                                    opSubject(op)?.let { append(" — ").append(it) }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = t("space.pendingItem", op.approvals, op.required),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                op.claimantId?.let { claimantId ->
-                                    if (op.kind == "ownership_claim") {
-                                        TextButton(onClick = {
-                                            scope.launch {
-                                                try {
-                                                    repo.memberClaim(vault, claimantId)
-                                                    pendingOps = repo.approvalsPending(vault)
-                                                } catch (e: Exception) {
-                                                    Toast.error(e.message ?: t("error.generic"))
-                                                }
-                                            }
-                                        }) { Text(t("people.approve")) }
+                                if (op.kind == "ownership_claim" && op.claimantId != null) {
+                                    TextButton(onClick = { confirmOp = op }) {
+                                        Text(t("people.approve"))
                                     }
                                 }
                                 if (op.kind == "kit.replace" || op.kind == "kit.disable") {
@@ -874,18 +935,9 @@ fun SpaceScreen(
                                         }
                                     }) { Text(t("people.approve")) }
                                 }
-                                op.transferTarget?.let { target ->
-                                    if (op.kind == "transfer_ownership") {
-                                        TextButton(onClick = {
-                                            scope.launch {
-                                                try {
-                                                    repo.memberTransfer(vault, target)
-                                                    pendingOps = repo.approvalsPending(vault)
-                                                } catch (e: Exception) {
-                                                    Toast.error(e.message ?: t("error.generic"))
-                                                }
-                                            }
-                                        }) { Text(t("people.approve")) }
+                                if (op.kind == "transfer_ownership" && op.transferTarget != null) {
+                                    TextButton(onClick = { confirmOp = op }) {
+                                        Text(t("people.approve"))
                                     }
                                 }
                             }

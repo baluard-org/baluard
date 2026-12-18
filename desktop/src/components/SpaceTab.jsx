@@ -29,6 +29,8 @@ export default function SpaceTab() {
   const [quorum, setQuorum] = createSignal(1);
   const [createAuth, setCreateAuth] = createSignal("admins");
   const [pendingOps, setPendingOps] = createSignal([]);
+  const [members, setMembers] = createSignal([]);
+  const [confirmOp, setConfirmOp] = createSignal(null);
   const [busy, setBusy] = createSignal(false);
   const [spaceTeam, setSpaceTeam] = createSignal(null);
   const [teamBusy, setTeamBusy] = createSignal(false);
@@ -191,6 +193,44 @@ export default function SpaceTab() {
       setPendingOps(Array.isArray(r.pending) ? r.pending : []);
     } catch {
       setPendingOps([]); // locked or refused — no asks to show
+    }
+    try {
+      const data = JSON.parse(await daemon("members.list"));
+      setMembers(Array.isArray(data.members) ? data.members : []);
+    } catch {
+      setMembers([]); // names fall back to the unknown-member label
+    }
+  }
+
+  // BL0132: a quorum approver must see WHO gains ownership before
+  // confirming. The ask only carries ids, so resolve them against the
+  // member list the daemon already serves this role.
+  function memberName(id) {
+    return members().find((m) => m.id === id)?.display_name || t("people.unknownMember");
+  }
+
+  function opSubject(op) {
+    if (op.kind === "transfer_ownership") return memberName(op.params?.new_member_id);
+    if (op.kind === "ownership_claim") return memberName(op.params?.new_owner_id || op.initiated_by);
+    return null;
+  }
+
+  async function approvePending(op) {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      if (op.kind === "transfer_ownership") {
+        await daemon("members.transfer", { member_id: op.params?.new_member_id });
+      } else {
+        await daemon("members.claim", { member_id: op.params?.new_owner_id || op.initiated_by });
+      }
+      await loadPending();
+    } catch (e) {
+      // The daemon refuses unauthorized approvals; the approver must see
+      // that, not a silent row.
+      toastError(sanitizeError(e, t));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -661,7 +701,12 @@ export default function SpaceTab() {
           <div class="flex flex-col gap-1 mt-2">
             {pendingOps().map((op) => (
               <div class="flex items-center justify-between text-[11px]">
-                <span class="text-[var(--color-text)]">{opLabel(op.kind)}</span>
+                <span class="text-[var(--color-text)]">
+                  {opLabel(op.kind)}
+                  <Show when={opSubject(op)}>
+                    <span class="text-[var(--color-muted)]"> — {opSubject(op)}</span>
+                  </Show>
+                </span>
                 <span class="flex items-center gap-2">
                   <span class="text-[var(--color-muted)]">
                     {t("space.pendingItem", { have: op.approvals?.length ?? 0, need: op.required })}
@@ -678,24 +723,7 @@ export default function SpaceTab() {
                     }
                   >
                     <button
-                      onClick={async () => {
-                        try {
-                          if (op.kind === "transfer_ownership") {
-                            await daemon("members.transfer", {
-                              member_id: op.params?.new_member_id,
-                            });
-                          } else {
-                            await daemon("members.claim", {
-                              member_id: op.params?.new_owner_id || op.initiated_by,
-                            });
-                          }
-                          await loadPending();
-                        } catch (e) {
-                          // The daemon refuses unauthorized approvals; the
-                          // approver must see that, not a silent row.
-                          toastError(sanitizeError(e, t));
-                        }
-                      }}
+                      onClick={() => setConfirmOp(op)}
                       class="px-2 py-0.5 rounded-lg border border-[var(--color-border)] text-[10px] font-bold text-[var(--color-muted)] hover:text-[var(--color-text)] cursor-pointer"
                     >
                       {t("people.approve")}
@@ -798,6 +826,21 @@ export default function SpaceTab() {
         onConfirm={runConvertFamily}
         onClose={() => setShowConvertFamilyConfirm(false)}
       />
+
+      <Show when={confirmOp()}>
+        <ConfirmModal
+          show
+          idPrefix="space-op-approve"
+          title={t("space.pendingConfirmTitle")}
+          body={t("space.pendingConfirmBody", {
+            op: opLabel(confirmOp()?.kind),
+            name: opSubject(confirmOp()) || t("people.unknownMember"),
+          })}
+          confirmLabel={t("people.approve")}
+          onConfirm={() => approvePending(confirmOp())}
+          onClose={() => setConfirmOp(null)}
+        />
+      </Show>
 
       <Show when={showCreateFamily()}>
         <div

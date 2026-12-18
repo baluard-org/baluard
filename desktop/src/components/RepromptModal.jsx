@@ -27,9 +27,9 @@ export default function RepromptModal(props) {
     if (!pw) return;
     try {
       // Verify against the daemon's dedicated reprompt route: it opens a
-      // TEMPORARY handle and actually checks the password. vault.unlock
-      // would short-circuit Ok on an already-unlocked vault and accept
-      // anything. Failures share the unlock rate-limit budget (C23).
+      // TEMPORARY handle and actually checks the password (vault.unlock on
+      // an unlocked vault re-proves the password; it does not accept
+      // guesses for free). Failures share the unlock rate-limit budget (C23).
       await daemon("vault.reprompt_verify", pw);
       // Verified. The password is passed to the callback so flows that
       // need it as a parameter (e.g. recovery-phrase rotation) can use it.

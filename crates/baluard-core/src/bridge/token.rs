@@ -126,11 +126,16 @@ pub struct BridgeTokenEntry {
     /// Per-pairing burst throttle for `bridge.match` (non-revoking).
     pub matches_in_window: u32,
     pub match_window_started_at: u64,
-    /// Cipher ids this pairing's latest popup search surfaced, mapped to
-    /// their vault slug. Popup-picked reads without a page URL (foreign
-    /// vault rows) are allowed only for an id in this set, so a blind
-    /// UUID guess from a compromised extension still fails.
+    /// Cipher ids this pairing's surfaced rows (search AND match) named,
+    /// mapped to their vault slug. Popup-picked reads without a page URL
+    /// are allowed only for an id in this set, so a blind UUID guess from
+    /// a compromised extension still fails. [hit_order] keeps insertion
+    /// order so the oldest entries evict first at the cap.
     pub search_hits: std::collections::HashMap<String, String>,
+    pub hit_order: std::collections::VecDeque<String>,
+    /// Timestamps of the pairing's secret reads over the trailing 24 h
+    /// (rolling day cap; the per-minute window only bounds bursts).
+    pub read_stamps: std::collections::VecDeque<u64>,
 }
 
 /// Upper bound on remembered search hits per pairing. One search window
@@ -156,6 +161,8 @@ impl BridgeTokenEntry {
             matches_in_window: 0,
             match_window_started_at: now,
             search_hits: std::collections::HashMap::new(),
+            hit_order: std::collections::VecDeque::new(),
+            read_stamps: std::collections::VecDeque::new(),
         }
     }
 
@@ -174,6 +181,18 @@ pub const READ_RATE_LIMIT_PER_MINUTE: u32 = 30;
 
 /// Match-per-minute burst throttle for `bridge.match` (non-revoking).
 pub const MATCH_RATE_LIMIT_PER_MINUTE: u32 = 120;
+
+/// The rolling-day window length (seconds).
+pub const READ_RATE_WINDOW_DAY_SECONDS: u64 = 86_400;
+
+/// Secret reads per rolling 24 h before the pairing is auto-revoked.
+/// Mirrors the tether channel's named daily ceiling: without it a patient
+/// compromised extension drains a vault at 30 reads a minute, window
+/// after window. A fill costs up to two reads (vault.get plus the TOTP
+/// code), so this allows about 100 fills a day; the stamps live in the
+/// daemon's memory and a restart resets the window like the per-minute
+/// cap does.
+pub const READ_RATE_LIMIT_PER_DAY: u32 = 200;
 
 /// The sliding window length (seconds) for the read cap.
 pub const READ_RATE_WINDOW_SECONDS: u64 = 60;
@@ -272,6 +291,8 @@ mod tests {
             matches_in_window: 0,
             match_window_started_at: now,
             search_hits: std::collections::HashMap::new(),
+            hit_order: std::collections::VecDeque::new(),
+            read_stamps: std::collections::VecDeque::new(),
         };
         assert!(e.is_expired(), "entry older than TTL must be expired");
     }

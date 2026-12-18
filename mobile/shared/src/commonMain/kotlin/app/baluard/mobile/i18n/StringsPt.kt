@@ -1180,6 +1180,8 @@ internal val PT: Map<String, String> = mapOf(
     "space.createEditors" to "Editores também",
     "space.pendingTitle" to "Aguardando aprovação",
     "space.pendingItem" to "{0} de {1} aprovações",
+    "space.pendingConfirmTitle" to "Confirmar aprovação",
+    "space.pendingConfirmBody" to "Aprovar {0} para {1}? Isso concede direitos de proprietário a {1}.",
     "space.opRotate" to "Rotação de chave",
     "space.opRemove" to "Remoção de membro",
     "space.opTransfer" to "Transferência de propriedade",

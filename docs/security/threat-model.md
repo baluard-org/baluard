@@ -77,13 +77,13 @@ The session token is a capability in the object-capability sense: it is the only
 
 ### T5: Active Git Remote Adversary (Swap/Rollback)
 - **Threat**: The git remote host (or any party with push access) modifies vault entries by renaming, replacing, or rolling back encrypted files. Without integrity binding, the victim decrypts the wrong entry and sends its contents to an attacker-controlled service (CVE-2020-28086 class attack).
-- **Control**: Every encrypted envelope includes AES-256-GCM AAD (Additional Authenticated Data). The AAD is derived via SHA-256 hash over length-prefixed fields: `vault_id || object_type || object_id || tier || alg_id || key_epoch || update_seq` with domain separation prefix `baluard-aad-v2`. On decryption, the daemon recomputes expected AAD from caller parameters and asserts before decryption. Mismatches are rejected with `Corrupt("cipher identity mismatch")`. This blocks swap attacks, rename attacks, and cross-entry cut-and-paste.
+- **Control**: Every encrypted envelope includes AES-256-GCM AAD (Additional Authenticated Data). The AAD is derived via SHA-256 hash over length-prefixed fields: `vault_id || object_type || object_id || tier || alg_id || key_epoch || update_seq` with domain separation prefix `baluard-aad-v3`. On decryption, the daemon recomputes expected AAD from caller parameters and asserts before decryption. Mismatches are rejected with `Corrupt("cipher identity mismatch")`. This blocks swap attacks, rename attacks, and cross-entry cut-and-paste.
 - **Control**: Git commit signing (Ed25519) provides repository-level integrity. Unsigned commits are rejected.
 - **Control**: Ed25519-signed integrity manifest checkpoints detect rollback. Fresh devices bootstrap trust from the manifest.
 
 ### T6: Key Material Paged to Swap
 - **Threat**: OOM kill, `kill -9`, or process crash bypasses Rust `Drop` destructors. Key material (RootKey, ItemKey, TOTP secrets) may persist in RAM pages or be paged to swap/hibernation files, where it can be recovered by anyone with disk access.
-- **Control**: All key material buffers (RootKey 64 bytes, ItemKey 32 bytes) are `mlock`'d immediately on creation. `munlock` + zeroize on drop. Best-effort and silent per key (individual mlock failures are not logged); the daemon logs the resident key budget and RLIMIT_MEMLOCK at unlock. Not fatal (RLIMIT_MEMLOCK may be low on some systems). TOTP `TotpParams.secret` is zeroized on drop.
+- **Control**: The long-lived vault keys (RootKey 64 bytes, ItemKey 32 bytes, space group keys) are `mlock`'d immediately on creation. `munlock` + zeroize on drop. Best-effort and silent per key (individual mlock failures are not logged); the daemon logs the resident key budget and RLIMIT_MEMLOCK at unlock. Not fatal (RLIMIT_MEMLOCK may be low on some systems). TOTP `TotpParams.secret` is zeroized on drop. Accepted residuals: derived subkeys, wrapped-key buffers, and transport seals (PIN escrow KEK, P2P devkey seal) are `Zeroizing` but not mlocked; `munlock` releases the whole page, so a key sharing an allocator page with transient buffers unpins early; and the `hmac` crate keeps the TOTP keyed state without a wipe hook.
 
 ---
 
@@ -103,7 +103,7 @@ The session token is a capability in the object-capability sense: it is the only
 ### T10: Biometric Unlock / OS Keychain Compromise
 - **Threat**: An attacker with access to the OS keychain extracts the stored master password, gaining full vault access without user interaction.
 - **Control**: Biometric unlock is opt-in (disabled by default). On macOS, the master password is stored using the native `security-framework` API with `SecAccessControl` configured for biometric validation (`AccessControlOptions::BIOMETRY_ANY`), ensuring Touch ID / Face ID is required on read. On other platforms, it uses the `keyring` crate (utilizing Windows Credential Manager, Linux libsecret, etc.). The daemon performs vault unlock server-side: the secret never returns over IPC. Users who distrust the OS keychain should not enable biometric unlock.
-- **Residual**: Keychain access typically requires OS-level authentication (TouchID, Windows Hello, Linux PAM). Compromise implies the attacker has already bypassed OS security.
+- **Residual**: On macOS the keychain entry carries a biometric/passcode access control, so every read prompts; on Linux and Windows the system keyring has no per-read gate, so any process running as the same user reads it silently. The desktop and mobile show a warning at enable time on those platforms. Compromise implies the attacker has already reached code execution inside the user session.
 
 ### T11: Reprompt Grant Window Abuse
 - **Threat**: A same-UID process exploits the 30-second reprompt grant window to access a protected cipher after the user authenticates.
