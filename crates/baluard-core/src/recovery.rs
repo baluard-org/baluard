@@ -75,13 +75,15 @@ impl RecoveryPhrase {
     /// Returns a `Zeroizing` wrapper so the derived key is wiped on drop.
     pub fn derive_key(&self) -> Zeroizing<[u8; 64]> {
         // BIP-39 seed with empty passphrase
-        let seed = Mnemonic::from_entropy(&*self.entropy)
-            .expect("valid 32-byte entropy")
-            .to_seed("");
+        let mnemonic = Mnemonic::from_entropy(&*self.entropy).expect("valid 32-byte entropy");
+        let mut seed = mnemonic.to_seed("");
         let mut key = Zeroizing::new([0u8; 64]);
-        key.copy_from_slice(&seed[..64]);
-        // The local `seed` (Vec<u8>) is dropped at end of scope;
-        // it holds plaintext entropy and derived material.
+        key.copy_from_slice(&seed);
+        // to_seed leaves the array on the stack; wipe it in place. The
+        // Mnemonic itself carries ZeroizeOnDrop (workspace feature), so
+        // the word indices go with it.
+        zeroize::Zeroize::zeroize(&mut seed);
+        drop(mnemonic);
         key
     }
 

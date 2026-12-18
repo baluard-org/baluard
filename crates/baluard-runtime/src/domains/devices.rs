@@ -2509,16 +2509,18 @@ impl<'a> DevicesHandle<'a> {
         // by the method (same keys the registry and keywrap were built
         // with — guarantees consistency). Sealed at birth under the
         // verified KEK's devkey seal subkey, 0600 atomic via seal_file.
-        let privkey_data = serde_json::json!({
-            "device_id": result.device_id.to_string(),
-            "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
-            "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-            "hybrid_private": hex::encode(*hybrid_seed),
-        });
+        let mut xb = result.x25519_secret.to_bytes();
+        let mut eb = result.ed25519_signing.to_bytes();
+        let privkey_json = baluard_core::vault::device_privkey::privkey_json_zeroized(
+            result.device_id,
+            &xb,
+            &eb,
+            &hybrid_seed,
+        );
+        zeroize::Zeroize::zeroize(&mut xb);
+        zeroize::Zeroize::zeroize(&mut eb);
         drop(hybrid_seed);
         let privkey_path = vault_path.join("meta/device-privkey.json");
-        let privkey_json =
-            serde_json::to_string_pretty(&privkey_data).map_err(|e| format!("{e}"))?;
         baluard_core::vault::device_privkey::seal_file(
             &privkey_path,
             &privkey_json,

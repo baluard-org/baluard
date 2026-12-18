@@ -44,7 +44,7 @@ sha1 = "0.11"
 hmac = "0.13"
 x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
 ed25519-dalek = { version = "3", features = ["rand_core", "zeroize"] }
-ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "zeroize"] }
 hpke = { version = "0.15", features = ["aes"] }
 rand = "0.10"
 getrandom = "0.4"
@@ -55,7 +55,7 @@ rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"
 rand_08 = { package = "rand", version = "0.8" }
 
 # BIP-39
-bip39 = "3"
+bip39 = { version = "3", features = ["zeroize"] }
 
 # Noise for the browser tether (ADR 0114): pure-Rust resolver, no ring in
 # the wasm graph (Spike E); the audited 0.10.0 line with the 1Password-funded

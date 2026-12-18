@@ -66,13 +66,10 @@ impl PairingSecret {
 
     /// Decode from hex. Rejects malformed input.
     pub fn from_hex(s: &str) -> Result<Self, PairingError> {
-        let bytes = hex::decode(s).map_err(|_| PairingError::MalformedSecret)?;
-        if bytes.len() != 32 {
-            return Err(PairingError::MalformedSecret);
-        }
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&bytes);
-        Ok(Self(Box::new(arr)))
+        let mut arr = Box::new([0u8; 32]);
+        // Decode straight into the box: no intermediate Vec to wipe.
+        hex::decode_to_slice(s, arr.as_mut_slice()).map_err(|_| PairingError::MalformedSecret)?;
+        Ok(Self(arr))
     }
 
     /// Raw bytes view (for constant-time comparison).

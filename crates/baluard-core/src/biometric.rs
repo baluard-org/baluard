@@ -401,7 +401,14 @@ mod platform {
         let Ok(entry) = Entry::new(SERVICE_NAME, account) else {
             return false;
         };
-        entry.get_password().is_ok()
+        match entry.get_password() {
+            // The probe must not leave the master password in freed heap.
+            Ok(mut pw) => {
+                zeroize::Zeroize::zeroize(&mut pw);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Retrieve stored master password. May trigger OS credential prompt.

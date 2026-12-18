@@ -1138,7 +1138,6 @@ pub fn join_status(vault_path: &Path) -> (bool, bool) {
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
 /// Owner-side one-time invite (travels out-of-band inside the code; the
@@ -1867,20 +1866,19 @@ pub fn create_introduction_with_email(
     // Seal the member's device private keys under their OWN kek-derived
     // seal subkey: their password never touches the founding device's
     // vault-level material.
-    let mut inner = serde_json::json!({
-        "device_id": device_id.to_string(),
-        "x25519_private": hex::encode(x25519_secret.to_bytes()),
-        "ed25519_private": hex::encode(ed25519_signing.to_bytes()),
-        "hybrid_private": hex::encode(*hybrid_seed),
-    })
-    .to_string();
+    let mut xb = x25519_secret.to_bytes();
+    let mut eb = ed25519_signing.to_bytes();
+    let inner =
+        crate::vault::device_privkey::privkey_json_zeroized(device_id, &xb, &eb, &hybrid_seed);
+    zeroize::Zeroize::zeroize(&mut xb);
+    zeroize::Zeroize::zeroize(&mut eb);
     crate::vault::device_privkey::seal_file(
         &vault_path.join("meta/device-privkey.json"),
         &inner,
         &devkey_seal,
         Some(device_id),
     )?;
-    inner.zeroize();
+    drop(inner);
     super::device_privkey::write_device_id(vault_path, device_id)?;
 
     let unlock = MemberUnlock {

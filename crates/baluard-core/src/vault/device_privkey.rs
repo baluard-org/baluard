@@ -267,6 +267,39 @@ pub fn open_bytes(
     Ok(zeroize::Zeroizing::new(inner))
 }
 
+/// The device-privkey JSON the enrollment and rotation paths seal,
+/// built with hex written straight into the output so no plaintext
+/// hex String or Value tree is ever materialized. Key order matches
+/// the historical serde_json::to_string_pretty output.
+pub fn privkey_json_zeroized(
+    device_id: Uuid,
+    x25519_private: &[u8; 32],
+    ed25519_private: &[u8; 32],
+    hybrid_private: &[u8; 32],
+) -> zeroize::Zeroizing<String> {
+    use std::fmt::Write as _;
+    fn hex_into(out: &mut String, bytes: &[u8]) -> std::fmt::Result {
+        for b in bytes {
+            write!(out, "{:02x}", b)?;
+        }
+        Ok(())
+    }
+    // 512: the output is ~330 bytes; a growth-triggered realloc would
+    // strand an unwiped copy of two hex keys in the old buffer.
+    let mut s = zeroize::Zeroizing::new(String::with_capacity(512));
+    let _ = write!(
+        &mut *s,
+        "{{\n  \"device_id\": \"{device_id}\",\n  \"x25519_private\": \""
+    );
+    let _ = hex_into(&mut s, x25519_private);
+    let _ = write!(&mut s, "\",\n  \"ed25519_private\": \"");
+    let _ = hex_into(&mut s, ed25519_private);
+    let _ = write!(&mut s, "\",\n  \"hybrid_private\": \"");
+    let _ = hex_into(&mut s, hybrid_private);
+    let _ = write!(&mut s, "\"\n}}");
+    s
+}
+
 /// Atomically write the sealed file (0600 via the WS1-backed writer).
 pub fn seal_file(
     path: &Path,
@@ -1261,21 +1294,18 @@ fn rotate_and_seal(
 
     getrandom::fill(&mut seed).expect("os entropy");
     let new_x25519 = x25519_dalek::StaticSecret::from(seed);
+    zeroize::Zeroize::zeroize(&mut seed);
     let new_signing = ed25519_dalek::SigningKey::generate(&mut rand::rng());
     let mut new_hybrid_raw = [0u8; 32];
     getrandom::fill(&mut new_hybrid_raw).expect("os entropy");
     let new_hybrid_seed = zeroize::Zeroizing::new(new_hybrid_raw);
     new_hybrid_raw.zeroize();
     let new_hybrid_pub = crate::crypto::hpke_wrap::hybrid_public_from_seed(&new_hybrid_seed)?;
-    let inner = zeroize::Zeroizing::new(
-        serde_json::json!({
-            "device_id": device_id.to_string(),
-            "x25519_private": hex::encode(new_x25519.to_bytes()),
-            "ed25519_private": hex::encode(new_signing.to_bytes()),
-            "hybrid_private": hex::encode(*new_hybrid_seed),
-        })
-        .to_string(),
-    );
+    let mut xb = new_x25519.to_bytes();
+    let mut eb = new_signing.to_bytes();
+    let inner = privkey_json_zeroized(device_id, &xb, &eb, &new_hybrid_seed);
+    zeroize::Zeroize::zeroize(&mut xb);
+    zeroize::Zeroize::zeroize(&mut eb);
     let info = hw.create_binding(vault_id, mode)?;
     let out = seal_bytes_hw(
         &*hw,
@@ -1629,6 +1659,31 @@ fn committed_roster_raw(_vault: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use zeroize::Zeroizing;
+
+    #[test]
+    fn privkey_json_matches_pretty_shape() {
+        let s = privkey_json_zeroized(uuid::Uuid::nil(), &[0u8; 32], &[1u8; 32], &[2u8; 32]);
+        assert_eq!(
+            s.capacity(),
+            512,
+            "capacity must cover the output so no realloc strands an unwiped copy"
+        );
+        let v: serde_json::Value = serde_json::from_str(&s).expect("parse");
+        assert_eq!(v["device_id"], uuid::Uuid::nil().to_string());
+        assert_eq!(v["x25519_private"], hex::encode([0u8; 32]));
+        assert_eq!(v["ed25519_private"], hex::encode([1u8; 32]));
+        assert_eq!(v["hybrid_private"], hex::encode([2u8; 32]));
+        // byte-parity with the historical to_string_pretty output so the
+        // sealed inner format never drifts between enrollment paths
+        let expected = serde_json::to_string_pretty(&serde_json::json!({
+            "device_id": uuid::Uuid::nil().to_string(),
+            "x25519_private": hex::encode([0u8; 32]),
+            "ed25519_private": hex::encode([1u8; 32]),
+            "hybrid_private": hex::encode([2u8; 32]),
+        }))
+        .unwrap();
+        assert_eq!(*s, expected);
+    }
 
     fn tmp_path(name: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(

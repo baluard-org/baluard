@@ -34,7 +34,7 @@ getrandom = { workspace = true }
 ed25519-dalek = { workspace = true }
 base64 = { workspace = true }
 dotenvy.workspace = true
-ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "zeroize"] }
 ssh-key = { version = "0.7.0-rc.10", features = ["ed25519", "ecdsa", "encryption", "p256", "p384", "p521", "rsa", "sha1"] }
 rsa.workspace = true
 signature = "3"

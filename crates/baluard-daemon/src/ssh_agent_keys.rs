@@ -357,8 +357,11 @@ fn sign_mldsa44_ed25519(
     let digest: [u8; 64] = sha2::Sha512::digest(data).into();
     m_prime.extend_from_slice(&digest);
 
-    let seed_arr = **mldsa_seed;
-    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&seed_arr.into());
+    let mut seed_arr = **mldsa_seed;
+    let mut seed_a = seed_arr.into();
+    let msk = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&seed_a);
+    zeroize::Zeroize::zeroize(&mut seed_a);
+    zeroize::Zeroize::zeroize(&mut seed_arr);
     let m_sig = msk.try_sign(&m_prime).map_err(|_| KeyError::Unreadable)?;
     let mut m_sig_bytes = [0u8; MLDSA44_SIG_LEN];
     m_sig_bytes.copy_from_slice(m_sig.encode().as_slice());

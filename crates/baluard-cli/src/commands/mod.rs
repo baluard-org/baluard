@@ -3891,14 +3891,17 @@ pub fn handle_enroll_with_phrase(
             // by the method (same keys the registry and keywrap were built
             // with — guarantees consistency). Sealed at birth under the
             // verified KEK's devkey seal subkey.
-            let privkey_data = serde_json::json!({
-                "device_id": result.device_id.to_string(),
-                "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
-                "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-                "hybrid_private": hex::encode(*hybrid_seed),
-            });
+            let mut xb = result.x25519_secret.to_bytes();
+            let mut eb = result.ed25519_signing.to_bytes();
+            let privkey_json = baluard_core::vault::device_privkey::privkey_json_zeroized(
+                result.device_id,
+                &xb,
+                &eb,
+                &hybrid_seed,
+            );
+            zeroize::Zeroize::zeroize(&mut xb);
+            zeroize::Zeroize::zeroize(&mut eb);
             drop(hybrid_seed);
-            let privkey_json = serde_json::to_string_pretty(&privkey_data)?;
             let devkey_seal = baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek)?;
             baluard_core::vault::device_privkey::seal_file(
                 &path.join("meta/device-privkey.json"),
@@ -5421,7 +5424,7 @@ pub fn handle_export(
     }
 
     println!("Exporting vault as {format}...");
-    let resp = client::request_to("vault.export", format, socket)?;
+    let mut resp = client::request_to("vault.export", format, socket)?;
 
     if !resp.success {
         return Err(resp.error_message.into());
@@ -5432,6 +5435,8 @@ pub fn handle_export(
         resp.payload.as_bytes(),
     )
     .map_err(|e| format!("Failed to write {path}: {e}"))?;
+    // Wipe only after the file is on disk.
+    zeroize::Zeroize::zeroize(&mut resp.payload);
 
     println!("Export complete: {path}");
     Ok(())
@@ -5528,18 +5533,21 @@ pub fn handle_attach_upload(
         .unwrap_or_else(|| "attachment".into());
 
     use base64::Engine;
-    let payload = serde_json::json!({
+    let mut b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+    let mut payload = serde_json::json!({
         "cipher_id": cipher_id,
         "filename": filename,
-        "data_base64": base64::engine::general_purpose::STANDARD.encode(&data),
+        "data_base64": b64,
     })
     .to_string();
+    zeroize::Zeroize::zeroize(&mut b64);
 
     // Zeroize file data after encoding
     use zeroize::Zeroize;
     data.zeroize();
 
     let resp = client::request_to("vault.attach_upload", &payload, socket)?;
+    zeroize::Zeroize::zeroize(&mut payload);
     if !resp.success {
         return Err(resp.error_message.into());
     }
@@ -6209,14 +6217,14 @@ fn vaults_recover_kit(
     }
     // Harness/scripting overrides: BALUARD_RECOVERY_PHRASE and
     // BALUARD_PASSWORD (via the shared helper) keep this flow unattended.
-    let phrase = match std::env::var("BALUARD_RECOVERY_PHRASE") {
+    let mut phrase = match std::env::var("BALUARD_RECOVERY_PHRASE") {
         Ok(p) => p,
         Err(_) => prompt_password("Recovery phrase (24 words): ")?,
     };
     // Confirm the typed password (review S8): a typo would seed the
     // device's member unlock with the wrong secret, and a retry
     // replaces the in-place unlock, so catching it here is cheap.
-    let password = match std::env::var("BALUARD_PASSWORD") {
+    let mut password = match std::env::var("BALUARD_PASSWORD") {
         Ok(p) => p,
         Err(_) => {
             let first = prompt_password("New master password for this device: ")?;
@@ -6238,12 +6246,22 @@ fn vaults_recover_kit(
             line.trim().to_string()
         }
     };
-    let device_id = baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
-        &vault_path,
-        &phrase,
-        &password,
-        &device_name,
-    )?;
+    let device_id =
+        match baluard_core::vault::space_access::SpaceAccessView::recover_device_with_kit(
+            &vault_path,
+            &phrase,
+            &password,
+            &device_name,
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                zeroize::Zeroize::zeroize(&mut phrase);
+                zeroize::Zeroize::zeroize(&mut password);
+                return Err(e.into());
+            }
+        };
+    zeroize::Zeroize::zeroize(&mut phrase);
+    zeroize::Zeroize::zeroize(&mut password);
     println!("Device recovered ({device_id}).");
     println!("Unlock with your master password, then pull to catch up.");
     Ok(())

@@ -341,8 +341,11 @@ pub fn phrase_to_keys(phrase: &str) -> Result<(StaticSecret, Zeroizing<[u8; 32]>
         raw_entropy.zeroize();
         return Err("recovery phrase must be 24 words".into());
     }
+    let mut stack_seed = mnemonic.to_seed("");
     let mut seed = Zeroizing::new([0u8; 64]);
-    seed.copy_from_slice(&mnemonic.to_seed("")[..64]);
+    seed.copy_from_slice(&stack_seed);
+    zeroize::Zeroize::zeroize(&mut stack_seed);
+    drop(mnemonic);
     raw_entropy.zeroize();
 
     let mut classic_bytes = Zeroizing::new([0u8; 32]);

@@ -1517,17 +1517,16 @@ impl DeviceManager {
         }
 
         // Step 11: Seal device-privkey.json under the caller's KEK seal subkey.
-        use zeroize::Zeroize;
-        let ed_priv_bytes = ed25519_signing.to_bytes();
-        let mut privkey_json = zeroize::Zeroizing::new(
-            serde_json::json!({
-                "device_id": new_device_id.to_string(),
-                "x25519_private": hex::encode(x25519_secret.to_bytes()),
-                "ed25519_private": hex::encode(ed_priv_bytes),
-                "hybrid_private": hex::encode(*hybrid_seed),
-            })
-            .to_string(),
+        let mut xb = x25519_secret.to_bytes();
+        let mut eb = ed25519_signing.to_bytes();
+        let privkey_json = crate::vault::device_privkey::privkey_json_zeroized(
+            new_device_id,
+            &xb,
+            &eb,
+            &hybrid_seed,
         );
+        zeroize::Zeroize::zeroize(&mut xb);
+        zeroize::Zeroize::zeroize(&mut eb);
         let privkey_path = vault_path.join("meta/device-privkey.json");
         crate::vault::device_privkey::seal_file(
             &privkey_path,
@@ -1535,7 +1534,6 @@ impl DeviceManager {
             seal_key,
             Some(new_device_id),
         )?;
-        privkey_json.zeroize();
         let _ = crate::vault::device_privkey::write_device_id(&vault_path, new_device_id);
 
         // Step 12: Persist recovered state

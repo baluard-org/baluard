@@ -312,7 +312,7 @@ impl PcpStore {
                 "raw secret agreement returned an unexpected length",
             ));
         }
-        let mut raw = vec![0u8; len as usize];
+        let mut raw = zeroize::Zeroizing::new(vec![0u8; len as usize]);
         // SAFETY: secret is live and raw is writable for len bytes as sized by the call above.
         check(unsafe {
             nc::NCryptDeriveKey(
@@ -329,11 +329,12 @@ impl PcpStore {
         // quirk); the seal layer's secret is the big-endian X shared by every
         // backend.
         raw.reverse();
-        let mut out = [0u8; 32];
+        let mut out = Zeroizing::new([0u8; 32]);
         out.copy_from_slice(&raw);
+        zeroize::Zeroize::zeroize(&mut *raw);
         secret.release();
         peer_key.release();
-        Ok(Zeroizing::new(out))
+        Ok(out)
     }
 }
 
