@@ -144,17 +144,17 @@ export function otpRingState(period, nowSec) {
       * { box-sizing: border-box; margin: 0; padding: 0; }
       .icon {
         position: fixed;
-        width: 22px;
-        height: 22px;
-        border-radius: 6px;
-        background: #0f2022;
-        border: 1px solid #1d3a3d;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
+        background: #193236;
+        border: 2px solid #ffffff;
         display: none;
         align-items: center;
         justify-content: center;
         cursor: pointer;
         z-index: 2147483646;
-        box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+        box-shadow: 0 1px 4px rgba(0,0,0,0.7);
       }
       .icon:hover { background: #14292c; }
       .icon svg { display: block; }
@@ -228,7 +228,7 @@ export function otpRingState(period, nowSec) {
     <div class="icon" title="Baluard" part="icon" aria-label="Baluard">
       <!-- Brand mark from baluard/assets/baluard-lock-only.svg; gradient IDs
            namespaced (bld-*) so page SVGs cannot collide in the shadow root. -->
-      <svg width="13" height="13" viewBox="0 0 512 512">
+      <svg width="21" height="21" viewBox="0 0 512 512">
         <defs>
           <linearGradient id="bld-shackle" x1="0%" y1="0%" x2="100%" y2="100%">
             <stop offset="0%" stop-color="#ded8fc" />
@@ -267,13 +267,16 @@ export function otpRingState(period, nowSec) {
     if (!host.isConnected) document.documentElement.appendChild(host);
   }
 
+  const ICON_SIZE = 30;
+  const ICON_RIGHT_INSET = 4;
+
   // ── Icon positioning ──
   function positionIcon() {
     if (!targetInput || !targetInput.isConnected) return hideIcon();
     const rect = targetInput.getBoundingClientRect();
-    const height = targetInput.offsetHeight || rect.height || 22;
-    const y = Math.max(4, Math.round(rect.top + (height - 22) / 2));
-    const x = Math.max(4, Math.round(rect.right - 26));
+    const height = targetInput.offsetHeight || rect.height || ICON_SIZE;
+    const y = Math.max(4, Math.round(rect.top + (height - ICON_SIZE) / 2));
+    const x = Math.max(4, Math.round(rect.right - (ICON_SIZE + ICON_RIGHT_INSET)));
     icon.style.left = `${x}px`;
     icon.style.top = `${y}px`;
   }
