@@ -50,9 +50,13 @@ impl std::fmt::Debug for RootKey {
 impl RootKey {
     /// Generate a new random Root Key. mlock'd to prevent swap.
     pub fn generate() -> Self {
-        let mut key = [0u8; 64];
-        getrandom::fill(&mut key).expect("os entropy");
-        Self::from_bytes(key)
+        // Fill inside the box: a stack array here leaves an unwiped
+        // 64-byte copy of the Root Key on the stack.
+        let mut key = Box::new([0u8; 64]);
+        getrandom::fill(key.as_mut()).expect("os entropy");
+        let s = Self(key);
+        mlock_key(s.0.as_ptr(), s.0.len());
+        s
     }
 
     pub fn from_bytes(bytes: [u8; 64]) -> Self {
