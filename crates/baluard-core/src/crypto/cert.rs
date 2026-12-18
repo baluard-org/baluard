@@ -169,7 +169,7 @@ fn printable(tag: u8, body: &[u8]) -> String {
         .collect()
 }
 
-fn is_bidi_or_zero_width(c: char) -> bool {
+pub(crate) fn is_bidi_or_zero_width(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'
@@ -186,7 +186,34 @@ fn is_bidi_or_zero_width(c: char) -> bool {
             | '\u{2067}'
             | '\u{2068}'
             | '\u{2069}'
+            // Word joiner, BOM/ZWNBSP, Arabic letter mark, line and
+            // paragraph separators, soft hyphen: invisible or
+            // reordering, none of them Cc.
+            | '\u{2060}'
+            | '\u{FEFF}'
+            | '\u{061C}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{00AD}'
+            // Hangul fillers, combining grapheme joiner, braille
+            // blank: zero-width or blank-lookalike spacers.
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{3164}'
+            | '\u{034F}'
+            | '\u{2800}'
+            // Variation selectors and tag characters: invisible
+            // modifiers that can encode hidden payloads.
+            | ('\u{FE00}'..='\u{FE0F}')
+            | ('\u{E0000}'..='\u{E007F}')
     )
+}
+
+/// Display-hygiene gate for the contact-card path: human-facing
+/// labels must not carry control characters or bidi/zero-width marks
+/// that can reorder or hide text in approval prompts and lists.
+pub(crate) fn display_name_has_hidden_chars(name: &str) -> bool {
+    name.chars().any(|c| c.is_control() || is_bidi_or_zero_width(c))
 }
 
 /// UTCTime ("YYMMDDHHMMSSZ", RFC 5280: YY < 50 is 20YY) and GeneralizedTime

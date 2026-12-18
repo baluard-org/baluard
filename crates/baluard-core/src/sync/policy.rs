@@ -221,6 +221,23 @@ pub struct CollectionScope {
     /// reading the commit's own tree would let a member self-grant
     /// manage in the same commit.
     pub managed: Vec<Uuid>,
+    /// BL0126: where each cipher lived in the PARENT tree, read from
+    /// the parent's `ciphers/` layout (dir name or flat). Main-tree
+    /// attachment transport is legacy-only — new blobs ride the
+    /// off-main line — so a member's legitimate `entries/**` change is
+    /// deleting a tracked legacy blob of a cipher the signer may
+    /// write, and the pre-commit location is the fact that decides.
+    pub cipher_domains: Vec<(Uuid, CipherDomain)>,
+}
+
+/// Where a cipher lived before the commit being verified. `Collection`
+/// carries the salted directory NAME; resolve it against `dirs` at
+/// admission time so a directory renamed between parent and commit
+/// fails closed instead of mapping to the wrong collection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CipherDomain {
+    Flat,
+    Collection(String),
 }
 
 impl CollectionScope {
@@ -230,6 +247,7 @@ impl CollectionScope {
             writable: Vec::new(),
             managed: Vec::new(),
             flat_admin_only: false,
+            cipher_domains: Vec::new(),
         }
     }
 }
@@ -300,6 +318,59 @@ pub fn authorize_scoped(
         if (flat_cipher || flat_trash) && role.rank() < CommitRole::Admin.rank() {
             return Err(deny());
         }
+    }
+    if segs.first() == Some(&"entries") {
+        // BL0126: main-tree attachment transport is legacy-only — the
+        // engine stages NEW blobs onto the off-main line and skips them
+        // here — so the only legitimate member change under entries/ is
+        // deleting a tracked legacy blob of a cipher the signer may
+        // write. The pre-commit location (cipher_domains, read from the
+        // parent tree) is the deciding fact: a commit-tree location
+        // could be planted by the same commit. Additions and
+        // modifications of main-tree blobs are never legitimate for a
+        // member (a modified blob would sit at a pin-named path it does
+        // not hash to), so they stay admin surface.
+        let shaped = segs.len() == 4
+            && segs[1].parse::<Uuid>().is_ok()
+            && segs[2] == "attachments"
+            && segs[3].strip_suffix(".enc").is_some_and(|s| !s.is_empty());
+        if !shaped {
+            return Err(deny());
+        }
+        if !matches!(role, CommitRole::Owner | CommitRole::Admin) {
+            if !is_deletion {
+                return Err(deny());
+            }
+            let Ok(cid) = segs[1].parse::<Uuid>() else {
+                return Err(deny());
+            };
+            let mut locations = 0usize;
+            for (id, dom) in &scope.cipher_domains {
+                if *id != cid {
+                    continue;
+                }
+                locations += 1;
+                match dom {
+                    CipherDomain::Flat => {
+                        if scope.flat_admin_only {
+                            return Err(deny());
+                        }
+                    }
+                    CipherDomain::Collection(dir) => {
+                        match scope.dirs.iter().find(|(d, _)| d == dir) {
+                            Some((_, owner)) if scope.writable.contains(owner) => {}
+                            _ => return Err(deny()),
+                        }
+                    }
+                }
+            }
+            if locations == 0 {
+                // The cipher did not exist before this commit, so no
+                // legacy blob of it can be legitimately deleted.
+                return Err(deny());
+            }
+        }
+        // Fall through: the member-role rows still gate the signer.
     }
     if segs.first() == Some(&"meta") && segs.get(1) == Some(&"collections") {
         // Own-wrap self-service (P1 groundwork, review S3-5): a member
@@ -436,6 +507,7 @@ mod tests {
             dirs: vec![(dir.to_string(), cid)],
             writable: writable.to_vec(),
             managed: Vec::new(),
+            cipher_domains: Vec::new(),
         }
     }
 
@@ -668,13 +740,92 @@ mod tests {
             "trash/x.enc",
             "meta/folders/f.enc",
             "meta/tags/t.enc",
-            "entries/x/attachments/a.enc",
         ] {
             authorize(DA, Some(MA), CommitRole::Editor, path).unwrap();
         }
+        // Main-tree attachment transport is legacy-only (BL0126): a
+        // member's admitted shape is a deletion whose cipher lived, in
+        // the parent tree, in a collection the member holds write on.
+        let cid_a = Uuid::new_v4();
+        let cid_b = Uuid::new_v4();
+        let mut scope = scoped("dirA", cid_a, &[cid_a]);
+        scope.cipher_domains = vec![
+            (cid_a, CipherDomain::Collection("dirA".into())),
+            (cid_b, CipherDomain::Collection("dirB".into())),
+        ];
+        allowed_del(
+            &format!("entries/{cid_a}/attachments/abc.enc"),
+            CommitRole::Editor,
+            &scope,
+        )
+        .unwrap();
+        assert!(allowed_del(
+            &format!("entries/{cid_b}/attachments/abc.enc"),
+            CommitRole::Editor,
+            &scope,
+        )
+        .is_err());
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/devices.json").is_err());
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/settings.enc").is_err());
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/rekey/2.txn").is_err());
+    }
+
+    #[test]
+    fn entries_attachments_scoping_bl0126() {
+        let cid_a = Uuid::new_v4();
+        let cid_b = Uuid::new_v4();
+        let cid_flat = Uuid::new_v4();
+        let cid_ghost = Uuid::new_v4();
+        let mut scope = scoped("dirA", cid_a, &[cid_a]);
+        scope.dirs.push(("dirB".into(), cid_b));
+        scope.cipher_domains = vec![
+            (cid_a, CipherDomain::Collection("dirA".into())),
+            // Dual location: the real home plus a copy a grantee planted
+            // in its own granted dir — the non-writable side decides.
+            (cid_b, CipherDomain::Collection("dirB".into())),
+            (cid_b, CipherDomain::Collection("dirA".into())),
+            (cid_flat, CipherDomain::Flat),
+        ];
+        let blob = |cid: &Uuid| format!("entries/{cid}/attachments/deadbeef.enc");
+        // Deletion in the granted collection: the one legitimate shape.
+        allowed_del(&blob(&cid_a), CommitRole::Editor, &scope).unwrap();
+        // Deletion for a cipher whose pre-commit home is not writable.
+        assert!(allowed_del(&blob(&cid_b), CommitRole::Editor, &scope).is_err());
+        // Additions and modifications never ride main for members.
+        assert!(allowed(&blob(&cid_a), CommitRole::Editor, &scope).is_err());
+        // A cipher absent from the parent tree has no legacy blob.
+        assert!(allowed_del(&blob(&cid_ghost), CommitRole::Editor, &scope).is_err());
+        // Flat cipher on a flipped vault is the admin surface.
+        let mut flipped = scoped("dirA", cid_a, &[cid_a]);
+        flipped.flat_admin_only = true;
+        flipped.cipher_domains = vec![(cid_flat, CipherDomain::Flat)];
+        assert!(allowed_del(&blob(&cid_flat), CommitRole::Editor, &flipped).is_err());
+        // Unflipped vaults keep the legacy Editor row for flat blobs.
+        allowed_del(&blob(&cid_flat), CommitRole::Editor, &scope).unwrap();
+        // A trashed cipher still maps through the parent tree's trash/
+        // walk, so its leftover attachment blobs (which always live
+        // under entries/) follow the trash home's write rule.
+        let cid_t = Uuid::new_v4();
+        scope.cipher_domains.push((cid_t, CipherDomain::Collection("dirA".into())));
+        allowed_del(&blob(&cid_t), CommitRole::Editor, &scope).unwrap();
+        let cid_t2 = Uuid::new_v4();
+        scope.cipher_domains.push((cid_t2, CipherDomain::Collection("dirB".into())));
+        assert!(allowed_del(&blob(&cid_t2), CommitRole::Editor, &scope).is_err());
+        // Admins keep full surface on any well-formed blob path.
+        for p in [&blob(&cid_b), &blob(&cid_ghost)] {
+            allowed_del(p, CommitRole::Admin, &scope).unwrap();
+            allowed(p, CommitRole::Admin, &scope).unwrap();
+        }
+        // Shape violations are refused at every role.
+        for p in [
+            "entries/not-a-uuid/attachments/a.enc",
+            "entries/x.enc",
+            "entries/foo/attachments/a",
+            "entries/foo/attachments/a.enc/extra",
+            "entries/foo/bar/baz.enc",
+        ] {
+            assert!(allowed_del(p, CommitRole::Admin, &scope).is_err(), "{p}");
+        }
     }
 
     #[test]

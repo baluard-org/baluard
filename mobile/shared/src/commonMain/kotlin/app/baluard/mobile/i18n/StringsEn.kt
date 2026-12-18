@@ -1182,6 +1182,7 @@ internal val EN: Map<String, String> = mapOf(
     // Team mode (S3-7b): one-way upgrade, prepare then flip.
     "space.teamLabel" to "Team mode",
     "space.teamOn" to "On. Members see only what is shared with them.",
+    "space.teamNeedsRotation" to "Some members may still hold the vault key from before the team switch. Renew the vault key from the desktop app or the CLI to end their access.",
     "space.teamOff" to "Right now every device in this vault holds every key. Team mode keeps personal entries on admin devices private.",
     "space.teamMissing" to "{0} member(s) need to open Baluard and sign in once before you can turn this on.",
     "space.teamPrepare" to "Prepare members",

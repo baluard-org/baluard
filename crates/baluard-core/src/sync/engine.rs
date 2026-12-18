@@ -837,6 +837,7 @@ impl SyncEngine {
         "meta/kdf-attempts.json",
         "meta/git-ssh-key",
         "meta/member-unlock.json",
+        "meta/identity-local.enc",
         "meta/recovery-signer.key",
         "meta/.sweep-pending.json",
         "meta/.smk-pending.json",
@@ -933,14 +934,18 @@ impl SyncEngine {
         // authority reads from the HEAD tree (the walk reads the
         // parent), so a manager cannot self-grant in this commit.
         let scope = self.staging_scope_from_worktree(member_id.as_deref());
+        // Staging is the author's own commit and has no precomputed
+        // diff here; keep the domain build.
         let head_scope = Self::collection_scope_for_tree(
             repo,
             &head_tree,
             Some(&head_tree),
             member_id.as_deref(),
+            true,
         )?;
         let scope = crate::sync::policy::CollectionScope {
             managed: head_scope.managed,
+            cipher_domains: head_scope.cipher_domains,
             ..scope
         };
 
@@ -10248,8 +10253,22 @@ impl SyncEngine {
             let diff = repo
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
                 .map_err(|e| SyncError::Git(format!("net diff: {e}")))?;
-            let scope =
-                Self::collection_scope_for_tree(repo, &tree, parent_tree.as_ref(), member_id)?;
+            // The cipher-domain map only feeds the entries/ branch.
+            let build_domains = diff
+                .deltas()
+                .any(|d| {
+                    d.new_file()
+                        .path()
+                        .or_else(|| d.old_file().path())
+                        .is_some_and(|p| p.starts_with("entries/"))
+                });
+            let scope = Self::collection_scope_for_tree(
+                repo,
+                &tree,
+                parent_tree.as_ref(),
+                member_id,
+                build_domains,
+            )?;
             for delta in diff.deltas() {
                 Self::check_delta_path(
                     repo,
@@ -10328,6 +10347,9 @@ impl SyncEngine {
                     &tree,
                     strip_parent_tree.as_ref(),
                     member_id,
+                    conflicted
+                        .iter()
+                        .any(|p: &std::path::PathBuf| p.starts_with("entries/")),
                 )?;
                 for p in &conflicted {
                     idx.conflict_remove(p.as_path())
@@ -10408,11 +10430,21 @@ impl SyncEngine {
             // Delegated-manage authority comes from the first parent:
             // the pre-merge head the merger built on.
             let merge_parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+            // The cipher-domain map only feeds the entries/ branch.
+            let build_domains = residue_diff
+                .deltas()
+                .any(|d| {
+                    d.new_file()
+                        .path()
+                        .or_else(|| d.old_file().path())
+                        .is_some_and(|p| p.starts_with("entries/"))
+                });
             let scope = Self::collection_scope_for_tree(
                 repo,
                 &tree,
                 merge_parent_tree.as_ref(),
                 member_id,
+                build_domains,
             )?;
             for delta in residue_diff.deltas() {
                 if verified_devices_conflict
@@ -11280,11 +11312,82 @@ impl SyncEngine {
         tree: &git2::Tree<'_>,
         parent_tree: Option<&git2::Tree<'_>>,
         signer_member: Option<&str>,
+        build_cipher_domains: bool,
     ) -> Result<crate::sync::policy::CollectionScope, BaluardError> {
         let mut dirs: Vec<(String, uuid::Uuid)> = Vec::new();
         let mut writable: Vec<uuid::Uuid> = Vec::new();
         let mut managed: Vec<uuid::Uuid> = Vec::new();
         let member = signer_member.and_then(|m| uuid::Uuid::parse_str(m).ok());
+        // BL0126: the pre-commit cipher layout, read from the PARENT
+        // tree so a location planted by this very commit cannot
+        // legitimize its own attachment change. Built only when the
+        // walked diff actually touches entries/ (review round 2: the
+        // scan dominates signature verification on every commit);
+        // callers without a diff in hand pass true.
+        let mut cipher_domains: Vec<(uuid::Uuid, crate::sync::policy::CipherDomain)> =
+            Vec::new();
+        if build_cipher_domains
+            && let Some(parent) = parent_tree
+            && let Ok(dir_entry) = parent.get_path(std::path::Path::new("ciphers"))
+            && let Ok(cipher_root) = repo.find_tree(dir_entry.id())
+        {
+            for e in cipher_root.iter() {
+                let Ok(name) = e.name() else { continue };
+                if let Some(stem) = name.strip_suffix(".enc")
+                    && let Ok(id) = stem.parse::<uuid::Uuid>()
+                {
+                    cipher_domains.push((id, crate::sync::policy::CipherDomain::Flat));
+                    continue;
+                }
+                if e.kind() == Some(git2::ObjectType::Tree)
+                    && let Ok(sub) = repo.find_tree(e.id())
+                {
+                    for c in sub.iter() {
+                        let Ok(cname) = c.name() else { continue };
+                        if let Some(stem) = cname.strip_suffix(".enc")
+                            && let Ok(id) = stem.parse::<uuid::Uuid>()
+                        {
+                            cipher_domains.push((
+                                id,
+                                crate::sync::policy::CipherDomain::Collection(name.to_string()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // Trashed ciphers keep their attachment blobs until purge, so
+        // a trash location decides the same way — a plant must not
+        // move a trashed cipher into a granted domain (BL0126 review).
+        if let Some(parent) = parent_tree
+            && let Ok(dir_entry) = parent.get_path(std::path::Path::new("trash"))
+            && let Ok(trash_root) = repo.find_tree(dir_entry.id())
+        {
+            for e in trash_root.iter() {
+                let Ok(name) = e.name() else { continue };
+                if let Some(stem) = name.strip_suffix(".enc")
+                    && let Ok(id) = stem.parse::<uuid::Uuid>()
+                {
+                    cipher_domains.push((id, crate::sync::policy::CipherDomain::Flat));
+                    continue;
+                }
+                if e.kind() == Some(git2::ObjectType::Tree)
+                    && let Ok(sub) = repo.find_tree(e.id())
+                {
+                    for c in sub.iter() {
+                        let Ok(cname) = c.name() else { continue };
+                        if let Some(stem) = cname.strip_suffix(".enc")
+                            && let Ok(id) = stem.parse::<uuid::Uuid>()
+                        {
+                            cipher_domains.push((
+                                id,
+                                crate::sync::policy::CipherDomain::Collection(name.to_string()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let entry = tree.get_path(std::path::Path::new("meta/collections"));
         if let Ok(dir_entry) = entry {
             let sub = repo
@@ -11347,7 +11450,10 @@ impl SyncEngine {
             }
         } else {
             // No collections directory in this tree: legacy/personal.
-            return Ok(crate::sync::policy::CollectionScope::none());
+            return Ok(crate::sync::policy::CollectionScope {
+                cipher_domains,
+                ..crate::sync::policy::CollectionScope::none()
+            });
         }
         // S3-5 delegated manage: authority reads from the PARENT tree —
         // the grants that existed before this commit — so a member
@@ -11415,6 +11521,7 @@ impl SyncEngine {
             dirs,
             writable,
             managed,
+            cipher_domains,
             // S3-7c review F5: the flip marker in the verified commit's
             // own tree decides whether flat cipher paths are admin-only.
             flat_admin_only: tree
@@ -12311,6 +12418,9 @@ const NEW_ENTRIES: &[&str] = &[
     "meta/seen-nonces.json",
     // S1a-2: per-member unlock material is device-local.
     "meta/member-unlock.json",
+    // BL0126: the passphrase-sealed identity fallback copy is
+    // device-local; the synced meta/identity.enc is keystore-sealed.
+    "meta/identity-local.enc",
     // Legacy plaintext metadata files: pre-encryption vaults still need
     // the ignore lines after a refresh rewrite.
     "meta/folders.json",
@@ -12370,6 +12480,7 @@ const GITIGNORE_CONTENT: &str = "\
 meta/device-privkey.json
 meta/device-id
 meta/member-unlock.json
+meta/identity-local.enc
 # H6: the rotating hw enable's staged new privkey/keywrap carry raw
 # key material - local-only by construction.
 meta/device-privkey.json.new
@@ -13363,7 +13474,7 @@ mod tests {
             .unwrap();
 
         let scope =
-            SyncEngine::collection_scope_for_tree(&repo, &tree, None, Some(&member.to_string()))
+            SyncEngine::collection_scope_for_tree(&repo, &tree, None, Some(&member.to_string()), true)
                 .unwrap();
         assert_eq!(scope.dirs.len(), 1);
         assert_eq!(scope.writable, vec![col]);

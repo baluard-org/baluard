@@ -186,6 +186,32 @@ impl<'a> rand::rand_core::TryRng for RngAdapter<'a> {
 
 impl<'a> rand::rand_core::TryCryptoRng for RngAdapter<'a> {}
 
+/// Identity sealing outcome: the wrap key, the meta mode string, and
+/// the passphrase salt (None in keystore mode).
+type IdentitySeal = (
+    zeroize::Zeroizing<[u8; 32]>,
+    &'static str,
+    Option<String>,
+);
+
+/// The WARNED passphrase identity-wrap key (keystore-less systems):
+/// Argon2id over the master password with a dedicated salt — never the
+/// vault KEK. The downgrade is visible in meta/identity-meta.json and
+/// the unlock path migrates the file to keystore mode when an OS
+/// keystore later becomes available.
+fn passphrase_identity_key(
+    adapter: &mut RngAdapter<'_>,
+    password: &str,
+    mut template: crate::types::KdfParams,
+) -> Result<IdentitySeal, BaluardError> {
+    let mut salt = [0u8; 32];
+    rand::rand_core::Rng::fill_bytes(adapter, &mut salt);
+    template.salt = salt.to_vec();
+    template.parallelism = 1; // identity-meta contract: reader reconstructs p=1
+    let wrap_key = kdf::derive_kek(password, &template)?;
+    Ok((wrap_key, "passphrase", Some(hex::encode(salt))))
+}
+
 /// Dynamic or static keystore port for secure private key storage.
 pub trait SecureKeystore: Send + Sync {
     fn store_secret(&self, key: &str, secret: &[u8]) -> Result<(), BaluardError>;
@@ -203,6 +229,57 @@ pub fn set_global_keystore(keystore: std::sync::Arc<dyn SecureKeystore>) {
 
 pub fn get_global_keystore() -> Option<std::sync::Arc<dyn SecureKeystore>> {
     GLOBAL_KEYSTORE.read().ok().and_then(|lock| lock.clone())
+}
+
+/// Remove the process keystore (tests install one temporarily).
+pub fn clear_global_keystore() {
+    if let Ok(mut lock) = GLOBAL_KEYSTORE.write() {
+        *lock = None;
+    }
+}
+
+/// Service name for the OS-keyring-backed keystore. Distinct from the
+/// biometric quick-unlock service so the two entry families never
+/// collide inside one keyring.
+const KEYSTORE_SERVICE: &str = "com.baluard.identity";
+
+/// The production [`SecureKeystore`]: named secrets become keyring
+/// entries under [`KEYSTORE_SERVICE`]. Install it once per process
+/// (daemon, CLI, mobile init) with [`set_global_keystore`]; hosts
+/// without a working keyring fail per call, and every consumer treats
+/// that as "keystore unavailable" and falls back to the warned
+/// passphrase mode instead of erroring the flow.
+pub struct KeyringKeystore;
+
+fn keystore_err(e: keyring::Error) -> BaluardError {
+    BaluardError::from(VaultError::Metadata(format!("OS keystore: {e}")))
+}
+
+impl SecureKeystore for KeyringKeystore {
+    fn store_secret(&self, key: &str, secret: &[u8]) -> Result<(), BaluardError> {
+        if !keyring_keystore_available() {
+            return Err(VaultError::Metadata("OS keystore unavailable".into()).into());
+        }
+        let entry = keyring::Entry::new(KEYSTORE_SERVICE, key).map_err(keystore_err)?;
+        entry.set_secret(secret).map_err(keystore_err)
+    }
+
+    fn get_secret(&self, key: &str) -> Result<Vec<u8>, BaluardError> {
+        if !keyring_keystore_available() {
+            return Err(VaultError::Metadata("OS keystore unavailable".into()).into());
+        }
+        let entry = keyring::Entry::new(KEYSTORE_SERVICE, key).map_err(keystore_err)?;
+        entry.get_secret().map_err(keystore_err)
+    }
+}
+
+/// Whether installing [`KeyringKeystore`] makes sense: persistent
+/// desktop keyrings only — the same platform set the provider-token
+/// keyring trusts — and never when the keyring is disabled (tests,
+/// e2e, portable runs). Mobile targets keep their platform keystore
+/// bridges out of this path.
+pub fn keyring_keystore_available() -> bool {
+    !crate::keyring_disabled() && crate::providers::token::keyring_is_persistent()
 }
 
 /// The target mode of the initialization ceremony.
@@ -532,30 +609,12 @@ impl<'a> VaultCreator<'a> {
                         .as_bytes(),
                 )?;
 
-                if let Some(keystore) = self.keystore {
-                    let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
-                    let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
-                    let mut hybrid_hex = hex::encode(*device_hybrid_seed);
-                    let mut privkey_json = serde_json::json!({
-                        "x25519_private": x25519_hex,
-                        "ed25519_private": ed25519_hex,
-                        "hybrid_private": hybrid_hex,
-                    });
-                    x25519_hex.zeroize();
-                    ed25519_hex.zeroize();
-                    hybrid_hex.zeroize();
-                    let mut json_bytes = serde_json::to_vec(&privkey_json).unwrap_or_default();
-                    super::device_privkey::zeroize_json_strings(&mut privkey_json);
-                    keystore.store_secret(&device_id.to_string(), &json_bytes)?;
-                    keystore.store_secret(&format!("device:{device_id}"), &json_bytes)?;
-                    json_bytes.zeroize();
-                    keystore
-                        .store_secret("device_x25519_secret", &device_x25519_secret.to_bytes())?;
-                    keystore.store_secret(
-                        "device_ed25519_signing",
-                        &device_ed25519_signing.to_bytes(),
-                    )?;
-                } else {
+                // Device keys always seal under the KEK-derived
+                // subkey (C1): the OS keyring adds no hardware
+                // binding on desktop, and keyring-only device secrets
+                // strand a later keyring-less unlock with a re-minted
+                // seed that no longer matches the published keywrap.
+                {
                     let mut x25519_hex = hex::encode(device_x25519_secret.to_bytes());
                     let mut ed25519_hex = hex::encode(device_ed25519_signing.to_bytes());
                     let mut hybrid_hex = hex::encode(*device_hybrid_seed);
@@ -606,26 +665,46 @@ impl<'a> VaultCreator<'a> {
                 let identity_kdf_template = kdf::test_params();
                 #[cfg(not(any(test, all(feature = "test-cheap-kdf", debug_assertions))))]
                 let identity_kdf_template = kdf::create_params(KdfProfile::MobileLow);
-                let (identity_wrap_key, seal_mode, salt_hex) = match self.keystore {
+                // BL0126 review round 2: creation stays passphrase-only.
+                // The identity seal switches to keystore mode through the
+                // single-device migration at unlock, never at creation —
+                // a new vault may gain a second device before any
+                // migration runs, and a second device has no keyring
+                // entry, so creation-time sealing would lock it out of
+                // the founder identity. Only an explicit test keystore
+                // exercises the keystore arm.
+                let identity_keystore: Option<&dyn SecureKeystore> = match self.keystore {
+                    Some(k) => Some(k as &dyn SecureKeystore),
+                    None => None,
+                };
+                let (identity_wrap_key, seal_mode, salt_hex) = match identity_keystore {
                     Some(keystore) => {
                         let mut wrap_key = [0u8; 32];
                         rand::rand_core::Rng::fill_bytes(&mut adapter, &mut wrap_key);
-                        keystore.store_secret(&format!("identity:{vault_id}"), &wrap_key)?;
-                        (zeroize::Zeroizing::new(wrap_key), "keystore", None)
+                        match keystore.store_secret(&format!("identity:{vault_id}"), &wrap_key) {
+                            Ok(()) => (zeroize::Zeroizing::new(wrap_key), "keystore", None),
+                            // Headless or locked keyring: the WARNED
+                            // passphrase downgrade beats failing the whole
+                            // creation on a machine that will never have a
+                            // keystore.
+                            Err(e) => {
+                                eprintln!(
+                                    "warning: OS keystore unavailable ({e}); the identity seals under the master password"
+                                );
+                                let (k, m, s) = passphrase_identity_key(
+                                    &mut adapter,
+                                    &self.password,
+                                    identity_kdf_template.clone(),
+                                )?;
+                                (k, m, s)
+                            }
+                        }
                     }
-                    None => {
-                        // WARNED fallback (keystore-less systems): Argon2id
-                        // over the master password with a dedicated salt —
-                        // never the vault KEK. The downgrade is visible in
-                        // meta/identity-meta.json.
-                        let mut salt = [0u8; 32];
-                        rand::rand_core::Rng::fill_bytes(&mut adapter, &mut salt);
-                        let mut params = identity_kdf_template.clone();
-                        params.salt = salt.to_vec();
-                        params.parallelism = 1; // identity-meta contract: reader reconstructs p=1
-                        let wrap_key = kdf::derive_kek(&self.password, &params)?;
-                        (wrap_key, "passphrase", Some(hex::encode(salt)))
-                    }
+                    None => passphrase_identity_key(
+                        &mut adapter,
+                        &self.password,
+                        identity_kdf_template.clone(),
+                    )?,
                 };
                 let identity_sealed =
                     crate::vault::identity::seal_identity(&identity_wrap_key, &identity_keys)?;

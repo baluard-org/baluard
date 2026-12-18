@@ -2447,7 +2447,7 @@ impl<'a> WireAdapter<'a> {
                     .ok()
                     .and_then(|v| {
                         v.get("master_password")
-                            .and_then(|p| p.as_str().map(str::to_string))
+                            .and_then(|p| p.as_str().map(|s| Zeroizing::new(s.to_string())))
                     })
                     .unwrap_or_default();
                 let vault_key = self.0.vault_path.to_string_lossy().into_owned();

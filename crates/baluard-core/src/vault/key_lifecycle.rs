@@ -235,6 +235,11 @@ impl<'a> KeyLifecycleMut<'a> {
         }
         let sealed = crate::vault::identity::seal_identity(&wrap_key, &new_keys)?;
         super::write_vault_file(&identity_path, &sealed)?;
+        // BL0126: the device-local passphrase fallback holds the RETIRED
+        // seed (rotation has no passphrase key to re-seal it), so a
+        // stale fallback would resurrect the old identity on a later
+        // keyring-loss unlock. Drop it; kit recovery covers the loss.
+        let _ = std::fs::remove_file(self.0.path.join("meta/identity-local.enc"));
 
         // Re-escrow: HPKE-wrap the new seed to the recovery pubkey so phrase
         // recovery keeps restoring the CURRENT identity.

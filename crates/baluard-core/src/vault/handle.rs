@@ -528,9 +528,83 @@ impl VaultHandle {
                         }
                         Err(e) => eprintln!("warning: identity re-seal failed: {e}"),
                     }
+                    opened = Some((keys, ik.clone()));
+                } else {
+                    let effective = self.migrate_passphrase_identity(
+                        &meta,
+                        &meta_path,
+                        &identity_path,
+                        &keys,
+                        &wrap_key,
+                    )
+                    .unwrap_or_else(|| wrap_key.clone());
+                    opened = Some((keys, effective));
                 }
-                opened = Some((keys, hw_key.unwrap_or_else(|| wrap_key.clone())));
+            } else if mode == "keystore" {
+                // Keystore mode with a missed keyring entry (reset
+                // keyring, fresh OS profile): the passphrase-sealed
+                // device-local fallback copy restores the identity for
+                // this device, and the synced blob is re-keyed under
+                // this device's own key so the repository never
+                // carries a passphrase-openable identity.
+                if let Some(pw) = master_password
+                    && let Some(params) = Self::identity_passphrase_params(&meta)
+                    && let Ok(local_sealed) =
+                        std::fs::read(self.path.join("meta/identity-local.enc"))
+                    && let Ok(local_key) = kdf::derive_kek(pw, &params)
+                    && let Ok(keys) = crate::vault::identity::open_identity(&local_key, &local_sealed)
+                {
+                    // The re-keyed synced blob must not carry the
+                    // passphrase key into the session: a rotation on
+                    // such a session would re-publish a
+                    // passphrase-openable identity. On re-key failure
+                    // skip the identity for this session (kit recovery
+                    // covers it); the blob stays sealed under the lost
+                    // key until a later unlock retries.
+                    let effective = match &hw_key {
+                        Some(ik) => {
+                            if let Ok(resealed) = crate::vault::identity::seal_identity(ik, &keys) {
+                                let _ = super::write_vault_file(&identity_path, &resealed);
+                            }
+                            Some(ik.clone())
+                        }
+                        None => {
+                            let mut fresh = [0u8; 32];
+                            if getrandom::fill(&mut fresh).is_ok()
+                                && let Some(ks) = crate::vault::creation::get_global_keystore()
+                                && let Some(key_name) =
+                                    meta["keystore_key"].as_str().filter(|s| !s.is_empty())
+                                && ks.store_secret(key_name, &fresh).is_ok()
+                                && matches!(ks.get_secret(key_name), Ok(ref b) if b.as_slice() == fresh)
+                                && let Ok(resealed) = crate::vault::identity::seal_identity(
+                                    &zeroize::Zeroizing::new(fresh),
+                                    &keys,
+                                )
+                                && super::write_vault_file(&identity_path, &resealed).is_ok()
+                            {
+                                Some(zeroize::Zeroizing::new(fresh))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(effective) = effective {
+                        opened = Some((keys, effective));
+                    }
+                }
             }
+        }
+        if opened.is_none()
+            // BL0126 review B: heal the torn migration state where the
+            // file is already keystore-sealed but the meta still says
+            // passphrase (crash between the two writes).
+            && let Some(ks) = crate::vault::creation::get_global_keystore()
+            && let Some(key_name) = meta["keystore_key"].as_str().filter(|s| !s.is_empty())
+            && let Ok(bytes) = ks.get_secret(key_name)
+            && let Ok(wk) = <[u8; 32]>::try_from(bytes.as_slice()).map(zeroize::Zeroizing::new)
+            && let Ok(keys) = crate::vault::identity::open_identity(&wk, &sealed)
+        {
+            opened = Some((keys, wk));
         }
         match opened {
             Some((keys, effective_key)) => {
@@ -553,6 +627,108 @@ impl VaultHandle {
             VaultState::Unlocked(u) => u.identity.as_ref(),
             VaultState::Locked => None,
         }
+    }
+
+    /// BL0126: a passphrase-sealed identity in the synced repository is
+    /// an offline master-password oracle for anyone holding a clone.
+    /// This unlock just proved the password, so re-seal the same seed
+    /// under a fresh OS-keystore key, flip the meta, and write a
+    /// device-local passphrase fallback copy; the next admin-side sync
+    /// stops publishing an openable blob. Ordering keeps every crash
+    /// window recoverable: the keystore secret is stored and read back
+    /// before any file changes, the fallback and the file are
+    /// rewritten (atomic) before the meta, and a meta failure restores
+    /// the passphrase seal. Skipped on hosts without a keystore, on
+    /// multi-device vaults (`identity_migration_allowed`) and when the
+    /// keystore entry already exists; failures keep the passphrase
+    /// mode (best-effort, never fatal). Returns the new wrap key so
+    /// the session does not keep a stale passphrase key that would
+    /// break the next identity rotation.
+    fn migrate_passphrase_identity(
+        &self,
+        meta: &serde_json::Value,
+        meta_path: &std::path::Path,
+        identity_path: &std::path::Path,
+        keys: &crate::vault::identity::IdentityKeys,
+        old_wrap_key: &zeroize::Zeroizing<[u8; 32]>,
+    ) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        if meta["mode"].as_str() != Some("passphrase") {
+            return None;
+        }
+        let ks = crate::vault::creation::get_global_keystore()?;
+        let key_name = meta["keystore_key"].as_str()?;
+        if key_name.is_empty() || !self.identity_migration_allowed() {
+            return None;
+        }
+        // A live entry means another clone or an earlier migration on
+        // this OS user already owns this key name; overwriting it
+        // would break that copy.
+        if ks.get_secret(key_name).is_ok() {
+            return None;
+        }
+        let mut fresh = [0u8; 32];
+        if getrandom::fill(&mut fresh).is_err() {
+            return None;
+        }
+        let fresh = zeroize::Zeroizing::new(fresh);
+        // Durability before anything on disk changes: a store that
+        // cannot be read back (non-persistent keyring mock) would
+        // strand the identity in a file no key opens.
+        if ks.store_secret(key_name, fresh.as_slice()).is_err() {
+            return None;
+        }
+        match ks.get_secret(key_name) {
+            Ok(read_back) if read_back.as_slice() == fresh.as_slice() => {}
+            _ => return None,
+        }
+        // Device-local passphrase fallback: the synced blob stops
+        // opening for the master password, but THIS device keeps a
+        // local copy sealed under the same passphrase key (never
+        // synced, never pushed) so a lost or reset keyring does not
+        // strand the identity. Always vault-level: a member-scoped
+        // parent would be a tracked meta path. Written before the
+        // flip; an orphaned copy after a failed flip is inert.
+        let local_path = self.path.join("meta/identity-local.enc");
+        let local_sealed = crate::vault::identity::seal_identity(old_wrap_key, keys).ok()?;
+        if super::write_vault_file(&local_path, &local_sealed).is_err() {
+            return None;
+        }
+        let Ok(resealed) = crate::vault::identity::seal_identity(&fresh, keys) else {
+            return None;
+        };
+        // write_vault_file is atomic (tmp+rename): a failure here
+        // leaves the old passphrase-sealed file intact.
+        if super::write_vault_file(identity_path, &resealed).is_err() {
+            return None;
+        }
+        // The passphrase salt stays in the meta: the device-local
+        // fallback copy is sealed under exactly this key.
+        let mut updated = meta.clone();
+        updated["mode"] = serde_json::Value::String("keystore".into());
+        let meta_ok = serde_json::to_string_pretty(&updated)
+            .ok()
+            .and_then(|text| super::write_vault_file(meta_path, text.as_bytes()).ok())
+            .is_some();
+        if !meta_ok {
+            // Restore the file so file and meta stay a consistent
+            // passphrase pair; the keystore entry left behind is inert
+            // (nothing references it while the meta says passphrase).
+            if let Ok(back) = crate::vault::identity::seal_identity(old_wrap_key, keys) {
+                let _ = super::write_vault_file(identity_path, &back);
+            }
+            return None;
+        }
+        Some(fresh)
+    }
+
+    /// The shared meta flip is only safe where no OTHER device
+    /// depends on the passphrase-derived wrap key: the founder
+    /// identity loads only on master-password devices, so migrating
+    /// while this is the vault's single enrolled device affects this
+    /// device alone. Multi-device vaults keep their creation mode —
+    /// the per-device identity design is a tracked follow-up.
+    fn identity_migration_allowed(&self) -> bool {
+        self.device_manager.registry.devices.len() == 1
     }
 
     /// P1a routine identity rotation: generate a new keypair, re-seal under
@@ -2961,8 +3137,12 @@ pub(crate) fn load_device_privkeys_with_ck(
     device_id: Uuid,
     seal_key: Option<&[u8; 32]>,
 ) -> Result<DevicePrivKeysRead, BaluardError> {
-    // 0. Consult SecureKeystore (global or injected)
-    if let Some(keystore) = crate::vault::creation::get_global_keystore()
+    // 0. Consult SecureKeystore (mobile/injected only — BL0126: on
+    // desktop the global keystore serves identity sealing; device keys
+    // stay in the sealed file so a later keyring-less session cannot
+    // re-mint seeds behind the published keywrap).
+    if cfg!(any(target_os = "android", target_os = "ios"))
+        && let Some(keystore) = crate::vault::creation::get_global_keystore()
         && let Ok(bytes) = keystore
             .get_secret(&device_id.to_string())
             .or_else(|_| keystore.get_secret(&format!("device:{device_id}")))
@@ -3165,8 +3345,10 @@ impl VaultHandle {
             [u8; crate::crypto::pq_sig::MLDSA65_VK_LEN],
         )> = None;
 
-        // 1. Keystore path (mobile/injected) if configured.
-        if let Some(keystore) = crate::vault::creation::get_global_keystore()
+        // 1. Keystore path (mobile/injected only; see
+        // load_device_privkeys_with_ck step 0).
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && let Some(keystore) = crate::vault::creation::get_global_keystore()
             && let Ok(privs) = load_device_privkeys(&self.path, self.device_id, Some(&devkey_seal))
         {
             classic_pub_opt = Some(x25519_dalek::PublicKey::from(&privs.x25519));
@@ -3480,6 +3662,7 @@ fn scan_and_heal_integrity(
 mod tests {
     use super::*;
     use crate::types::CipherInput;
+    use serial_test::serial;
     use crate::types::KdfProfile;
     use crate::vault::cipher;
     use crate::vault::creation;
@@ -6782,6 +6965,228 @@ mod tests {
             handle.identity().unwrap().seed(),
             seed_after,
             "post-rotation identity must persist across lock/unlock"
+        );
+    }
+
+    /// BL0126: the test keystore accepts only pre-registered keys, so
+    /// concurrent unlock tests that attempt the passphrase migration
+    /// fail harmlessly instead of flipping their meta files.
+    #[derive(Default)]
+    struct TestKeystore {
+        allow: std::sync::Mutex<std::collections::HashSet<String>>,
+        prefixes: std::sync::Mutex<Vec<String>>,
+        store: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    }
+
+    impl TestKeystore {
+        fn allow(&self, key: &str) {
+            self.allow.lock().unwrap().insert(key.to_string());
+        }
+
+        fn allow_prefix(&self, prefix: &str) {
+            self.prefixes.lock().unwrap().push(prefix.to_string());
+        }
+
+        fn secret(&self, key: &str) -> Vec<u8> {
+            self.store.lock().unwrap().get(key).cloned().unwrap_or_default()
+        }
+    }
+
+    impl crate::vault::creation::SecureKeystore for TestKeystore {
+        fn store_secret(&self, key: &str, secret: &[u8]) -> Result<(), BaluardError> {
+            let allowed = self.allow.lock().unwrap().contains(key)
+                || self
+                    .prefixes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| key.starts_with(p.as_str()));
+            if !allowed {
+                return Err(VaultError::Metadata("test keystore: key not allowed".into()).into());
+            }
+            self.store
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), secret.to_vec());
+            Ok(())
+        }
+
+        fn get_secret(&self, key: &str) -> Result<Vec<u8>, BaluardError> {
+            self.store
+                .lock()
+                .unwrap()
+                .get(key)
+                .cloned()
+                .ok_or_else(|| VaultError::Metadata("test keystore: missing".into()).into())
+        }
+    }
+
+    fn identity_meta(dir: &std::path::Path) -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(dir.join("meta/identity-meta.json")).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// BL0126: an explicit (test-only) creation keystore seals the
+    /// identity under a keystore key, and a passphrase-sealed
+    /// single-device vault migrates at the next unlock once the global
+    /// keystore is present: the synced blob re-seals under the
+    /// keystore key, the passphrase salt stays in the meta, and a
+    /// device-local passphrase fallback copy is written beside it.
+    #[serial]
+    #[test]
+    fn keystore_identity_sealing_and_passphrase_migration() {
+        // Part 1: keystore-backed creation.
+        let dir = tempfile::tempdir().unwrap();
+        let mock = std::sync::Arc::new(TestKeystore::default());
+        // Identity keys are allowed by prefix; the device keys stay
+        // denied, which also exercises the sealed-file device fallback.
+        mock.allow_prefix("identity:");
+        let (_handle, _secrets) = creation::VaultCreator::new(
+            dir.path(),
+            "original-password",
+            "test-device",
+        )
+        .kdf_profile(KdfProfile::MobileLow)
+        .keystore(mock.as_ref())
+        .initialize_git(false)
+        .execute()
+        .unwrap();
+        let meta = identity_meta(dir.path());
+        assert_eq!(meta["mode"].as_str(), Some("keystore"));
+        // Explicit-keystore creation mints a random wrap key: no
+        // passphrase may derive it.
+        assert!(meta["salt_hex"].is_null(), "no passphrase wrap key may exist");
+        let key_name = meta["keystore_key"].as_str().unwrap().to_string();
+        let sealed = std::fs::read(dir.path().join("meta/identity.enc")).unwrap();
+        let wrap: [u8; 32] = mock.secret(&key_name).try_into().unwrap();
+        assert!(crate::vault::identity::open_identity(&wrap, &sealed).is_ok());
+
+        // Part 2: passphrase-mode vault migrates at unlock.
+        let (dir2, password) = create_test_vault();
+        let meta2 = identity_meta(dir2.path());
+        assert_eq!(meta2["mode"].as_str(), Some("passphrase"));
+        let key2 = meta2["keystore_key"].as_str().unwrap().to_string();
+        // The guard restores the global (also on panic) so other tests
+        // in this process never see a keystore.
+        struct RestoreKeystore;
+        impl Drop for RestoreKeystore {
+            fn drop(&mut self) {
+                crate::vault::creation::clear_global_keystore();
+            }
+        }
+        let _guard = RestoreKeystore;
+        mock.allow(&key2);
+        crate::vault::creation::set_global_keystore(
+            mock.clone() as std::sync::Arc<dyn crate::vault::creation::SecureKeystore>
+        );
+        let mut handle = VaultHandle::open(dir2.path()).unwrap();
+        handle.unlock(&password).unwrap();
+        let meta2b = identity_meta(dir2.path());
+        assert_eq!(meta2b["mode"].as_str(), Some("keystore"));
+        // The passphrase salt is PRESERVED: the device-local fallback
+        // copy is sealed under exactly this key.
+        assert!(!meta2b["salt_hex"].is_null(), "fallback salt must survive");
+        let seeded = handle.identity().expect("identity loaded").seed();
+        let sealed2 = std::fs::read(dir2.path().join("meta/identity.enc")).unwrap();
+        let wrap2: [u8; 32] = mock.secret(&key2).try_into().unwrap();
+        let reopened = crate::vault::identity::open_identity(&wrap2, &sealed2).unwrap();
+        assert_eq!(reopened.seed(), seeded, "migration preserves the seed");
+
+        // Device-local fallback copy: passphrase-sealed beside the
+        // synced blob, never synced.
+        let local_sealed = std::fs::read(dir2.path().join("meta/identity-local.enc")).unwrap();
+        let params = VaultHandle::identity_passphrase_params(&meta2b).unwrap();
+        let local_key = kdf::derive_kek(&password, &params).unwrap();
+        let local_keys = crate::vault::identity::open_identity(&local_key, &local_sealed).unwrap();
+        assert_eq!(local_keys.seed(), seeded, "fallback opens with the passphrase");
+
+        // Part 3 (BL0126 review A): rotation right after the migration
+        // re-seals under the session's (now keystore) wrap key, so the
+        // next unlock must still open the identity with the SAME
+        // keystore key.
+        handle.keys_mut().rotate_identity().unwrap();
+        let seed_after = handle.identity().unwrap().seed();
+        assert_ne!(seed_after, seeded, "rotation must replace the seed");
+        // BL0126 review 3a: the fallback held the RETIRED seed; rotation
+        // must drop it rather than let a later keyring-loss unlock
+        // resurrect the old identity.
+        assert!(
+            !dir2.path().join("meta/identity-local.enc").exists(),
+            "rotation must drop the stale fallback copy"
+        );
+        handle.lock();
+        drop(handle);
+        let mut h3 = VaultHandle::open(dir2.path()).unwrap();
+        h3.unlock(&password).unwrap();
+        assert_eq!(h3.identity().unwrap().seed(), seed_after);
+        // Rotation is member-scoped on bound devices (S1a-4): the
+        // rotated identity lands beside the member row.
+        let rotated_path = match crate::vault::members::member_id_for_device(dir2.path(), h3.device_id)
+        {
+            Some(m) if dir2
+                .path()
+                .join(crate::vault::members::MEMBERS_DIR)
+                .join(m.to_string())
+                .join("identity.enc")
+                .exists() =>
+            {
+                dir2.path()
+                    .join(crate::vault::members::MEMBERS_DIR)
+                    .join(m.to_string())
+                    .join("identity.enc")
+            }
+            _ => dir2.path().join("meta/identity.enc"),
+        };
+        let sealed3 = std::fs::read(&rotated_path).unwrap();
+        let wrap3: [u8; 32] = mock.secret(&key2).try_into().unwrap();
+        let reopened3 = crate::vault::identity::open_identity(&wrap3, &sealed3).unwrap();
+        assert_eq!(reopened3.seed(), seed_after, "keystore key opens the rotated identity");
+    }
+
+    /// BL0126 review round 2: the migration gate is the multi-device
+    /// safety valve — a vault with two enrolled devices must keep its
+    /// passphrase-sealed identity, because a second device has no
+    /// keystore entry and could not open a flipped meta.
+    #[serial]
+    #[test]
+    fn migration_skips_multi_device_vaults() {
+        let (dir, password) = create_test_vault();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
+        enroll_second_device(&mut handle, dir.path(), &password);
+        // Persist the registry the way a real sync cycle would, so the
+        // reopened vault sees two devices.
+        let reg_json = handle.device_manager.registry.to_deterministic_json().unwrap();
+        std::fs::write(dir.path().join("meta/devices.json"), reg_json).unwrap();
+        handle.lock();
+        drop(handle);
+
+        let meta = identity_meta(dir.path());
+        assert_eq!(meta["mode"].as_str(), Some("passphrase"));
+        let key = meta["keystore_key"].as_str().unwrap().to_string();
+
+        struct RestoreKeystore;
+        impl Drop for RestoreKeystore {
+            fn drop(&mut self) {
+                crate::vault::creation::clear_global_keystore();
+            }
+        }
+        let _guard = RestoreKeystore;
+        let mock = std::sync::Arc::new(TestKeystore::default());
+        mock.allow(&key);
+        crate::vault::creation::set_global_keystore(
+            mock.clone() as std::sync::Arc<dyn crate::vault::creation::SecureKeystore>
+        );
+
+        let mut h2 = VaultHandle::open(dir.path()).unwrap();
+        h2.unlock(&password).unwrap();
+        assert_eq!(identity_meta(dir.path())["mode"].as_str(), Some("passphrase"));
+        assert!(h2.identity().is_some(), "passphrase identity still loads");
+        assert!(
+            !dir.path().join("meta/identity-local.enc").exists(),
+            "no migration, no fallback copy"
         );
     }
 

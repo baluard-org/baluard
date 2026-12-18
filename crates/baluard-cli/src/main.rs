@@ -2068,6 +2068,14 @@ fn build_cipher_input(cipher: CipherAddCommand) -> Result<CipherInput, Box<dyn s
 }
 
 fn main() {
+    // Install the OS-keyring keystore (BL0126); unavailable keyrings
+    // degrade per call to the warned passphrase mode.
+    if baluard_core::vault::creation::keyring_keystore_available() {
+        baluard_core::vault::creation::set_global_keystore(std::sync::Arc::new(
+            baluard_core::vault::creation::KeyringKeystore,
+        ));
+    }
+
     // HID-enumerate child mode (hwkey::fido): must run before any CLI
     // state exists; a parent spawns us to keep IOKit crashes out of the
     // calling process.

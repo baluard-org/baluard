@@ -111,8 +111,9 @@ pub struct SignedContactCard {
 impl SignedContactCard {
     /// Sign a card with the member's identity signing key. Both public
     /// keys travel inside the signed payload. Display names containing
-    /// control characters (newlines) are refused: the payload is
-    /// newline-delimited and the name flows into UI lists.
+    /// control characters (newlines) or bidi/zero-width marks are
+    /// refused: the payload is newline-delimited and the name flows
+    /// into UI lists and approval prompts.
     pub fn sign(
         display_name: &str,
         identity_signing_pubkey: &str,
@@ -145,6 +146,11 @@ impl SignedContactCard {
         if display_name.contains(['\n', '\r']) {
             return Err(BaluardError::from(VaultError::InvalidOperation(
                 "display name must not contain newlines".into(),
+            )));
+        }
+        if crate::crypto::cert::display_name_has_hidden_chars(display_name) {
+            return Err(BaluardError::from(VaultError::InvalidOperation(
+                "display name must not contain control or bidi characters".into(),
             )));
         }
         if identity_wrap_pubkey.is_empty() {
@@ -245,6 +251,17 @@ pub fn load_contacts(
     let data = crate::secret_file::open_secret_blob(contacts_key, &sealed, "contacts-v1")?;
     let entries: Vec<ContactEntry> = serde_json::from_slice(&data)
         .map_err(|e| BaluardError::from(VaultError::Metadata(format!("parse contacts: {e}"))))?;
+    // BL0126: legacy entries predate the sign-time refusal — strip
+    // hidden characters at the read boundary so every consumer
+    // (lists, import previews, approval prompts) renders the clean
+    // name. Signature verification is unaffected (keys only).
+    let entries = entries
+        .into_iter()
+        .map(|mut e| {
+            e.card.display_name = sanitize_display_name(&e.card.display_name);
+            e
+        })
+        .collect();
     Ok(entries)
 }
 
@@ -263,6 +280,14 @@ pub fn save_contacts(
         .map_err(|e| BaluardError::from(VaultError::Metadata(format!("write contacts: {e}"))))
 }
 
+/// Strip control and invisible/reordering characters from a
+/// human-facing label (render hygiene; the signed payload is untouched).
+fn sanitize_display_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && !crate::crypto::cert::is_bidi_or_zero_width(*c))
+        .collect()
+}
+
 /// Upsert a card into the address book. New cards land at `Channel`;
 /// an existing entry keeps its trust level unless it is lower than the
 /// requested floor (verification only ever upgrades). Returns the
@@ -274,6 +299,18 @@ pub fn upsert_contact(
     floor: ContactTrust,
     now: u64,
 ) -> Result<ContactTrust, BaluardError> {
+    // Signature verification covers keys, not the label: a stored card's
+    // display name is render-only, so strip hidden characters from cards
+    // signed before the sign-time refusal (BL0126) rather than breaking
+    // every existing contact.
+    let mut card = card.clone();
+    card.display_name = sanitize_display_name(&card.display_name);
+    if card.display_name.is_empty() {
+        return Err(VaultError::InvalidOperation(
+            "display name has no visible characters".into(),
+        )
+        .into());
+    }
     let mut entries = load_contacts(vault_path, contacts_key)?;
     let rank = |t: &ContactTrust| match t {
         ContactTrust::Channel => 1u8,
@@ -565,5 +602,55 @@ mod tests {
             !raw.contains("Secret Name"),
             "address book must be encrypted at rest"
         );
+    }
+
+    /// BL0126: hidden characters must not reach the approval prompts
+    /// and lists that render contact names. Signing refuses them for
+    /// new cards; storing strips them from cards signed before the
+    /// refusal existed.
+    #[test]
+    fn sign_refuses_hidden_display_characters() {
+        let key = crate::crypto::signature::generate_ed25519_keypair().0;
+        for name in [
+            "Mallory\u{202E}moc", // right-to-left override
+            "A\u{200B}B",         // zero-width space
+            "A\u{0007}B",         // control bell
+        ] {
+            assert!(
+                SignedContactCard::sign_with_hybrid(
+                    name,
+                    &hex::encode([1u8; 32]),
+                    &hex::encode([9u8; 32]),
+                    None,
+                    None,
+                    1,
+                    &key,
+                )
+                .is_err(),
+                "{name:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn upsert_strips_hidden_characters_from_stored_cards() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = derive_contacts_key(&[7u8; 64]).unwrap();
+        let signing = crate::crypto::signature::generate_ed25519_keypair().0;
+        let vk = signing.verifying_key();
+        // A legacy card signed before the sign-time refusal: built by
+        // hand, validly keyed, carrying an invisible reorder.
+        let card = ContactCard {
+            display_name: "Mallory\u{202E}moc".into(),
+            email: None,
+            identity_signing_pubkey: hex::encode(vk.as_bytes()),
+            identity_wrap_pubkey: hex::encode([9u8; 32]),
+            identity_hybrid_wrap_pubkey: None,
+            created_at: 1,
+        };
+        upsert_contact(dir.path(), &key, &card, ContactTrust::Channel, 1).unwrap();
+        let entries = load_contacts(dir.path(), &key).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].card.display_name, "Mallorymoc");
     }
 }

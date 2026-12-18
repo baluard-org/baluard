@@ -181,6 +181,16 @@ pub fn mobile_version() -> u32 {
 /// Set the platform-specific data directory (used by Android/iOS to point at app storage).
 #[uniffi::export]
 pub fn init_data_dir(data_dir: String) {
+    // Install the OS-keyring keystore (BL0126). keyring 4 has no
+    // Android/iOS default store, so this is a no-op on mobile today;
+    // the gate keeps the install honest if a mobile backend appears.
+    // Where the keyring is unavailable, identity sealing uses the
+    // passphrase mode, as on headless desktop.
+    if baluard_core::vault::creation::keyring_keystore_available() {
+        baluard_core::vault::creation::set_global_keystore(std::sync::Arc::new(
+            baluard_core::vault::creation::KeyringKeystore,
+        ));
+    }
     // SAFETY: set_var is not thread-safe; the mobile host must call this during startup before any worker thread reads the environment.
     unsafe { std::env::set_var("BALUARD_DATA_DIR", data_dir) };
 }

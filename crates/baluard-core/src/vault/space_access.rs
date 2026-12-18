@@ -3125,12 +3125,12 @@ impl<'a> SpaceAccessView<'a> {
 
         // Mirror creation's OS-keystore entries so keystore-mode hosts
         // resolve the NEW keys (unlock reads the keystore before the
-        // sealed file). Old alias values are captured for rollback; the
-        // id-scoped entries cannot be deleted (keystore has no remove),
-        // but they are inert once the vault files are restored.
-        if let Some(keystore) = crate::vault::creation::get_global_keystore() {
-            let old_alias_x = keystore.get_secret("device_x25519_secret").ok();
-            let old_alias_e = keystore.get_secret("device_ed25519_signing").ok();
+        // sealed file). The id-scoped entries cannot be deleted
+        // (keystore has no remove), but they are inert once the vault
+        // files are restored.
+        if cfg!(any(target_os = "android", target_os = "ios"))
+            && let Some(keystore) = crate::vault::creation::get_global_keystore()
+        {
             let id_str = device_id.to_string();
             let privkey_json = serde_json::json!({
                 "device_id": id_str,
@@ -3146,14 +3146,14 @@ impl<'a> SpaceAccessView<'a> {
                 Ok(())
             })();
             if let Err(e) = store_result {
-                if let Some(old) = old_alias_x {
-                    let _ = keystore.store_secret("device_x25519_secret", &old);
-                }
-                if let Some(old) = old_alias_e {
-                    let _ = keystore.store_secret("device_ed25519_signing", &old);
-                }
-                rollback(&created, &overwrites, &renamed);
-                return Err(e);
+                // BL0126: the mirror is an unlock fast path, not a
+                // source of truth — the sealed files below carry the
+                // same keys. A broken keyring (headless host, locked
+                // session) must not abort recovery; skip the mirror
+                // and let unlock fall back to the sealed file.
+                eprintln!(
+                    "warning: OS keystore unavailable ({e}); recovery continues with the sealed key files"
+                );
             }
             json_bytes.zeroize();
         }

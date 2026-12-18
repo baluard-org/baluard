@@ -216,6 +216,7 @@ data class MobileSpaceStatus(
     val flipped: Boolean,
     val purpose: String = "",
     val isPair: Boolean = false,
+    val needsRotation: Boolean = false,
 )
 
 /** Family conversion report. */
@@ -917,6 +918,7 @@ class VaultRepository {
                 flipped = (o["flipped"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
                 purpose = (o["purpose"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "",
                 isPair = (o["is_pair"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
+                needsRotation = (o["needs_rotation"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true",
             )
         }.getOrNull()
 

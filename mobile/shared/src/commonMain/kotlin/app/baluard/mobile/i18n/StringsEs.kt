@@ -1186,6 +1186,7 @@ internal val ES: Map<String, String> = mapOf(
     // Team mode (S3-7b): one-way upgrade, prepare then flip.
     "space.teamLabel" to "Modo equipo",
     "space.teamOn" to "Activado. Los miembros solo ven lo que se comparte con ellos.",
+    "space.teamNeedsRotation" to "Algunos miembros pueden conservar la clave anterior al cambio de equipo. Renueva la clave de la bóveda desde la app de escritorio o la CLI para retirarles el acceso.",
     "space.teamOff" to "Ahora mismo cada dispositivo de esta bóveda tiene todas las claves. El modo equipo mantiene privadas las entradas personales de los dispositivos de administración.",
     "space.teamMissing" to "{0} miembro(s) deben abrir Baluard e iniciar sesión una vez antes de activarlo.",
     "space.teamPrepare" to "Preparar miembros",

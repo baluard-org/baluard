@@ -122,7 +122,7 @@ fn token_file_path(key: &str) -> PathBuf {
 /// `Ok`, so unsupported platforms go straight to the app-private file.
 /// Mirrors the platform set in `keyring`'s v1 layer that resolves to a real
 /// store (iOS errors at call time; the M3 Keystore path covers mobile).
-const fn keyring_is_persistent() -> bool {
+pub(crate) const fn keyring_is_persistent() -> bool {
     cfg!(any(
         target_os = "macos",
         target_os = "windows",

@@ -388,6 +388,13 @@ fun SpaceScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (spaceTeam?.needsRotation == true) {
+                        Text(
+                            text = t("space.teamNeedsRotation"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 } else {
                     Text(
                         text = t("space.teamOff"),

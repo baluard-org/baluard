@@ -14,7 +14,14 @@
 //!   master password.
 //!
 //! The mode decision is made at creation and recorded in
-//! `meta/identity-meta.json`; there is no silent switch between modes.
+//! `meta/identity-meta.json`. One documented switch exists (BL0126): a
+//! single-device vault whose identity still seals in passphrase mode
+//! migrates to keystore mode at the next full unlock once a working
+//! OS keystore is installed, so the synced blob stops opening for the
+//! master password (older history keeps the old blob; a device
+//! enrolled after the migration needs the per-device identity
+//! transfer, a tracked follow-up). Multi-device vaults keep their
+//! creation mode.
 //!
 //! Recovery: the identity is also HPKE-wrapped to the recovery-phrase
 //! pubkey (`meta/identity-escrow.json`), so phrase recovery restores it.
