@@ -613,6 +613,8 @@ internal val EN: Map<String, String> = mapOf(
     "settings.hardwareKey" to "Security key",
     "settings.hardwareKeyHint" to "Require your YubiKey with the master password.",
     "settings.hardwareKeyEnableTitle" to "Turn on the security key guard?",
+    "settings.hardwareKeyDisableTitle" to "Turn off the security key guard?",
+    "settings.hardwareKeyDisableBody" to "Turning this off removes the security key from the vault lock on this device. Enter your master password to continue.",
     "settings.hardwareKeyEnableBody" to "If you lose this key, you will need the recovery phrase to open this vault again. Autofill will stop working for this vault while the guard is on.",
     "settings.hardwareKeyUvForced" to "This key always demands its own verification and cannot guard this vault.",
     "settings.hardwareKeyPinRequired" to "This key requires its PIN for this operation. Use a key without a PIN.",

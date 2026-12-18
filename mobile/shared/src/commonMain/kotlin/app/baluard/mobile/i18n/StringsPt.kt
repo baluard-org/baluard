@@ -576,6 +576,8 @@ internal val PT: Map<String, String> = mapOf(
     "settings.hardwareKey" to "Chave de segurança",
     "settings.hardwareKeyHint" to "Exija sua YubiKey junto com a senha mestra.",
     "settings.hardwareKeyEnableTitle" to "Ativar a proteção da chave de segurança?",
+    "settings.hardwareKeyDisableTitle" to "Desativar a proteção da chave de segurança?",
+    "settings.hardwareKeyDisableBody" to "Ao desativá-la, a chave de segurança deixa de proteger o cofre neste dispositivo. Digite sua senha mestra para continuar.",
     "settings.hardwareKeyEnableBody" to "Se você perder esta chave, precisará da frase de recuperação para abrir este cofre novamente. O preenchimento automático deixará de funcionar para este cofre enquanto a proteção estiver ativada.",
     "settings.hardwareKeyUvForced" to "Esta chave sempre exige sua própria verificação e não pode proteger este cofre.",
     "settings.hardwareKeyPinRequired" to "Esta chave exige seu PIN para esta operação. Use uma chave sem PIN.",

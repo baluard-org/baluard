@@ -757,6 +757,13 @@ pub fn bridge_write_outside_decision_seven(
     if nonempty_list("attachments") {
         return Some("bridge tokens may not write attachments");
     }
+    if is_add && payload.get("collection_id").is_some() {
+        // A paired page must not choose where the entry lands; the
+        // daemon's own routing (family defaults / the member's granted
+        // collection) applies. Otherwise the extension could file a
+        // crafted login straight into a shared collection (BL0130).
+        return Some("bridge tokens may not choose the entry's collection");
+    }
     if !is_add {
         const UPDATE_ROOT: [&str; 5] = ["id", "vault_slug", "kind", "notes", "url"];
         if let Some(map) = payload.as_object() {
@@ -1552,6 +1559,24 @@ mod policy_tests {
     }
 
     // ── Browser bridge regression tests ──
+
+    /// BL0130: a paired page must not choose the entry's collection.
+    #[test]
+    fn bridge_add_refuses_a_chosen_collection() {
+        // BL0130: a paired page must not file a crafted login straight
+        // into a shared collection; the daemon's own routing applies.
+        let add = serde_json::json!({
+            "collection_id": "0f6c66e8-7c30-4a3d-9a9e-2f56a97a5b31",
+            "name": "Imported",
+            "kind": { "type": "login", "data": { "username": "u", "password": "p" } }
+        });
+        assert!(bridge_write_outside_decision_seven(&add, true).is_some());
+        // The same payload without the collection_id stays admitted to
+        // the data fence.
+        let mut plain = add.clone();
+        plain.as_object_mut().unwrap().remove("collection_id");
+        assert_eq!(bridge_write_outside_decision_seven(&plain, true), None);
+    }
 
     /// H1 (D81 review): the Decision 7 write fence is an ALLOWLIST. Every
     /// data field the extension may write is named; anything else —

@@ -652,6 +652,13 @@ fun SettingsScreen(
                     var hardwareBusy by remember { mutableStateOf(false) }
                     var hardwareAttestation by remember { mutableStateOf<String?>(null) }
                     var confirmHardwareEnable by remember { mutableStateOf(false) }
+                    // BL0130: disabling the seal downgrades the at-rest
+                    // protection, so it demands a typed confirmation AND a
+                    // master-password proof (desktop M4 parity).
+                    var confirmHardwareDisable by remember { mutableStateOf(false) }
+                    var hwDisablePw by remember { mutableStateOf("") }
+                    var hwDisableError by remember { mutableStateOf(false) }
+                    var hwDisableBusy by remember { mutableStateOf(false) }
                     LaunchedEffect(vaultPath) {
                         runCatching {
                             val status = Json.parseToJsonElement(vault.hardwareStatus(true)).jsonObject
@@ -704,12 +711,88 @@ fun SettingsScreen(
                             checked = hardwareEnabled,
                             enabled = !hardwareBusy,
                             onCheckedChange = { want ->
-                                if (want) confirmHardwareEnable = true else runHardwareChange(false)
+                                if (want) {
+                                    confirmHardwareEnable = true
+                                } else {
+                                    confirmHardwareDisable = true
+                                }
                             },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                             ),
+                        )
+                    }
+                    if (confirmHardwareDisable) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                confirmHardwareDisable = false
+                                hwDisablePw = ""
+                                hwDisableError = false
+                            },
+                            title = { Text(t("settings.hardwareKeyDisableTitle")) },
+                            text = {
+                                Column {
+                                    Text(t("settings.hardwareKeyDisableBody"))
+                                    Spacer(Modifier.height(12.dp))
+                                    OutlinedTextField(
+                                        value = hwDisablePw,
+                                        onValueChange = {
+                                            hwDisablePw = it
+                                            hwDisableError = false
+                                        },
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        isError = hwDisableError,
+                                        supportingText = if (hwDisableError) {
+                                            { Text(t("login.wrongPassword")) }
+                                        } else null,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(enabled = !hwDisableBusy, onClick = {
+                                    if (hwDisableBusy) return@TextButton
+                                    hwDisableBusy = true
+                                    scope.launch {
+                                        val ok = try {
+                                            vault.repromptVerify(hwDisablePw)
+                                            true
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: app.baluard.mobile.BaluardException.WrongPassword) {
+                                            hwDisableError = true
+                                            hwDisableBusy = false
+                                            return@launch
+                                        } catch (e: Exception) {
+                                            // Lockout, in-flight, transport: not a
+                                            // wrong guess — show it, keep the entry.
+                                            Toast.error(e.message ?: e.toString())
+                                            hwDisableBusy = false
+                                            return@launch
+                                        }
+                                        hwDisableBusy = false
+                                        if (ok) {
+                                            confirmHardwareDisable = false
+                                            hwDisablePw = ""
+                                            hwDisableError = false
+                                            runHardwareChange(false)
+                                        } else {
+                                            hwDisableError = true
+                                        }
+                                    }
+                                }) { Text(t("common.confirm")) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    confirmHardwareDisable = false
+                                    hwDisablePw = ""
+                                    hwDisableError = false
+                                }) {
+                                    Text(t("common.cancel"))
+                                }
+                            },
                         )
                     }
                     if (confirmHardwareEnable) {

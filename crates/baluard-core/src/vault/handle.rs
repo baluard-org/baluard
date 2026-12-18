@@ -13852,7 +13852,7 @@ mod tests {
             &new_enc_blob,
         )
         .unwrap();
-        assert_eq!(decrypted, b"hello world");
+        assert_eq!(*decrypted, *b"hello world");
 
         // Verify trashed cipher still decrypts
         match handle.ciphers().get_cipher(id2).unwrap() {

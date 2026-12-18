@@ -148,9 +148,7 @@ pub fn verify_host_key(host: &str, port: u16, key_type: &str, key: &[u8]) -> Hos
             (legacy_revoked, hosts, parts[1], parts[2])
         };
 
-        // Check if ANY of the comma-separated host patterns match.
-        let any_match = host_patterns.iter().any(|p| host_matches(p, host, port));
-        if !any_match {
+        if !host_list_matches(&host_patterns, host, port) {
             continue;
         }
         // Same host under a different key type is a NEW key, not a changed
@@ -321,6 +319,21 @@ fn host_matches(pattern: &str, host: &str, port: u16) -> bool {
         return !prefix.is_empty() && !prefix.contains('/') && !prefix.contains(':');
     }
     false
+}
+
+/// OpenSSH comma-list semantics: a negated (leading '!') pattern
+/// excludes the host from the line before any positive pattern is
+/// considered. Without this, `!bad.example.com,*.example.com` matched
+/// bad.example.com as soon as the server presented the wildcard key.
+fn host_list_matches(patterns: &[&str], host: &str, port: u16) -> bool {
+    if patterns
+        .iter()
+        .filter(|p| p.starts_with('!'))
+        .any(|p| host_matches(&p[1..], host, port))
+    {
+        return false;
+    }
+    patterns.iter().any(|p| host_matches(p, host, port))
 }
 
 /// Minimal RFC 4648 base64 decoder (standard alphabet, with/without padding).
@@ -666,6 +679,19 @@ impl Drop for HomeGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negated_pattern_excludes_the_host() {
+        // The F-7c0fce681a shape: an exclusion pattern inside the line
+        // must remove the host before the wildcard matches.
+        let patterns = ["!bad.example.com", "*.example.com"];
+        assert!(!host_list_matches(&patterns, "bad.example.com", 22));
+        assert!(host_list_matches(&patterns, "good.example.com", 22));
+        // Negating an exact host only excludes that host.
+        let patterns = ["github.com", "!github.com"];
+        assert!(!host_list_matches(&patterns, "github.com", 22));
+        assert!(host_list_matches(&["github.com"], "github.com", 22));
+    }
 
     #[test]
     fn exact_match() {

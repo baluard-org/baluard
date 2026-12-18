@@ -830,47 +830,52 @@ impl<'a> SyncHandle<'a> {
         struct Payload {
             host: String,
             #[serde(default)]
-            token: Option<String>,
+            token: Option<zeroize::Zeroizing<String>>,
             #[serde(default)]
             username: Option<String>,
             #[serde(default)]
-            ssh_passphrase: Option<String>,
+            ssh_passphrase: Option<zeroize::Zeroizing<String>>,
             #[serde(default)]
-            ssh_key_b64: Option<String>,
+            ssh_key_b64: Option<zeroize::Zeroizing<String>>,
         }
         let p: Payload =
             serde_json::from_str(payload).map_err(|e| format!("Invalid payload: {e}"))?;
         if p.host.trim().is_empty() {
             return Err("custom remote host is required".into());
         }
-        let ssh_pem = match p.ssh_key_b64.as_deref() {
+        let ssh_pem = match p.ssh_key_b64.as_deref().map(|s| s.as_str()) {
             None | Some("") => None,
             Some(b64) => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64.trim())
                     .map_err(|_| "ssh_key_b64 is not valid base64".to_string())?;
-                Some(
-                    String::from_utf8(bytes)
-                        .map_err(|_| "SSH key material is not valid UTF-8".to_string())?,
-                )
+                Some(zeroize::Zeroizing::new(String::from_utf8(bytes).map_err(
+                    |e| {
+                        let mut raw = e.into_bytes();
+                        zeroize::Zeroize::zeroize(&mut raw);
+                        "SSH key material is not valid UTF-8".to_string()
+                    },
+                )?))
             }
         };
         let mut update = baluard_core::sync::credentials::CustomCredentialsUpdate {
-            token: p.token,
+            token: p.token.map(|z| z.as_str().to_string()),
             username: p.username,
-            ssh_passphrase: p.ssh_passphrase,
-            ssh_key_pem: ssh_pem,
+            ssh_passphrase: p.ssh_passphrase.map(|z| z.as_str().to_string()),
+            ssh_key_pem: ssh_pem.map(|z| z.as_str().to_string()),
         };
-        baluard_core::sync::credentials::apply_custom_credentials(
+        let applied = baluard_core::sync::credentials::apply_custom_credentials(
             &self.0.vault_path,
             &p.host,
             &update,
-        )?;
+        );
         // The update struct holds plaintext secrets with no zeroize on
-        // drop; wipe them before it goes out of scope.
+        // drop; wipe before the result propagates so the error path is
+        // covered too.
         update.token.zeroize();
         update.ssh_passphrase.zeroize();
         update.ssh_key_pem.zeroize();
+        applied?;
         Ok(r#"{"stored": true}"#.to_string())
     }
 
@@ -973,9 +978,9 @@ impl<'a> SyncHandle<'a> {
 
     /// Current devkey seal for the supervisor context (fresh per refresh).
     #[cfg(feature = "p2p")]
-    async fn devkey_seal_for_p2p(&self) -> Option<[u8; 32]> {
+    async fn devkey_seal_for_p2p(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
         let g = self.0.inner.read().await;
-        g.as_ref().and_then(|h| h.devkey_seal()).as_deref().copied()
+        g.as_ref().and_then(|h| h.devkey_seal())
     }
 
     /// Captured meta IKM for the settings-decryption helpers; None while
@@ -1334,7 +1339,7 @@ impl<'a> SyncHandle<'a> {
                 Some(ctx),
                 Some(crate::p2p::P2pMaterial {
                     meta_ikm,
-                    devkey_seal: auth.devkey_seal.as_deref().copied(),
+                    devkey_seal: auth.devkey_seal.clone(),
                     device_id,
                 }),
             )
@@ -1404,7 +1409,7 @@ impl<'a> SyncHandle<'a> {
                     "main",
                     &self.0.vault_path,
                     &device_id,
-                    auth.devkey_seal.as_deref().copied(),
+                    auth.devkey_seal.as_ref(),
                 )
                 .await
                 .map_err(|e| BaluardError::Sync(baluard_core::error::SyncError::Git(e)))?;

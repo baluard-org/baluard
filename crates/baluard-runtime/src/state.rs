@@ -1625,18 +1625,33 @@ impl VaultState {
             );
         }
 
-        let v: serde_json::Value =
+        // Typed parse: the serde_json::Value tree this replaces held a
+        // second password copy that dropped unwiped.
+        #[derive(serde::Deserialize)]
+        struct CreatePayload {
+            #[serde(default)]
+            password: Option<zeroize::Zeroizing<String>>,
+            #[serde(default)]
+            profile: Option<String>,
+            #[serde(default)]
+            name: Option<String>,
+            #[serde(default)]
+            slug: Option<String>,
+            #[serde(default)]
+            family: bool,
+        }
+        let v: CreatePayload =
             serde_json::from_str(payload_json).map_err(|e| format!("Invalid JSON: {e}"))?;
-        // Extract password into zeroizing wrapper
-        let password = v["password"]
-            .as_str()
-            .ok_or("Missing 'password' field")?
-            .to_string();
-        let mut password = zeroize::Zeroizing::new(password);
+        // Message parity with the pre-typed parse: a missing or empty
+        // password reads the same to callers.
+        let password = match v.password {
+            Some(p) if !p.is_empty() => p,
+            _ => return Err("Missing 'password' field".to_string()),
+        };
 
-        let profile_str = v["profile"].as_str().unwrap_or("desktop_std");
+        let profile_str = v.profile.as_deref().unwrap_or("desktop_std");
         // Optional user-facing vault name (displayed in the switcher / login).\n        // Falls back to the slug downstream when absent.
-        let vault_name = v["name"].as_str().map(|s| s.to_string());
+        let vault_name = v.name.clone();
         let profile = match profile_str {
             "mobile_low" => baluard_core::types::KdfProfile::MobileLow,
             "desktop_std" => baluard_core::types::KdfProfile::DesktopStd,
@@ -1652,18 +1667,14 @@ impl VaultState {
         // Pass the slug from the payload so the .baluard marker is written
         // at creation (marker write is gated on slug being set; without it
         // the vault is created but undetectable by discover_orphans / detach).
-        let slug_for_marker = v
-            .get("slug")
-            .and_then(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
+        let slug_for_marker = v.slug.clone().filter(|s| !s.is_empty());
         // Family-spaces section 13 step 6: create the vault AS a family
         // vault (purpose, Shared + Guardians, team shape, kit) in the
         // one transaction; the response carries the kit phrase.
-        let family = v.get("family").and_then(|f| f.as_bool()).unwrap_or(false);
+        let family = v.family;
         let (handle, secrets) = baluard_core::vault::creation::VaultCreator::new(
             &self.vault_path,
-            &password,
+            password.as_str(),
             "this-device",
         )
         .slug(slug_for_marker)
@@ -1673,8 +1684,7 @@ impl VaultState {
         .execute()
         .map_err(|e| format!("Vault creation failed: {e}"))?;
 
-        // Zeroize password as soon as ceremony completes
-        zeroize::Zeroize::zeroize(&mut *password);
+        // password is a Zeroizing wrapper; it wipes on every exit path.
 
         let mut guard = self.inner.write().await;
         *guard = Some(handle);

@@ -137,7 +137,7 @@ pub fn decrypt_attachment(
     attachment_id: Uuid,
     item_key: &[u8; 32],
     blob: &[u8],
-) -> Result<Vec<u8>, VaultError> {
+) -> Result<zeroize::Zeroizing<Vec<u8>>, VaultError> {
     let enc_envelope = crate::vault::envelope::deserialize(blob)
         .map_err(|e| VaultError::Crypto(format!("attachment envelope: {e}")))?;
 
@@ -161,7 +161,9 @@ pub fn decrypt_attachment(
 
     let padded = aead::decrypt(item_key, &enc_envelope)
         .map_err(|e| VaultError::Crypto(format!("attachment decrypt: {e}")))?;
-    padding::unpad(&padded).map(|mut z| std::mem::take(&mut *z))
+    // The plaintext rides out in a Zeroizing wrapper so a caller that
+    // forgets to wipe still drops it clean.
+    padding::unpad(&padded).map(|mut z| zeroize::Zeroizing::new(std::mem::take(&mut *z)))
 }
 
 /// Detect MIME type from file extension.
@@ -231,7 +233,7 @@ mod tests {
 
         let decrypted =
             decrypt_attachment(vault_id, cipher_id, attach_id, &key, &encrypted).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(*decrypted, plaintext);
     }
 
     #[test]
@@ -267,10 +269,8 @@ mod tests {
         assert!(decrypt_attachment(vault_id, cipher_id, attach_a, &key, &blob_b).is_err());
 
         // The originals still decrypt.
-        assert_eq!(
-            decrypt_attachment(vault_id, cipher_id, attach_a, &key, &blob_a).unwrap(),
-            b"contents-of-A"
-        );
+        let again = decrypt_attachment(vault_id, cipher_id, attach_a, &key, &blob_a).unwrap();
+        assert_eq!(&*again, b"contents-of-A");
     }
 
     /// C4: a blob moved to another cipher or vault fails closed too.
@@ -339,7 +339,7 @@ mod tests {
         let decrypted =
             decrypt_attachment(vault_id, cipher_id, attach_id, &key, &encrypted).unwrap();
         assert_eq!(decrypted.len(), plaintext.len());
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(*decrypted, plaintext);
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
             encrypt_attachment(vault_id, cipher_id, attach_id, &key, plaintext, 1, 1).unwrap();
         let decrypted =
             decrypt_attachment(vault_id, cipher_id, attach_id, &key, &encrypted).unwrap();
-        assert_eq!(decrypted, plaintext);
+        assert_eq!(*decrypted, plaintext);
     }
 
     #[test]

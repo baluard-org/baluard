@@ -99,7 +99,7 @@ pub fn parse(data: &[u8]) -> ImportResult {
         None => return result,
     };
 
-    let export: OnePuxExport = match serde_json::from_str(&json_str) {
+    let mut export: OnePuxExport = match serde_json::from_str(&json_str) {
         Ok(e) => e,
         Err(e) => {
             // L3 fix: zeroize raw JSON before returning on error.
@@ -187,7 +187,47 @@ pub fn parse(data: &[u8]) -> ImportResult {
         }
     }
 
+    // The parsed export mirrors the raw JSON's secrets field for field;
+    // wipe every string in place before it drops (the Value tree gets
+    // the same treatment through the shared recursive helper).
+    for account in &mut export.accounts {
+        for vault in &mut account.vaults {
+            for item in &mut vault.items {
+                if let Some(tags) = &mut item.tags {
+                    for t in tags {
+                        zeroize::Zeroize::zeroize(t);
+                    }
+                }
+                let Some(detail) = &mut item.item else {
+                    continue;
+                };
+                zeroize::Zeroize::zeroize(&mut detail.title);
+                zeroize::Zeroize::zeroize(&mut detail.category);
+                for f in &mut detail.fields {
+                    wipe_field(f);
+                }
+                for s in &mut detail.sections {
+                    for f in &mut s.fields {
+                        wipe_field(f);
+                    }
+                }
+                if let Some(n) = &mut detail.notes {
+                    zeroize::Zeroize::zeroize(&mut n.0);
+                }
+            }
+        }
+    }
+
     result
+}
+
+fn wipe_field(f: &mut OnePuxField) {
+    zeroize::Zeroize::zeroize(&mut f.id);
+    zeroize::Zeroize::zeroize(&mut f.r#type);
+    zeroize::Zeroize::zeroize(&mut f.label);
+    if let Some(v) = &mut f.value {
+        crate::vault::device_privkey::zeroize_json_strings(v);
+    }
 }
 
 /// Maximum decompressed size for 1PUX export.data (H8 fix: zip-bomb protection).

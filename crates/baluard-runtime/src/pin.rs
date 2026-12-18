@@ -64,14 +64,19 @@ pub struct PinEscrow {
     /// Per-escrow random salt (so two enable events with the same PIN differ).
     pin_salt: [u8; PIN_SALT_LEN],
     /// The vault's KEK (Argon2id-derived from the master password). Retained
-    /// so PIN unlock skips the master KDF. Zeroized on drop.
-    kek: zeroize::Zeroizing<[u8; 32]>,
+    /// so PIN unlock skips the master KDF. Boxed so mlock pins the escrow's
+    /// own page (the Zeroizing inside a stack frame would lock the wrong
+    /// address); zeroized on drop.
+    kek: Box<zeroize::Zeroizing<[u8; 32]>>,
 }
 
 impl Drop for PinEscrow {
     fn drop(&mut self) {
         self.pin_hash.zeroize();
         self.pin_salt.zeroize();
+        // munlock before the wipe so the page is released unpinned,
+        // matching the hierarchy key discipline.
+        baluard_core::keys::hierarchy::munlock_key(self.kek.as_ptr(), self.kek.len());
         self.kek.zeroize();
     }
 }
@@ -87,6 +92,12 @@ impl PinEscrow {
 
         getrandom::fill(&mut pin_salt).expect("os entropy");
         let pin_hash = hash_pin(pin, &pin_salt)?;
+        // mlock the escrowed KEK: it outlives soft-lock and auto-lock
+        // for the whole session, so a swapped-out page would hand an
+        // attacker the no-PIN-needed unlock while the vault shows
+        // locked (T6/T15; the wipe path below is unchanged).
+        let kek = Box::new(kek);
+        baluard_core::keys::hierarchy::mlock_key(kek.as_ptr(), kek.len());
         Ok(Self {
             pin_hash: zeroize::Zeroizing::new(pin_hash),
             pin_salt,
@@ -103,7 +114,7 @@ impl PinEscrow {
         if !crate::crypto::constant_time_eq(&candidate, self.pin_hash.as_ref()) {
             return Err("Incorrect PIN".to_string());
         }
-        Ok(zeroize::Zeroizing::new(*self.kek))
+        Ok(zeroize::Zeroizing::new(**self.kek))
     }
 
     /// Verify a PIN and, atomically, record the outcome (increment the

@@ -29,7 +29,7 @@ pub struct ExtractedAttachment {
     pub mime_type: String,
     pub size_bytes: u64,
     pub sha256_hex: String,
-    pub data: Vec<u8>,
+    pub data: zeroize::Zeroizing<Vec<u8>>,
 }
 
 /// Outcome of the optional master-password check against the backup's

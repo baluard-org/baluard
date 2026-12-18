@@ -33,7 +33,7 @@ use uuid::Uuid;
 /// before it is dropped: serde_json has no drop hook, so secret hex copies
 /// (device key material) would otherwise land on the heap as plain freed
 /// bytes. Call explicitly right before the value goes out of scope.
-pub(crate) fn zeroize_json_strings(value: &mut serde_json::Value) {
+pub fn zeroize_json_strings(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) => {
             // SAFETY: zeroing the bytes leaves all-NUL content, which is

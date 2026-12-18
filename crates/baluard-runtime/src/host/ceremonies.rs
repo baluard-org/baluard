@@ -55,6 +55,22 @@ pub struct RegisterLocalOutcome {
     pub vault_id: uuid::Uuid,
 }
 
+/// Master password or recovery phrase backing a destructive confirm.
+/// The value zeroizes on drop; Debug redacts it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct DestroyConfirm {
+    pub kind: String,
+    pub value: zeroize::Zeroizing<String>,
+}
+impl std::fmt::Debug for DestroyConfirm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DestroyConfirm")
+            .field("kind", &self.kind)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Input options for `VaultHost::detach_vault`.
 #[derive(Debug, Clone)]
 pub struct DetachOptions {
@@ -62,7 +78,7 @@ pub struct DetachOptions {
     pub delete_from_disk: bool,
     pub force: bool,
     pub delete_remote: bool,
-    pub confirm: Option<serde_json::Value>,
+    pub confirm: Option<DestroyConfirm>,
 }
 
 /// Outcome of `VaultHost::detach_vault`.
@@ -165,15 +181,17 @@ pub async fn try_delete_remote_repo(provider_name: &str, remote_url: &str) -> Re
 pub fn verify_destroy_confirm(
     vault_path: &Path,
     vault_id: Option<uuid::Uuid>,
-    confirm: Option<&serde_json::Value>,
+    confirm: Option<&DestroyConfirm>,
     require_phrase: bool,
 ) -> Result<(), String> {
     let Some(c) = confirm else {
         return Err("This destructive operation requires 'confirm': {\"kind\": \"password\"|\"phrase\", \"value\": ...}".to_string());
     };
-    let kind = c["kind"]
-        .as_str()
-        .ok_or("confirm.kind must be \"password\" or \"phrase\"")?;
+    let kind = if c.kind == "password" || c.kind == "phrase" {
+        c.kind.as_str()
+    } else {
+        return Err("confirm.kind must be \"password\" or \"phrase\"".to_string());
+    };
     if require_phrase && kind != "phrase" {
         return Err(
             "Deleting the remote repository requires the 24-word recovery phrase; the master password cannot authorize it.".to_string(),
@@ -187,10 +205,13 @@ pub fn verify_destroy_confirm(
             "Deleting the remote repository requires the 24-word recovery phrase, but no recovery kit is set up for this vault. Enable the recovery kit in Settings first.".to_string(),
         );
     }
-    let value = c["value"]
-        .as_str()
-        .filter(|v| !v.is_empty())
-        .ok_or("confirm.value must be the master password or the 24-word recovery phrase")?;
+    let value = if c.value.is_empty() {
+        return Err(
+            "confirm.value must be the master password or the 24-word recovery phrase".to_string(),
+        );
+    } else {
+        c.value.as_str()
+    };
     let key = format!(
         "destroy-confirm:{}",
         vault_id

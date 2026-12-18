@@ -2128,7 +2128,7 @@ impl<'a> CiphersView<'a> {
         &self,
         cipher_id: Uuid,
         attachment_id: Uuid,
-    ) -> Result<Vec<u8>, BaluardError> {
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, BaluardError> {
         let unlocked = match &self.0.state {
             VaultState::Unlocked(u) => u,
             VaultState::Locked => {

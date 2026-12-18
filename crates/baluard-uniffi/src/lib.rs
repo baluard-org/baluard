@@ -408,6 +408,21 @@ pub async fn derive_kek_for_vault(
 // tokio Runtime absorbs it. Mirrors the daemon's pattern (no extra
 // spawn_blocking) — see `state.rs::unlock` comment.
 
+/// True when a runtime error is a rejected master-password proof, in any
+/// of the shapes the domain layers return it in.
+pub(crate) fn is_password_guess_error(error: &baluard_runtime::error::RuntimeError) -> bool {
+    match error {
+        baluard_runtime::error::RuntimeError::WrongPassword => true,
+        baluard_runtime::error::RuntimeError::Core(baluard_core::error::BaluardError::Vault(
+            baluard_core::error::VaultError::PasswordMismatch,
+        )) => true,
+        baluard_runtime::error::RuntimeError::Core(baluard_core::error::BaluardError::Vault(
+            baluard_core::error::VaultError::Corrupt(m),
+        )) => m.contains("master password incorrect"),
+        _ => false,
+    }
+}
+
 pub(crate) fn map_unlock_error(error: baluard_core::error::BaluardError) -> BaluardError {
     match &error {
         baluard_core::error::BaluardError::Vault(
@@ -704,7 +719,43 @@ impl MobileVault {
     /// rate-limit budget by design. Returns the grant expiry (unix
     /// seconds) from the runtime's 30s window.
     pub async fn reprompt_verify(&self, master_password: String) -> Result<u64, BaluardError> {
-        Ok(self.state.auth().reprompt_verify(&master_password).await?)
+        // Same per-vault attempt limiter the daemon wire route claims —
+        // the in-process surface had none, so a holder of an unlocked
+        // session could guess at Argon2id speed (BL0130).
+        let vault_key = self.state.vault_path.to_string_lossy().into_owned();
+        let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
+            baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::InFlight => {
+                return Err(BaluardError::Vault {
+                    detail: "Another verification attempt is already in progress. Please wait."
+                        .into(),
+                });
+            }
+            baluard_runtime::rate_limit::ClaimResult::Backoff(d)
+            | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
+                return Err(BaluardError::Vault {
+                    detail: format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ),
+                });
+            }
+        };
+        let res = self.state.auth().reprompt_verify(&master_password).await;
+        match res {
+            Ok(grant) => {
+                permit.commit_success();
+                Ok(grant)
+            }
+            Err(e) if is_password_guess_error(&e) => {
+                permit.commit_failure();
+                Err(BaluardError::WrongPassword)
+            }
+            Err(e) => {
+                permit.commit_neutral();
+                Err(BaluardError::from(e))
+            }
+        }
     }
 
     // ── Security lifecycle (G3/G5/G6): rotation, fleet, kit ──
@@ -718,13 +769,46 @@ impl MobileVault {
         &self,
         old_password: String,
     ) -> Result<String, BaluardError> {
-        let __out = self
+        // Same limiter discipline as reprompt_verify above.
+        let vault_key = self.state.vault_path.to_string_lossy().into_owned();
+        let permit = match baluard_runtime::rate_limit::global().claim_attempt(&vault_key) {
+            baluard_runtime::rate_limit::ClaimResult::Allowed(p) => p,
+            baluard_runtime::rate_limit::ClaimResult::InFlight => {
+                return Err(BaluardError::Vault {
+                    detail: "Another verification attempt is already in progress. Please wait."
+                        .into(),
+                });
+            }
+            baluard_runtime::rate_limit::ClaimResult::Backoff(d)
+            | baluard_runtime::rate_limit::ClaimResult::LockedOut(d) => {
+                return Err(BaluardError::Vault {
+                    detail: format!(
+                        "Too many failed attempts. Wait {}s before retrying.",
+                        d.as_secs()
+                    ),
+                });
+            }
+        };
+        let res = self
             .state
             .auth()
             .rotate_recovery_phrase(&old_password)
-            .await?;
-        self.nudge_after_tracked_mutation().await;
-        Ok(__out)
+            .await;
+        match res {
+            Ok(json) => {
+                permit.commit_success();
+                self.nudge_after_tracked_mutation().await;
+                Ok(json)
+            }
+            Err(e) if is_password_guess_error(&e) => {
+                permit.commit_failure();
+                Err(BaluardError::WrongPassword)
+            }
+            Err(e) => {
+                permit.commit_neutral();
+                Err(BaluardError::from(e))
+            }
+        }
     }
 
     /// Custom-remote credentials: store or update the device-local files.

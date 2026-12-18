@@ -92,19 +92,36 @@ pub fn project_search_row(cipher_json: &Value) -> Option<SearchRow> {
 /// vault over MCP either.
 pub fn is_seed_like(name: &str, value: &str) -> bool {
     let n = name.to_lowercase();
-    if n.contains("seed") || n.contains("totp") || n.contains("recovery") {
+    if n.contains("seed")
+        || n.contains("totp")
+        || n.contains("recovery")
+        || n.contains("authenticator")
+        || n.contains("2fa")
+    {
         return true;
     }
-    // Base32 seed blobs (A-Z2-7, no padding tolerance): the raw otpauth://
-    // secret shape. Values this long with only base32 chars are seeds even
-    // when the field is named carelessly.
     let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 16
-        && compact.len().is_multiple_of(8)
-        && compact.chars().all(|c| {
-            c.is_ascii_uppercase()
-                || c.is_ascii_digit() && c != '0' && c != '1' && c != '8' && c != '9'
-        })
+    // otpauth:// URIs carry the secret in the query string regardless of
+    // the field name.
+    if compact.starts_with("otpauth://") {
+        return true;
+    }
+    // Base32 seed blobs (A-Z2-7, no padding tolerance), now
+    // case-insensitive: the raw otpauth secret shape. Values this long
+    // with only base32 chars are seeds even when the field is named
+    // carelessly. Hex (>=32 chars, even) is the other common export
+    // encoding, so it counts too — a long secret-shaped blob is blocked
+    // from MCP reads, which is the safe side of a misjudgment.
+    let lowered = compact.to_ascii_lowercase();
+    let base32ish = lowered.len() >= 16
+        && lowered.len().is_multiple_of(8)
+        && lowered
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || matches!(c, '2'..='7'));
+    let hexish = lowered.len() >= 32
+        && lowered.len().is_multiple_of(2)
+        && lowered.chars().all(|c| c.is_ascii_hexdigit());
+    base32ish || hexish
 }
 
 /// Strict field-allowlist projection of a decrypted cipher into the 0083
@@ -221,6 +238,25 @@ impl CapMeter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn seed_filter_catches_the_bl0130_shapes() {
+        // otpauth URIs are seeds whatever the field name is.
+        assert!(is_seed_like(
+            "notes",
+            "otpauth://totp/X?secret=JBSWY3DPEHPK3PXP"
+        ));
+        // Lowercase base32 at seed length (the old rule was
+        // uppercase-only).
+        assert!(is_seed_like("my key", "jbswy3dpehpk3pxpjbswy3dp"));
+        // Long hex blobs.
+        assert!(is_seed_like("key", "a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4"));
+        // Ordinary text and passwords stay readable.
+        assert!(!is_seed_like("notes", "meeting with the dentist on friday"));
+        assert!(!is_seed_like("password", "correct horse battery staple"));
+        // Names still trigger.
+        assert!(is_seed_like("2fa backup", "whatever"));
+    }
 
     fn login_row(id: &str, name: &str, user: &str, uri: &str) -> SearchRow {
         SearchRow {

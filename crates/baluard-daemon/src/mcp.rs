@@ -380,20 +380,33 @@ pub async fn run_search(
             break;
         }
         let uris = match state.ciphers().get_cipher(&meta.id.to_string(), true).await {
-            Ok(json) => serde_json::from_str::<serde_json::Value>(&json)
-                .ok()
-                .and_then(|v| {
-                    v.get("uris").and_then(|u| u.as_array()).map(|list| {
-                        list.iter()
-                            .filter_map(|u| {
-                                u.as_str().map(str::to_string).or_else(|| {
-                                    u.get("uri").and_then(|x| x.as_str()).map(str::to_string)
-                                })
+            Ok(json) => {
+                // The full cipher carries the password; wipe the wire
+                // string and the parsed tree once the URIs are out.
+                let json = zeroize::Zeroizing::new(json);
+                match serde_json::from_str::<serde_json::Value>(&json) {
+                    Ok(mut v) => {
+                        let uris = v
+                            .get("uris")
+                            .and_then(|u| u.as_array())
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|u| {
+                                        u.as_str().map(str::to_string).or_else(|| {
+                                            u.get("uri")
+                                                .and_then(|x| x.as_str())
+                                                .map(str::to_string)
+                                        })
+                                    })
+                                    .collect::<Vec<String>>()
                             })
-                            .collect::<Vec<String>>()
-                    })
-                })
-                .unwrap_or_default(),
+                            .unwrap_or_default();
+                        baluard_core::vault::device_privkey::zeroize_json_strings(&mut v);
+                        uris
+                    }
+                    Err(_) => Vec::new(),
+                }
+            }
             Err(_) => Vec::new(),
         };
         rows.push(baluard_mcp::SearchRow {

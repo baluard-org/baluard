@@ -20,7 +20,6 @@ use baluard_core::providers::{
 };
 use baluard_core::sync::engine::{CloneProgress, SyncEngine};
 use baluard_core::vault::handle::VaultHandle;
-use zeroize::Zeroize;
 
 /// Process-global lock map for per-provider token refresh.
 pub struct ProviderManager {
@@ -854,19 +853,19 @@ pub fn enroll_device_pre_unlock(
     // keystore secrets) that sync to every member. A full unlock cannot
     // run here — a fresh device has no device private key yet — so the
     // proof is the KEK canary alone; no key material is retained.
+    // The KEK is needed again for the seal-at-birth below, so it lives
+    // in Zeroizing past the proof block instead of being zeroized
+    // there — a crash between enrollment and unlock must not find the
+    // device key in plaintext on disk (BL0130).
+    let kek = baluard_core::crypto::kdf::derive_kek(master_password, &_kdf_params)
+        .map_err(|e| VaultError::Corrupt(format!("kdf: {e}")))?;
     {
-        let kek = baluard_core::crypto::kdf::derive_kek(master_password, &_kdf_params)
-            .map_err(|e| VaultError::Corrupt(format!("kdf: {e}")))?;
         let session_key = baluard_core::crypto::hkdf_derive::derive_session_key(&kek)
             .map_err(|e| VaultError::Corrupt(format!("kdf: {e}")))?;
         let canary = std::fs::read(vault_path.join("meta/kek-canary.enc"))
             .map_err(|e| VaultError::Metadata(format!("reading kek canary: {e}")))?;
         baluard_core::vault::canary::verify_kek_canary(&session_key, &canary)
             .map_err(|_| VaultError::InvalidOperation("master password incorrect".to_string()))?;
-        let mut proof = (kek, session_key);
-        use zeroize::Zeroize;
-        proof.0.zeroize();
-        proof.1.zeroize();
     }
     let mut dm = DeviceManager::load_from_vault(vault_path)
         .map_err(|e| VaultError::Metadata(format!("load device manager: {e}")))?;
@@ -875,71 +874,42 @@ pub fn enroll_device_pre_unlock(
         .enroll_with_recovery_phrase(&payload, recovery_phrase, x25519_secret, ed25519_signing)
         .map_err(|e| VaultError::Metadata(format!("enroll failed: {e}")))?;
 
-    let mut privkey_data = serde_json::json!({
-        "device_id": result.device_id.to_string(),
-        "x25519_private": hex::encode(result.x25519_secret.to_bytes()),
-        "ed25519_private": hex::encode(result.ed25519_signing.to_bytes()),
-        "hybrid_private": hex::encode(*hybrid_seed),
-    });
+    // Seal at birth under the devkey seal subkey (the same discipline
+    // the CLI path uses); the unlock tail's reseal skips non-legacy
+    // files, so nothing writes plaintext to disk at any point.
+    let devkey_seal = baluard_core::crypto::hkdf_derive::derive_devkey_seal_key(&kek)?;
+    let mut xb = result.x25519_secret.to_bytes();
+    let mut eb = result.ed25519_signing.to_bytes();
+    let privkey_json = baluard_core::vault::device_privkey::privkey_json_zeroized(
+        result.device_id,
+        &xb,
+        &eb,
+        &hybrid_seed,
+    );
+    zeroize::Zeroize::zeroize(&mut xb);
+    zeroize::Zeroize::zeroize(&mut eb);
     drop(hybrid_seed);
     let privkey_path = vault_path.join("meta/device-privkey.json");
-    let mut privkey_json_str = serde_json::to_string_pretty(&privkey_data)
-        .map_err(|e| VaultError::Corrupt(format!("privkey json: {e}")))?;
-
-    baluard_core::secret_file::write_secret_file(&privkey_path, privkey_json_str.as_bytes())
-        .map_err(|e| VaultError::Metadata(format!("write privkey: {e}")))?;
-
-    privkey_json_str.zeroize();
-    // The hex private keys live in heap Strings that a plain remove would
-    // drop without wiping, so take and zeroize them explicitly.
-    if let Some(obj) = privkey_data.as_object_mut() {
-        if let Some(serde_json::Value::String(mut hex)) = obj.remove("x25519_private") {
-            hex.zeroize();
-        }
-        if let Some(serde_json::Value::String(mut hex)) = obj.remove("ed25519_private") {
-            hex.zeroize();
-        }
-        if let Some(serde_json::Value::String(mut hex)) = obj.remove("hybrid_private") {
-            hex.zeroize();
-        }
-    }
-
+    baluard_core::vault::device_privkey::seal_file(
+        &privkey_path,
+        &privkey_json,
+        &devkey_seal,
+        Some(result.device_id),
+    )
+    .map_err(|e| VaultError::Metadata(format!("seal privkey: {e}")))?;
     let _ = baluard_core::vault::device_privkey::write_device_id(vault_path, result.device_id);
 
-    if let Some(keystore) = baluard_core::vault::creation::get_global_keystore() {
-        // The escrow stores only identity metadata (the key hex is
-        // stripped above and never reaches the keystore); it is
-        // best-effort because the privkey file is already written (it
-        // reseals at the unlock below), and every failure logs instead of
-        // vanishing.
-        match serde_json::to_vec(&privkey_data) {
-            Ok(mut privkey_bytes) => {
-                if let Err(e) = keystore.store_secret(&result.device_id.to_string(), &privkey_bytes)
-                {
-                    log::warn!(
-                        "device keystore escrow failed for {}: {e}",
-                        result.device_id
-                    );
-                }
-                if let Err(e) =
-                    keystore.store_secret(&format!("device:{}", result.device_id), &privkey_bytes)
-                {
-                    log::warn!(
-                        "device keystore escrow failed for device:{}: {e}",
-                        result.device_id
-                    );
-                }
-                zeroize::Zeroize::zeroize(&mut privkey_bytes);
-            }
-            Err(e) => {
-                log::warn!("device keystore escrow skipped: privkey serialization failed: {e}");
-            }
-        }
-    }
+    // No keystore mirror: BL0126 keeps device keys in the sealed file
+    // only (the old pre-unlock flow stripped the hex precisely so the
+    // keystore never saw key material, and keystore reads of device
+    // keys exist only on cfg(android|ios) where no keyring backend is
+    // installed). drop(privkey_json) wipes.
+    drop(privkey_json);
 
-    // The device-privkey file is on disk now, so the enrollment commit can
-    // sign. Must land BEFORE the caller's unlock spawns the pull tail.
-    commit_enrollment_bundle(vault_path, result.device_id, None);
+    // The device-privkey file is sealed on disk now, so the enrollment
+    // commit can sign under it. Must land BEFORE the caller's unlock
+    // spawns the pull tail.
+    commit_enrollment_bundle(vault_path, result.device_id, Some(&devkey_seal));
 
     let handle = match VaultHandle::open(vault_path).and_then(|mut h| {
         h.unlock(master_password)?;

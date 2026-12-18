@@ -1133,19 +1133,30 @@ async fn route_host_request_inner(
         //
         // Returns { slug, deleted_from_disk, path }.
         "vaults.detach" => {
-            let payload: serde_json::Value = match serde_json::from_str(&req.payload) {
+            let mut payload: serde_json::Value = match serde_json::from_str(&req.payload) {
                 Ok(v) => v,
                 Err(e) => return err_response(format!("Invalid payload: {e}")),
             };
-            let Some(slug) = payload["slug"].as_str() else {
+            let Some(slug) = payload["slug"].as_str().map(str::to_string) else {
                 return err_response("Missing 'slug' for vaults.detach");
             };
+            // take() empties the request Value so no plaintext copy
+            // lingers behind the typed confirm. A malformed confirm is
+            // tolerated here (None) and refused at the gate if the
+            // operation turns out destructive — matching the old
+            // tolerance for non-destructive detaches with stray confirms.
+            let confirm = match payload.get_mut("confirm") {
+                Some(v) if !v.is_null() => {
+                    serde_json::from_value::<baluard_runtime::host::DestroyConfirm>(v.take()).ok()
+                }
+                _ => None,
+            };
             let opts = baluard_runtime::host::DetachOptions {
-                slug: slug.to_string(),
+                slug,
                 delete_from_disk: payload["delete_from_disk"].as_bool().unwrap_or(false),
                 force: payload["force"].as_bool().unwrap_or(false),
                 delete_remote: payload["delete_remote"].as_bool().unwrap_or(false),
-                confirm: payload.get("confirm").cloned(),
+                confirm,
             };
             return match host.detach_vault(opts).await {
                 Ok(outcome) => ok_resp(serde_json::to_string(&outcome).unwrap_or_default(), None),
@@ -3722,7 +3733,7 @@ async fn sync_disconnect(
     vault_path: &std::path::Path,
     payload_str: &str,
 ) -> Result<String, String> {
-    let payload: serde_json::Value = if payload_str.is_empty() {
+    let mut payload: serde_json::Value = if payload_str.is_empty() {
         serde_json::Value::Null
     } else {
         serde_json::from_str(payload_str).map_err(|e| format!("invalid disconnect payload: {e}"))?
@@ -3743,7 +3754,14 @@ async fn sync_disconnect(
                 "Cannot verify the recovery phrase: this vault's .baluard marker is unreadable. Detach without deleting the remote, then delete the repository manually on the provider.".to_string(),
             );
         }
-        let confirm = payload.get("confirm").cloned();
+        // Same take-and-tolerate as vaults.detach above: a malformed
+        // confirm fails at the gate, not at parse time.
+        let confirm = match payload.get_mut("confirm") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value::<baluard_runtime::host::DestroyConfirm>(v.take()).ok()
+            }
+            _ => None,
+        };
         let gate_path = vault_path.to_path_buf();
         tokio::task::spawn_blocking(move || {
             baluard_runtime::host::verify_destroy_confirm(

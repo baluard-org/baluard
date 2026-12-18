@@ -3014,14 +3014,16 @@ impl<'a> SpaceAccessView<'a> {
         let device_id = Uuid::new_v4();
         let devkey_seal = Zeroizing::new(crate::crypto::hkdf_derive::derive_devkey_seal_key(&kek)?);
 
-        let mut inner_value = serde_json::json!({
-            "device_id": device_id.to_string(),
-            "x25519_private": hex::encode(x25519_secret.to_bytes()),
-            "ed25519_private": hex::encode(ed25519_signing.to_bytes()),
-            "hybrid_private": hex::encode(*hybrid_seed),
-        });
-        let mut inner = inner_value.to_string();
-        super::device_privkey::zeroize_json_strings(&mut inner_value);
+        let mut xb = x25519_secret.to_bytes();
+        let mut eb = ed25519_signing.to_bytes();
+        let inner = super::device_privkey::privkey_json_zeroized(
+            device_id,
+            &xb,
+            &eb,
+            &hybrid_seed,
+        );
+        zeroize::Zeroize::zeroize(&mut xb);
+        zeroize::Zeroize::zeroize(&mut eb);
 
         // The kit phrase's Ed25519 half, sealed device-local: this
         // device signs its FIRST commit with it so peers can verify via
@@ -3031,10 +3033,15 @@ impl<'a> SpaceAccessView<'a> {
         let kit_phrase = crate::recovery::RecoveryPhrase::from_phrase(phrase)
             .map_err(|e| VaultError::InvalidOperation(format!("invalid recovery phrase: {e}")))?;
         let kit_signer = crate::vault::recovery_kit::kit_signing_key(&kit_phrase);
+        let mut signer_bytes = kit_signer.to_bytes();
         let mut rs_value = serde_json::json!({
-            "ed25519_private": hex::encode(kit_signer.to_bytes()),
+            "ed25519_private": hex::encode(&signer_bytes),
         });
-        let mut rs = rs_value.to_string();
+        zeroize::Zeroize::zeroize(&mut signer_bytes);
+        // Zeroizing on the String: every error return between here and
+        // the successful seal wipes it, unlike the bare String this
+        // replaces (zeroized only on the success path).
+        let rs = Zeroizing::new(rs_value.to_string());
         super::device_privkey::zeroize_json_strings(&mut rs_value);
 
         // Identity continuity (review S3): creation escrows the identity
@@ -3226,7 +3233,7 @@ impl<'a> SpaceAccessView<'a> {
             rollback(&created, &overwrites, &renamed);
             return Err(e);
         }
-        rs.zeroize();
+        drop(rs);
 
         // Solo takeover tombstones the founder AFTER the successor row
         // exists: a crash between them leaves two live owners (safe) —
@@ -3337,7 +3344,7 @@ impl<'a> SpaceAccessView<'a> {
             rollback(&created, &overwrites, &renamed);
             return Err(e);
         }
-        inner.zeroize();
+        drop(inner);
         if let Err(e) = crate::vault::device_privkey::write_device_id(vault_path, device_id) {
             rollback(&created, &overwrites, &renamed);
             return Err(e);

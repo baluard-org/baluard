@@ -79,7 +79,7 @@ struct ActiveNode {
 #[derive(Clone)]
 pub(crate) struct P2pMaterial {
     pub meta_ikm: zeroize::Zeroizing<[u8; 64]>,
-    pub devkey_seal: Option<[u8; 32]>,
+    pub devkey_seal: Option<zeroize::Zeroizing<[u8; 32]>>,
     pub device_id: String,
 }
 
@@ -338,7 +338,7 @@ impl P2pManager {
         branch: &str,
         vault_path: &Path,
         device_id: &str,
-        devkey_seal: Option<[u8; 32]>,
+        devkey_seal: Option<&zeroize::Zeroizing<[u8; 32]>>,
     ) -> Result<P2pSyncOutcome, String> {
         let (endpoint, authorizer) = {
             let guard = self.inner.lock().await;
@@ -355,7 +355,7 @@ impl P2pManager {
                 branch,
                 vault_path,
                 device_id,
-                devkey_seal,
+                devkey_seal.map(|z| &**z),
                 &authorizer,
             ),
         )
@@ -374,7 +374,7 @@ impl P2pManager {
         branch: &str,
         vault_path: &Path,
         device_id: &str,
-        devkey_seal: Option<[u8; 32]>,
+        devkey_seal: Option<&zeroize::Zeroizing<[u8; 32]>>,
     ) -> Vec<(String, Result<P2pSyncOutcome, String>)> {
         let peers = self.allowed_peers().await;
         let mut out = Vec::with_capacity(peers.len());
@@ -451,7 +451,7 @@ async fn dial_roster(mgr: &P2pManager, ctx: &SupervisorContext) {
                 "main",
                 &ctx.vault_path,
                 &mat.device_id,
-                mat.devkey_seal,
+                mat.devkey_seal.as_ref(),
             )
             .await;
     }

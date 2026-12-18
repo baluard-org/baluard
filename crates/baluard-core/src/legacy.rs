@@ -15,6 +15,23 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::crypto::aead::{self, build_random_nonce};
+
+/// A stack copy of the Root Key taken from the mlocked RootKey for one
+/// legacy call. Wipes on every exit path, including `?` returns — the
+/// plain `[u8; 64]` binding these replace survived errors unwiped.
+struct RootCopy([u8; 64]);
+impl std::ops::Deref for RootCopy {
+    type Target = [u8; 64];
+    fn deref(&self) -> &[u8; 64] {
+        &self.0
+    }
+}
+impl Drop for RootCopy {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 use crate::crypto::kdf;
 use crate::crypto::signature;
 use crate::error::{BaluardError, VaultError};
@@ -901,18 +918,30 @@ pub fn rewrap_after_rotation(
     let Some(store) = load_store(vault_path, outgoing_root)? else {
         return Ok(());
     };
+    let mut lk_seed = Zeroizing::new(
+        hex::decode(&store.lk_seed)
+            .map_err(|e| VaultError::Corrupt(format!("legacy store seed: {e}")))?,
+    );
     let lk = SigningKey::from_bytes(
-        &hex::decode(&store.lk_seed)
-            .map_err(|e| VaultError::Corrupt(format!("legacy store seed: {e}")))?
+        lk_seed
             .as_slice()
             .try_into()
             .map_err(|_| VaultError::Corrupt("legacy store seed length".into()))?,
     );
-    let ek: [u8; 32] = hex::decode(&store.ek)
-        .map_err(|e| VaultError::Corrupt(format!("legacy store ek: {e}")))?
-        .as_slice()
-        .try_into()
-        .map_err(|_| VaultError::Corrupt("legacy store ek length".into()))?;
+    zeroize::Zeroize::zeroize(&mut *lk_seed);
+    let mut ek_raw = Zeroizing::new(
+        hex::decode(&store.ek).map_err(|e| VaultError::Corrupt(format!("legacy store ek: {e}")))?,
+    );
+    let ek = Zeroizing::new({
+        if ek_raw.len() != 32 {
+            zeroize::Zeroize::zeroize(&mut *ek_raw);
+            return Err(VaultError::Corrupt("legacy store ek length".into()).into());
+        }
+        let mut a = [0u8; 32];
+        a.copy_from_slice(ek_raw.as_slice());
+        a
+    });
+    zeroize::Zeroize::zeroize(&mut *ek_raw);
 
     let mut record = load_record(vault_path, &store.kit_id)?
         .ok_or_else(|| VaultError::Corrupt("legacy record missing for armed store".into()))?;
@@ -1004,6 +1033,7 @@ pub fn generate_deploy_key() -> Result<DeployKeyPair, BaluardError> {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).expect("os entropy");
     let kp = ssh_key::private::Ed25519Keypair::from_seed(&seed);
+    zeroize::Zeroize::zeroize(&mut seed);
     let private = ssh_key::private::PrivateKey::new(
         ssh_key::private::KeypairData::Ed25519(kp),
         String::new(),
@@ -1099,7 +1129,7 @@ pub async fn arm(
     if window_days > 365 {
         return Err(VaultError::InvalidOperation("legacy window: at most 365 days".into()).into());
     }
-    let root: [u8; 64] = *handle.unlocked().root()?.as_bytes();
+    let root = RootCopy(*handle.unlocked().root()?.as_bytes());
     let epoch = handle.unlocked().current_epoch;
     let vault_id = handle.vault_id.to_string();
 
@@ -1243,7 +1273,7 @@ pub fn heartbeat(
     if !handle.is_unlocked() {
         return Ok(false);
     }
-    let root: [u8; 64] = *handle.unlocked().root()?.as_bytes();
+    let root = RootCopy(*handle.unlocked().root()?.as_bytes());
     let Some(store) = load_store(vault_path, &root)? else {
         return Ok(false);
     };
@@ -1304,7 +1334,7 @@ pub fn status(
     if !handle.is_unlocked() {
         return Err(VaultError::Locked.into());
     }
-    let root: [u8; 64] = *handle.unlocked().root()?.as_bytes();
+    let root = RootCopy(*handle.unlocked().root()?.as_bytes());
     let Some(store) = load_store(vault_path, &root)? else {
         return Ok(None);
     };
@@ -1343,7 +1373,7 @@ pub async fn close(
     if !handle.is_unlocked() {
         return Err(VaultError::Locked.into());
     }
-    let root: [u8; 64] = *handle.unlocked().root()?.as_bytes();
+    let root = RootCopy(*handle.unlocked().root()?.as_bytes());
     let Some(store) = load_store(vault_path, &root)? else {
         return Err(VaultError::InvalidOperation("legacy contact is not armed".into()).into());
     };
@@ -1397,7 +1427,7 @@ pub fn resend(
     if !handle.is_unlocked() {
         return Err(VaultError::Locked.into());
     }
-    let root: [u8; 64] = *handle.unlocked().root()?.as_bytes();
+    let root = RootCopy(*handle.unlocked().root()?.as_bytes());
     let Some(store) = load_store(vault_path, &root)? else {
         return Err(VaultError::InvalidOperation("legacy contact is not armed".into()).into());
     };

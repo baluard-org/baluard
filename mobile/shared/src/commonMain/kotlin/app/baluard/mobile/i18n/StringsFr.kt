@@ -604,6 +604,8 @@ internal val FR: Map<String, String> = mapOf(
     "settings.hardwareKey" to "Clé de sécurité physique",
     "settings.hardwareKeyHint" to "Exiger une clé matérielle FIDO2 / YubiKey pour déverrouiller ce coffre",
     "settings.hardwareKeyEnableTitle" to "Activer la clé de sécurité ?",
+    "settings.hardwareKeyDisableTitle" to "Désactiver la clé de sécurité ?",
+    "settings.hardwareKeyDisableBody" to "La désactiver retire la clé de sécurité du verrou du coffre sur cet appareil. Saisissez votre mot de passe maître pour continuer.",
     "settings.hardwareKeyEnableBody" to "Si vous perdez cette clé, vous aurez impérativement besoin de votre phrase de récupération pour ouvrir ce coffre. Le remplissage automatique sera suspendu tant que la clé est active.",
     "settings.hardwareKeyUvForced" to "Cette clé exige systématiquement sa propre vérification et ne peut pas être utilisée pour ce coffre.",
     "settings.hardwareKeyPinRequired" to "Cette clé exige son code PIN pour cette opération. Utilisez une clé sans code PIN.",

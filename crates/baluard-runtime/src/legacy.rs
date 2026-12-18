@@ -260,10 +260,22 @@ pub async fn open_contact_view(
     let passphrase = passphrase.to_string();
     tokio::task::spawn_blocking(move || {
         let body = core_legacy::open_kit(&letter, &passphrase)?;
-        let ek: [u8; 32] = hex::decode(&body.ek)
-            .map_err(|_| VaultError::Corrupt("kit escrow key is not valid hex".into()))?
-            .try_into()
-            .map_err(|_| VaultError::Corrupt("kit escrow key is not 32 bytes".into()))?;
+        let mut ek_raw = zeroize::Zeroizing::new(
+            hex::decode(&body.ek)
+                .map_err(|_| VaultError::Corrupt("kit escrow key is not valid hex".into()))?,
+        );
+        let ek = zeroize::Zeroizing::new({
+            if ek_raw.len() != 32 {
+                zeroize::Zeroize::zeroize(&mut *ek_raw);
+                return Err(
+                    VaultError::Corrupt("kit escrow key is not 32 bytes".into()).into(),
+                );
+            }
+            let mut a = [0u8; 32];
+            a.copy_from_slice(ek_raw.as_slice());
+            a
+        });
+        zeroize::Zeroize::zeroize(&mut *ek_raw);
 
         // Fresh disposable clone each open: the view holds no local
         // writes by design, so re-downloading is both simplest and the
@@ -386,7 +398,7 @@ pub async fn open_contact_view(
         let layer = core_legacy::load_layer(&target, &body.kit_id)?.ok_or_else(|| {
             VaultError::NotFound("the vault copy is missing its layer blob".to_string())
         })?;
-        let root =
+        let mut root =
             core_legacy::open_layer(&ek, &layer, &body.vault_id, &body.kit_id, record.epoch)?;
 
         // Cross-vault replay guard: the clone must be the kit's vault.
@@ -396,6 +408,7 @@ pub async fn open_contact_view(
         }
 
         let root_key = baluard_core::keys::hierarchy::RootKey::from_bytes(*root);
+        zeroize::Zeroize::zeroize(&mut *root);
         let handle =
             baluard_core::vault::handle::VaultHandle::open_with_root_key(&target, &root_key)?;
         let vault_name = handle

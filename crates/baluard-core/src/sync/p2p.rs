@@ -280,7 +280,7 @@ pub async fn fetch_and_integrate_from_peer(
     branch: &str,
     vault_path: &Path,
     device_id: &str,
-    devkey_seal: Option<[u8; 32]>,
+    devkey_seal: Option<&[u8; 32]>,
     authorizer: &RosterAuthorizer,
 ) -> Result<Option<PullResult>, BaluardError> {
     validate_branch(branch)?;
@@ -366,6 +366,7 @@ pub async fn fetch_and_integrate_from_peer(
 
     let vp = vault_path.to_path_buf();
     let dev = device_id.to_string();
+    let devkey_seal = devkey_seal.map(|s| zeroize::Zeroizing::new(*s));
     let pull_res = tokio::task::spawn_blocking(move || -> Result<PullResult, BaluardError> {
         let mut out: Option<Result<PullResult, BaluardError>> = None;
         with_folder_lock(&vp, || {
@@ -374,7 +375,7 @@ pub async fn fetch_and_integrate_from_peer(
                     .map_err(|e| SyncError::Git(format!("p2p open vault repo: {e}")))?;
                 SyncEngine::enforce_repo_security_config(&repo)?;
                 ingest_pack(&repo, &pack)?;
-                let engine = SyncEngine::new(&vp, &dev, devkey_seal.as_ref());
+                let engine = SyncEngine::new(&vp, &dev, devkey_seal.as_deref());
                 if engine.status(&repo)?.is_dirty() {
                     engine.commit_all(&repo, "")?;
                 }

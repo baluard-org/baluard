@@ -2359,7 +2359,7 @@ impl<'a> DevicesHandle<'a> {
             self.0
                 .p2p
                 .set_material(Some(crate::p2p::P2pMaterial {
-                    devkey_seal: seal.as_deref().copied(),
+                    devkey_seal: seal.clone(),
                     meta_ikm,
                     device_id: own,
                 }))

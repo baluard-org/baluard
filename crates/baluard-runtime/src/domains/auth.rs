@@ -148,7 +148,7 @@ impl<'a> AuthHandle<'a> {
             }
         }
         let vault_path = self.0.vault_path.clone();
-        let kek = *kek;
+        let kek = zeroize::Zeroizing::new(*kek);
         let new_handle =
             tokio::task::spawn_blocking(move || -> Result<VaultHandle, BaluardError> {
                 let mut h = VaultHandle::open(&vault_path)?;
@@ -256,12 +256,13 @@ impl<'a> AuthHandle<'a> {
                 kind: QuickUnlockFailure::Guess,
                 detail,
             })?;
-        let master_password = baluard_core::biometric::unlock(&vault_id).map_err(|detail| {
-            RuntimeError::QuickUnlock {
-                kind: QuickUnlockFailure::Guess,
-                detail,
-            }
-        })?;
+        let master_password =
+            zeroize::Zeroizing::new(baluard_core::biometric::unlock(&vault_id).map_err(
+                |detail| RuntimeError::QuickUnlock {
+                    kind: QuickUnlockFailure::Guess,
+                    detail,
+                },
+            )?);
         self.0.unlock(&master_password).await.map_err(|e| {
             let kind = if baluard_core::error::is_password_failure(&e) {
                 QuickUnlockFailure::Guess
@@ -467,7 +468,7 @@ impl<'a> AuthHandle<'a> {
 
     pub async fn verify_master_password(&self, master_password: &str) -> Result<(), RuntimeError> {
         let vault_path = self.0.vault_path.clone();
-        let password = master_password.to_string();
+        let password = zeroize::Zeroizing::new(master_password.to_string());
         tokio::task::spawn_blocking(move || {
             baluard_core::vault::canary::verify_master_password_at(&vault_path, &password).map_err(
                 |e| match e {
@@ -683,9 +684,7 @@ impl<'a> AuthHandle<'a> {
     }
 
     pub async fn reprompt_verify(&self, master_password: &str) -> Result<u64, RuntimeError> {
-        self.verify_master_password(master_password)
-            .await
-            .map_err(|_| RuntimeError::WrongPassword)?;
+        self.verify_master_password(master_password).await?;
 
         let expires_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
