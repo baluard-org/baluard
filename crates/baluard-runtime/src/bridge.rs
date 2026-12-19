@@ -432,9 +432,14 @@ impl BridgeRegistry {
     /// holds `host.bridge().write().await` across the check-and-increment, so
     /// two concurrent `vault.get` calls for the same pairing serialize through
     /// this exclusive lock. No separate atomic needed.
-    pub fn charge_read(&mut self, pairing_id: &PairingId) -> bool {
+    /// Pure in-memory rate-limit check + increment, returning the pruned
+    /// day stamps for off-lock persistence by async callers.
+    pub fn charge_read_in_memory(
+        &mut self,
+        pairing_id: &PairingId,
+    ) -> (bool, Option<(String, Vec<u64>)>) {
         let Some(entry) = self.tokens.get_mut(pairing_id) else {
-            return false; // unknown pairing -> reject downstream
+            return (false, None); // unknown pairing -> reject downstream
         };
         let now = now_secs();
         if now.saturating_sub(entry.window_started_at) > READ_RATE_WINDOW_SECONDS {
@@ -446,14 +451,19 @@ impl BridgeRegistry {
         prune_day_stamps(&mut entry.read_stamps, now);
         entry.read_stamps.push_back(now);
         let over_day = entry.read_stamps.len() > READ_RATE_LIMIT_PER_DAY as usize;
-        let stamps_snapshot = entry.read_stamps.clone();
+        let stamps_snapshot: Vec<u64> = entry.read_stamps.iter().copied().collect();
         entry.reads_in_window = entry.reads_in_window.saturating_add(1);
         let under_minute = entry.reads_in_window <= READ_RATE_LIMIT_PER_MINUTE;
-        save_pairing_read_stamps(pairing_id, &stamps_snapshot, now);
-        if over_day {
-            return false;
+        let allowed = !over_day && under_minute;
+        (allowed, Some((pairing_id.to_string(), stamps_snapshot)))
+    }
+
+    pub fn charge_read(&mut self, pairing_id: &PairingId) -> bool {
+        let (allowed, snapshot) = self.charge_read_in_memory(pairing_id);
+        if let Some((pid, stamps)) = snapshot {
+            persist_pairing_read_stamps(&pid, &stamps);
         }
-        under_minute
+        allowed
     }
 
     /// Charge a `bridge.match` lookup against a higher per-minute burst cap
@@ -532,10 +542,21 @@ fn prune_day_stamps(stamps: &mut std::collections::VecDeque<u64>, now: u64) {
 
 fn load_read_limits_map() -> HashMap<String, Vec<u64>> {
     let path = read_limits_path();
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return HashMap::new();
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
+        Err(e) => {
+            eprintln!("bridge read-limits load failed ({}): {e}", path.display());
+            return HashMap::new();
+        }
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    match serde_json::from_str(&raw) {
+        Ok(map) => map,
+        Err(e) => {
+            eprintln!("bridge read-limits parse failed ({}): {e}", path.display());
+            HashMap::new()
+        }
+    }
 }
 
 fn write_read_limits_map(map: &HashMap<String, Vec<u64>>) {
@@ -544,18 +565,30 @@ fn write_read_limits_map(map: &HashMap<String, Vec<u64>>) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            let _ = std::fs::DirBuilder::new()
+            if let Err(e) = std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(parent);
+                .create(parent)
+            {
+                eprintln!("bridge read-limits mkdir failed ({}): {e}", parent.display());
+            }
         }
         #[cfg(not(unix))]
         {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("bridge read-limits mkdir failed ({}): {e}", parent.display());
+            }
         }
     }
-    if let Ok(json) = serde_json::to_string(map) {
-        let _ = baluard_core::secret_file::write_secret_file(&path, json.as_bytes());
+    match serde_json::to_string(map) {
+        Ok(json) => {
+            if let Err(e) = baluard_core::secret_file::write_secret_file(&path, json.as_bytes()) {
+                eprintln!("bridge read-limits write failed ({}): {e}", path.display());
+            }
+        }
+        Err(e) => {
+            eprintln!("bridge read-limits serialize failed: {e}");
+        }
     }
 }
 
@@ -573,16 +606,13 @@ fn load_pairing_read_stamps(
     stamps
 }
 
-fn save_pairing_read_stamps(
-    pairing_id: &PairingId,
-    stamps: &std::collections::VecDeque<u64>,
-    now: u64,
-) {
+pub fn persist_pairing_read_stamps(pairing_id: &str, stamps: &[u64]) {
+    let now = BridgeTokenEntry::now();
     let mut map = load_read_limits_map();
-    let mut pruned = stamps.clone();
+    let mut pruned: std::collections::VecDeque<u64> = stamps.iter().copied().collect();
     prune_day_stamps(&mut pruned, now);
     if pruned.is_empty() {
-        map.remove(pairing_id.as_str());
+        map.remove(pairing_id);
     } else {
         map.insert(pairing_id.to_string(), pruned.into_iter().collect());
     }

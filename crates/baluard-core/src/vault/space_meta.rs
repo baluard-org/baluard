@@ -565,13 +565,9 @@ pub fn write_smk_pending(
     vault_path: &Path,
     old_smk: &Zeroizing<[u8; 32]>,
 ) -> Result<(), BaluardError> {
-    let doc = serde_json::json!({
-        "format": 1,
-        "smk": hex::encode(old_smk.as_ref()),
-    });
-    let bytes = serde_json::to_vec_pretty(&doc)
-        .map_err(|e| VaultError::Metadata(format!("smk marker: {e}")))?;
-    write_vault_file(&vault_path.join(SMK_PENDING_PATH), &bytes)
+    let smk_hex = Zeroizing::new(hex::encode(old_smk.as_ref()));
+    let json = Zeroizing::new(format!("{{\n  \"format\": 1,\n  \"smk\": \"{}\"\n}}\n", *smk_hex));
+    write_vault_file(&vault_path.join(SMK_PENDING_PATH), json.as_bytes())
         .map_err(|e| VaultError::Metadata(format!("smk marker write: {e}")))?;
     Ok(())
 }
@@ -614,23 +610,35 @@ struct DemoteRotatePendingEntry {
     reissue_kit: bool,
 }
 
-fn load_demote_rotate_doc(vault_path: &Path) -> DemoteRotatePendingDoc {
-    let Ok(bytes) = std::fs::read(vault_path.join(DEMOTE_ROTATE_PENDING_PATH)) else {
-        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
+fn load_demote_rotate_doc(vault_path: &Path) -> Result<DemoteRotatePendingDoc, BaluardError> {
+    let bytes = match std::fs::read(vault_path.join(DEMOTE_ROTATE_PENDING_PATH)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DemoteRotatePendingDoc {
+                format: 1,
+                members: Default::default(),
+            });
+        }
+        Err(e) => {
+            return Err(VaultError::Metadata(format!("demote-rotate marker read: {e}")).into());
+        }
     };
-    let Ok(doc) = serde_json::from_slice::<DemoteRotatePendingDoc>(&bytes) else {
-        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
-    };
+    let doc = serde_json::from_slice::<DemoteRotatePendingDoc>(&bytes)
+        .map_err(|e| VaultError::Metadata(format!("demote-rotate marker parse: {e}")))?;
     if doc.format != 1 {
-        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
+        return Err(VaultError::Metadata(format!(
+            "demote-rotate marker unsupported format: {}",
+            doc.format
+        ))
+        .into());
     }
-    doc
+    Ok(doc)
 }
 
 /// Read pending collection rotations and kit re-issue for a demoted
 /// member, if an earlier demotion failed partway through.
 pub fn read_demote_rotate_pending(vault_path: &Path, member_id: Uuid) -> Option<(Vec<Uuid>, bool)> {
-    let doc = load_demote_rotate_doc(vault_path);
+    let doc = load_demote_rotate_doc(vault_path).ok()?;
     doc.members
         .get(&member_id.to_string())
         .map(|e| (e.collections.clone(), e.reissue_kit))
@@ -648,7 +656,7 @@ pub fn write_demote_rotate_pending(
         clear_demote_rotate_pending(vault_path, member_id);
         return Ok(());
     }
-    let mut doc = load_demote_rotate_doc(vault_path);
+    let mut doc = load_demote_rotate_doc(vault_path)?;
     doc.format = 1;
     doc.members.insert(
         member_id.to_string(),
@@ -667,7 +675,9 @@ pub fn write_demote_rotate_pending(
 /// Remove the pending demotion-rotation entry for `member_id` once all
 /// collections and kit re-issue succeed.
 pub fn clear_demote_rotate_pending(vault_path: &Path, member_id: Uuid) {
-    let mut doc = load_demote_rotate_doc(vault_path);
+    let Ok(mut doc) = load_demote_rotate_doc(vault_path) else {
+        return;
+    };
     if doc.members.remove(&member_id.to_string()).is_none() {
         return;
     }

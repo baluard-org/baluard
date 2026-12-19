@@ -46,7 +46,7 @@ fun TetherConsentDialog() {
         else -> "Browser request"
     }
     AlertDialog(
-        onDismissRequest = { TetherStore.answerConsent(false) },
+        onDismissRequest = { TetherStore.answerConsent(prompt.reqId, false) },
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -103,7 +103,7 @@ fun TetherConsentDialog() {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
                 ) {
-                    TextButton(onClick = { TetherStore.answerConsent(approved = false) }) {
+                    TextButton(onClick = { TetherStore.answerConsent(prompt.reqId, approved = false) }) {
                         Text("Deny")
                     }
                     Button(
@@ -117,6 +117,7 @@ fun TetherConsentDialog() {
                                     onSuccess = { kek ->
                                         kek.fill(0)
                                         TetherStore.answerConsent(
+                                            reqId = prompt.reqId,
                                             approved = true,
                                             grantSite = false,
                                             uvVerified = true,
@@ -125,7 +126,7 @@ fun TetherConsentDialog() {
                                     onError = { _, msg -> uvError = msg },
                                 )
                             } else {
-                                TetherStore.answerConsent(approved = true, grantSite = false)
+                                TetherStore.answerConsent(prompt.reqId, approved = true, grantSite = false)
                             }
                         },
                     ) {
@@ -136,7 +137,7 @@ fun TetherConsentDialog() {
                     prompt.grantDomain?.takeIf { it.isNotBlank() }?.let { domain ->
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { TetherStore.answerConsent(approved = true, grantSite = true) },
+                            onClick = { TetherStore.answerConsent(prompt.reqId, approved = true, grantSite = true) },
                         ) {
                             Text("Allow $domain for 30 min")
                         }

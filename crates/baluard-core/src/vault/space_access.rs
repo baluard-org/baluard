@@ -222,13 +222,11 @@ impl<'a> SpaceAccessMut<'a> {
                     .unwrap_or(false)
                 {
                     if let Some(old_smk) = self.0.unlocked().smk.clone() {
-                        let _ =
-                            crate::vault::space_meta::write_smk_pending(&self.0.path, &old_smk);
+                        crate::vault::space_meta::write_smk_pending(&self.0.path, &old_smk)?;
                     }
-                    if let Ok((_, new_smk)) =
-                        crate::vault::space_meta::rotate(&self.0.path, self.0.unlocked().root()?)
-                        && self.0.reseal_meta_after_smk_rotate(new_smk)
-                    {
+                    let (_, new_smk) =
+                        crate::vault::space_meta::rotate(&self.0.path, self.0.unlocked().root()?)?;
+                    if self.0.reseal_meta_after_smk_rotate(new_smk) {
                         crate::vault::space_meta::clear_smk_pending(&self.0.path);
                     }
                 }
@@ -2630,6 +2628,8 @@ impl<'a> SpaceAccessView<'a> {
                 serde_json::json!({
                     "role": row.role,
                     "gone": row.reset.is_some() || row.removed.is_some(),
+                    "identity_signing_pubkey": row.identity_signing_pubkey,
+                    "identity_wrap_pubkey": row.identity_wrap_pubkey,
                 })
             })
         };

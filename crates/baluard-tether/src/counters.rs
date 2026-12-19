@@ -25,6 +25,9 @@ pub const MATCH_PROBED_LIMIT_PER_DAY: usize = 500;
 pub const MATCH_MATCHED_LIMIT_PER_DAY: usize = 150;
 pub const MATCH_NEW_LIMIT_PER_MINUTE: usize = 60;
 
+pub const META_RATE_LIMIT_PER_MINUTE: usize = 30;
+pub const META_RATE_LIMIT_PER_DAY: usize = 500;
+
 pub const THROTTLE_PAUSE_DAYS: usize = 3;
 const MAX_DOMAIN_LEN: usize = 255;
 const MAX_THROTTLE_DAYS: usize = 64;
@@ -75,6 +78,7 @@ pub struct PairingCounters {
     match_probed: Vec<(String, u64)>,
     match_matched: Vec<(String, u64)>,
     throttle_days: Vec<u64>,
+    meta_stamps_ms: Vec<u64>,
 }
 
 impl PairingCounters {
@@ -176,6 +180,32 @@ impl PairingCounters {
             return ChargeOutcome::Throttled { newly_paused };
         }
         self.match_matched.push((key, now_ms));
+        ChargeOutcome::Allowed
+    }
+
+    /// Charges one non-`bridge.match` metadata query (`bridge.search`,
+    /// `passkey.list`, `bridge.config`, `sync.autosync_status`).
+    pub fn charge_meta_read(&mut self, now_ms: u64) -> ChargeOutcome {
+        if self.state != PairingState::Active {
+            return ChargeOutcome::Blocked;
+        }
+        let day_cutoff = now_ms.saturating_sub(WINDOW_DAY_MS);
+        self.meta_stamps_ms.retain(|&t| t >= day_cutoff);
+        if self.meta_stamps_ms.len() >= META_RATE_LIMIT_PER_DAY {
+            let newly_paused = self.record_throttle(now_ms);
+            return ChargeOutcome::Throttled { newly_paused };
+        }
+        let min_cutoff = now_ms.saturating_sub(READ_WINDOW_MIN_MS);
+        let in_min = self
+            .meta_stamps_ms
+            .iter()
+            .filter(|&&t| t >= min_cutoff)
+            .count();
+        if in_min >= META_RATE_LIMIT_PER_MINUTE {
+            let newly_paused = self.record_throttle(now_ms);
+            return ChargeOutcome::Throttled { newly_paused };
+        }
+        self.meta_stamps_ms.push(now_ms);
         ChargeOutcome::Allowed
     }
 
@@ -310,6 +340,7 @@ impl PairingCounters {
             match_probed: probed.ok_or(PairingError::LengthViolation)?,
             match_matched: matched.ok_or(PairingError::LengthViolation)?,
             throttle_days: tdays.ok_or(PairingError::LengthViolation)?,
+            meta_stamps_ms: Vec::new(),
         })
     }
 

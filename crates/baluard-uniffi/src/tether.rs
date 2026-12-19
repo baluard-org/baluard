@@ -618,6 +618,25 @@ impl MobileTether {
                             Err(st_err) => Ok(reply_only(self.session_seal(encode_reply(&req.id, st_err))?)),
                         }
                     } else {
+                        let charge = {
+                            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                            st.gate.counters_mut().charge_meta_read(now_ms)
+                        };
+                        match charge {
+                            ChargeOutcome::Allowed => {}
+                            ChargeOutcome::Throttled { .. } => {
+                                return Ok(reply_only(self.session_seal(encode_reply(
+                                    &req.id,
+                                    RequestStatus::Throttled,
+                                ))?));
+                            }
+                            ChargeOutcome::Blocked | ChargeOutcome::Revoked => {
+                                return Ok(reply_only(self.session_seal(encode_reply(
+                                    &req.id,
+                                    RequestStatus::Blocked,
+                                ))?));
+                            }
+                        }
                         let reply = match dispatch_mobile_action(
                             &vault,
                             &req.action,
@@ -680,11 +699,7 @@ impl MobileTether {
             GateDecision::NeedConsent { class } => {
                 let vault = vault.ok_or_else(|| failed("locked"))?;
                 let meta = if class == ActionClass::Passkey {
-                    Some(lookup_passkey_meta(
-                        &req.action,
-                        req_json.as_ref(),
-                        req.origin.as_deref(),
-                    ))
+                    Some(lookup_passkey_meta(&req.action))
                 } else {
                     match cipher_id.as_deref() {
                         Some(cid) => lookup_cipher_meta(&vault, cid).await,
@@ -848,12 +863,15 @@ fn extract_cipher_id(payload: Option<&serde_json::Value>) -> Option<String> {
 }
 
 fn extract_match_domain(origin: Option<&str>, payload: Option<&serde_json::Value>) -> String {
-    let raw = origin
-        .or_else(|| {
-            payload
-                .and_then(|v| v.get("url").or_else(|| v.get("origin")))
-                .and_then(|s| s.as_str())
-        })
+    // Key the per-domain match cap on the exact target passed to
+    // autofill_query (payload.url / payload.origin), falling back to
+    // req.origin only when the payload carries neither.
+    let raw = payload
+        .and_then(|v| v.get("url").or_else(|| v.get("origin")))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(origin)
         .unwrap_or("");
     baluard_core::types::web_uri_registrable(raw).unwrap_or_else(|| raw.to_string())
 }
@@ -884,64 +902,14 @@ async fn lookup_cipher_meta(
     Some((m.name, m.username, domain))
 }
 
-fn lookup_passkey_meta(
-    action: &str,
-    payload: Option<&serde_json::Value>,
-    origin: Option<&str>,
-) -> (String, Option<String>, Option<String>) {
-    let inner_req = payload
-        .and_then(|v| v.get("request_json"))
-        .and_then(|s| s.as_str())
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
-    let payload_origin = payload
-        .and_then(|v| v.get("origin"))
-        .and_then(|s| s.as_str());
-    let origin_dom = origin
-        .or(payload_origin)
-        .and_then(baluard_core::types::web_uri_registrable);
+fn lookup_passkey_meta(action: &str) -> (String, Option<String>, Option<String>) {
+    // Never surface unverified browser-supplied request_json / payload
+    // fields as trusted entry metadata; MobileConsentPrompt.claimed_origin
+    // already carries req.origin for the "Browser claims:" line.
     match action {
-        "passkey.provider_register" => {
-            let rp_id = inner_req
-                .as_ref()
-                .and_then(|r| r.get("rp"))
-                .and_then(|rp| rp.get("id"))
-                .and_then(|s| s.as_str())
-                .map(str::to_string);
-            let rp_name = inner_req
-                .as_ref()
-                .and_then(|r| r.get("rp"))
-                .and_then(|rp| rp.get("name"))
-                .and_then(|s| s.as_str())
-                .map(str::to_string);
-            let user_name = inner_req
-                .as_ref()
-                .and_then(|r| r.get("user"))
-                .and_then(|u| u.get("name").or_else(|| u.get("displayName")))
-                .and_then(|s| s.as_str())
-                .map(str::to_string);
-            let dom = rp_id.or(origin_dom);
-            let title = rp_name
-                .or_else(|| dom.clone())
-                .unwrap_or_else(|| "Save passkey".to_string());
-            (title, user_name, dom)
-        }
-        "passkey.provider_assert" => {
-            let rp_id = inner_req
-                .as_ref()
-                .and_then(|r| r.get("rpId"))
-                .and_then(|s| s.as_str())
-                .map(str::to_string);
-            let dom = rp_id.or(origin_dom);
-            let title = dom
-                .clone()
-                .unwrap_or_else(|| "Sign in with passkey".to_string());
-            (title, None, dom)
-        }
-        _ => (
-            "Verify master password".to_string(),
-            None,
-            origin_dom,
-        ),
+        "passkey.provider_register" => ("Save passkey".to_string(), None, None),
+        "passkey.provider_assert" => ("Sign in with passkey".to_string(), None, None),
+        _ => ("Verify master password".to_string(), None, None),
     }
 }
 
@@ -954,13 +922,17 @@ async fn dispatch_mobile_action(
     match action {
         "vault.get" => {
             let id = extract_cipher_id(payload).ok_or(RequestStatus::Bad)?;
-            let json = vault
-                .state
-                .ciphers()
-                .get_cipher(&id, true)
-                .await
+            let json = zeroize::Zeroizing::new(
+                vault
+                    .state
+                    .ciphers()
+                    .get_cipher(&id, true)
+                    .await
+                    .map_err(|_| RequestStatus::Bad)?,
+            );
+            let sanitized = baluard_runtime::bridge_policy::bridge_fill_response(&json)
                 .map_err(|_| RequestStatus::Bad)?;
-            Ok((json.into_bytes(), false))
+            Ok((sanitized.into_bytes(), false))
         }
         "cipher.totp_code" => {
             let id = extract_cipher_id(payload).ok_or(RequestStatus::Bad)?;

@@ -326,11 +326,14 @@ object TetherStore {
     }
 
     fun answerConsent(
+        reqId: ByteArray,
         approved: Boolean,
         grantSite: Boolean = false,
         uvVerified: Boolean = false,
     ) {
-        pendingConsent?.deferred?.complete(
+        val current = pendingConsent ?: return
+        if (!current.prompt.reqId.contentEquals(reqId)) return
+        current.deferred.complete(
             TetherPairingFlow.ConsentDecision(approved, grantSite, uvVerified),
         )
     }
@@ -401,9 +404,14 @@ object TetherStore {
                 rec.extKey,
             )
         }.getOrNull() ?: return
-        prefs.get(countersKey(rec.pairingIdB64))
-            ?.let { runCatching { unb64(it) }.getOrNull() }
-            ?.let { bytes -> runCatching { ffi.importCounters(bytes) } }
+        val savedCounters = prefs.get(countersKey(rec.pairingIdB64))
+        if (savedCounters != null) {
+            val bytes = runCatching { unb64(savedCounters) }.getOrNull()
+            if (bytes == null || runCatching { ffi.importCounters(bytes) }.isFailure) {
+                platformLogE(LOG_TAG, "failed to import persisted tether counters; refusing to resume")
+                return
+            }
+        }
         attach(TetherPairingFlow(prePaired = ffi to rec), rec)
     }
 

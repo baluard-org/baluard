@@ -1072,6 +1072,20 @@ impl<'a> SpacesHandle<'a> {
             if !handle.is_unlocked() {
                 return Err("Vault is locked. Unlock first.".into());
             }
+            // M5: persist the leaver rotation sets BEFORE member_remove_with_reason
+            // tombstones the rows, so a crash mid-rotation can resume on retry.
+            for (idx, (member, collections)) in leaver_sets.iter().enumerate() {
+                let member_kit = idx == 0 && had_kit;
+                if !collections.is_empty() || member_kit {
+                    baluard_core::vault::space_meta::write_demote_rotate_pending(
+                        &handle.path,
+                        *member,
+                        collections,
+                        member_kit,
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
             let report = handle
                 .spaces_mut()
                 .member_remove_with_reason(&ids, reason)
@@ -1082,14 +1096,20 @@ impl<'a> SpacesHandle<'a> {
             // cannot abort — the removal has already executed.
             let mut rotation_failed: Vec<String> = Vec::new();
             let mut rotated = 0usize;
+            let mut remaining_by_member: Vec<(uuid::Uuid, Vec<uuid::Uuid>)> = Vec::new();
             for (member, collections) in &leaver_sets {
+                let mut remaining = Vec::new();
                 for cid in collections {
                     match handle.spaces_mut().collection_rotate_key(*cid, Some(*member)) {
                         Ok(true) => rotated += 1,
                         Ok(false) => {}
-                        Err(e) => rotation_failed.push(format!("{cid}: {e}")),
+                        Err(e) => {
+                            remaining.push(*cid);
+                            rotation_failed.push(format!("{cid}: {e}"));
+                        }
                     }
                 }
+                remaining_by_member.push((*member, remaining));
             }
             let mut kit_phrase = None;
             let mut kit_reissue_failed: Option<String> = None;
@@ -1097,6 +1117,22 @@ impl<'a> SpacesHandle<'a> {
                 match handle.spaces().space_recovery_kit_enable() {
                     Ok(phrase) => kit_phrase = Some(phrase),
                     Err(e) => kit_reissue_failed = Some(e.to_string()),
+                }
+            }
+            for (idx, (member, remaining)) in remaining_by_member.iter().enumerate() {
+                let member_kit_pending = idx == 0 && kit_reissue_failed.is_some();
+                if remaining.is_empty() && !member_kit_pending {
+                    baluard_core::vault::space_meta::clear_demote_rotate_pending(
+                        &handle.path,
+                        *member,
+                    );
+                } else {
+                    let _ = baluard_core::vault::space_meta::write_demote_rotate_pending(
+                        &handle.path,
+                        *member,
+                        remaining,
+                        member_kit_pending,
+                    );
                 }
             }
             (report, rotated, rotation_failed, kit_phrase, kit_reissue_failed)
@@ -1920,18 +1956,24 @@ impl<'a> SpacesHandle<'a> {
             }
             (collections, kit)
         };
+        // M4: persist the pending rotation marker BEFORE member_set_role
+        // mutates the member row, and propagate any write error so a
+        // failed marker write cannot leave a demotion untracked.
+        if !demote_collections.is_empty() || had_kit {
+            baluard_core::vault::space_meta::write_demote_rotate_pending(
+                &handle.path,
+                uuid,
+                &demote_collections,
+                had_kit,
+            )
+            .map_err(|e| e.to_string())?;
+        }
         let mut result = handle
             .spaces_mut()
             .member_set_role(uuid, parsed)
             .map(|v| v.to_string())
             .map_err(|e| e.to_string())?;
         if !demote_collections.is_empty() || had_kit {
-            let _ = baluard_core::vault::space_meta::write_demote_rotate_pending(
-                &handle.path,
-                uuid,
-                &demote_collections,
-                had_kit,
-            );
             // The demotion executed; failures surface in the response
             // and cannot abort (same contract as the removal).
             let mut rotation_failed: Vec<String> = Vec::new();

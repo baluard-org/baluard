@@ -964,6 +964,19 @@ impl SyncEngine {
         // restore set in hand (statuses arrive in arbitrary order).
         let mut decisions: Vec<(String, git2::Status, bool, bool)> = Vec::new();
         let mut integrity_entry: Option<(String, git2::Status)> = None;
+        let deleted_cipher_paths: std::collections::HashSet<String> = statuses
+            .iter()
+            .filter_map(|entry| {
+                let p = entry.path().ok()?;
+                let s = entry.status();
+                let is_del = s.intersects(git2::Status::WT_DELETED | git2::Status::INDEX_DELETED);
+                if is_del && (p.starts_with("ciphers/") || p.starts_with("trash/")) && p.ends_with(".enc") {
+                    Some(p.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
         for entry in statuses.iter() {
             // A non-UTF-8 path can never be authorized; leave it dirty.
             let Ok(path) = entry.path() else { continue };
@@ -1011,6 +1024,13 @@ impl SyncEngine {
                 continue;
             }
             let admitted = !tombstoned
+                && !Self::staging_cipher_shadows_domain(
+                    role,
+                    path,
+                    deletion,
+                    &scope,
+                    &deleted_cipher_paths,
+                )
                 && self.path_admitted(
                     repo,
                     Some(&head_tree),
@@ -6328,6 +6348,15 @@ impl SyncEngine {
         // would make the next commit_all sign remote content as local
         // work, so roll back to the pre-merge HEAD on any error.
         let merge_outcome = (|| -> Result<(git2::Oid, Option<git2::Oid>), BaluardError> {
+            let local_parent = repo
+                .find_commit(local_oid)
+                .map_err(|e| SyncError::Git(format!("find local: {e}")))?;
+            let remote_parent = repo
+                .find_commit(remote_oid)
+                .map_err(|e| SyncError::Git(format!("find remote: {e}")))?;
+            if let (Ok(p1_tree), Ok(p2_tree)) = (local_parent.tree(), remote_parent.tree()) {
+                Self::dedupe_merged_cipher_domains(repo, &mut index, &p1_tree, &p2_tree)?;
+            }
             let tree_id = index
                 .write_tree()
                 .map_err(|e| SyncError::Git(format!("write tree: {e}")))?;
@@ -6337,13 +6366,6 @@ impl SyncEngine {
 
             let sig = Signature::now("Baluard User", "vault@baluard.local")
                 .map_err(|e| SyncError::Git(format!("signature: {e}")))?;
-
-            let local_parent = repo
-                .find_commit(local_oid)
-                .map_err(|e| SyncError::Git(format!("find local: {e}")))?;
-            let remote_parent = repo
-                .find_commit(remote_oid)
-                .map_err(|e| SyncError::Git(format!("find remote: {e}")))?;
 
             let merge_oid = self.create_signed_commit(
                 repo,
@@ -10562,6 +10584,114 @@ impl SyncEngine {
     /// cipher_file_path resolution rule) and reads land on planted
     /// content. Refuse an add that creates a second location for an id
     /// unless this commit also removes the other location — a
+    /// Author-side counterpart of [Self::check_cipher_domain_shadowing]:
+    /// prevent staging a cipher in a second key domain without a paired
+    /// deletion of its existing domain copy.
+    fn staging_cipher_shadows_domain(
+        role: crate::sync::policy::CommitRole,
+        path: &str,
+        deletion: bool,
+        scope: &crate::sync::policy::CollectionScope,
+        deleted: &std::collections::HashSet<String>,
+    ) -> bool {
+        if deletion
+            || role == crate::sync::policy::CommitRole::Admin
+            || role == crate::sync::policy::CommitRole::Owner
+        {
+            return false;
+        }
+        let Some(stem) = path.strip_prefix("ciphers/").and_then(|s| s.strip_suffix(".enc")) else {
+            return false;
+        };
+        let id = match uuid::Uuid::parse_str(stem) {
+            Ok(id) => id,
+            Err(_) => match stem.split_once('/') {
+                Some((_dir, stem2)) => match uuid::Uuid::parse_str(stem2) {
+                    Ok(id) => id,
+                    Err(_) => return false,
+                },
+                None => return false,
+            },
+        };
+        for (other_id, domain) in &scope.cipher_domains {
+            if *other_id != id {
+                continue;
+            }
+            let other_path = match domain {
+                crate::sync::policy::CipherDomain::Flat => format!("ciphers/{other_id}.enc"),
+                crate::sync::policy::CipherDomain::Collection(dir) => {
+                    format!("ciphers/{dir}/{other_id}.enc")
+                }
+            };
+            let trash_twin = match domain {
+                crate::sync::policy::CipherDomain::Flat => format!("trash/{other_id}.enc"),
+                crate::sync::policy::CipherDomain::Collection(dir) => {
+                    format!("trash/{dir}/{other_id}.enc")
+                }
+            };
+            if other_path != path && !deleted.contains(&other_path) && !deleted.contains(&trash_twin)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Resolve concurrent cross-collection moves of the same cipher id
+    /// during merge by keeping a single deterministic path (the
+    /// lexicographically smallest) when a cipher id is newly duplicated
+    /// across domains.
+    fn dedupe_merged_cipher_domains(
+        repo: &Repository,
+        index: &mut git2::Index,
+        p1_tree: &git2::Tree<'_>,
+        p2_tree: &git2::Tree<'_>,
+    ) -> Result<(), BaluardError> {
+        let mut by_id: std::collections::BTreeMap<uuid::Uuid, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for entry in index.iter() {
+            let Ok(p) = std::str::from_utf8(&entry.path) else {
+                continue;
+            };
+            let Some(stem) = p.strip_prefix("ciphers/").and_then(|s| s.strip_suffix(".enc")) else {
+                continue;
+            };
+            let id = match uuid::Uuid::parse_str(stem) {
+                Ok(id) => id,
+                Err(_) => match stem.split_once('/') {
+                    Some((_dir, stem2)) => match uuid::Uuid::parse_str(stem2) {
+                        Ok(id) => id,
+                        Err(_) => continue,
+                    },
+                    None => continue,
+                },
+            };
+            by_id.entry(id).or_default().push(p.to_string());
+        }
+        let has_dups = by_id.values().any(|v| v.len() > 1);
+        if !has_dups {
+            return Ok(());
+        }
+        let mut p1_domains = Vec::new();
+        Self::collect_tree_cipher_domains(repo, p1_tree, &mut p1_domains);
+        let p1_dups = Self::duplicate_cipher_ids(&p1_domains);
+        let mut p2_domains = Vec::new();
+        Self::collect_tree_cipher_domains(repo, p2_tree, &mut p2_domains);
+        let p2_dups = Self::duplicate_cipher_ids(&p2_domains);
+        for (id, mut paths) in by_id {
+            if paths.len() <= 1 || p1_dups.contains(&id) || p2_dups.contains(&id) {
+                continue;
+            }
+            paths.sort();
+            for extra in paths.into_iter().skip(1) {
+                index
+                    .remove_path(Path::new(&extra))
+                    .map_err(|e| SyncError::Git(format!("dedupe '{extra}': {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
     /// legitimate cross-domain move does exactly that, while a crash
     /// mid-move re-commits both shapes only from the moving device's
     /// own converged worktree. Owner/Admin bypass: they hold the SGK
@@ -10922,8 +11052,13 @@ impl SyncEngine {
     /// Resolve a tracked object (`<id>.enc` under `ciphers/` or `trash/`)
     /// in a git tree to `(rel_path, update_seq)`. Same scope as
     /// [Self::worktree_object_meta] so staging and peer verification
-    /// can never disagree.
-    fn tree_object_meta(repo: &Repository, tree: &git2::Tree, id: &str) -> Option<(String, u64)> {
+    /// can never disagree. Returns `Some((rel_path, None))` when the
+    /// object exists as raw/legacy bytes without a JSON envelope header.
+    fn tree_object_meta(
+        repo: &Repository,
+        tree: &git2::Tree,
+        id: &str,
+    ) -> Option<(String, Option<u64>)> {
         let needle = format!("{id}.enc");
         for sub in ["ciphers", "trash"] {
             let Ok(entry) = tree.get_path(Path::new(sub)) else {
@@ -10956,7 +11091,7 @@ impl SyncEngine {
             });
             if let Some((rel, oid)) = found {
                 let blob = repo.find_blob(oid).ok()?;
-                let seq = Self::parse_envelope_update_seq(blob.content())?;
+                let seq = Self::parse_envelope_update_seq(blob.content());
                 return Some((rel, seq));
             }
         }
@@ -10968,7 +11103,7 @@ impl SyncEngine {
     /// included) for the tracked object file. entry.file_type() is
     /// symlink-neutral: a symlinked directory is not traversed, so a
     /// planted symlink cannot loop the walk or shadow a real object.
-    fn worktree_object_meta(vault_path: &Path, id: &str) -> Option<(String, u64)> {
+    fn worktree_object_meta(vault_path: &Path, id: &str) -> Option<(String, Option<u64>)> {
         let needle = format!("{id}.enc");
         let mut stack = vec![vault_path.join("ciphers"), vault_path.join("trash")];
         while let Some(dir) = stack.pop() {
@@ -10986,7 +11121,7 @@ impl SyncEngine {
                         .to_string_lossy()
                         .replace('\\', "/");
                     let bytes = std::fs::read(&p).ok()?;
-                    let seq = Self::parse_envelope_update_seq(&bytes)?;
+                    let seq = Self::parse_envelope_update_seq(&bytes);
                     return Some((rel, seq));
                 }
             }
@@ -10998,11 +11133,12 @@ impl SyncEngine {
     /// sets): shared by the verification walk (blob-resolved) and the
     /// staging filter (worktree bytes). The new manifest must parse,
     /// every checkpoint must verify against the roster in force, every
-    /// new or changed checkpoint must match an authorized object's
-    /// update_seq, and an honest update never downgrades a known
-    /// checkpoint. A dropped checkpoint is honest only when the object
-    /// it tracks is gone from the tree (permanent purge): dropping a
-    /// checkpoint while the object survives would launder a rollback.
+    /// new or changed checkpoint must match an authorized object (and
+    /// never exceed its envelope update_seq when present), and an honest
+    /// update never downgrades a known checkpoint. A dropped checkpoint
+    /// is honest only when the object it tracks is gone from the tree
+    /// (permanent purge): dropping a checkpoint while the object
+    /// survives would launder a rollback.
     #[allow(clippy::too_many_arguments)]
     fn integrity_delta_ok(
         old: Option<&[u8]>,
@@ -11012,7 +11148,7 @@ impl SyncEngine {
         member_id: Option<&str>,
         role: crate::sync::policy::CommitRole,
         scope: &crate::sync::policy::CollectionScope,
-        resolve_object: &dyn Fn(&str) -> Option<(String, u64)>,
+        resolve_object: &dyn Fn(&str) -> Option<(String, Option<u64>)>,
         dropped_object_ok: &dyn Fn(&str) -> bool,
     ) -> Result<(), BaluardError> {
         let deny = || {
@@ -11054,7 +11190,11 @@ impl SyncEngine {
                 let Some((obj_path, obj_seq)) = resolve_object(object_id) else {
                     return Err(deny());
                 };
-                if obj_seq != cp.seq {
+                // A checkpoint may lag behind the envelope's update_seq
+                // (e.g. BL0019 manifest lag) but may never exceed it.
+                if let Some(obj_seq) = obj_seq
+                    && cp.seq > obj_seq
+                {
                     return Err(deny());
                 }
                 if crate::sync::policy::authorize_scoped(

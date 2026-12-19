@@ -208,8 +208,18 @@ pub async fn route_bridge_request<D: BridgeDispatcher>(
         "vault.get" | "cipher.totp_code" | "passkey.provider_assert" | "passkey.verify"
     );
     if is_capped {
-        let over_cap = !host.bridge().write().await.charge_read(&pairing_id);
-        if over_cap {
+        let (allowed, snapshot) = host
+            .bridge()
+            .write()
+            .await
+            .charge_read_in_memory(&pairing_id);
+        if let Some((pid, stamps)) = snapshot {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::bridge::persist_pairing_read_stamps(&pid, &stamps);
+            })
+            .await;
+        }
+        if !allowed {
             log::warn!(
                 "[daemon] bridge pairing {} exceeded read cap; auto-revoking",
                 pairing_id
