@@ -215,6 +215,7 @@ async function main() {
     openRelay: (base, ridB64) => new TetherRelay(relayUrlFor(base, ridB64)),
     persist: async (record) => {
       await chrome.storage.local.set({ [PAIRING_KEY]: record });
+      await chrome.storage.local.remove(["tetherUnreachableStamps"]);
     },
     onState: (phase, data) => {
       if (phase === "qr") {

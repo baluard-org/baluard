@@ -3,7 +3,7 @@ import { createSignal, Show, For, onSettled, onCleanup, createEffect } from "sol
 import { getSettings, updateSettings, normalizeClearSeconds } from "./settings.js";
 import { parseRelayList } from "./tether-relay.js";
 import { TetherRelay } from "./tether-relay.js";
-import { runTetherPing } from "./tether-session.js";
+import { runTetherPing, recordUnreachable, shouldSuggestRepair } from "./tether-session.js";
 import { getIdentitySeed } from "./pairing.js";
 import { loadWasmCore } from "./wasm-core.js";
 import { supportsDeviceFlow } from "./git-provider.js";
@@ -55,6 +55,7 @@ const [settingsTab, setSettingsTab] = createSignal("general");
 // chrome.storage.local under tetherPairing; relays are plain settings.
 const [tetherPairing, setTetherPairing] = createSignal(null);
 const [tetherPingState, setTetherPingState] = createSignal(null); // null | "running" | "ok" | "failed" | "expired" | "norelay"
+const [tetherUnreachableStamps, setTetherUnreachableStamps] = createSignal([]);
 
 async function testTetherConnection() {
   const record = tetherPairing();
@@ -79,8 +80,19 @@ async function testTetherConnection() {
       identSeedB64: await getIdentitySeed(),
     });
     setTetherPingState("ok");
+    setTetherUnreachableStamps([]);
+    await Promise.resolve(chrome.storage.local.remove(["tetherUnreachableStamps"])).catch(() => {});
   } catch (e) {
-    setTetherPingState(e && e.message === "expired" ? "expired" : "failed");
+    if (e && e.message === "expired") {
+      setTetherPingState("expired");
+    } else {
+      setTetherPingState("failed");
+      const next = recordUnreachable(tetherUnreachableStamps(), Date.now());
+      setTetherUnreachableStamps(next);
+      await Promise.resolve(
+        chrome.storage.local.set({ tetherUnreachableStamps: next }),
+      ).catch(() => {});
+    }
   }
 }
 const [tetherRelaysText, setTetherRelaysText] = createSignal("");
@@ -977,9 +989,12 @@ async function loadSettings() {
       typeof chrome.scripting?.registerContentScripts === "function"
   );
   const tether = await Promise.resolve(
-    chrome.storage.local.get(["tetherPairing"])
+    chrome.storage.local.get(["tetherPairing", "tetherUnreachableStamps"])
   ).catch(() => ({}));
   setTetherPairing(tether.tetherPairing || null);
+  setTetherUnreachableStamps(
+    Array.isArray(tether.tetherUnreachableStamps) ? tether.tetherUnreachableStamps : []
+  );
 }
 
 async function boot() {
@@ -1544,9 +1559,10 @@ function openPairingTab() {
 
 async function removeTetherPairing() {
   await new Promise((resolve) =>
-    chrome.storage.local.remove(["tetherPairing"], () => resolve()),
+    chrome.storage.local.remove(["tetherPairing", "tetherUnreachableStamps"], () => resolve()),
   );
   setTetherPairing(null);
+  setTetherUnreachableStamps([]);
 }
 
 function PhonePairSection() {
@@ -1607,6 +1623,21 @@ function PhonePairSection() {
           class={["state-desc", { "pair-error": ["failed", "expired", "norelay"].includes(tetherPingState()) }]}
         >
           {t(`phonePing_${tetherPingState()}`)}
+        </div>
+      </Show>
+      <Show when={paired && shouldSuggestRepair(tetherUnreachableStamps(), Date.now())}>
+        <div class="state-desc pair-error" data-testid="tether-repair-prompt">
+          {t("phoneRepairPrompt")}
+        </div>
+        <div class="advanced-action-row">
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            data-testid="tether-repair-btn"
+            onClick={openPairingTab}
+          >
+            {t("phoneRepairBtn")}
+          </button>
         </div>
       </Show>
     </div>

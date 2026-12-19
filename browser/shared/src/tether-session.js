@@ -19,6 +19,51 @@ function bytesToB64(bytes) {
 }
 
 const FRAME_TIMEOUT_MS = 10_000;
+export const UNREACHABLE_REPAIR_COUNT = 3;
+export const UNREACHABLE_REPAIR_WINDOW_MS = 10 * 60 * 1000;
+
+const TETHER_STATUS_I18N_MAP = Object.freeze({
+  ok: "tetherStatus_ok",
+  pending: "tetherStatus_pending",
+  denied: "tetherStatus_denied",
+  expired: "tetherStatus_expired",
+  blocked: "tetherStatus_blocked",
+  throttled: "tetherStatus_throttled",
+  locked: "tetherStatus_locked",
+  bad: "tetherStatus_bad",
+});
+
+/**
+ * Maps a closed `RequestStatus` wire value (`st`) to its i18n key.
+ * Unknown or missing status falls back to `tetherStatus_unreachable`.
+ */
+export function tetherStatusToI18nKey(st) {
+  if (typeof st === "string" && Object.hasOwn(TETHER_STATUS_I18N_MAP, st)) {
+    return TETHER_STATUS_I18N_MAP[st];
+  }
+  return "tetherStatus_unreachable";
+}
+
+/**
+ * Records an unreachable phone attempt timestamp (bounded to 16 entries).
+ */
+export function recordUnreachable(stamps, nowMs) {
+  const next = Array.isArray(stamps) ? stamps.filter((n) => Number.isFinite(n)) : [];
+  next.push(nowMs);
+  return next.slice(-16);
+}
+
+/**
+ * Returns true after >= 3 unreachable results spanning at least 10 minutes
+ * (ADR 0114 decision 5b D).
+ */
+export function shouldSuggestRepair(stamps, nowMs) {
+  if (!Array.isArray(stamps) || stamps.length < UNREACHABLE_REPAIR_COUNT) {
+    return false;
+  }
+  const first = stamps[0];
+  return Number.isFinite(first) && nowMs - first >= UNREACHABLE_REPAIR_WINDOW_MS;
+}
 
 /**
  * Drives one ping/pong session against the paired phone.

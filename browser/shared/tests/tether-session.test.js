@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { runTetherPing } from "../src/tether-session.js";
+import {
+  runTetherPing,
+  tetherStatusToI18nKey,
+  recordUnreachable,
+  shouldSuggestRepair,
+  UNREACHABLE_REPAIR_WINDOW_MS,
+} from "../src/tether-session.js";
 
 // Stateful fake relay: hands frames to the client and records sends.
 function fakeRelay(onSend) {
@@ -157,5 +163,35 @@ describe("runTetherPing", () => {
       }),
     ).rejects.toThrow();
     expect(relay.sent.length).toBe(1);
+  });
+});
+
+describe("tetherStatusToI18nKey", () => {
+  it("maps every closed RequestStatus wire value and falls back to unreachable", () => {
+    expect(tetherStatusToI18nKey("ok")).toBe("tetherStatus_ok");
+    expect(tetherStatusToI18nKey("pending")).toBe("tetherStatus_pending");
+    expect(tetherStatusToI18nKey("denied")).toBe("tetherStatus_denied");
+    expect(tetherStatusToI18nKey("expired")).toBe("tetherStatus_expired");
+    expect(tetherStatusToI18nKey("blocked")).toBe("tetherStatus_blocked");
+    expect(tetherStatusToI18nKey("throttled")).toBe("tetherStatus_throttled");
+    expect(tetherStatusToI18nKey("locked")).toBe("tetherStatus_locked");
+    expect(tetherStatusToI18nKey("bad")).toBe("tetherStatus_bad");
+    expect(tetherStatusToI18nKey("unknown")).toBe("tetherStatus_unreachable");
+    expect(tetherStatusToI18nKey(null)).toBe("tetherStatus_unreachable");
+  });
+});
+
+describe("unreachable repair threshold", () => {
+  it("suggests re-pair only after 3+ unreachable results spanning >= 10 minutes", () => {
+    let stamps = [];
+    stamps = recordUnreachable(stamps, 1_000);
+    expect(shouldSuggestRepair(stamps, 1_000)).toBe(false);
+    stamps = recordUnreachable(stamps, 60_000);
+    expect(shouldSuggestRepair(stamps, 60_000)).toBe(false);
+    stamps = recordUnreachable(stamps, 120_000);
+    // 3 unreachable results, but only 2 minutes elapsed -> false.
+    expect(shouldSuggestRepair(stamps, 120_000)).toBe(false);
+    // At 10 minutes from first unreachable -> true.
+    expect(shouldSuggestRepair(stamps, 1_000 + UNREACHABLE_REPAIR_WINDOW_MS)).toBe(true);
   });
 });
