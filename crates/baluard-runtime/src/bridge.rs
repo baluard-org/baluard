@@ -353,8 +353,19 @@ impl BridgeRegistry {
             };
         }
 
+        // Preserve rolling 24 h read stamps across token expiration and daemon restarts.
+        let now = now_secs();
+        let carried_stamps = if let Some(existing) = self.tokens.get(&pairing_id) {
+            let mut s = existing.read_stamps.clone();
+            prune_day_stamps(&mut s, now);
+            s
+        } else {
+            load_pairing_read_stamps(&pairing_id, now)
+        };
+
         // Mint fresh.
-        let fresh = BridgeTokenEntry::fresh();
+        let mut fresh = BridgeTokenEntry::fresh();
+        fresh.read_stamps = carried_stamps;
         let hex = fresh.token.to_hex().to_string();
         self.tokens.insert(pairing_id.clone(), fresh);
         ReauthOutcome::Ok {
@@ -408,6 +419,7 @@ impl BridgeRegistry {
         pf.remove(pairing_id);
         pf.save_atomic().map_err(|_| "pairing file write failed")?;
         self.tokens.remove(pairing_id);
+        remove_pairing_read_stamps(pairing_id);
         Ok(())
     }
 
@@ -431,19 +443,17 @@ impl BridgeRegistry {
         }
         // Rolling 24 h ceiling (BL0131): drop stamps older than a day,
         // then charge this read. Revokes when the day is full.
-        while entry
-            .read_stamps
-            .front()
-            .is_some_and(|t| now.saturating_sub(*t) > READ_RATE_WINDOW_DAY_SECONDS)
-        {
-            entry.read_stamps.pop_front();
-        }
+        prune_day_stamps(&mut entry.read_stamps, now);
         entry.read_stamps.push_back(now);
-        if entry.read_stamps.len() > READ_RATE_LIMIT_PER_DAY as usize {
+        let over_day = entry.read_stamps.len() > READ_RATE_LIMIT_PER_DAY as usize;
+        let stamps_snapshot = entry.read_stamps.clone();
+        entry.reads_in_window = entry.reads_in_window.saturating_add(1);
+        let under_minute = entry.reads_in_window <= READ_RATE_LIMIT_PER_MINUTE;
+        save_pairing_read_stamps(pairing_id, &stamps_snapshot, now);
+        if over_day {
             return false;
         }
-        entry.reads_in_window = entry.reads_in_window.saturating_add(1);
-        entry.reads_in_window <= READ_RATE_LIMIT_PER_MINUTE
+        under_minute
     }
 
     /// Charge a `bridge.match` lookup against a higher per-minute burst cap
@@ -503,6 +513,87 @@ fn constant_time_secret_eq(presented: &PairingSecret, stored_hex: &str) -> bool 
         return false;
     };
     presented.as_bytes().ct_eq(stored.as_bytes()).into()
+}
+
+fn read_limits_path() -> std::path::PathBuf {
+    baluard_core::paths::data_dir()
+        .join("bridge")
+        .join("read-limits.json")
+}
+
+fn prune_day_stamps(stamps: &mut std::collections::VecDeque<u64>, now: u64) {
+    while stamps
+        .front()
+        .is_some_and(|t| now.saturating_sub(*t) > READ_RATE_WINDOW_DAY_SECONDS)
+    {
+        stamps.pop_front();
+    }
+}
+
+fn load_read_limits_map() -> HashMap<String, Vec<u64>> {
+    let path = read_limits_path();
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn write_read_limits_map(map: &HashMap<String, Vec<u64>>) {
+    let path = read_limits_path();
+    if let Some(parent) = path.parent() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(json) = serde_json::to_string(map) {
+        let _ = baluard_core::secret_file::write_secret_file(&path, json.as_bytes());
+    }
+}
+
+fn load_pairing_read_stamps(
+    pairing_id: &PairingId,
+    now: u64,
+) -> std::collections::VecDeque<u64> {
+    let map = load_read_limits_map();
+    let mut stamps: std::collections::VecDeque<u64> = map
+        .get(pairing_id.as_str())
+        .cloned()
+        .unwrap_or_default()
+        .into();
+    prune_day_stamps(&mut stamps, now);
+    stamps
+}
+
+fn save_pairing_read_stamps(
+    pairing_id: &PairingId,
+    stamps: &std::collections::VecDeque<u64>,
+    now: u64,
+) {
+    let mut map = load_read_limits_map();
+    let mut pruned = stamps.clone();
+    prune_day_stamps(&mut pruned, now);
+    if pruned.is_empty() {
+        map.remove(pairing_id.as_str());
+    } else {
+        map.insert(pairing_id.to_string(), pruned.into_iter().collect());
+    }
+    write_read_limits_map(&map);
+}
+
+fn remove_pairing_read_stamps(pairing_id: &PairingId) {
+    let mut map = load_read_limits_map();
+    if map.remove(pairing_id.as_str()).is_some() {
+        write_read_limits_map(&map);
+    }
 }
 
 /// Convenience type alias used by the host + handler.
@@ -739,5 +830,55 @@ mod tests {
         // Ceremony is dead: pending gone, even the CORRECT code now fails.
         assert!(reg.pending().is_none());
         assert_eq!(reg.verify_pair_code(&code), Err("no pending pairing"));
+    }
+
+    #[tokio::test]
+    async fn read_stamps_survive_daemon_restart_via_reauth() {
+        let _sb = sandbox();
+        let (id, secret) = {
+            let mut reg = BridgeRegistry::default();
+            reg.start_pair("chrome-restart");
+            reg.approve_pending(None).unwrap();
+            let (id, _token) = reg.complete_pair("test", "chrome").unwrap();
+            // Seed 199 trailing-23h stamps, then charge the 200th read so it persists.
+            {
+                let e = reg.tokens.get_mut(&id).unwrap();
+                for i in 1..READ_RATE_LIMIT_PER_DAY as u64 {
+                    e.read_stamps
+                        .push_back(BridgeTokenEntry::now() - 23 * 3600 - i);
+                }
+            }
+            assert!(reg.charge_read(&id));
+            let pf = PairingFile::load().unwrap();
+            let secret = pf.get(&id).unwrap().secret.clone();
+            (id, secret)
+        };
+
+        // Simulate daemon restart with a fresh registry.
+        let mut reg2 = BridgeRegistry::default();
+        assert!(matches!(reg2.reauth(&secret), ReauthOutcome::Ok { .. }));
+        // The 201st read in 24 h still trips the day cap after restart.
+        assert!(!reg2.charge_read(&id));
+    }
+
+    #[tokio::test]
+    async fn read_stamps_survive_token_rotation_and_cleared_on_revoke() {
+        let _sb = sandbox();
+        let mut reg = BridgeRegistry::default();
+        reg.start_pair("chrome-rotate");
+        reg.approve_pending(None).unwrap();
+        let (id, _token) = reg.complete_pair("test", "chrome").unwrap();
+        assert!(reg.charge_read(&id));
+        assert!(reg.charge_read(&id));
+
+        // Force token expiration so reauth mints a new token.
+        reg.tokens.get_mut(&id).unwrap().created = 0;
+        let secret = PairingFile::load().unwrap().get(&id).unwrap().secret.clone();
+        assert!(matches!(reg.reauth(&secret), ReauthOutcome::Ok { .. }));
+        assert_eq!(reg.tokens.get(&id).unwrap().read_stamps.len(), 2);
+
+        // Revoking clears persisted read stamps.
+        reg.revoke(&id).unwrap();
+        assert!(!load_read_limits_map().contains_key(id.as_str()));
     }
 }

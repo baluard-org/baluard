@@ -189,9 +189,8 @@ pub const READ_RATE_WINDOW_DAY_SECONDS: u64 = 86_400;
 /// Mirrors the tether channel's named daily ceiling: without it a patient
 /// compromised extension drains a vault at 30 reads a minute, window
 /// after window. A fill costs up to two reads (vault.get plus the TOTP
-/// code), so this allows about 100 fills a day; the stamps live in the
-/// daemon's memory and a restart resets the window like the per-minute
-/// cap does.
+/// code), so this allows about 100 fills a day; timestamps persist across
+/// daemon restarts and token reauth.
 pub const READ_RATE_LIMIT_PER_DAY: u32 = 200;
 
 /// The sliding window length (seconds) for the read cap.
