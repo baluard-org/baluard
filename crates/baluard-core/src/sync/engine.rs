@@ -841,6 +841,7 @@ impl SyncEngine {
         "meta/recovery-signer.key",
         "meta/.sweep-pending.json",
         "meta/.smk-pending.json",
+        "meta/.demote-rotate-pending.json",
         "meta/sync.lock",
     ];
 
@@ -10502,6 +10503,7 @@ impl SyncEngine {
                     bootstrap_key,
                 )?;
             }
+            Self::check_merged_tree_no_shadowing(repo, &tree, role, &p1_tree, &p2_tree)?;
         }
         Ok(())
     }
@@ -10636,6 +10638,98 @@ impl SyncEngine {
             .into());
         }
         Ok(())
+    }
+
+    /// Post-merge BL0128 check: walking only parent(0) misses a duplicate
+    /// cipher id that arrives via parent(1) (clean multi-parent merge or
+    /// merge residue colliding with parent(1)). Refuse any duplicate
+    /// cipher id in the merged tree unless it was already duplicated in
+    /// one of the parents.
+    fn check_merged_tree_no_shadowing(
+        repo: &Repository,
+        merged_tree: &git2::Tree<'_>,
+        role: crate::sync::policy::CommitRole,
+        p1_tree: &git2::Tree<'_>,
+        p2_tree: &git2::Tree<'_>,
+    ) -> Result<(), BaluardError> {
+        if role == crate::sync::policy::CommitRole::Admin
+            || role == crate::sync::policy::CommitRole::Owner
+        {
+            return Ok(());
+        }
+        let mut merged_domains = Vec::new();
+        Self::collect_tree_cipher_domains(repo, merged_tree, &mut merged_domains);
+        let duplicates = Self::duplicate_cipher_ids(&merged_domains);
+        if duplicates.is_empty() {
+            return Ok(());
+        }
+        let mut p1_domains = Vec::new();
+        Self::collect_tree_cipher_domains(repo, p1_tree, &mut p1_domains);
+        let p1_dups = Self::duplicate_cipher_ids(&p1_domains);
+        let mut p2_domains = Vec::new();
+        Self::collect_tree_cipher_domains(repo, p2_tree, &mut p2_domains);
+        let p2_dups = Self::duplicate_cipher_ids(&p2_domains);
+        for id in duplicates {
+            if !p1_dups.contains(&id) && !p2_dups.contains(&id) {
+                return Err(VaultError::InvalidOperation(String::from(
+                    "this entry already lives in another key domain; move it with a single edit that removes the old copy",
+                ))
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    fn duplicate_cipher_ids(
+        domains: &[(uuid::Uuid, crate::sync::policy::CipherDomain)],
+    ) -> std::collections::HashSet<uuid::Uuid> {
+        let mut seen = std::collections::HashSet::new();
+        let mut dups = std::collections::HashSet::new();
+        for (id, _) in domains {
+            if !seen.insert(*id) {
+                dups.insert(*id);
+            }
+        }
+        dups
+    }
+
+    fn collect_tree_cipher_domains(
+        repo: &Repository,
+        tree: &git2::Tree<'_>,
+        out: &mut Vec<(uuid::Uuid, crate::sync::policy::CipherDomain)>,
+    ) {
+        for dir_name in ["ciphers", "trash"] {
+            let Ok(dir_entry) = tree.get_path(std::path::Path::new(dir_name)) else {
+                continue;
+            };
+            let Ok(root) = repo.find_tree(dir_entry.id()) else {
+                continue;
+            };
+            for e in root.iter() {
+                let Ok(name) = e.name() else { continue };
+                if let Some(stem) = name.strip_suffix(".enc")
+                    && let Ok(id) = stem.parse::<uuid::Uuid>()
+                {
+                    out.push((id, crate::sync::policy::CipherDomain::Flat));
+                    continue;
+                }
+                if e.kind() == Some(git2::ObjectType::Tree)
+                    && let Ok(sub) = repo.find_tree(e.id())
+                {
+                    for c in sub.iter() {
+                        let Ok(cname) = c.name() else { continue };
+                        if let Some(stem) = cname.strip_suffix(".enc")
+                            && let Ok(id) = stem.parse::<uuid::Uuid>()
+                        {
+                            out.push((
+                                id,
+                                crate::sync::policy::CipherDomain::Collection(name.to_string()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11518,65 +11612,8 @@ impl SyncEngine {
             Vec::new();
         if build_cipher_domains
             && let Some(parent) = parent_tree
-            && let Ok(dir_entry) = parent.get_path(std::path::Path::new("ciphers"))
-            && let Ok(cipher_root) = repo.find_tree(dir_entry.id())
         {
-            for e in cipher_root.iter() {
-                let Ok(name) = e.name() else { continue };
-                if let Some(stem) = name.strip_suffix(".enc")
-                    && let Ok(id) = stem.parse::<uuid::Uuid>()
-                {
-                    cipher_domains.push((id, crate::sync::policy::CipherDomain::Flat));
-                    continue;
-                }
-                if e.kind() == Some(git2::ObjectType::Tree)
-                    && let Ok(sub) = repo.find_tree(e.id())
-                {
-                    for c in sub.iter() {
-                        let Ok(cname) = c.name() else { continue };
-                        if let Some(stem) = cname.strip_suffix(".enc")
-                            && let Ok(id) = stem.parse::<uuid::Uuid>()
-                        {
-                            cipher_domains.push((
-                                id,
-                                crate::sync::policy::CipherDomain::Collection(name.to_string()),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        // Trashed ciphers keep their attachment blobs until purge, so
-        // a trash location decides the same way — a plant must not
-        // move a trashed cipher into a granted domain (BL0126 review).
-        if let Some(parent) = parent_tree
-            && let Ok(dir_entry) = parent.get_path(std::path::Path::new("trash"))
-            && let Ok(trash_root) = repo.find_tree(dir_entry.id())
-        {
-            for e in trash_root.iter() {
-                let Ok(name) = e.name() else { continue };
-                if let Some(stem) = name.strip_suffix(".enc")
-                    && let Ok(id) = stem.parse::<uuid::Uuid>()
-                {
-                    cipher_domains.push((id, crate::sync::policy::CipherDomain::Flat));
-                    continue;
-                }
-                if e.kind() == Some(git2::ObjectType::Tree)
-                    && let Ok(sub) = repo.find_tree(e.id())
-                {
-                    for c in sub.iter() {
-                        let Ok(cname) = c.name() else { continue };
-                        if let Some(stem) = cname.strip_suffix(".enc")
-                            && let Ok(id) = stem.parse::<uuid::Uuid>()
-                        {
-                            cipher_domains.push((
-                                id,
-                                crate::sync::policy::CipherDomain::Collection(name.to_string()),
-                            ));
-                        }
-                    }
-                }
-            }
+            Self::collect_tree_cipher_domains(repo, parent, &mut cipher_domains);
         }
         let entry = tree.get_path(std::path::Path::new("meta/collections"));
         if let Ok(dir_entry) = entry {
@@ -12564,6 +12601,7 @@ pub(crate) const LOCAL_ONLY_BOOKKEEPING: &[&str] = &[
     // S4 hardening: crash-recovery markers carry key material.
     "meta/.sweep-pending.json",
     "meta/.smk-pending.json",
+    "meta/.demote-rotate-pending.json",
     // S1b-1: per-device activity log and local refusal log.
     "meta/share-events.enc",
     "meta/refusals.log",
@@ -12640,6 +12678,7 @@ const NEW_ENTRIES: &[&str] = &[
     // S4 hardening: the removal SMK rotation's crash-recovery
     // marker carries the retired key — local-only by construction.
     "meta/.smk-pending.json",
+    "meta/.demote-rotate-pending.json",
     // S1b-1: local refusal log (this device's own detection).
     "meta/refusals.log",
     // S1b-1: the activity log is per-device (multi-writer union
@@ -12721,6 +12760,7 @@ meta/.sweep-pending.json
 # S4 hardening: the removal SMK rotation's crash-recovery marker
 # carries the retired key — local-only by construction.
 meta/.smk-pending.json
+meta/.demote-rotate-pending.json
 
 # S1b-1: local refusal log — this device's own detection of refused
 # commits. Local-only by design: each honest client records what IT saw.
@@ -23753,5 +23793,66 @@ mod tests {
             }
         }
         assert!(refused, "merge residue planting a shadowed cipher must refuse");
+    }
+
+    #[test]
+    fn post_merge_cipher_domain_shadowing_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SyncEngine::new(dir.path(), TEST_DEVICE, None);
+        let repo = engine.init_repo().unwrap();
+
+        let col_id = uuid::Uuid::new_v4();
+        let scope_dir = format!("ciphers/{col_id}");
+        let id = uuid::Uuid::new_v4();
+        let flat_path = format!("ciphers/{id}.enc");
+        let col_path = format!("{scope_dir}/{id}.enc");
+
+        std::fs::create_dir_all(dir.path().join(&scope_dir)).unwrap();
+        std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
+        engine.commit_all_unfiltered(&repo, "p1").unwrap();
+        let p1_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+
+        std::fs::remove_file(dir.path().join(&flat_path)).unwrap();
+        std::fs::write(dir.path().join(&col_path), b"col").unwrap();
+        engine.commit_all_unfiltered(&repo, "p2").unwrap();
+        let p2_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+
+        // Merged tree carries BOTH p1's flat file and p2's collection file.
+        std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
+        engine.commit_all_unfiltered(&repo, "merged").unwrap();
+        let merged_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+
+        let err = SyncEngine::check_merged_tree_no_shadowing(
+            &repo,
+            &merged_tree,
+            crate::sync::policy::CommitRole::Editor,
+            &p1_tree,
+            &p2_tree,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("another key domain"),
+            "unexpected error: {err}"
+        );
+
+        // Admin/Owner bypass holds.
+        SyncEngine::check_merged_tree_no_shadowing(
+            &repo,
+            &merged_tree,
+            crate::sync::policy::CommitRole::Admin,
+            &p1_tree,
+            &p2_tree,
+        )
+        .unwrap();
+
+        // Pre-existing duplicate in p1 does not fail a subsequent merge.
+        SyncEngine::check_merged_tree_no_shadowing(
+            &repo,
+            &merged_tree,
+            crate::sync::policy::CommitRole::Editor,
+            &merged_tree,
+            &p2_tree,
+        )
+        .unwrap();
     }
 }

@@ -600,6 +600,84 @@ pub fn clear_smk_pending(vault_path: &Path) {
     let _ = std::fs::remove_file(vault_path.join(SMK_PENDING_PATH));
 }
 
+const DEMOTE_ROTATE_PENDING_PATH: &str = "meta/.demote-rotate-pending.json";
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct DemoteRotatePendingDoc {
+    format: u64,
+    members: std::collections::BTreeMap<String, DemoteRotatePendingEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct DemoteRotatePendingEntry {
+    collections: Vec<Uuid>,
+    reissue_kit: bool,
+}
+
+fn load_demote_rotate_doc(vault_path: &Path) -> DemoteRotatePendingDoc {
+    let Ok(bytes) = std::fs::read(vault_path.join(DEMOTE_ROTATE_PENDING_PATH)) else {
+        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
+    };
+    let Ok(doc) = serde_json::from_slice::<DemoteRotatePendingDoc>(&bytes) else {
+        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
+    };
+    if doc.format != 1 {
+        return DemoteRotatePendingDoc { format: 1, members: Default::default() };
+    }
+    doc
+}
+
+/// Read pending collection rotations and kit re-issue for a demoted
+/// member, if an earlier demotion failed partway through.
+pub fn read_demote_rotate_pending(vault_path: &Path, member_id: Uuid) -> Option<(Vec<Uuid>, bool)> {
+    let doc = load_demote_rotate_doc(vault_path);
+    doc.members
+        .get(&member_id.to_string())
+        .map(|e| (e.collections.clone(), e.reissue_kit))
+}
+
+/// Persist remaining collection rotations and kit re-issue for a demoted
+/// member so a retry of `member_set_role` can resume them.
+pub fn write_demote_rotate_pending(
+    vault_path: &Path,
+    member_id: Uuid,
+    collections: &[Uuid],
+    reissue_kit: bool,
+) -> Result<(), BaluardError> {
+    if collections.is_empty() && !reissue_kit {
+        clear_demote_rotate_pending(vault_path, member_id);
+        return Ok(());
+    }
+    let mut doc = load_demote_rotate_doc(vault_path);
+    doc.format = 1;
+    doc.members.insert(
+        member_id.to_string(),
+        DemoteRotatePendingEntry {
+            collections: collections.to_vec(),
+            reissue_kit,
+        },
+    );
+    let bytes = serde_json::to_vec_pretty(&doc)
+        .map_err(|e| VaultError::Metadata(format!("demote-rotate marker: {e}")))?;
+    write_vault_file(&vault_path.join(DEMOTE_ROTATE_PENDING_PATH), &bytes)
+        .map_err(|e| VaultError::Metadata(format!("demote-rotate marker write: {e}")))?;
+    Ok(())
+}
+
+/// Remove the pending demotion-rotation entry for `member_id` once all
+/// collections and kit re-issue succeed.
+pub fn clear_demote_rotate_pending(vault_path: &Path, member_id: Uuid) {
+    let mut doc = load_demote_rotate_doc(vault_path);
+    if doc.members.remove(&member_id.to_string()).is_none() {
+        return;
+    }
+    if doc.members.is_empty() {
+        let _ = std::fs::remove_file(vault_path.join(DEMOTE_ROTATE_PENDING_PATH));
+    } else if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
+        let _ = write_vault_file(&vault_path.join(DEMOTE_ROTATE_PENDING_PATH), &bytes);
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

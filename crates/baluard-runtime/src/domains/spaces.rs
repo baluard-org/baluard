@@ -1892,14 +1892,32 @@ impl<'a> SpacesHandle<'a> {
                     parsed,
                     baluard_core::vault::members::MemberRole::Admin
                 );
-            let collections = if demoting {
+            let mut collections = if demoting {
                 Self::leaver_openable_collections(handle, uuid)?
             } else {
                 Vec::new()
             };
-            let kit = demoting
+            let mut kit = demoting
                 && baluard_core::vault::recovery_kit::kit_exists(&handle.path)
                     .map_err(|e| e.to_string())?;
+            // Resume any unfinished rotation/kit re-issue from an earlier
+            // partial demotion of this member (even when retrying the
+            // same non-admin role where member_set_role is a no-op).
+            if flipped
+                && !matches!(parsed, baluard_core::vault::members::MemberRole::Admin)
+                && let Some((pending_cols, pending_kit)) =
+                    baluard_core::vault::space_meta::read_demote_rotate_pending(
+                        &handle.path,
+                        uuid,
+                    )
+            {
+                for cid in pending_cols {
+                    if !collections.contains(&cid) {
+                        collections.push(cid);
+                    }
+                }
+                kit = kit || pending_kit;
+            }
             (collections, kit)
         };
         let mut result = handle
@@ -1908,15 +1926,25 @@ impl<'a> SpacesHandle<'a> {
             .map(|v| v.to_string())
             .map_err(|e| e.to_string())?;
         if !demote_collections.is_empty() || had_kit {
+            let _ = baluard_core::vault::space_meta::write_demote_rotate_pending(
+                &handle.path,
+                uuid,
+                &demote_collections,
+                had_kit,
+            );
             // The demotion executed; failures surface in the response
             // and cannot abort (same contract as the removal).
             let mut rotation_failed: Vec<String> = Vec::new();
+            let mut remaining_collections: Vec<uuid::Uuid> = Vec::new();
             let mut rotated = 0usize;
             for cid in &demote_collections {
                 match handle.spaces_mut().collection_rotate_key(*cid, None) {
                     Ok(true) => rotated += 1,
                     Ok(false) => {}
-                    Err(e) => rotation_failed.push(format!("{cid}: {e}")),
+                    Err(e) => {
+                        remaining_collections.push(*cid);
+                        rotation_failed.push(format!("{cid}: {e}"));
+                    }
                 }
             }
             let mut kit_phrase = None;
@@ -1926,6 +1954,16 @@ impl<'a> SpacesHandle<'a> {
                     Ok(phrase) => kit_phrase = Some(phrase),
                     Err(e) => kit_reissue_failed = Some(e.to_string()),
                 }
+            }
+            if remaining_collections.is_empty() && kit_reissue_failed.is_none() {
+                baluard_core::vault::space_meta::clear_demote_rotate_pending(&handle.path, uuid);
+            } else {
+                let _ = baluard_core::vault::space_meta::write_demote_rotate_pending(
+                    &handle.path,
+                    uuid,
+                    &remaining_collections,
+                    kit_reissue_failed.is_some(),
+                );
             }
             if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&result)
                 && let Some(obj) = v.as_object_mut()
@@ -3385,4 +3423,82 @@ pub(crate) fn vault_transport_coords_by_id(
         return Some((provider, owner, repo));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn demote_retry_resumes_pending_rotation_and_kit_reissue() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = std::sync::Arc::new(crate::state::VaultState::new(
+            dir.path().to_path_buf(),
+        ));
+        state
+            .create_vault(r#"{"password":"test-pw","profile":"mobile_low"}"#)
+            .await
+            .unwrap();
+        let cid = {
+            let mut guard = state.inner.write().await;
+            let handle = guard.as_mut().unwrap();
+            handle.spaces_mut().space_prepare().unwrap();
+            handle.spaces_mut().space_flip().unwrap();
+            handle.spaces_mut().collection_create("Work").unwrap()
+        };
+
+        // Seed a demoted member whose role already flipped to Editor,
+        // leaving a pending rotation + kit re-issue marker on disk.
+        let target_id = uuid::Uuid::new_v4();
+        baluard_core::vault::members::write_member(
+            dir.path(),
+            &baluard_core::vault::members::MemberFile {
+                id: target_id,
+                display_name: "ExAdmin".into(),
+                email: None,
+                role: baluard_core::vault::members::MemberRole::Editor,
+                trust: baluard_core::vault::members::TrustLevel::Verified,
+                identity_signing_pubkey: None,
+                identity_signing_pubkey_previous: None,
+                identity_rotation_signature: None,
+                identity_rotated_at: None,
+                reset: None,
+                removed: None,
+                removed_reason: None,
+                transport_username: None,
+                identity_wrap_pubkey: None,
+                identity_hybrid_wrap_pubkey: None,
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+        baluard_core::vault::space_meta::write_demote_rotate_pending(
+            dir.path(),
+            target_id,
+            &[cid],
+            true,
+        )
+        .unwrap();
+
+        // Retrying the same non-admin role ("editor") must still resume
+        // the pending collection rotation and recovery kit re-issue.
+        let raw = state
+            .spaces()
+            .member_set_role(
+                &serde_json::json!({
+                    "member_id": target_id.to_string(),
+                    "role": "editor",
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let res: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(res["changed"], false);
+        assert_eq!(res["collections_rotated"], 1);
+        assert!(res["new_kit_phrase"].as_str().is_some());
+        assert!(
+            baluard_core::vault::space_meta::read_demote_rotate_pending(dir.path(), target_id)
+                .is_none(),
+            "pending marker should clear after retry succeeds"
+        );
+    }
 }
