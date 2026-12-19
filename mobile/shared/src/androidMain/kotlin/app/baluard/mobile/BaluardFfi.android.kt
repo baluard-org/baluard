@@ -65,8 +65,8 @@ private fun MobileCatalogInput.toUniffi(): UniffiMobileCatalogInput = UniffiMobi
 private fun UniffiMobileCatalogInput.toCommon(): MobileCatalogInput = MobileCatalogInput(collectionId = collectionId, name = name)
 private fun MobileCipherMeta.toUniffi(): UniffiMobileCipherMeta = UniffiMobileCipherMeta(id = id, name = name, cipherType = cipherType, favorite = favorite, username = username, tags = tags, folderId = folderId, collectionId = collectionId, archived = archived, expiresAt = expiresAt)
 private fun UniffiMobileCipherMeta.toCommon(): MobileCipherMeta = MobileCipherMeta(id = id, name = name, cipherType = cipherType, favorite = favorite, username = username, tags = tags, folderId = folderId, collectionId = collectionId, archived = archived, expiresAt = expiresAt)
-private fun MobileConsentPrompt.toUniffi(): UniffiMobileConsentPrompt = UniffiMobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, grantDomain = grantDomain, tsMs = tsMs)
-private fun UniffiMobileConsentPrompt.toCommon(): MobileConsentPrompt = MobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, grantDomain = grantDomain, tsMs = tsMs)
+private fun MobileConsentPrompt.toUniffi(): UniffiMobileConsentPrompt = UniffiMobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, grantDomain = grantDomain, requiresUv = requiresUv, tsMs = tsMs)
+private fun UniffiMobileConsentPrompt.toCommon(): MobileConsentPrompt = MobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, grantDomain = grantDomain, requiresUv = requiresUv, tsMs = tsMs)
 private fun MobileCreateResult.toUniffi(): UniffiMobileCreateResult = UniffiMobileCreateResult(vault = vault.inner, recoveryPhrase = recoveryPhrase.toUniffi(), kitPhrase = kitPhrase)
 private fun UniffiMobileCreateResult.toCommon(): MobileCreateResult = MobileCreateResult(vault = MobileVault(vault), recoveryPhrase = recoveryPhrase.toCommon(), kitPhrase = kitPhrase)
 private fun MobileInboundReply.toUniffi(): UniffiMobileInboundReply = UniffiMobileInboundReply(needConsent = needConsent, sealed = sealed, prompt = prompt?.let { it.toUniffi() })
@@ -303,7 +303,7 @@ actual class MobileTether(internal val inner: UniffiMobileTether) : MobileTether
     actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapUniffiErrors { inner.begin(qrBytes, nowMs).toCommon() }
     actual override fun clearSiteGrants() = mapUniffiErrors { inner.clearSiteGrants() }
     actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.confirm(nowMs) }
-    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.consentResolve(reqId, approved, grantSite, nowMs) }
+    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, uvVerified: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.consentResolve(reqId, approved, grantSite, uvVerified, nowMs) }
     actual override fun exportCounters(): kotlin.ByteArray = mapUniffiErrors { inner.exportCounters() }
     actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.frame1(nowMs) }
     actual override fun importCounters(data: kotlin.ByteArray) = mapUniffiErrors { inner.importCounters(data) }

@@ -78,6 +78,7 @@ pub struct MobileConsentPrompt {
     pub entry_domain: Option<String>,
     pub claimed_origin: Option<String>,
     pub grant_domain: Option<String>,
+    pub requires_uv: bool,
     pub ts_ms: u64,
 }
 
@@ -503,7 +504,12 @@ impl MobileTether {
 
         let needs_vault = matches!(
             baluard_tether::request::action_class(&req.action),
-            Some(ActionClass::Meta | ActionClass::Secret | ActionClass::Totp)
+            Some(
+                ActionClass::Meta
+                    | ActionClass::Secret
+                    | ActionClass::Totp
+                    | ActionClass::Passkey
+            )
         );
         if needs_vault {
             let unlocked = match vault.as_ref() {
@@ -587,7 +593,8 @@ impl MobileTether {
                             }
                         }
                         let resp =
-                            dispatch_mobile_action(&vault, &req.action, req_json.as_ref()).await;
+                            dispatch_mobile_action(&vault, &req.action, req_json.as_ref(), false)
+                                .await;
                         match resp {
                             Ok((bytes, had_hits)) => {
                                 if had_hits {
@@ -611,10 +618,14 @@ impl MobileTether {
                             Err(st_err) => Ok(reply_only(self.session_seal(encode_reply(&req.id, st_err))?)),
                         }
                     } else {
-                        let reply =
-                            match dispatch_mobile_action(&vault, &req.action, req_json.as_ref())
-                                .await
-                            {
+                        let reply = match dispatch_mobile_action(
+                            &vault,
+                            &req.action,
+                            req_json.as_ref(),
+                            false,
+                        )
+                        .await
+                        {
                                 Ok((bytes, _)) => encode_reply_with_payload(
                                     &req.id,
                                     RequestStatus::Ok,
@@ -648,9 +659,14 @@ impl MobileTether {
                             ))?));
                         }
                     }
-                    let reply =
-                        match dispatch_mobile_action(&vault, &req.action, req_json.as_ref()).await
-                        {
+                    let reply = match dispatch_mobile_action(
+                        &vault,
+                        &req.action,
+                        req_json.as_ref(),
+                        false,
+                    )
+                    .await
+                    {
                             Ok((bytes, _)) => encode_reply_with_payload(
                                 &req.id,
                                 RequestStatus::Ok,
@@ -661,11 +677,19 @@ impl MobileTether {
                     Ok(reply_only(self.session_seal(reply)?))
                 }
             }
-            GateDecision::NeedConsent { .. } => {
+            GateDecision::NeedConsent { class } => {
                 let vault = vault.ok_or_else(|| failed("locked"))?;
-                let meta = match cipher_id.as_deref() {
-                    Some(cid) => lookup_cipher_meta(&vault, cid).await,
-                    None => None,
+                let meta = if class == ActionClass::Passkey {
+                    Some(lookup_passkey_meta(
+                        &req.action,
+                        req_json.as_ref(),
+                        req.origin.as_deref(),
+                    ))
+                } else {
+                    match cipher_id.as_deref() {
+                        Some(cid) => lookup_cipher_meta(&vault, cid).await,
+                        None => None,
+                    }
                 };
                 let Some(meta) = meta else {
                     let mut st = self.st.lock().map_err(|_| failed("lock"))?;
@@ -688,6 +712,7 @@ impl MobileTether {
                         entry_domain: meta.2,
                         claimed_origin: req.origin,
                         grant_domain,
+                        requires_uv: class == ActionClass::Passkey,
                         ts_ms: req.ts_ms,
                     }),
                 })
@@ -698,11 +723,14 @@ impl MobileTether {
     /// Resolves a pending consent prompt after a human tap (or expiry)
     /// and returns the sealed terminal reply. When `grant_site` is true
     /// and the request was origin-bound, grants the site for 30 min.
+    /// `ActionClass::Passkey` refuses unless `uv_verified` is true and
+    /// never creates a site grant.
     pub async fn consent_resolve(
         &self,
         req_id: Vec<u8>,
         approved: bool,
         grant_site: bool,
+        uv_verified: bool,
         now_ms: u64,
     ) -> Result<Vec<u8>, TetherError> {
         let id: [u8; 16] = req_id.try_into().map_err(|_| failed("id len"))?;
@@ -717,6 +745,9 @@ impl MobileTether {
         if status != RequestStatus::Ok {
             return self.session_seal(encode_reply(&id, status));
         }
+        if pending.class == ActionClass::Passkey && !uv_verified {
+            return self.session_seal(encode_reply(&id, RequestStatus::Blocked));
+        }
         let Some(vault) = vault else {
             if let Ok(mut st) = self.st.lock() {
                 st.gate.clear_grants();
@@ -729,28 +760,34 @@ impl MobileTether {
             }
             return self.session_seal(encode_reply(&id, RequestStatus::Locked));
         }
-        let charge = {
-            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
-            st.gate.counters_mut().charge_secret_read(now_ms)
-        };
-        match charge {
-            ChargeOutcome::Allowed => {}
-            ChargeOutcome::Throttled { .. } => {
-                return self.session_seal(encode_reply(&id, RequestStatus::Throttled));
-            }
-            ChargeOutcome::Revoked => {
-                self.revoke_pairing()?;
-                return Err(failed("revoked"));
-            }
-            ChargeOutcome::Blocked => {
-                return self.session_seal(encode_reply(&id, RequestStatus::Blocked));
+        if matches!(
+            pending.action.as_str(),
+            "vault.get" | "cipher.totp_code" | "passkey.provider_assert" | "passkey.verify"
+        ) {
+            let charge = {
+                let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                st.gate.counters_mut().charge_secret_read(now_ms)
+            };
+            match charge {
+                ChargeOutcome::Allowed => {}
+                ChargeOutcome::Throttled { .. } => {
+                    return self.session_seal(encode_reply(&id, RequestStatus::Throttled));
+                }
+                ChargeOutcome::Revoked => {
+                    self.revoke_pairing()?;
+                    return Err(failed("revoked"));
+                }
+                ChargeOutcome::Blocked => {
+                    return self.session_seal(encode_reply(&id, RequestStatus::Blocked));
+                }
             }
         }
         let req_json = pending
             .payload
             .as_deref()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
-        match dispatch_mobile_action(&vault, &pending.action, req_json.as_ref()).await {
+        match dispatch_mobile_action(&vault, &pending.action, req_json.as_ref(), uv_verified).await
+        {
             Ok((bytes, _)) => {
                 if pending.action == "vault.get"
                     && let Some(cid) = pending.cipher_id
@@ -847,10 +884,72 @@ async fn lookup_cipher_meta(
     Some((m.name, m.username, domain))
 }
 
+fn lookup_passkey_meta(
+    action: &str,
+    payload: Option<&serde_json::Value>,
+    origin: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    let inner_req = payload
+        .and_then(|v| v.get("request_json"))
+        .and_then(|s| s.as_str())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+    let payload_origin = payload
+        .and_then(|v| v.get("origin"))
+        .and_then(|s| s.as_str());
+    let origin_dom = origin
+        .or(payload_origin)
+        .and_then(baluard_core::types::web_uri_registrable);
+    match action {
+        "passkey.provider_register" => {
+            let rp_id = inner_req
+                .as_ref()
+                .and_then(|r| r.get("rp"))
+                .and_then(|rp| rp.get("id"))
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            let rp_name = inner_req
+                .as_ref()
+                .and_then(|r| r.get("rp"))
+                .and_then(|rp| rp.get("name"))
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            let user_name = inner_req
+                .as_ref()
+                .and_then(|r| r.get("user"))
+                .and_then(|u| u.get("name").or_else(|| u.get("displayName")))
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            let dom = rp_id.or(origin_dom);
+            let title = rp_name
+                .or_else(|| dom.clone())
+                .unwrap_or_else(|| "Save passkey".to_string());
+            (title, user_name, dom)
+        }
+        "passkey.provider_assert" => {
+            let rp_id = inner_req
+                .as_ref()
+                .and_then(|r| r.get("rpId"))
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
+            let dom = rp_id.or(origin_dom);
+            let title = dom
+                .clone()
+                .unwrap_or_else(|| "Sign in with passkey".to_string());
+            (title, None, dom)
+        }
+        _ => (
+            "Verify master password".to_string(),
+            None,
+            origin_dom,
+        ),
+    }
+}
+
 async fn dispatch_mobile_action(
     vault: &MobileVault,
     action: &str,
     payload: Option<&serde_json::Value>,
+    uv_verified: bool,
 ) -> Result<(Vec<u8>, bool), RequestStatus> {
     match action {
         "vault.get" => {
@@ -957,7 +1056,94 @@ async fn dispatch_mobile_action(
             let out = serde_json::json!({ "autosync": false }).to_string();
             Ok((out.into_bytes(), false))
         }
-        "passkey.list" => Ok((b"{\"passkeys\":[]}".to_vec(), false)),
+        "passkey.list" => {
+            let payload_str = payload
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "{}".to_string());
+            let json = vault
+                .state
+                .ciphers()
+                .passkey_list(&payload_str)
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            Ok((json.into_bytes(), false))
+        }
+        "passkey.provider_register" => {
+            if !uv_verified {
+                return Err(RequestStatus::Blocked);
+            }
+            let payload_str = payload
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "{}".to_string());
+            let (request_json, origin, cdj, cdh, _claimed_uv) =
+                baluard_runtime::bridge_policy::provider_register_args(&payload_str)
+                    .map_err(|_| RequestStatus::Bad)?;
+            let json = vault
+                .state
+                .ciphers()
+                .passkey_provider_register(
+                    &request_json,
+                    &origin,
+                    cdj.as_deref(),
+                    cdh.as_deref(),
+                    true,
+                )
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            Ok((json.into_bytes(), false))
+        }
+        "passkey.provider_assert" => {
+            if !uv_verified {
+                return Err(RequestStatus::Blocked);
+            }
+            let payload_str = payload
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "{}".to_string());
+            let (request_json, origin, cred, cdj, cdh, _claimed_uv) =
+                baluard_runtime::bridge_policy::provider_assert_args(&payload_str)
+                    .map_err(|_| RequestStatus::Bad)?;
+            let json = vault
+                .state
+                .ciphers()
+                .passkey_provider_assert(
+                    &request_json,
+                    &origin,
+                    &cred,
+                    cdj.as_deref(),
+                    cdh.as_deref(),
+                    true,
+                )
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            Ok((json.into_bytes(), false))
+        }
+        "passkey.verify" => {
+            if !uv_verified {
+                return Err(RequestStatus::Blocked);
+            }
+            let pw = payload
+                .and_then(|v| v.get("master_password"))
+                .and_then(|p| p.as_str())
+                .map(|s| zeroize::Zeroizing::new(s.to_string()))
+                .unwrap_or_default();
+            let vault_key = vault.state.vault_path.to_string_lossy().into_owned();
+            let permit = baluard_runtime::rate_limit::claim_vault_attempt(&vault_key)
+                .map_err(|_| RequestStatus::Throttled)?;
+            match vault.state.auth().verify_master_password_for_uv(&pw).await {
+                Ok(()) => {
+                    permit.commit_success();
+                    Ok((b"{}".to_vec(), false))
+                }
+                Err(e) => {
+                    if matches!(e, baluard_runtime::error::RuntimeError::WrongPassword) {
+                        permit.commit_failure();
+                    } else {
+                        permit.commit_neutral();
+                    }
+                    Err(RequestStatus::Bad)
+                }
+            }
+        }
         _ => Err(RequestStatus::Blocked),
     }
 }
@@ -1356,7 +1542,7 @@ mod tests {
         assert_eq!(pst, RequestStatus::Pending);
 
         let ok_sealed = phone
-            .consent_resolve(prompt.req_id, true, false, SESSION_NOW + 400)
+            .consent_resolve(prompt.req_id, true, false, false, SESSION_NOW + 400)
             .await
             .unwrap();
         let n = ext_transport.read_message(&ok_sealed, &mut buf).unwrap();
@@ -1378,7 +1564,7 @@ mod tests {
         assert_eq!(p3.grant_domain.as_deref(), Some("example.com"));
         ext_transport.read_message(&r3.sealed, &mut buf).unwrap();
         let r3_resolved = phone
-            .consent_resolve(p3.req_id, true, true, SESSION_NOW + 600)
+            .consent_resolve(p3.req_id, true, true, false, SESSION_NOW + 600)
             .await
             .unwrap();
         ext_transport.read_message(&r3_resolved, &mut buf).unwrap();
@@ -1422,5 +1608,85 @@ mod tests {
         let f7 = seal_req(&mut ext_transport, [7u8; 16], "vault.get", bound_payload.as_bytes());
         let r7 = phone.session_inbound(f7, SESSION_NOW + 1_000).await.unwrap();
         assert!(r7.need_consent);
+    }
+
+    #[tokio::test]
+    async fn passkey_requires_uv_and_never_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("v");
+        let vault = crate::create_vault(
+            vault_path.to_string_lossy().to_string(),
+            "MasterPass-123!".into(),
+            "Test".into(),
+        )
+        .await
+        .unwrap();
+
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
+        phone.set_active_vault(Some(vault)).unwrap();
+        let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
+        let seal_req = |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
+            let mut plain = Vec::new();
+            baluard_tether::cbor::write_map_header(&mut plain, 7);
+            baluard_tether::cbor::write_text(&mut plain, "t");
+            baluard_tether::cbor::write_text(&mut plain, "req");
+            baluard_tether::cbor::write_text(&mut plain, "v");
+            baluard_tether::cbor::write_uint(&mut plain, 1);
+            baluard_tether::cbor::write_text(&mut plain, "id");
+            baluard_tether::cbor::write_bytes(&mut plain, &id);
+            baluard_tether::cbor::write_text(&mut plain, "ts_ms");
+            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
+            baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
+            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
+            baluard_tether::cbor::write_text(&mut plain, "action");
+            baluard_tether::cbor::write_text(&mut plain, action);
+            baluard_tether::cbor::write_text(&mut plain, "payload");
+            baluard_tether::cbor::write_bytes(&mut plain, payload);
+            let mut out = vec![0u8; 2048];
+            let n = tr.write_message(&plain, &mut out).unwrap();
+            out[..n].to_vec()
+        };
+        let mut buf = vec![0u8; 4096];
+
+        // passkey.verify requires consent with requires_uv=true and refuses when uv_verified=false.
+        let verify_payload = serde_json::json!({ "master_password": "MasterPass-123!" }).to_string();
+        let f1 = seal_req(
+            &mut ext_transport,
+            [21u8; 16],
+            "passkey.verify",
+            verify_payload.as_bytes(),
+        );
+        let r1 = phone.session_inbound(f1, SESSION_NOW + 200).await.unwrap();
+        assert!(r1.need_consent);
+        let p1 = r1.prompt.unwrap();
+        assert!(p1.requires_uv);
+        assert!(p1.grant_domain.is_none());
+        ext_transport.read_message(&r1.sealed, &mut buf).unwrap();
+
+        let no_uv = phone
+            .consent_resolve(p1.req_id, true, true, false, SESSION_NOW + 300)
+            .await
+            .unwrap();
+        let n = ext_transport.read_message(&no_uv, &mut buf).unwrap();
+        let (_, st1, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(st1, RequestStatus::Blocked);
+
+        // With uv_verified=true, passkey.verify succeeds.
+        let f2 = seal_req(
+            &mut ext_transport,
+            [22u8; 16],
+            "passkey.verify",
+            verify_payload.as_bytes(),
+        );
+        let r2 = phone.session_inbound(f2, SESSION_NOW + 400).await.unwrap();
+        let p2 = r2.prompt.unwrap();
+        ext_transport.read_message(&r2.sealed, &mut buf).unwrap();
+        let with_uv = phone
+            .consent_resolve(p2.req_id, true, true, true, SESSION_NOW + 500)
+            .await
+            .unwrap();
+        let n = ext_transport.read_message(&with_uv, &mut buf).unwrap();
+        let (_, st2, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(st2, RequestStatus::Ok);
     }
 }

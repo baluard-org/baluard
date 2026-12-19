@@ -156,6 +156,7 @@ class TetherPairingFlow(
     data class ConsentDecision(
         val approved: Boolean,
         val grantSite: Boolean = false,
+        val uvVerified: Boolean = false,
     )
 
     suspend fun serveSessions(
@@ -208,6 +209,7 @@ class TetherPairingFlow(
                                 prompt.reqId,
                                 decision.approved,
                                 decision.grantSite,
+                                decision.uvVerified,
                                 now().toULong(),
                             )
                             sock.send(resolved)
@@ -323,8 +325,14 @@ object TetherStore {
         flow?.setActiveVault(vault)
     }
 
-    fun answerConsent(approved: Boolean, grantSite: Boolean = false) {
-        pendingConsent?.deferred?.complete(TetherPairingFlow.ConsentDecision(approved, grantSite))
+    fun answerConsent(
+        approved: Boolean,
+        grantSite: Boolean = false,
+        uvVerified: Boolean = false,
+    ) {
+        pendingConsent?.deferred?.complete(
+            TetherPairingFlow.ConsentDecision(approved, grantSite, uvVerified),
+        )
     }
 
     private suspend fun requestConsent(

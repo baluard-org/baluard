@@ -2313,6 +2313,7 @@ internal object UniffiLib {
     `reqId`: RustBuffer.ByValue,
     `approved`: Byte,
     `grantSite`: Byte,
+    `uvVerified`: Byte,
     `nowMs`: Long,
   ): Long
 
@@ -3405,7 +3406,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_confirm() and 0xFFFF) != 37288) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_consent_resolve() and 0xFFFF) != 40957) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_consent_resolve() and 0xFFFF) != 8406) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobiletether_export_counters() and 0xFFFF) != 21245) {
@@ -5092,11 +5093,14 @@ public interface MobileTetherInterface {
    * Resolves a pending consent prompt after a human tap (or expiry)
    * and returns the sealed terminal reply. When `grant_site` is true
    * and the request was origin-bound, grants the site for 30 min.
+   * `ActionClass::Passkey` refuses unless `uv_verified` is true and
+   * never creates a site grant.
    */
   suspend fun `consentResolve`(
     `reqId`: kotlin.ByteArray,
     `approved`: kotlin.Boolean,
     `grantSite`: kotlin.Boolean,
+    `uvVerified`: kotlin.Boolean,
     `nowMs`: kotlin.ULong,
   ): kotlin.ByteArray
 
@@ -5412,6 +5416,8 @@ open class MobileTether :
    * Resolves a pending consent prompt after a human tap (or expiry)
    * and returns the sealed terminal reply. When `grant_site` is true
    * and the request was origin-bound, grants the site for 30 min.
+   * `ActionClass::Passkey` refuses unless `uv_verified` is true and
+   * never creates a site grant.
    */
   @Throws(TetherException::class)
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5419,6 +5425,7 @@ open class MobileTether :
     `reqId`: kotlin.ByteArray,
     `approved`: kotlin.Boolean,
     `grantSite`: kotlin.Boolean,
+    `uvVerified`: kotlin.Boolean,
     `nowMs`: kotlin.ULong,
   ): kotlin.ByteArray =
     uniffiRustCallAsync(
@@ -5428,6 +5435,7 @@ open class MobileTether :
           FfiConverterByteArray.lower(`reqId`),
           FfiConverterBoolean.lower(`approved`),
           FfiConverterBoolean.lower(`grantSite`),
+          FfiConverterBoolean.lower(`uvVerified`),
           FfiConverterULong.lower(`nowMs`),
         )
       },
@@ -11581,6 +11589,7 @@ data class MobileConsentPrompt(
   var `entryDomain`: kotlin.String?,
   var `claimedOrigin`: kotlin.String?,
   var `grantDomain`: kotlin.String?,
+  var `requiresUv`: kotlin.Boolean,
   var `tsMs`: kotlin.ULong,
 ) {
   companion object
@@ -11599,6 +11608,7 @@ public object FfiConverterTypeMobileConsentPrompt : FfiConverterRustBuffer<Mobil
       FfiConverterOptionalString.read(buf),
       FfiConverterOptionalString.read(buf),
       FfiConverterOptionalString.read(buf),
+      FfiConverterBoolean.read(buf),
       FfiConverterULong.read(buf),
     )
 
@@ -11611,6 +11621,7 @@ public object FfiConverterTypeMobileConsentPrompt : FfiConverterRustBuffer<Mobil
         FfiConverterOptionalString.allocationSize(value.`entryDomain`) +
         FfiConverterOptionalString.allocationSize(value.`claimedOrigin`) +
         FfiConverterOptionalString.allocationSize(value.`grantDomain`) +
+        FfiConverterBoolean.allocationSize(value.`requiresUv`) +
         FfiConverterULong.allocationSize(value.`tsMs`)
     )
 
@@ -11625,6 +11636,7 @@ public object FfiConverterTypeMobileConsentPrompt : FfiConverterRustBuffer<Mobil
     FfiConverterOptionalString.write(value.`entryDomain`, buf)
     FfiConverterOptionalString.write(value.`claimedOrigin`, buf)
     FfiConverterOptionalString.write(value.`grantDomain`, buf)
+    FfiConverterBoolean.write(value.`requiresUv`, buf)
     FfiConverterULong.write(value.`tsMs`, buf)
   }
 }

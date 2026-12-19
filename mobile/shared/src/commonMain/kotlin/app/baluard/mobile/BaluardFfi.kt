@@ -209,7 +209,7 @@ interface MobileTetherInterface {
     fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
     fun clearSiteGrants()
     fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
-    suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, uvVerified: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
     fun exportCounters(): kotlin.ByteArray
     fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
     fun importCounters(data: kotlin.ByteArray)
@@ -432,7 +432,7 @@ expect class MobileTether : MobileTetherInterface {
     override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
     override fun clearSiteGrants()
     override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
-    override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, uvVerified: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
     override fun exportCounters(): kotlin.ByteArray
     override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
     override fun importCounters(data: kotlin.ByteArray)
@@ -485,6 +485,7 @@ data class MobileConsentPrompt(
     var entryDomain: kotlin.String?,
     var claimedOrigin: kotlin.String?,
     var grantDomain: kotlin.String?,
+    var requiresUv: kotlin.Boolean,
     var tsMs: kotlin.ULong,
 )
 

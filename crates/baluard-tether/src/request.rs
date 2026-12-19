@@ -544,8 +544,21 @@ impl RequestGate {
                 if !self.consent_active {
                     return self.reject(req.id, RequestStatus::Blocked);
                 }
-                // Step 6 enables PASSKEY; until then refuse cleanly.
-                self.reject(req.id, RequestStatus::Blocked)
+                if self.pending.len() >= REQUEST_MAX_PENDING {
+                    return self.reject(req.id, RequestStatus::Throttled);
+                }
+                self.pending.push(PendingRequest {
+                    id: req.id,
+                    deadline_ms: deadline,
+                    class,
+                    epoch: self.epoch,
+                    action: req.action.clone(),
+                    origin: req.origin.clone(),
+                    payload: req.payload.clone(),
+                    cipher_id: cipher_id.map(str::to_string),
+                    grant_domain: None, // PASSKEY is never grantable (decision 5b A)
+                });
+                GateDecision::NeedConsent { class }
             }
             ActionClass::Meta => {
                 if !self.consent_active {
@@ -1142,5 +1155,46 @@ mod tests {
 
         gate.bump_epoch();
         assert_eq!(gate.grant_count(4_200), 0);
+    }
+
+    #[test]
+    fn passkey_requires_consent_and_is_never_grantable() {
+        let mut gate = RequestGate::default();
+        // Default-deny when consent is inactive.
+        let e0 = env("passkey.provider_assert", 1_000);
+        assert_eq!(
+            gate.admit_with_context(&e0, None, Some("example.com"), 1_000),
+            GateDecision::Reject(RequestStatus::Blocked)
+        );
+
+        gate.set_consent_active(true);
+        gate.grant_site("example.com", ActionClass::Passkey, 2_000);
+        assert_eq!(gate.grant_count(2_000), 0);
+
+        for (idx, action) in [
+            "passkey.provider_assert",
+            "passkey.provider_register",
+            "passkey.verify",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut e = env(action, 3_000 + idx as u64 * 100);
+            e.id = [110 + idx as u8; 16];
+            assert_eq!(
+                gate.admit_with_context(&e, None, Some("example.com"), 3_000 + idx as u64 * 100),
+                GateDecision::NeedConsent {
+                    class: ActionClass::Passkey
+                }
+            );
+        }
+
+        // Pending queue cap applies to Passkey too (3 pending -> 4th throttled).
+        let mut e4 = env("passkey.provider_assert", 3_500);
+        e4.id = [114u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e4, None, Some("example.com"), 3_500),
+            GateDecision::Reject(RequestStatus::Throttled)
+        );
     }
 }

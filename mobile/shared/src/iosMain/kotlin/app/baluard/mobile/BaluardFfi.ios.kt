@@ -276,7 +276,7 @@ actual class MobileTether(private val inner: MobileTetherInterface, private val 
     actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapIosErrors { inner.begin(qrBytes, nowMs) }
     actual override fun clearSiteGrants() = mapIosErrors { inner.clearSiteGrants() }
     actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.confirm(nowMs) }
-    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.consentResolve(reqId, approved, grantSite, nowMs) }
+    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, uvVerified: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.consentResolve(reqId, approved, grantSite, uvVerified, nowMs) }
     actual override fun exportCounters(): kotlin.ByteArray = mapIosErrors { inner.exportCounters() }
     actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.frame1(nowMs) }
     actual override fun importCounters(data: kotlin.ByteArray) = mapIosErrors { inner.importCounters(data) }
