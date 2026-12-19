@@ -208,17 +208,25 @@ interface MobileVaultInterface {
 interface MobileTetherInterface {
     fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
     fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
+    suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    fun exportCounters(): kotlin.ByteArray
     fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
+    fun importCounters(data: kotlin.ByteArray)
     fun isPaired(): kotlin.Boolean
     fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
     fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
+    fun pairingState(): MobileTetherState
     fun poll(nowMs: kotlin.ULong)
+    fun resumePairing(): kotlin.Boolean
+    fun revokePairing()
     fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong)
+    suspend fun sessionInbound(frame: kotlin.ByteArray, nowMs: kotlin.ULong): MobileInboundReply
     fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
     fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
     fun sessionStaticB64(): kotlin.String
+    fun setActiveVault(vault: MobileVault?)
 }
 
 expect fun mobileTetherNew(): MobileTether
@@ -422,17 +430,25 @@ expect class MobileVault : MobileVaultInterface {
 expect class MobileTether : MobileTetherInterface {
     override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
     override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
+    override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    override fun exportCounters(): kotlin.ByteArray
     override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
+    override fun importCounters(data: kotlin.ByteArray)
     override fun isPaired(): kotlin.Boolean
     override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin
     override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas
+    override fun pairingState(): MobileTetherState
     override fun poll(nowMs: kotlin.ULong)
+    override fun resumePairing(): kotlin.Boolean
+    override fun revokePairing()
     override fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     override fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong)
+    override suspend fun sessionInbound(frame: kotlin.ByteArray, nowMs: kotlin.ULong): MobileInboundReply
     override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray
     override fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray
     override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray
     override fun sessionStaticB64(): kotlin.String
+    override fun setActiveVault(vault: MobileVault?)
     fun close()
 }
 
@@ -459,10 +475,26 @@ data class MobileCipherMeta(
     var expiresAt: kotlin.ULong?,
 )
 
+data class MobileConsentPrompt(
+    var reqId: kotlin.ByteArray,
+    var action: kotlin.String,
+    var entryTitle: kotlin.String,
+    var entryUsername: kotlin.String?,
+    var entryDomain: kotlin.String?,
+    var claimedOrigin: kotlin.String?,
+    var tsMs: kotlin.ULong,
+)
+
 data class MobileCreateResult(
     var vault: MobileVault,
     var recoveryPhrase: MobileRecoveryPhrase,
     var kitPhrase: kotlin.String?,
+)
+
+data class MobileInboundReply(
+    var needConsent: kotlin.Boolean,
+    var sealed: kotlin.ByteArray,
+    var prompt: MobileConsentPrompt?,
 )
 
 data class MobileProviderConfig(
@@ -579,34 +611,14 @@ enum class MobileProvider {
     CODEBERG,
 }
 
+enum class MobileTetherState {
+    ACTIVE,
+    PAUSED,
+    REVOKED,
+}
+
 enum class MobileTransportProtocol {
     NFC,
     USB,
 }
 
-expect suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean
-expect suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob
-expect suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob
-expect suspend fun connectPat(provider: MobileProvider, token: kotlin.String, config: MobileProviderConfig)
-expect suspend fun createVault(path: kotlin.String, masterPassword: kotlin.String, deviceName: kotlin.String): MobileVault
-expect suspend fun createVaultWithRecovery(path: kotlin.String, displayName: kotlin.String?, masterPassword: kotlin.String, deviceName: kotlin.String, family: kotlin.Boolean): MobileCreateResult
-expect suspend fun deriveKekForVault(vaultPath: kotlin.String, password: kotlin.String): kotlin.ByteArray
-expect suspend fun enrollDeviceWithPhrase(vaultPath: kotlin.String, masterPassword: kotlin.String, recoveryPhrase: kotlin.String, deviceName: kotlin.String): MobileVault
-expect fun generatePassphrase(config: PassphraseConfig): kotlin.String
-expect fun generatePassword(config: PasswordConfig): kotlin.String
-expect fun generateRecoveryPhrase(): MobileRecoveryPhrase
-expect suspend fun gitHostkeyTrust(attemptId: kotlin.String): kotlin.String
-expect suspend fun gitProbe(url: kotlin.String, credentialsJson: kotlin.String?): kotlin.String
-expect fun initDataDir(dataDir: kotlin.String)
-expect suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo>
-expect fun mobileVersion(): kotlin.UInt
-expect suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String
-expect suspend fun openVault(path: kotlin.String): MobileVault
-expect suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault
-expect suspend fun providerDisconnect(provider: MobileProvider)
-expect suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String
-expect fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray
-expect fun setTokenEncryptionKey(key: kotlin.ByteArray)
-expect suspend fun startDeviceFlow(provider: MobileProvider, config: MobileProviderConfig): MobileDeviceFlow
-expect suspend fun webOauthStart(provider: MobileProvider, config: MobileProviderConfig): kotlin.String
-expect suspend fun webOauthStatus(provider: MobileProvider): kotlin.String

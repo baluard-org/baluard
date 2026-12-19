@@ -10,6 +10,7 @@
 //! nothing else in the gate changes.
 
 use crate::cbor::{CborError, Reader, write_map_header, write_text, write_uint};
+use crate::counters::{PairingCounters, PairingState};
 use crate::keys::PairingError;
 
 /// Hard cap on one request envelope plaintext (ADR item 12).
@@ -123,11 +124,19 @@ pub struct RequestEnvelope {
     pub payload: Option<Vec<u8>>,
 }
 
+/// Fill bundle window: approving `vault.get` for entry E covers one
+/// `cipher.totp_code` for E within 120 s (decision 5b A).
+pub const FILL_BUNDLE_TTL_MS: u64 = 120_000;
+/// 3 denies within 10 min pause the pairing (decision 5b D).
+pub const DENY_PAUSE_WINDOW_MS: u64 = 600_000;
+pub const DENY_PAUSE_COUNT: usize = 3;
+
 /// What the gate decided about one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateDecision {
-    /// The class needs a human tap before anything executes (wave 3
-    /// wires the prompt; until then the shell answers `Blocked`).
+    /// Allowed without a tap (metadata reads or active fill bundle).
+    AutoApproved { class: ActionClass },
+    /// The class needs a human tap before anything executes.
     NeedConsent { class: ActionClass },
     /// Answer now with this terminal status.
     Reject(RequestStatus),
@@ -228,32 +237,36 @@ pub fn decode_request(plaintext: &[u8]) -> Result<RequestEnvelope, PairingError>
     })
 }
 
-/// Decodes a canonical status reply into `(id, status)`; the phone's
-/// tests and the extension client share this shape.
-pub fn decode_reply_status(plaintext: &[u8]) -> Result<([u8; 16], RequestStatus), PairingError> {
+/// Decodes a canonical status reply into `(id, status, payload)`.
+pub fn decode_reply(plaintext: &[u8]) -> Result<([u8; 16], RequestStatus, Option<Vec<u8>>), PairingError> {
     let fail = |e: CborError| PairingError::Snow(format!("reply:{e}"));
     let mut r = Reader::new(plaintext);
     let count = r.map().map_err(fail)?;
-    if count != 4 {
+    if count != 4 && count != 5 {
         return Err(PairingError::LengthViolation);
     }
     let mut kind: Option<&str> = None;
     let mut version: Option<u64> = None;
     let mut id: Option<[u8; 16]> = None;
     let mut status: Option<RequestStatus> = None;
+    let mut payload: Option<Vec<u8>> = None;
     for _ in 0..count {
         let key = r.text(1, 8).map_err(fail)?;
         match key {
-            "t" => kind = Some(r.text(1, 8).map_err(fail)?),
-            "v" => version = Some(r.uint_value().map_err(fail)?),
-            "id" => {
+            "t" if kind.is_none() => kind = Some(r.text(1, 8).map_err(fail)?),
+            "v" if version.is_none() => version = Some(r.uint_value().map_err(fail)?),
+            "id" if id.is_none() => {
                 let raw = r.bytes(16, 16).map_err(fail)?;
                 id = Some(raw.try_into().expect("16-byte id"));
             }
-            "st" => {
+            "st" if status.is_none() => {
                 let wire = r.uint_value().map_err(fail)?;
                 status =
                     Some(RequestStatus::from_wire_u64(wire).ok_or(PairingError::LengthViolation)?);
+            }
+            "p" if payload.is_none() => {
+                let raw = r.bytes(0, REQUEST_MAX_BYTES).map_err(fail)?;
+                payload = Some(raw.to_vec());
             }
             _ => return Err(PairingError::LengthViolation),
         }
@@ -264,13 +277,29 @@ pub fn decode_reply_status(plaintext: &[u8]) -> Result<([u8; 16], RequestStatus)
     }
     let id = id.ok_or(PairingError::LengthViolation)?;
     let status = status.ok_or(PairingError::LengthViolation)?;
+    Ok((id, status, payload))
+}
+
+/// Decodes a canonical status reply into `(id, status)`; the phone's
+/// tests and the extension client share this shape.
+pub fn decode_reply_status(plaintext: &[u8]) -> Result<([u8; 16], RequestStatus), PairingError> {
+    let (id, status, _) = decode_reply(plaintext)?;
     Ok((id, status))
 }
 
 /// Encodes a canonical status reply.
 pub fn encode_reply(id: &[u8; 16], status: RequestStatus) -> Vec<u8> {
-    let mut out = Vec::with_capacity(32);
-    write_map_header(&mut out, 4);
+    encode_reply_with_payload(id, status, None)
+}
+
+/// Encodes a canonical status reply with an optional payload.
+pub fn encode_reply_with_payload(
+    id: &[u8; 16],
+    status: RequestStatus,
+    payload: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + payload.map_or(0, |p| p.len()));
+    write_map_header(&mut out, if payload.is_some() { 5 } else { 4 });
     write_text(&mut out, "t");
     write_text(&mut out, "rep");
     write_text(&mut out, "v");
@@ -279,35 +308,96 @@ pub fn encode_reply(id: &[u8; 16], status: RequestStatus) -> Vec<u8> {
     crate::cbor::write_bytes(&mut out, id);
     write_text(&mut out, "st");
     write_uint(&mut out, status.wire());
+    if let Some(p) = payload {
+        write_text(&mut out, "p");
+        crate::cbor::write_bytes(&mut out, p);
+    }
     out
 }
 
-/// A pending request slot: waiting for a consent surface that wave 3
-/// wires up.
+/// A pending request slot waiting for a human consent tap.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingRequest {
-    id: [u8; 16],
-    deadline_ms: u64,
-    class: ActionClass,
+pub struct PendingRequest {
+    pub id: [u8; 16],
+    pub deadline_ms: u64,
+    pub class: ActionClass,
+    pub epoch: u64,
+    pub action: String,
+    pub origin: Option<String>,
+    pub payload: Option<Vec<u8>>,
+    pub cipher_id: Option<String>,
 }
 
 /// The pairing-level request FSM: single-use ids, bounded pending
-/// slots, terminal-state memory. One instance per pairing.
+/// slots, terminal-state memory, fill bundle, and deny escalation.
 #[derive(Debug, Default)]
 pub struct RequestGate {
     pending: Vec<PendingRequest>,
     seen: Vec<([u8; 16], RequestStatus)>,
+    counters: PairingCounters,
+    epoch: u64,
+    fill_bundle: Option<(String, u64)>,
+    deny_stamps_ms: Vec<u64>,
     /// Wave 3's consent surface sets this; until then no pending slot
     /// is ever taken, so a quiet phone cannot throttle itself out.
     consent_active: bool,
 }
 
 impl RequestGate {
-    /// Classifies and admits one request. `ts_ms` must sit inside the
-    /// handshake skew window and the effective deadline is clamped to
-    /// `now + REQUEST_MAX_DEADLINE_MS`, so an extension-supplied
-    /// timestamp can never buy an unexpiring slot.
+    pub fn counters(&self) -> &PairingCounters {
+        &self.counters
+    }
+
+    pub fn counters_mut(&mut self) -> &mut PairingCounters {
+        &mut self.counters
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Bumps the session epoch and cancels all pending prompts from
+    /// previous sessions so an old prompt can never be answered late.
+    pub fn bump_epoch(&mut self) {
+        self.epoch = self.epoch.saturating_add(1);
+        let cancelled: Vec<[u8; 16]> = self.pending.drain(..).map(|p| p.id).collect();
+        for id in cancelled {
+            self.remember(&id, RequestStatus::Expired);
+        }
+    }
+
+    /// Arms a 120 s fill-bundle allowance for `cipher_id` after a
+    /// `vault.get` approval.
+    pub fn arm_fill_bundle(&mut self, cipher_id: String, now_ms: u64) {
+        self.fill_bundle = Some((cipher_id, now_ms.saturating_add(FILL_BUNDLE_TTL_MS)));
+    }
+
+    fn consume_fill_bundle(&mut self, cipher_id: &str, now_ms: u64) -> bool {
+        let valid = self
+            .fill_bundle
+            .as_ref()
+            .is_some_and(|(id, exp)| id == cipher_id && now_ms <= *exp);
+        if valid {
+            self.fill_bundle = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Classifies and admits one request.
     pub fn admit(&mut self, req: &RequestEnvelope, now_ms: u64) -> GateDecision {
+        self.admit_with_cipher(req, None, now_ms)
+    }
+
+    /// Classifies and admits one request, using `cipher_id` (when known)
+    /// to match an active fill bundle for `cipher.totp_code`.
+    pub fn admit_with_cipher(
+        &mut self,
+        req: &RequestEnvelope,
+        cipher_id: Option<&str>,
+        now_ms: u64,
+    ) -> GateDecision {
         if let Some((_, st)) = self.seen.iter().find(|(id, _)| id == &req.id) {
             return GateDecision::Reject(*st);
         }
@@ -321,6 +411,9 @@ impl RequestGate {
         let Some(class) = action_class(&req.action) else {
             return self.reject(req.id, RequestStatus::Bad);
         };
+        if self.counters.state() != PairingState::Active {
+            return self.reject(req.id, RequestStatus::Blocked);
+        }
         if req.ts_ms.abs_diff(now_ms) > crate::params::TIMESTAMP_SKEW_MS {
             return self.reject(req.id, RequestStatus::Expired);
         }
@@ -337,12 +430,31 @@ impl RequestGate {
         self.sweep_expired(now_ms);
         match class {
             ActionClass::Deny | ActionClass::Write => self.reject(req.id, RequestStatus::Blocked),
-            ActionClass::Meta | ActionClass::Secret | ActionClass::Totp | ActionClass::Passkey => {
+            ActionClass::Passkey => {
+                if !self.consent_active {
+                    return self.reject(req.id, RequestStatus::Blocked);
+                }
+                // Step 6 enables PASSKEY; until then refuse cleanly.
+                self.reject(req.id, RequestStatus::Blocked)
+            }
+            ActionClass::Meta => {
+                if !self.consent_active {
+                    return self.reject(req.id, RequestStatus::Blocked);
+                }
+                GateDecision::AutoApproved { class }
+            }
+            ActionClass::Secret | ActionClass::Totp => {
                 if !self.consent_active {
                     // Default-deny (build step 1): the class is known
                     // but no consent surface exists yet; the id is
                     // remembered so a replay cannot re-enter.
                     return self.reject(req.id, RequestStatus::Blocked);
+                }
+                if class == ActionClass::Totp
+                    && let Some(cid) = cipher_id
+                    && self.consume_fill_bundle(cid, now_ms)
+                {
+                    return GateDecision::AutoApproved { class };
                 }
                 if self.pending.len() >= REQUEST_MAX_PENDING {
                     return self.reject(req.id, RequestStatus::Throttled);
@@ -351,6 +463,11 @@ impl RequestGate {
                     id: req.id,
                     deadline_ms: deadline,
                     class,
+                    epoch: self.epoch,
+                    action: req.action.clone(),
+                    origin: req.origin.clone(),
+                    payload: req.payload.clone(),
+                    cipher_id: cipher_id.map(str::to_string),
                 });
                 GateDecision::NeedConsent { class }
             }
@@ -395,6 +512,35 @@ impl RequestGate {
         self.pending.remove(pos);
         self.remember(id, terminal);
         true
+    }
+
+    /// Resolves a pending consent prompt by user decision. Returns the
+    /// removed [`PendingRequest`] and terminal status (`Ok`, `Denied`,
+    /// or `Expired`). Records 3-deny-in-10-min pause escalation.
+    pub fn resolve_pending(
+        &mut self,
+        id: &[u8; 16],
+        approved: bool,
+        now_ms: u64,
+    ) -> Option<(PendingRequest, RequestStatus)> {
+        let pos = self.pending.iter().position(|p| &p.id == id)?;
+        let req = self.pending.remove(pos);
+        let expired = now_ms > req.deadline_ms || req.epoch != self.epoch;
+        let terminal = if expired {
+            RequestStatus::Expired
+        } else if approved {
+            RequestStatus::Ok
+        } else {
+            let cutoff = now_ms.saturating_sub(DENY_PAUSE_WINDOW_MS);
+            self.deny_stamps_ms.retain(|&t| t >= cutoff);
+            self.deny_stamps_ms.push(now_ms);
+            if self.deny_stamps_ms.len() >= DENY_PAUSE_COUNT {
+                self.counters.pause();
+            }
+            RequestStatus::Denied
+        };
+        self.remember(id, terminal);
+        Some((req, terminal))
     }
 
     fn reject(&mut self, id: [u8; 16], status: RequestStatus) -> GateDecision {
@@ -656,5 +802,82 @@ mod tests {
         ));
         assert!(gate.resolve(&[7u8; 16], RequestStatus::Ok, 2_000));
         assert!(!gate.resolve(&[7u8; 16], RequestStatus::Ok, 2_000));
+    }
+
+    #[test]
+    fn fill_bundle_auto_approves_one_totp_for_same_entry_within_120s() {
+        let mut gate = RequestGate::default();
+        gate.set_consent_active(true);
+        gate.arm_fill_bundle("cipher-1".into(), 10_000);
+
+        // Wrong cipher needs consent.
+        let mut e_other = env("cipher.totp_code", 11_000);
+        e_other.id = [10u8; 16];
+        assert_eq!(
+            gate.admit_with_cipher(&e_other, Some("cipher-2"), 11_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Totp
+            }
+        );
+
+        // Matching cipher within 120s auto-approves once.
+        let mut e_match = env("cipher.totp_code", 12_000);
+        e_match.id = [11u8; 16];
+        assert_eq!(
+            gate.admit_with_cipher(&e_match, Some("cipher-1"), 12_000),
+            GateDecision::AutoApproved {
+                class: ActionClass::Totp
+            }
+        );
+
+        // Second TOTP for same cipher is not covered (one-shot).
+        let mut e_second = env("cipher.totp_code", 13_000);
+        e_second.id = [12u8; 16];
+        assert_eq!(
+            gate.admit_with_cipher(&e_second, Some("cipher-1"), 13_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Totp
+            }
+        );
+    }
+
+    #[test]
+    fn three_denies_in_ten_minutes_pauses_pairing_and_epoch_cancels_pending() {
+        let mut gate = RequestGate::default();
+        gate.set_consent_active(true);
+        for i in 0..3u8 {
+            let mut e = env("vault.get", 10_000 + u64::from(i) * 1_000);
+            e.id = [20 + i; 16];
+            assert!(matches!(
+                gate.admit(&e, 10_000 + u64::from(i) * 1_000),
+                GateDecision::NeedConsent { .. }
+            ));
+            let (_, st) = gate
+                .resolve_pending(&e.id, false, 10_500 + u64::from(i) * 1_000)
+                .unwrap();
+            assert_eq!(st, RequestStatus::Denied);
+        }
+        assert_eq!(gate.counters().state(), PairingState::Paused);
+
+        // Resume, open a pending prompt, then bump epoch -> cancelled.
+        assert!(gate.counters_mut().resume());
+        let mut e4 = env("vault.get", 20_000);
+        e4.id = [30u8; 16];
+        assert!(matches!(
+            gate.admit(&e4, 20_000),
+            GateDecision::NeedConsent { .. }
+        ));
+        gate.bump_epoch();
+        assert_eq!(gate.admit(&e4, 20_001), GateDecision::Reject(RequestStatus::Expired));
+    }
+
+    #[test]
+    fn reply_with_payload_round_trips() {
+        let id = [9u8; 16];
+        let encoded = encode_reply_with_payload(&id, RequestStatus::Ok, Some(br#"{"code":"123456"}"#));
+        let (out_id, st, payload) = decode_reply(&encoded).unwrap();
+        assert_eq!(out_id, id);
+        assert_eq!(st, RequestStatus::Ok);
+        assert_eq!(payload.as_deref(), Some(&br#"{"code":"123456"}"#[..]));
     }
 }

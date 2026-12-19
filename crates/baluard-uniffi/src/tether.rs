@@ -8,12 +8,16 @@
 use std::sync::{Arc, Mutex};
 
 use baluard_tether::ceremony::PhonePairing;
+use baluard_tether::counters::{ChargeOutcome, PairingCounters, PairingState};
 use baluard_tether::params::{SUITE_V1, session_prologue};
 use baluard_tether::request::{
-    GateDecision, REQUEST_MAX_BYTES, RequestGate, RequestStatus, decode_request, encode_reply,
+    ActionClass, GateDecision, REQUEST_MAX_BYTES, RequestGate, RequestStatus, decode_request,
+    encode_reply, encode_reply_with_payload,
 };
 use baluard_tether::session::ReplayCache;
 use baluard_tether::{PhoneSession, QrPayload, TetherIdentityKey};
+
+use crate::MobileVault;
 
 /// Record returned by [`MobileTether::begin`].
 #[derive(uniffi::Record)]
@@ -45,6 +49,43 @@ pub struct MobileTetherPin {
     /// the raw bytes).
     pub pairing_id_b64: String,
     pub session_rid_b64: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MobileTetherState {
+    Active,
+    Paused,
+    Revoked,
+}
+
+impl From<PairingState> for MobileTetherState {
+    fn from(s: PairingState) -> Self {
+        match s {
+            PairingState::Active => MobileTetherState::Active,
+            PairingState::Paused => MobileTetherState::Paused,
+            PairingState::Revoked => MobileTetherState::Revoked,
+        }
+    }
+}
+
+/// Metadata for a pending phone-side consent prompt (decision 5b A).
+#[derive(uniffi::Record, Clone)]
+pub struct MobileConsentPrompt {
+    pub req_id: Vec<u8>,
+    pub action: String,
+    pub entry_title: String,
+    pub entry_username: Option<String>,
+    pub entry_domain: Option<String>,
+    pub claimed_origin: Option<String>,
+    pub ts_ms: u64,
+}
+
+/// Outcome of one inbound Noise frame on the phone session.
+#[derive(uniffi::Record)]
+pub struct MobileInboundReply {
+    pub need_consent: bool,
+    pub sealed: Vec<u8>,
+    pub prompt: Option<MobileConsentPrompt>,
 }
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -90,6 +131,7 @@ struct TetherState {
     /// default-deny until the consent surface lands (decision 5b
     /// step 1).
     gate: RequestGate,
+    vault: Option<Arc<MobileVault>>,
 }
 
 fn fresh_replay_cache() -> ReplayCache {
@@ -116,6 +158,7 @@ impl MobileTether {
                 pin: None,
                 replay_cache: fresh_replay_cache(),
                 gate: RequestGate::default(),
+                vault: None,
             }),
         })
     }
@@ -146,6 +189,7 @@ impl MobileTether {
                 }),
                 replay_cache: fresh_replay_cache(),
                 gate: RequestGate::default(),
+                vault: None,
             }),
         }))
     }
@@ -270,6 +314,10 @@ impl MobileTether {
     /// pairing-wide, so a replayed msg1 is refused on any session.
     pub fn session_answer(&self, msg1: Vec<u8>, now_ms: u64) -> Result<Vec<u8>, TetherError> {
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        if st.gate.counters().state() == PairingState::Revoked {
+            return Err(failed("revoked"));
+        }
+        st.gate.bump_epoch();
         let pin = st.pin.as_ref().ok_or_else(|| failed("phase"))?;
         let static_key = st.session_static.as_ref().ok_or_else(|| failed("phase"))?;
         let pairing_id: [u8; 16] = b64_bytes(&pin.pairing_id_b64)?;
@@ -330,10 +378,9 @@ impl MobileTether {
                     .admit(&req, now_ms);
                 let st = match decision {
                     GateDecision::Reject(status) => status,
-                    // Unreachable in wave 1 (the gate takes no
-                    // pending slot while consent is inactive); step 3
-                    // replaces this arm with the prompt flow.
-                    GateDecision::NeedConsent { .. } => RequestStatus::Blocked,
+                    GateDecision::NeedConsent { .. } | GateDecision::AutoApproved { .. } => {
+                        RequestStatus::Blocked
+                    }
                 };
                 (req.id, st)
             }
@@ -362,6 +409,315 @@ impl MobileTether {
             .open(&frame)
             .map_err(|e| failed(short_reason(&e)))
     }
+
+    /// Current persisted lifecycle state of this pairing.
+    pub fn pairing_state(&self) -> Result<MobileTetherState, TetherError> {
+        let st = self.st.lock().map_err(|_| failed("lock"))?;
+        Ok(st.gate.counters().state().into())
+    }
+
+    /// Exports the pairing's 5a counters and lifecycle state as strict CBOR.
+    pub fn export_counters(&self) -> Result<Vec<u8>, TetherError> {
+        let st = self.st.lock().map_err(|_| failed("lock"))?;
+        Ok(st.gate.counters().encode_cbor())
+    }
+
+    /// Restores persisted 5a counters and lifecycle state from strict CBOR.
+    pub fn import_counters(&self, data: Vec<u8>) -> Result<(), TetherError> {
+        let counters = PairingCounters::decode_cbor(&data)
+            .map_err(|e| failed(short_reason(&e)))?;
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        *st.gate.counters_mut() = counters;
+        Ok(())
+    }
+
+    /// Resumes a paused pairing after biometric confirmation.
+    pub fn resume_pairing(&self) -> Result<bool, TetherError> {
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        Ok(st.gate.counters_mut().resume())
+    }
+
+    /// Attaches or clears the active unlocked [`MobileVault`] for
+    /// tethered request dispatch.
+    pub fn set_active_vault(&self, vault: Option<Arc<MobileVault>>) -> Result<(), TetherError> {
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        st.vault = vault;
+        Ok(())
+    }
+
+    /// Handles one inbound Noise frame with consent + mobile vault
+    /// dispatch (decision 5b step 3).
+    pub async fn session_inbound(
+        &self,
+        frame: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<MobileInboundReply, TetherError> {
+        let reply_only = |sealed: Vec<u8>| MobileInboundReply {
+            need_consent: false,
+            sealed,
+            prompt: None,
+        };
+        let plaintext = self.session_open(frame)?;
+        if plaintext.starts_with(b"{")
+            && let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&plaintext)
+            && msg.get("t").and_then(|t| t.as_str()) == Some("ping")
+        {
+            let ts = msg.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+            let pong = format!(r#"{{"t":"pong","ts":{ts}}}"#);
+            return Ok(reply_only(self.session_seal(pong.into_bytes())?));
+        }
+        if plaintext.len() > REQUEST_MAX_BYTES {
+            let reply = encode_reply(&[0u8; 16], RequestStatus::Bad);
+            return Ok(reply_only(self.session_seal(reply)?));
+        }
+        let req = match decode_request(&plaintext) {
+            Ok(r) => r,
+            Err(_) => {
+                let reply = encode_reply(&[0u8; 16], RequestStatus::Bad);
+                return Ok(reply_only(self.session_seal(reply)?));
+            }
+        };
+        let req_json = req
+            .payload
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+        let cipher_id = extract_cipher_id(req_json.as_ref());
+
+        let vault = {
+            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+            st.gate.set_consent_active(true);
+            st.vault.clone()
+        };
+
+        let needs_vault = matches!(
+            baluard_tether::request::action_class(&req.action),
+            Some(ActionClass::Meta | ActionClass::Secret | ActionClass::Totp)
+        );
+        if needs_vault {
+            let unlocked = match vault.as_ref() {
+                Some(v) => v.state.is_unlocked().await,
+                None => false,
+            };
+            if !unlocked {
+                let reply = encode_reply(&req.id, RequestStatus::Locked);
+                return Ok(reply_only(self.session_seal(reply)?));
+            }
+        }
+
+        let decision = {
+            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+            st.gate.admit_with_cipher(&req, cipher_id.as_deref(), now_ms)
+        };
+
+        match decision {
+            GateDecision::Reject(status) => {
+                let reply = encode_reply(&req.id, status);
+                Ok(reply_only(self.session_seal(reply)?))
+            }
+            GateDecision::AutoApproved { class } => {
+                let vault = vault.ok_or_else(|| failed("locked"))?;
+                if class == ActionClass::Meta {
+                    if req.action == "bridge.match" {
+                        let domain = extract_match_domain(req.origin.as_deref(), req_json.as_ref());
+                        let charge = {
+                            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                            st.gate.counters_mut().charge_match_probe(&domain, now_ms)
+                        };
+                        match charge {
+                            ChargeOutcome::Allowed => {}
+                            ChargeOutcome::Throttled { .. } => {
+                                return Ok(reply_only(self.session_seal(encode_reply(
+                                    &req.id,
+                                    RequestStatus::Throttled,
+                                ))?));
+                            }
+                            ChargeOutcome::Blocked | ChargeOutcome::Revoked => {
+                                return Ok(reply_only(self.session_seal(encode_reply(
+                                    &req.id,
+                                    RequestStatus::Blocked,
+                                ))?));
+                            }
+                        }
+                        let resp =
+                            dispatch_mobile_action(&vault, &req.action, req_json.as_ref()).await;
+                        match resp {
+                            Ok((bytes, had_hits)) => {
+                                if had_hits {
+                                    let hit_charge = {
+                                        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                                        st.gate.counters_mut().charge_match_hit(&domain, now_ms)
+                                    };
+                                    if matches!(hit_charge, ChargeOutcome::Throttled { .. }) {
+                                        return Ok(reply_only(self.session_seal(encode_reply(
+                                            &req.id,
+                                            RequestStatus::Throttled,
+                                        ))?));
+                                    }
+                                }
+                                Ok(reply_only(self.session_seal(encode_reply_with_payload(
+                                    &req.id,
+                                    RequestStatus::Ok,
+                                    Some(&bytes),
+                                ))?))
+                            }
+                            Err(st_err) => Ok(reply_only(self.session_seal(encode_reply(&req.id, st_err))?)),
+                        }
+                    } else {
+                        let reply =
+                            match dispatch_mobile_action(&vault, &req.action, req_json.as_ref())
+                                .await
+                            {
+                                Ok((bytes, _)) => encode_reply_with_payload(
+                                    &req.id,
+                                    RequestStatus::Ok,
+                                    Some(&bytes),
+                                ),
+                                Err(st_err) => encode_reply(&req.id, st_err),
+                            };
+                        Ok(reply_only(self.session_seal(reply)?))
+                    }
+                } else {
+                    let charge = {
+                        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                        st.gate.counters_mut().charge_secret_read(now_ms)
+                    };
+                    match charge {
+                        ChargeOutcome::Allowed => {}
+                        ChargeOutcome::Throttled { .. } => {
+                            return Ok(reply_only(self.session_seal(encode_reply(
+                                &req.id,
+                                RequestStatus::Throttled,
+                            ))?));
+                        }
+                        ChargeOutcome::Revoked => {
+                            self.revoke_pairing()?;
+                            return Err(failed("revoked"));
+                        }
+                        ChargeOutcome::Blocked => {
+                            return Ok(reply_only(self.session_seal(encode_reply(
+                                &req.id,
+                                RequestStatus::Blocked,
+                            ))?));
+                        }
+                    }
+                    let reply =
+                        match dispatch_mobile_action(&vault, &req.action, req_json.as_ref()).await
+                        {
+                            Ok((bytes, _)) => encode_reply_with_payload(
+                                &req.id,
+                                RequestStatus::Ok,
+                                Some(&bytes),
+                            ),
+                            Err(st_err) => encode_reply(&req.id, st_err),
+                        };
+                    Ok(reply_only(self.session_seal(reply)?))
+                }
+            }
+            GateDecision::NeedConsent { .. } => {
+                let vault = vault.ok_or_else(|| failed("locked"))?;
+                let meta = match cipher_id.as_deref() {
+                    Some(cid) => lookup_cipher_meta(&vault, cid).await,
+                    None => None,
+                };
+                let Some(meta) = meta else {
+                    let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                    st.gate.resolve(&req.id, RequestStatus::Bad, now_ms);
+                    drop(st);
+                    return Ok(reply_only(
+                        self.session_seal(encode_reply(&req.id, RequestStatus::Bad))?,
+                    ));
+                };
+                let pending_reply_sealed =
+                    self.session_seal(encode_reply(&req.id, RequestStatus::Pending))?;
+                Ok(MobileInboundReply {
+                    need_consent: true,
+                    sealed: pending_reply_sealed,
+                    prompt: Some(MobileConsentPrompt {
+                        req_id: req.id.to_vec(),
+                        action: req.action,
+                        entry_title: meta.0,
+                        entry_username: meta.1,
+                        entry_domain: meta.2,
+                        claimed_origin: req.origin,
+                        ts_ms: req.ts_ms,
+                    }),
+                })
+            }
+        }
+    }
+
+    /// Resolves a pending consent prompt after a human tap (or expiry)
+    /// and returns the sealed terminal reply.
+    pub async fn consent_resolve(
+        &self,
+        req_id: Vec<u8>,
+        approved: bool,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, TetherError> {
+        let id: [u8; 16] = req_id.try_into().map_err(|_| failed("id len"))?;
+        let (pending, status, vault) = {
+            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+            let Some((pending, status)) = st.gate.resolve_pending(&id, approved, now_ms) else {
+                drop(st);
+                return self.session_seal(encode_reply(&id, RequestStatus::Expired));
+            };
+            (pending, status, st.vault.clone())
+        };
+        if status != RequestStatus::Ok {
+            return self.session_seal(encode_reply(&id, status));
+        }
+        let Some(vault) = vault else {
+            return self.session_seal(encode_reply(&id, RequestStatus::Locked));
+        };
+        if !vault.state.is_unlocked().await {
+            return self.session_seal(encode_reply(&id, RequestStatus::Locked));
+        }
+        let charge = {
+            let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+            st.gate.counters_mut().charge_secret_read(now_ms)
+        };
+        match charge {
+            ChargeOutcome::Allowed => {}
+            ChargeOutcome::Throttled { .. } => {
+                return self.session_seal(encode_reply(&id, RequestStatus::Throttled));
+            }
+            ChargeOutcome::Revoked => {
+                self.revoke_pairing()?;
+                return Err(failed("revoked"));
+            }
+            ChargeOutcome::Blocked => {
+                return self.session_seal(encode_reply(&id, RequestStatus::Blocked));
+            }
+        }
+        let req_json = pending
+            .payload
+            .as_deref()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+        match dispatch_mobile_action(&vault, &pending.action, req_json.as_ref()).await {
+            Ok((bytes, _)) => {
+                if pending.action == "vault.get"
+                    && let Some(cid) = pending.cipher_id
+                {
+                    let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                    st.gate.arm_fill_bundle(cid, now_ms);
+                }
+                self.session_seal(encode_reply_with_payload(
+                    &id,
+                    RequestStatus::Ok,
+                    Some(&bytes),
+                ))
+            }
+            Err(st_err) => self.session_seal(encode_reply(&id, st_err)),
+        }
+    }
+
+    /// Permanently revokes the pairing and drops any live session.
+    pub fn revoke_pairing(&self) -> Result<(), TetherError> {
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        st.gate.counters_mut().revoke();
+        st.session = None;
+        Ok(())
+    }
 }
 
 fn b64_bytes(s: &str) -> Result<[u8; 16], TetherError> {
@@ -380,6 +736,168 @@ fn b64_bytes_32(s: &str) -> Result<[u8; 32], TetherError> {
         .decode(s)
         .map_err(|e| failed(format!("b64:{e}")))?;
     v.try_into().map_err(|_| failed("b64 len"))
+}
+
+fn extract_cipher_id(payload: Option<&serde_json::Value>) -> Option<String> {
+    let v = payload?;
+    v.get("id")
+        .or_else(|| v.get("cipher_id"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_match_domain(origin: Option<&str>, payload: Option<&serde_json::Value>) -> String {
+    let raw = origin
+        .or_else(|| {
+            payload
+                .and_then(|v| v.get("url").or_else(|| v.get("origin")))
+                .and_then(|s| s.as_str())
+        })
+        .unwrap_or("");
+    baluard_core::types::web_uri_registrable(raw).unwrap_or_else(|| raw.to_string())
+}
+
+async fn lookup_cipher_meta(
+    vault: &MobileVault,
+    cipher_id: &str,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let metas = vault.state.ciphers().list_cipher_meta().await.ok()?;
+    let m = metas.into_iter().find(|m| m.id.to_string() == cipher_id)?;
+    let domain = vault
+        .state
+        .ciphers()
+        .get_cipher(cipher_id, false)
+        .await
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("kind")
+                .and_then(|k| k.get("data"))
+                .and_then(|d| d.get("uris"))
+                .and_then(|u| u.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|u| u.get("uri"))
+                .and_then(|s| s.as_str())
+                .and_then(baluard_core::types::web_uri_registrable)
+        });
+    Some((m.name, m.username, domain))
+}
+
+async fn dispatch_mobile_action(
+    vault: &MobileVault,
+    action: &str,
+    payload: Option<&serde_json::Value>,
+) -> Result<(Vec<u8>, bool), RequestStatus> {
+    match action {
+        "vault.get" => {
+            let id = extract_cipher_id(payload).ok_or(RequestStatus::Bad)?;
+            let json = vault
+                .state
+                .ciphers()
+                .get_cipher(&id, true)
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            Ok((json.into_bytes(), false))
+        }
+        "cipher.totp_code" => {
+            let id = extract_cipher_id(payload).ok_or(RequestStatus::Bad)?;
+            let code = vault
+                .state
+                .ciphers()
+                .totp_code(&id)
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            let out = serde_json::json!({ "code": code }).to_string();
+            Ok((out.into_bytes(), false))
+        }
+        "bridge.match" => {
+            let target = payload
+                .and_then(|v| v.get("url").or_else(|| v.get("origin")))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .trim();
+            if target.is_empty() {
+                return Err(RequestStatus::Bad);
+            }
+            let json = vault
+                .state
+                .ciphers()
+                .autofill_query(target)
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            let had_hits = serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|v| {
+                    v.get("ciphers")
+                        .and_then(|c| c.as_array())
+                        .map(|a| !a.is_empty())
+                        .or_else(|| v.as_array().map(|a| !a.is_empty()))
+                })
+                .unwrap_or(false);
+            Ok((json.into_bytes(), had_hits))
+        }
+        "bridge.search" => {
+            let query = payload
+                .and_then(|v| v.get("query"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if query.is_empty() {
+                return Err(RequestStatus::Bad);
+            }
+            let metas = vault
+                .state
+                .ciphers()
+                .list_cipher_meta()
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            let rows: Vec<serde_json::Value> = metas
+                .into_iter()
+                .filter(|m| {
+                    !m.archived
+                        && (m.name.to_ascii_lowercase().contains(&query)
+                            || m.username
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&query))
+                })
+                .take(20)
+                .map(|m| {
+                    serde_json::json!({
+                        "id": m.id.to_string(),
+                        "name": m.name,
+                        "username": m.username,
+                        "cipher_type": format!("{:?}", m.cipher_type).to_lowercase(),
+                    })
+                })
+                .collect();
+            let out = serde_json::json!({ "ciphers": rows }).to_string();
+            Ok((out.into_bytes(), false))
+        }
+        "bridge.config" => {
+            let raw = vault
+                .state
+                .settings_get()
+                .await
+                .map_err(|_| RequestStatus::Bad)?;
+            let default_uri_match = serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("default_uri_match").cloned())
+                .unwrap_or_default();
+            let out = serde_json::json!({ "default_uri_match": default_uri_match }).to_string();
+            Ok((out.into_bytes(), false))
+        }
+        "sync.autosync_status" => {
+            let out = serde_json::json!({ "autosync": false }).to_string();
+            Ok((out.into_bytes(), false))
+        }
+        "passkey.list" => Ok((b"{\"passkeys\":[]}".to_vec(), false)),
+        _ => Err(RequestStatus::Blocked),
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -652,5 +1170,137 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn counters_persist_and_revoke_blocks_sessions() {
+        let (phone, ext, pin, _ext_ident) = paired_pair();
+        assert_eq!(phone.pairing_state().unwrap(), MobileTetherState::Active);
+
+        let snap = phone.export_counters().unwrap();
+        let static_b64 = phone.session_static_b64().unwrap();
+        let resumed = MobileTether::resume(
+            static_b64,
+            pin.pairing_id_b64.clone(),
+            pin.session_rid_b64.clone(),
+            pin.ext_alg,
+            pin.ext_key.clone(),
+        )
+        .unwrap();
+        resumed.import_counters(snap).unwrap();
+        assert_eq!(resumed.pairing_state().unwrap(), MobileTetherState::Active);
+
+        resumed.revoke_pairing().unwrap();
+        assert_eq!(resumed.pairing_state().unwrap(), MobileTetherState::Revoked);
+        let (_hs, msg1) = ext_session_msg1(&ext, &pin);
+        assert!(resumed.session_answer(msg1, SESSION_NOW).is_err());
+    }
+
+    #[tokio::test]
+    async fn session_inbound_and_consent_resolve_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault_path = dir.path().join("v");
+        let vault = crate::create_vault(
+            vault_path.to_string_lossy().to_string(),
+            "MasterPass-123!".into(),
+            "Test".into(),
+        )
+        .await
+        .unwrap();
+        let cipher_id = vault
+            .add_cipher(
+                serde_json::json!({
+                    "name": "Example Login",
+                    "kind": {
+                        "type": "login",
+                        "data": {
+                            "username": "alice@example.com",
+                            "password": "s3cr3t-password",
+                            "uris": [{"uri": "https://login.example.com/auth"}],
+                            "totp_uri": null,
+                            "autofill_on_page_load": false,
+                            "password_revision_date": null,
+                            "favicon": null,
+                            "fido2_credentials": null
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+
+        let (phone, mut ext, pin, ext_ident) = paired_pair();
+        phone.set_active_vault(Some(vault)).unwrap();
+        let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
+
+        let seal_req = |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
+            let mut plain = Vec::new();
+            baluard_tether::cbor::write_map_header(&mut plain, 7);
+            baluard_tether::cbor::write_text(&mut plain, "t");
+            baluard_tether::cbor::write_text(&mut plain, "req");
+            baluard_tether::cbor::write_text(&mut plain, "v");
+            baluard_tether::cbor::write_uint(&mut plain, 1);
+            baluard_tether::cbor::write_text(&mut plain, "id");
+            baluard_tether::cbor::write_bytes(&mut plain, &id);
+            baluard_tether::cbor::write_text(&mut plain, "ts_ms");
+            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
+            baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
+            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
+            baluard_tether::cbor::write_text(&mut plain, "action");
+            baluard_tether::cbor::write_text(&mut plain, action);
+            baluard_tether::cbor::write_text(&mut plain, "payload");
+            baluard_tether::cbor::write_bytes(&mut plain, payload);
+            let mut out = vec![0u8; 2048];
+            let n = tr.write_message(&plain, &mut out).unwrap();
+            out[..n].to_vec()
+        };
+
+        // 1. bridge.match is Meta -> AutoApproved without tap.
+        let match_frame = seal_req(
+            &mut ext_transport,
+            [1u8; 16],
+            "bridge.match",
+            br#"{"url":"https://login.example.com"}"#,
+        );
+        let res1 = phone
+            .session_inbound(match_frame, SESSION_NOW + 200)
+            .await
+            .unwrap();
+        assert!(!res1.need_consent);
+        let mut buf = vec![0u8; 4096];
+        let n = ext_transport.read_message(&res1.sealed, &mut buf).unwrap();
+        let (rid, st, payload) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(rid, [1u8; 16]);
+        assert_eq!(st, RequestStatus::Ok);
+        assert!(payload.is_some());
+
+        // 2. vault.get -> NeedConsent with metadata, then consent_resolve(true) -> Ok + password.
+        let get_payload = serde_json::json!({ "id": cipher_id }).to_string();
+        let get_frame = seal_req(&mut ext_transport, [2u8; 16], "vault.get", get_payload.as_bytes());
+        let res2 = phone
+            .session_inbound(get_frame, SESSION_NOW + 300)
+            .await
+            .unwrap();
+        assert!(res2.need_consent);
+        let prompt = res2.prompt.unwrap();
+        assert_eq!(prompt.entry_title, "Example Login");
+        assert_eq!(prompt.entry_username.as_deref(), Some("alice@example.com"));
+        assert_eq!(prompt.entry_domain.as_deref(), Some("example.com"));
+        let n = ext_transport
+            .read_message(&res2.sealed, &mut buf)
+            .unwrap();
+        let (_, pst, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(pst, RequestStatus::Pending);
+
+        let ok_sealed = phone
+            .consent_resolve(prompt.req_id, true, SESSION_NOW + 400)
+            .await
+            .unwrap();
+        let n = ext_transport.read_message(&ok_sealed, &mut buf).unwrap();
+        let (_, ost, opayload) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(ost, RequestStatus::Ok);
+        let secret_json = String::from_utf8(opayload.unwrap()).unwrap();
+        assert!(secret_json.contains("s3cr3t-password"));
     }
 }

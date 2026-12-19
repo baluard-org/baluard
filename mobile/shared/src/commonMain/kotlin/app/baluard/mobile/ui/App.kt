@@ -615,6 +615,7 @@ fun App(
         }
 
         LaunchedEffect(unlocked) {
+            app.baluard.mobile.tether.TetherStore.setActiveVault(if (unlocked) auth.vault() else null)
             if (unlocked) {
                 auth.vault()?.let { v ->
                     runCatching { sync.onUnlock(v) }
@@ -1464,6 +1465,7 @@ fun App(
                 shown = showSyncUpgrade,
                 onDismiss = { showSyncUpgrade = false },
             )
+            app.baluard.mobile.tether.TetherConsentDialog()
         } // Box
         } // Surface
     } // BaluardTheme

@@ -13,7 +13,9 @@ import app.baluard.mobile.uniffi.MobileVault as UniffiMobileVault
 import app.baluard.mobile.uniffi.EncryptedBackup as UniffiEncryptedBackup
 import app.baluard.mobile.uniffi.MobileCatalogInput as UniffiMobileCatalogInput
 import app.baluard.mobile.uniffi.MobileCipherMeta as UniffiMobileCipherMeta
+import app.baluard.mobile.uniffi.MobileConsentPrompt as UniffiMobileConsentPrompt
 import app.baluard.mobile.uniffi.MobileCreateResult as UniffiMobileCreateResult
+import app.baluard.mobile.uniffi.MobileInboundReply as UniffiMobileInboundReply
 import app.baluard.mobile.uniffi.MobileProviderConfig as UniffiMobileProviderConfig
 import app.baluard.mobile.uniffi.MobileRecoveryPhrase as UniffiMobileRecoveryPhrase
 import app.baluard.mobile.uniffi.MobileRepo as UniffiMobileRepo
@@ -26,6 +28,7 @@ import app.baluard.mobile.uniffi.PasswordConfig as UniffiPasswordConfig
 import app.baluard.mobile.uniffi.SyncPullOutcome as UniffiSyncPullOutcome
 import app.baluard.mobile.uniffi.MobileDeviceFlowStatus as UniffiMobileDeviceFlowStatus
 import app.baluard.mobile.uniffi.MobileProvider as UniffiMobileProvider
+import app.baluard.mobile.uniffi.MobileTetherState as UniffiMobileTetherState
 
 private fun UniffiBaluardException.toCommon(): BaluardException = when (this) {
     is UniffiBaluardException.Network -> BaluardException.Network(detail)
@@ -51,6 +54,8 @@ private fun MobileDeviceFlowStatus.toUniffi(): UniffiMobileDeviceFlowStatus = Un
 private fun UniffiMobileDeviceFlowStatus.toCommon(): MobileDeviceFlowStatus = MobileDeviceFlowStatus.valueOf(name)
 private fun MobileProvider.toUniffi(): UniffiMobileProvider = UniffiMobileProvider.valueOf(name)
 private fun UniffiMobileProvider.toCommon(): MobileProvider = MobileProvider.valueOf(name)
+private fun MobileTetherState.toUniffi(): UniffiMobileTetherState = UniffiMobileTetherState.valueOf(name)
+private fun UniffiMobileTetherState.toCommon(): MobileTetherState = MobileTetherState.valueOf(name)
 private fun MobileTransportProtocol.toUniffi(): UniffiMobileTransportProtocol = UniffiMobileTransportProtocol.valueOf(name)
 private fun UniffiMobileTransportProtocol.toCommon(): MobileTransportProtocol = MobileTransportProtocol.valueOf(name)
 
@@ -60,8 +65,12 @@ private fun MobileCatalogInput.toUniffi(): UniffiMobileCatalogInput = UniffiMobi
 private fun UniffiMobileCatalogInput.toCommon(): MobileCatalogInput = MobileCatalogInput(collectionId = collectionId, name = name)
 private fun MobileCipherMeta.toUniffi(): UniffiMobileCipherMeta = UniffiMobileCipherMeta(id = id, name = name, cipherType = cipherType, favorite = favorite, username = username, tags = tags, folderId = folderId, collectionId = collectionId, archived = archived, expiresAt = expiresAt)
 private fun UniffiMobileCipherMeta.toCommon(): MobileCipherMeta = MobileCipherMeta(id = id, name = name, cipherType = cipherType, favorite = favorite, username = username, tags = tags, folderId = folderId, collectionId = collectionId, archived = archived, expiresAt = expiresAt)
+private fun MobileConsentPrompt.toUniffi(): UniffiMobileConsentPrompt = UniffiMobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, tsMs = tsMs)
+private fun UniffiMobileConsentPrompt.toCommon(): MobileConsentPrompt = MobileConsentPrompt(reqId = reqId, action = action, entryTitle = entryTitle, entryUsername = entryUsername, entryDomain = entryDomain, claimedOrigin = claimedOrigin, tsMs = tsMs)
 private fun MobileCreateResult.toUniffi(): UniffiMobileCreateResult = UniffiMobileCreateResult(vault = vault.inner, recoveryPhrase = recoveryPhrase.toUniffi(), kitPhrase = kitPhrase)
 private fun UniffiMobileCreateResult.toCommon(): MobileCreateResult = MobileCreateResult(vault = MobileVault(vault), recoveryPhrase = recoveryPhrase.toCommon(), kitPhrase = kitPhrase)
+private fun MobileInboundReply.toUniffi(): UniffiMobileInboundReply = UniffiMobileInboundReply(needConsent = needConsent, sealed = sealed, prompt = prompt?.let { it.toUniffi() })
+private fun UniffiMobileInboundReply.toCommon(): MobileInboundReply = MobileInboundReply(needConsent = needConsent, sealed = sealed, prompt = prompt?.let { it.toCommon() })
 private fun MobileProviderConfig.toUniffi(): UniffiMobileProviderConfig = UniffiMobileProviderConfig(clientId = clientId, instanceUrl = instanceUrl)
 private fun UniffiMobileProviderConfig.toCommon(): MobileProviderConfig = MobileProviderConfig(clientId = clientId, instanceUrl = instanceUrl)
 private fun MobileRecoveryPhrase.toUniffi(): UniffiMobileRecoveryPhrase = UniffiMobileRecoveryPhrase(phrase = phrase)
@@ -293,43 +302,25 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
 actual class MobileTether(internal val inner: UniffiMobileTether) : MobileTetherInterface, AutoCloseable {
     actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapUniffiErrors { inner.begin(qrBytes, nowMs).toCommon() }
     actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.confirm(nowMs) }
+    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.consentResolve(reqId, approved, nowMs) }
+    actual override fun exportCounters(): kotlin.ByteArray = mapUniffiErrors { inner.exportCounters() }
     actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.frame1(nowMs) }
+    actual override fun importCounters(data: kotlin.ByteArray) = mapUniffiErrors { inner.importCounters(data) }
     actual override fun isPaired(): kotlin.Boolean = mapUniffiErrors { inner.isPaired() }
     actual override fun onAck(ack: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherPin = mapUniffiErrors { inner.onAck(ack, nowMs).toCommon() }
     actual override fun onMsg2(msg2: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherSas = mapUniffiErrors { inner.onMsg2(msg2, nowMs).toCommon() }
+    actual override fun pairingState(): MobileTetherState = mapUniffiErrors { inner.pairingState().toCommon() }
     actual override fun poll(nowMs: kotlin.ULong) = mapUniffiErrors { inner.poll(nowMs) }
+    actual override fun resumePairing(): kotlin.Boolean = mapUniffiErrors { inner.resumePairing() }
+    actual override fun revokePairing() = mapUniffiErrors { inner.revokePairing() }
     actual override fun sessionAnswer(msg1: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.sessionAnswer(msg1, nowMs) }
     actual override fun sessionFrame1(frame: kotlin.ByteArray, nowMs: kotlin.ULong) = mapUniffiErrors { inner.sessionFrame1(frame, nowMs) }
+    actual override suspend fun sessionInbound(frame: kotlin.ByteArray, nowMs: kotlin.ULong): MobileInboundReply = mapUniffiErrors { inner.sessionInbound(frame, nowMs).toCommon() }
     actual override fun sessionOpen(frame: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionOpen(frame) }
     actual override fun sessionRequest(plaintext: kotlin.ByteArray, nowMs: kotlin.ULong): kotlin.ByteArray = mapUniffiErrors { inner.sessionRequest(plaintext, nowMs) }
     actual override fun sessionSeal(plaintext: kotlin.ByteArray): kotlin.ByteArray = mapUniffiErrors { inner.sessionSeal(plaintext) }
     actual override fun sessionStaticB64(): kotlin.String = mapUniffiErrors { inner.sessionStaticB64() }
+    actual override fun setActiveVault(vault: MobileVault?) = mapUniffiErrors { inner.setActiveVault(vault?.let { it.inner }) }
     actual override fun close() = inner.close()
 }
 
-actual suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean = mapUniffiErrors { app.baluard.mobile.uniffi.backgroundFetch(path) }
-actual suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob = mapUniffiErrors { MobileCloneJob(app.baluard.mobile.uniffi.cloneVaultStart(provider.toUniffi(), cloneUrl, localPath)) }
-actual suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob = mapUniffiErrors { MobileCloneJob(app.baluard.mobile.uniffi.cloneVaultStartCustom(cloneUrl, localPath, credentialsJson)) }
-actual suspend fun connectPat(provider: MobileProvider, token: kotlin.String, config: MobileProviderConfig) = mapUniffiErrors { app.baluard.mobile.uniffi.connectPat(provider.toUniffi(), token, config.toUniffi()) }
-actual suspend fun createVault(path: kotlin.String, masterPassword: kotlin.String, deviceName: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.createVault(path, masterPassword, deviceName)) }
-actual suspend fun createVaultWithRecovery(path: kotlin.String, displayName: kotlin.String?, masterPassword: kotlin.String, deviceName: kotlin.String, family: kotlin.Boolean): MobileCreateResult = mapUniffiErrors { app.baluard.mobile.uniffi.createVaultWithRecovery(path, displayName, masterPassword, deviceName, family).toCommon() }
-actual suspend fun deriveKekForVault(vaultPath: kotlin.String, password: kotlin.String): kotlin.ByteArray = mapUniffiErrors { app.baluard.mobile.uniffi.deriveKekForVault(vaultPath, password) }
-actual suspend fun enrollDeviceWithPhrase(vaultPath: kotlin.String, masterPassword: kotlin.String, recoveryPhrase: kotlin.String, deviceName: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.enrollDeviceWithPhrase(vaultPath, masterPassword, recoveryPhrase, deviceName)) }
-actual fun generatePassphrase(config: PassphraseConfig): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.generatePassphrase(config.toUniffi()) }
-actual fun generatePassword(config: PasswordConfig): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.generatePassword(config.toUniffi()) }
-actual fun generateRecoveryPhrase(): MobileRecoveryPhrase = mapUniffiErrors { app.baluard.mobile.uniffi.generateRecoveryPhrase().toCommon() }
-actual suspend fun gitHostkeyTrust(attemptId: kotlin.String): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.gitHostkeyTrust(attemptId) }
-actual suspend fun gitProbe(url: kotlin.String, credentialsJson: kotlin.String?): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.gitProbe(url, credentialsJson) }
-actual fun initDataDir(dataDir: kotlin.String) = mapUniffiErrors { app.baluard.mobile.uniffi.initDataDir(dataDir) }
-actual suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo> = mapUniffiErrors { app.baluard.mobile.uniffi.listVaultRepos(provider.toUniffi()).map { it.toCommon() } }
-actual fun mobileVersion(): kotlin.UInt = mapUniffiErrors { app.baluard.mobile.uniffi.mobileVersion() }
-actual suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.openSharedGuest(revealB64, passphrase) }
-actual suspend fun openVault(path: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.openVault(path)) }
-actual suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault = mapUniffiErrors { MobileVault(app.baluard.mobile.uniffi.openVaultForRemoteEnroll(path)) }
-actual suspend fun providerDisconnect(provider: MobileProvider) = mapUniffiErrors { app.baluard.mobile.uniffi.providerDisconnect(provider.toUniffi()) }
-actual suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.recoverKitForPath(vaultPath, phrase, newPassword, deviceName) }
-actual fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray = mapUniffiErrors { app.baluard.mobile.uniffi.recoverySheetBytes(format, title, warning, phrase) }
-actual fun setTokenEncryptionKey(key: kotlin.ByteArray) = mapUniffiErrors { app.baluard.mobile.uniffi.setTokenEncryptionKey(key) }
-actual suspend fun startDeviceFlow(provider: MobileProvider, config: MobileProviderConfig): MobileDeviceFlow = mapUniffiErrors { MobileDeviceFlow(app.baluard.mobile.uniffi.startDeviceFlow(provider.toUniffi(), config.toUniffi())) }
-actual suspend fun webOauthStart(provider: MobileProvider, config: MobileProviderConfig): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.webOauthStart(provider.toUniffi(), config.toUniffi()) }
-actual suspend fun webOauthStatus(provider: MobileProvider): kotlin.String = mapUniffiErrors { app.baluard.mobile.uniffi.webOauthStatus(provider.toUniffi()) }

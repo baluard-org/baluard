@@ -18,7 +18,10 @@ uniffi::setup_scaffolding!();
 mod hardware;
 pub mod tether;
 
-pub use tether::{MobileTether, MobileTetherBegin, MobileTetherPin, MobileTetherSas, TetherError};
+pub use tether::{
+    MobileConsentPrompt, MobileInboundReply, MobileTether, MobileTetherBegin, MobileTetherPin,
+    MobileTetherSas, MobileTetherState, TetherError,
+};
 
 /// Typed error for the mobile FFI surface.
 #[derive(Debug, thiserror::Error, uniffi::Error)]

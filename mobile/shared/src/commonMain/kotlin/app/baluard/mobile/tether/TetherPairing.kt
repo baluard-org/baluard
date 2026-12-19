@@ -2,7 +2,9 @@ package app.baluard.mobile.tether
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import app.baluard.mobile.MobileConsentPrompt
 import app.baluard.mobile.MobileTether
+import app.baluard.mobile.MobileVault
 import app.baluard.mobile.mobileTetherNew
 import app.baluard.mobile.mobileTetherResume
 import app.baluard.mobile.platform.Clock
@@ -13,8 +15,10 @@ import app.baluard.mobile.platform.tetherSocket
 import kotlin.io.encoding.Base64
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Per-message read budget; the ceremony TTL bounds the whole flow. */
 private const val FRAME_TIMEOUT_MS = 10_000L
@@ -149,7 +153,11 @@ class TetherPairingFlow(
      * [onFaults] reports the consecutive-fault count so the UI can
      * flag the browser as unreachable; 0 means serving recovered.
      */
-    suspend fun serveSessions(onFaults: (Int) -> Unit = {}) {
+    suspend fun serveSessions(
+        onFaults: (Int) -> Unit = {},
+        onCountersChanged: () -> Unit = {},
+        onConsentPrompt: suspend (MobileConsentPrompt) -> Boolean = { false },
+    ) {
         val ffi = ffi ?: throw TetherFailed("phase")
         val record = record ?: throw TetherFailed("phase")
         // Exponential backoff so a refusing relay or an offline
@@ -186,11 +194,15 @@ class TetherPairingFlow(
                     backoffMs = 1_000L
                     while (true) {
                         val frame = sock.receive(SESSION_IDLE_MS) ?: break
-                        // One Rust-side handler per frame: pings echo,
-                        // requests get the gated status reply (5b
-                        // step 1 default-deny; no vault path yet).
-                        val plaintext = ffi.sessionOpen(frame)
-                        sock.send(ffi.sessionRequest(plaintext, now().toULong()))
+                        val inbound = ffi.sessionInbound(frame, now().toULong())
+                        sock.send(inbound.sealed)
+                        val prompt = inbound.prompt
+                        if (inbound.needConsent && prompt != null) {
+                            val approved = onConsentPrompt(prompt)
+                            val resolved = ffi.consentResolve(prompt.reqId, approved, now().toULong())
+                            sock.send(resolved)
+                        }
+                        onCountersChanged()
                     }
                     break
                 }
@@ -222,6 +234,12 @@ class TetherPairingFlow(
         }
     }
 
+    fun setActiveVault(vault: MobileVault?) {
+        ffi?.setActiveVault(vault)
+    }
+
+    fun exportCounters(): ByteArray? = ffi?.exportCounters()
+
     fun close() {
         closed = true
         runCatching { socket.close() }
@@ -247,6 +265,9 @@ fun echoPong(receivedJson: String): String {
 object TetherStore {
     private val prefs = app.baluard.mobile.platform.TetherPrefs()
     private const val KEY = "pairedBrowser"
+    private const val COUNTERS_KEY_PREFIX = "tether.counters."
+
+    private fun countersKey(pairingIdB64: String): String = "$COUNTERS_KEY_PREFIX$pairingIdB64"
 
     /** Serve faults in a row before the UI flags the browser unreachable. */
     private const val UNREACHABLE_FAULTS = 3
@@ -274,6 +295,42 @@ object TetherStore {
     val listening: Boolean
         get() = flow != null
 
+    data class PendingConsent(
+        val prompt: MobileConsentPrompt,
+        val browserLabel: String,
+        val deferred: CompletableDeferred<Boolean>,
+    )
+
+    var pendingConsent by androidx.compose.runtime.mutableStateOf<PendingConsent?>(null)
+        private set
+
+    @kotlin.concurrent.Volatile
+    private var activeVault: MobileVault? = null
+
+    fun setActiveVault(vault: MobileVault?) {
+        activeVault = vault
+        flow?.setActiveVault(vault)
+    }
+
+    fun answerConsent(approved: Boolean) {
+        pendingConsent?.deferred?.complete(approved)
+    }
+
+    private suspend fun requestConsent(
+        prompt: MobileConsentPrompt,
+        browserLabel: String,
+    ): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        pendingConsent = PendingConsent(prompt, browserLabel, deferred)
+        return try {
+            withTimeoutOrNull(60_000L) { deferred.await() } ?: false
+        } finally {
+            if (pendingConsent?.deferred === deferred) {
+                pendingConsent = null
+            }
+        }
+    }
+
     /**
      * Hands the flow to the store; its serve loop outlives the
      * screen (a leave-and-return must not strand the extension).
@@ -282,11 +339,16 @@ object TetherStore {
         detach()
         this.flow = flow
         this.lastRecord = record
+        flow.setActiveVault(activeVault)
         prefs.put(KEY, encodeRecord(record))
         unreachable = false
         serveJob = scope.launch {
             try {
-                flow.serveSessions { faults -> unreachable = faults >= UNREACHABLE_FAULTS }
+                flow.serveSessions(
+                    onFaults = { faults -> unreachable = faults >= UNREACHABLE_FAULTS },
+                    onCountersChanged = { persistCounters() },
+                    onConsentPrompt = { prompt -> requestConsent(prompt, record.label) },
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -319,10 +381,21 @@ object TetherStore {
                 rec.extKey,
             )
         }.getOrNull() ?: return
+        prefs.get(countersKey(rec.pairingIdB64))
+            ?.let { runCatching { unb64(it) }.getOrNull() }
+            ?.let { bytes -> runCatching { ffi.importCounters(bytes) } }
         attach(TetherPairingFlow(prePaired = ffi to rec), rec)
     }
 
+    fun persistCounters() {
+        val rec = record ?: return
+        val bytes = runCatching { flow?.exportCounters() }.getOrNull() ?: return
+        prefs.put(countersKey(rec.pairingIdB64), b64(bytes))
+    }
+
     fun detach() {
+        pendingConsent?.deferred?.complete(false)
+        pendingConsent = null
         flow?.close()
         serveJob?.cancel()
         serveJob = null
@@ -330,9 +403,13 @@ object TetherStore {
     }
 
     fun remove() {
+        val pairingId = record?.pairingIdB64
         detach()
         lastRecord = null
         prefs.remove(KEY)
+        if (pairingId != null) {
+            prefs.remove(countersKey(pairingId))
+        }
     }
 
     private fun encodeRecord(r: TetherPairRecord): String =

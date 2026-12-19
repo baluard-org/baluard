@@ -13,6 +13,7 @@
 
 pub mod cbor;
 pub mod ceremony;
+pub mod counters;
 pub mod frames;
 pub mod handshake;
 pub mod keys;
