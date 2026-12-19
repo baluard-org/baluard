@@ -1127,7 +1127,7 @@ private fun HomeSectionHeader(label: String, count: Int, trailing: (@Composable 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 16.dp),
+            .padding(start = 20.dp, end = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1137,11 +1137,7 @@ private fun HomeSectionHeader(label: String, count: Int, trailing: (@Composable 
                 letterSpacing = 1.sp,
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // Bottom rides the Text (not the Row) so a trailing chip sits
-            // flush with the content below, exactly like SectionCard's title.
-            modifier = Modifier
-                .weight(1f)
-                .padding(bottom = 8.dp),
+            modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
     }

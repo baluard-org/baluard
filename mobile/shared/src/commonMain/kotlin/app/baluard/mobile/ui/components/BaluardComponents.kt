@@ -757,7 +757,10 @@ fun SectionCard(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         if (title.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = title.uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -766,7 +769,7 @@ fun SectionCard(
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
-                        .padding(start = 4.dp, bottom = 8.dp)
+                        .padding(start = 4.dp)
                         .weight(1f),
                 )
                 trailing?.invoke()
