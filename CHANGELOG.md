@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.21.1 - 2026-12-19
+
+- Mobile: pinned Delete, Cancel, and Save to a floating bottom bar on the entry edit screen with inline errors displayed above the buttons, added inline New folder creation in the Folder dropdown, and aligned section header trailing actions with the title.
+- Mobile: fixed saving secure note edits and updating entries with redacted passkeys without losing stored key material.
+
 ## 0.21.0 - 2026-12-19
 
 - Security: broad hardening across vault sync, key handling, bridge access, and mobile trust surfaces. Sync blocks cipher domain shadowing on staging and merges, rotates keys on member access loss with crash-resumable markers, shows member key fingerprints in quorum approval prompts, persists the browser bridge daily read cap across restarts and re-authentication, scopes attachment blobs, seals mobile identity with the platform keystore, and wipes residual key and plaintext buffers on drop.
