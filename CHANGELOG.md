@@ -4,6 +4,16 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.21.0 - 2026-12-19
+
+- Security: broad hardening across vault sync, key handling, bridge access, and mobile trust surfaces. Sync blocks cipher domain shadowing on staging and merges, rotates keys on member access loss with crash-resumable markers, shows member key fingerprints in quorum approval prompts, persists the browser bridge daily read cap across restarts and re-authentication, scopes attachment blobs, seals mobile identity with the platform keystore, and wipes residual key and plaintext buffers on drop.
+- Tether: added the mobile-paired browser request channel with device-authenticated pairing, persisted rate counters, mobile consent prompts, ephemeral origin-bound site grants, extension status mapping with re-pair prompts, and passkey requests gated by biometric verification.
+- macOS: shipped a signed, notarized Apple Silicon DMG (`Baluard-arm64.dmg`) with a Retina background, clear drag-to-Applications guidance, and a stamped signature alongside the zip archive.
+- Windows: slimmed the portable zip by installing WebView2 on demand instead of bundling the full offline runtime.
+- Desktop: extracted the daemon client, moved preferences to a dedicated file, and reworked toast notifications into a closable top-center stack.
+- Mobile: added a No Folder row to the hub folders card, enlarged entry detail field row action icons, and removed the extra gap under the hub search field.
+- Browser extensions: enlarged and restyled the inline autofill icon.
+
 ## 0.20.2 - 2026-12-15
 
 - Browser extensions: autofill credit cards into forms, map custom fields to matching HTML inputs, resume two-step login and 2FA flows across pages or revealed panels, enable optional auto-submit (off by default), and fill TOTP codes more reliably across Shadow DOM and segmented OTP inputs.
