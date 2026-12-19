@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use uuid::Uuid;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::crypto::{hpke_wrap, signature};
 use crate::error::{BaluardError, VaultError};
@@ -87,6 +87,28 @@ struct OutboxEntryPayload {
 }
 
 /// Owner-side record for one outbox.
+mod hex_key_serde {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    pub fn serialize<S: Serializer>(key: &Zeroizing<[u8; 32]>, s: S) -> Result<S::Ok, S::Error> {
+        let hex_str = Zeroizing::new(hex::encode(&key[..]));
+        s.serialize_str(&hex_str)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Zeroizing<[u8; 32]>, D::Error> {
+        let s = Zeroizing::new(String::deserialize(d)?);
+        let raw = Zeroizing::new(hex::decode(&*s).map_err(serde::de::Error::custom)?);
+        let arr: [u8; 32] = raw
+            .as_slice()
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("invalid outbox key length"))?;
+        Ok(Zeroizing::new(arr))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct OwnerOutbox {
     pub outbox_id: Uuid,
@@ -100,15 +122,11 @@ pub struct OwnerOutbox {
     /// Hex X25519MLKEM768 hybrid wrap pubkey of the recipient, if published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipient_hybrid_wrap_pub: Option<String>,
-    /// Hex content key (inside the sealed registry blob).
-    pub content_key_hex: String,
+    /// Content key (inside the sealed registry blob; serialized as hex for
+    /// on-disk registry compatibility).
+    #[serde(rename = "content_key_hex", with = "hex_key_serde")]
+    pub content_key: Zeroizing<[u8; 32]>,
     pub published: Vec<PublishedRef>,
-}
-
-impl Drop for OwnerOutbox {
-    fn drop(&mut self) {
-        self.content_key_hex.zeroize();
-    }
 }
 
 impl std::fmt::Debug for OwnerOutbox {
@@ -118,7 +136,7 @@ impl std::fmt::Debug for OwnerOutbox {
             .field("path", &self.path)
             .field("recipient_signing_pub", &self.recipient_signing_pub)
             .field("recipient_wrap_pub", &self.recipient_wrap_pub)
-            .field("content_key_hex", &"[redacted]")
+            .field("content_key", &"[redacted]")
             .field("published", &self.published)
             .finish()
     }
@@ -141,8 +159,10 @@ struct OwnerRegistry {
 pub struct OutboxLink {
     pub outbox_id: Uuid,
     pub path: String,
-    /// Hex content key, unwrapped once at link time.
-    pub content_key_hex: String,
+    /// Content key, unwrapped once at link time (serialized as hex for
+    /// on-disk registry compatibility).
+    #[serde(rename = "content_key_hex", with = "hex_key_serde")]
+    pub content_key: Zeroizing<[u8; 32]>,
     /// Hex Ed25519 signing pubkey of the owner card AS SEEN AT LINK
     /// TIME: every later open re-checks the marker against it, so a
     /// swapped-in impostor marker+keywrap set cannot hijack a link.
@@ -155,18 +175,12 @@ pub struct OutboxLink {
     pub seen_updated_at: BTreeMap<Uuid, u64>,
 }
 
-impl Drop for OutboxLink {
-    fn drop(&mut self) {
-        self.content_key_hex.zeroize();
-    }
-}
-
 impl std::fmt::Debug for OutboxLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutboxLink")
             .field("outbox_id", &self.outbox_id)
             .field("path", &self.path)
-            .field("content_key_hex", &"[redacted]")
+            .field("content_key", &"[redacted]")
             .field("owner_signing_pubkey", &self.owner_signing_pubkey)
             .field("owner_name", &self.owner_name)
             .field("owner_vault_id", &self.owner_vault_id)
@@ -209,7 +223,11 @@ pub fn load_owner_registry(
     let sealed = std::fs::read(&path).map_err(|e| {
         BaluardError::from(VaultError::Metadata(format!("read outbox registry: {e}")))
     })?;
-    let data = crate::secret_file::open_secret_blob(key, &sealed, OWNER_REGISTRY_PURPOSE)?;
+    let data = Zeroizing::new(crate::secret_file::open_secret_blob(
+        key,
+        &sealed,
+        OWNER_REGISTRY_PURPOSE,
+    )?);
     let reg: OwnerRegistry = serde_json::from_slice(&data).map_err(|e| {
         BaluardError::from(VaultError::Metadata(format!("parse outbox registry: {e}")))
     })?;
@@ -243,7 +261,11 @@ pub fn load_links(vault_path: &Path, key: &[u8; 32]) -> Result<Vec<OutboxLink>, 
     }
     let sealed = std::fs::read(&path)
         .map_err(|e| BaluardError::from(VaultError::Metadata(format!("read outbox links: {e}"))))?;
-    let data = crate::secret_file::open_secret_blob(key, &sealed, LINKS_PURPOSE)?;
+    let data = Zeroizing::new(crate::secret_file::open_secret_blob(
+        key,
+        &sealed,
+        LINKS_PURPOSE,
+    )?);
     let reg: LinkRegistry = serde_json::from_slice(&data).map_err(|e| {
         BaluardError::from(VaultError::Metadata(format!("parse outbox links: {e}")))
     })?;
@@ -450,8 +472,10 @@ fn seal_entry(
         item: item.clone(),
         signature,
     };
-    let doc = serde_json::to_vec(&payload)
-        .map_err(|e| VaultError::Metadata(format!("encode outbox entry: {e}")))?;
+    let doc = Zeroizing::new(
+        serde_json::to_vec(&payload)
+            .map_err(|e| VaultError::Metadata(format!("encode outbox entry: {e}")))?,
+    );
     if doc.len() > MAX_ENTRY_PAYLOAD_BYTES {
         return Err(deny("this entry is too large to share"));
     }
@@ -463,10 +487,11 @@ fn seal_entry(
         "cipher_id": cipher_id,
         "item": item,
     });
-    let digest = doc_digest(
-        &serde_json::to_vec(&mirror_doc)
+    let mirror_bytes = Zeroizing::new(
+        serde_json::to_vec(&mirror_doc)
             .map_err(|e| VaultError::Metadata(format!("encode outbox entry: {e}")))?,
     );
+    let digest = doc_digest(&mirror_bytes);
     drop(doc);
     Ok((blob, digest))
 }
@@ -582,11 +607,7 @@ pub fn publish_entry_with_hybrid(
             if o.recipient_signing_pub != recipient_signing_pub_hex {
                 return Err(deny("this outbox already belongs to a different person"));
             }
-            let key: [u8; 32] = hex::decode(&o.content_key_hex)
-                .ok()
-                .and_then(|b| b.as_slice().try_into().ok())
-                .ok_or_else(|| deny("outbox key unreadable"))?;
-            (o.outbox_id, Zeroizing::new(key))
+            (o.outbox_id, o.content_key.clone())
         }
         None => {
             let mut key = Zeroizing::new([0u8; 32]);
@@ -618,7 +639,7 @@ pub fn publish_entry_with_hybrid(
             recipient_signing_pub: recipient_signing_pub_hex.to_string(),
             recipient_wrap_pub: wrap_hex.to_string(),
             recipient_hybrid_wrap_pub: clean_hybrid_hex.clone(),
-            content_key_hex: hex::encode(&content_key[..]),
+            content_key: content_key.clone(),
             published: Vec::new(),
         });
         save_owner_registry(vault_path, registry_key, &outboxes)?;
@@ -842,11 +863,6 @@ pub fn open_entry(
             "this shared folder has changed: ask the sender to share it again",
         ));
     }
-    let key: zeroize::Zeroizing<[u8; 32]> = hex::decode(&link.content_key_hex)
-        .ok()
-        .and_then(|b| b.as_slice().try_into().ok())
-        .map(zeroize::Zeroizing::new)
-        .ok_or_else(|| deny("outbox link is broken: ask the sender to share again"))?;
     let entry_path = outbox_path
         .join(ENTRIES_DIR)
         .join(format!("{cipher_id}.enc"));
@@ -859,8 +875,10 @@ pub fn open_entry(
     )?;
     let purpose = format!("{ENTRY_PURPOSE_PREFIX}/{}", marker.outbox_id);
     let purpose = format!("{purpose}/{cipher_id}");
-    let doc = crate::secret_file::open_secret_blob(&key, &blob, &purpose)
-        .map_err(|e| deny(&format!("entry does not open: {e}")))?;
+    let doc = Zeroizing::new(
+        crate::secret_file::open_secret_blob(&link.content_key, &blob, &purpose)
+            .map_err(|e| deny(&format!("entry does not open: {e}")))?,
+    );
     if doc.len() > MAX_ENTRY_PAYLOAD_BYTES {
         return Err(deny("shared entry is too large"));
     }
@@ -964,11 +982,11 @@ pub fn link_outbox(
         Some(&identity.hybrid_wrapping_secret_bytes()[..]),
         OUTBOX_KEYWRAP_CONTEXT,
     )?);
-    if content_key.len() != 32 {
-        return Err(deny("outbox content key length invalid"));
-    }
-    let key_hex = hex::encode(content_key.as_slice());
-    drop(content_key);
+    let content_key_arr: [u8; 32] = content_key
+        .as_slice()
+        .try_into()
+        .map_err(|_| deny("outbox content key length invalid"))?;
+    let content_key = Zeroizing::new(content_key_arr);
 
     // The keywrap signature binds the recipient wrap pubkey + outbox
     // id + the wrap bytes (sha256 over eph|ct|tag), so a wrap for
@@ -1004,7 +1022,7 @@ pub fn link_outbox(
     let link = OutboxLink {
         outbox_id: marker.outbox_id,
         path: norm_path(outbox_path),
-        content_key_hex: key_hex,
+        content_key,
         owner_signing_pubkey: marker.owner_card.card.identity_signing_pubkey.clone(),
         owner_name: marker.owner_card.card.display_name.clone(),
         owner_vault_id: marker.owner_vault_id,
@@ -1756,10 +1774,6 @@ mod tests {
         let link = link_outbox(&rpath, &_rkey, &recipient, &outbox).unwrap();
 
         let legit = open_entry(&outbox, &link, cid).unwrap();
-        let key: [u8; 32] = hex::decode(&link.content_key_hex)
-            .unwrap()
-            .try_into()
-            .unwrap();
         let marker = read_marker(&outbox).unwrap();
         let purpose = format!("{ENTRY_PURPOSE_PREFIX}/{}/{cid}", marker.outbox_id);
 
@@ -1767,7 +1781,8 @@ mod tests {
         // the REAL content key carrying the STALE signature.
         let old_sig = {
             let blob = std::fs::read(outbox.join(ENTRIES_DIR).join(format!("{cid}.enc"))).unwrap();
-            let doc = crate::secret_file::open_secret_blob(&key, &blob, &purpose).unwrap();
+            let doc =
+                crate::secret_file::open_secret_blob(&link.content_key, &blob, &purpose).unwrap();
             let p: OutboxEntryPayload = serde_json::from_slice(&doc).unwrap();
             p.signature
         };
@@ -1781,7 +1796,7 @@ mod tests {
             signature: old_sig,
         };
         let blob = crate::secret_file::seal_secret_blob(
-            &key,
+            &link.content_key,
             &serde_json::to_vec(&payload).unwrap(),
             &purpose,
         )
