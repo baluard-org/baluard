@@ -846,6 +846,11 @@ build-android:
 	[[ -n "$TAURI_SIGNING_PRIVATE_KEY" ]] || { echo "updater signing key missing"; exit 1; }
 	export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=
 	just android-apk-release
+	if [[ "${ANDROID_LEG_UPLOAD:-1}" == "1" ]]; then
+	  just play-submit-all
+	else
+	  echo "ANDROID_LEG_UPLOAD=0: skipping Play upload and track promotion"
+	fi
 	INNER
 	rm -f /tmp/leg-android.rc
 	setsid bash -c 'bash -ic "bash /tmp/leg-android-inner.sh > /tmp/leg-android.log 2>&1 </dev/null; echo \$? > /tmp/leg-android.rc"' </dev/null >/dev/null 2>&1 &
@@ -921,8 +926,8 @@ build-ios:
 	scp -q attd-zenx.local:/Users/esteban/Dev/Baluard/baluard/build/ios-export/Baluard.ipa /tmp/baluard-ios-leg.ipa
 	ASC_TIMEOUT=300 asc builds upload --app 6844615233 --ipa /tmp/baluard-ios-leg.ipa
 	rm -f /tmp/baluard-ios-leg.ipa
-	echo "ios build uploaded; ASC processes it for a few minutes."
-	echo "Post-leg steps (version create/attach, whatsNew, review submit): pylos runbooks/release-ios.md"
+	echo "ios build uploaded; waiting for processing and submitting for review..."
+	scripts/asc-submit-ios.sh "$ws_ver"
 	INNER
 	rm -f /tmp/leg-ios.rc
 	setsid bash -c 'bash -ic "bash /tmp/leg-ios-inner.sh > /tmp/leg-ios.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios.rc"' </dev/null >/dev/null 2>&1 &
@@ -1122,11 +1127,11 @@ build-ios-linux:
 	UP
 	  ASC_KEY_ID=785T7JSXTB ASC_ISSUER_ID=2789c7ff-0cd7-4179-9ca2-27e2d1e9bb2c ASC_KEY_PATH="$ASC_KEY_PATH" \
 	    "$PY" /tmp/upload-retry.py "$TOOLKIT/tools/asc.py" "$ipa"
-	  echo "ios-linux build uploaded; ASC processes it for a few minutes."
+	  echo "ios-linux build uploaded; waiting for processing and submitting for review..."
+	  scripts/asc-submit-ios.sh "$ws_ver"
 	else
-	  echo "IOS_LEG_UPLOAD=0: skipping upload; ipa at $ipa"
+	  echo "IOS_LEG_UPLOAD=0: skipping upload and review submit; ipa at $ipa"
 	fi
-	echo "Post-leg steps (version create/attach, whatsNew, review submit): pylos runbooks/release-ios-linux.md"
 	INNER
 	rm -f /tmp/leg-ios-linux.rc
 	setsid bash -c 'bash -ic "bash /tmp/leg-ios-linux-inner.sh > /tmp/leg-ios-linux.log 2>&1 </dev/null; echo \$? > /tmp/leg-ios-linux.rc"' </dev/null >/dev/null 2>&1 &
