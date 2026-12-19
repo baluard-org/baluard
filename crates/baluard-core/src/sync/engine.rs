@@ -844,6 +844,11 @@ impl SyncEngine {
         "meta/sync.lock",
     ];
 
+    fn is_device_local_path(path: &str) -> bool {
+        Self::DEVICE_LOCAL_PATHS.contains(&path)
+            || (path.starts_with("meta/") && path.contains(".bak."))
+    }
+
     fn stage_admitted(&self, repo: &Repository) -> Result<(), BaluardError> {
         let mut status_opts = git2::StatusOptions::new();
         status_opts
@@ -965,7 +970,7 @@ impl SyncEngine {
             // remote-supplied .gitignore dropped their ignore lines or a
             // legacy vault tracks a copy: staging it would push the
             // device's private key or credentials to the remote.
-            if Self::DEVICE_LOCAL_PATHS.contains(&path) {
+            if Self::is_device_local_path(path) {
                 continue;
             }
             let s = entry.status();
@@ -1052,8 +1057,12 @@ impl SyncEngine {
                     disk_bytes(&path).as_deref(),
                     &roster,
                     &self.device_id,
+                    member_id.as_deref(),
+                    role,
+                    &scope,
+                    &|id| Self::worktree_object_meta(&self.vault_path, id),
                     &|id| {
-                        !Self::worktree_object_exists(&self.vault_path, id)
+                        Self::worktree_object_meta(&self.vault_path, id).is_none()
                             && !restored_objects.iter().any(|p| {
                                 p == &format!("{id}.enc") || p.ends_with(&format!("/{id}.enc"))
                             })
@@ -1078,7 +1087,7 @@ impl SyncEngine {
                 self.stage_one(&mut index, path, *deletion)?;
                 continue;
             }
-            if Self::DEVICE_LOCAL_PATHS.iter().any(|p| path == *p) {
+            if Self::is_device_local_path(path) {
                 eprintln!("staged-path-set: kept device-local file out of the commit: {path}");
                 continue;
             }
@@ -1197,7 +1206,11 @@ impl SyncEngine {
                 disk_bytes(path).as_deref(),
                 roster,
                 &self.device_id,
-                &|id| !Self::worktree_object_exists(&self.vault_path, id),
+                member_id,
+                role,
+                scope,
+                &|id| Self::worktree_object_meta(&self.vault_path, id),
+                &|id| Self::worktree_object_meta(&self.vault_path, id).is_none(),
             )
             .is_ok();
         }
@@ -1403,7 +1416,7 @@ impl SyncEngine {
     pub fn sweepable_dirty_paths(&self, repo: &Repository) -> Result<Vec<String>, BaluardError> {
         let mut paths = Vec::new();
         for path in self.dirty_paths(repo)? {
-            if Self::DEVICE_LOCAL_PATHS.contains(&path.as_str()) {
+            if Self::is_device_local_path(&path) {
                 continue;
             }
             let status = match repo.status_file(std::path::Path::new(&path)) {
@@ -10748,9 +10761,17 @@ impl SyncEngine {
                     signer,
                 );
             }
-            return Self::integrity_delta_ok(old.as_deref(), Some(&new), roster, signer, &|id| {
-                !Self::tree_object_exists(repo, new_tree, id)
-            });
+            return Self::integrity_delta_ok(
+                old.as_deref(),
+                Some(&new),
+                roster,
+                signer,
+                member,
+                role,
+                scope,
+                &|id| Self::tree_object_meta(repo, new_tree, id),
+                &|id| Self::tree_object_meta(repo, new_tree, id).is_none(),
+            );
         }
         if path == "meta/devices.json"
             && role.rank() < crate::sync::policy::CommitRole::Admin.rank()
@@ -10782,10 +10803,25 @@ impl SyncEngine {
 
     /// Does any blob named "<id>.enc" survive under ciphers/ or trash/
     /// (collection subdirs included)? Checkpoint drops ride on the
-    /// absence of the tracked object (permanent purge). Same scope as
-    /// [Self::worktree_object_exists] so staging and peer verification
+    fn parse_envelope_update_seq(bytes: &[u8]) -> Option<u64> {
+        #[derive(serde::Deserialize)]
+        struct HeaderOnly {
+            header: SeqOnly,
+        }
+        #[derive(serde::Deserialize)]
+        struct SeqOnly {
+            update_seq: u64,
+        }
+        serde_json::from_slice::<HeaderOnly>(bytes)
+            .ok()
+            .map(|e| e.header.update_seq)
+    }
+
+    /// Resolve a tracked object (`<id>.enc` under `ciphers/` or `trash/`)
+    /// in a git tree to `(rel_path, update_seq)`. Same scope as
+    /// [Self::worktree_object_meta] so staging and peer verification
     /// can never disagree.
-    fn tree_object_exists(repo: &Repository, tree: &git2::Tree, id: &str) -> bool {
+    fn tree_object_meta(repo: &Repository, tree: &git2::Tree, id: &str) -> Option<(String, u64)> {
         let needle = format!("{id}.enc");
         for sub in ["ciphers", "trash"] {
             let Ok(entry) = tree.get_path(Path::new(sub)) else {
@@ -10797,32 +10833,40 @@ impl SyncEngine {
             let Some(subtree) = obj.as_tree() else {
                 continue;
             };
-            let mut found = false;
-            let _ = subtree.walk(git2::TreeWalkMode::PreOrder, |_, e| {
-                if found {
+            let mut found: Option<(String, git2::Oid)> = None;
+            let _ = subtree.walk(git2::TreeWalkMode::PreOrder, |root, e| {
+                if found.is_some() {
                     return 1;
                 }
                 if e.kind() == Some(git2::ObjectType::Blob)
-                    && e.name().is_ok_and(|n| n == needle.as_str())
+                    && let Ok(name) = e.name()
+                    && name == needle.as_str()
                 {
-                    found = true;
+                    let rel = if root.is_empty() {
+                        format!("{sub}/{name}")
+                    } else {
+                        format!("{sub}/{root}{name}")
+                    };
+                    found = Some((rel, e.id()));
                     return 1;
                 }
                 0
             });
-            if found {
-                return true;
+            if let Some((rel, oid)) = found {
+                let blob = repo.find_blob(oid).ok()?;
+                let seq = Self::parse_envelope_update_seq(blob.content())?;
+                return Some((rel, seq));
             }
         }
-        false
+        None
     }
 
-    /// Worktree counterpart of [Self::tree_object_exists] for the
+    /// Worktree counterpart of [Self::tree_object_meta] for the
     /// staging filter: scan ciphers/ and trash/ (collection subdirs
     /// included) for the tracked object file. entry.file_type() is
     /// symlink-neutral: a symlinked directory is not traversed, so a
     /// planted symlink cannot loop the walk or shadow a real object.
-    fn worktree_object_exists(vault_path: &Path, id: &str) -> bool {
+    fn worktree_object_meta(vault_path: &Path, id: &str) -> Option<(String, u64)> {
         let needle = format!("{id}.enc");
         let mut stack = vec![vault_path.join("ciphers"), vault_path.join("trash")];
         while let Some(dir) = stack.pop() {
@@ -10834,26 +10878,39 @@ impl SyncEngine {
                 if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                     stack.push(p);
                 } else if p.file_name().and_then(|n| n.to_str()) == Some(needle.as_str()) {
-                    return true;
+                    let rel = p
+                        .strip_prefix(vault_path)
+                        .ok()?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let bytes = std::fs::read(&p).ok()?;
+                    let seq = Self::parse_envelope_update_seq(&bytes)?;
+                    return Some((rel, seq));
                 }
             }
         }
-        false
+        None
     }
 
     /// Pure integrity-manifest delta predicate (P5 explicit staged path
     /// sets): shared by the verification walk (blob-resolved) and the
     /// staging filter (worktree bytes). The new manifest must parse,
-    /// every checkpoint must verify against the roster in force, and an
-    /// honest update never downgrades a known checkpoint. A dropped
-    /// checkpoint is honest only when the object it tracks is gone from
-    /// the tree (permanent purge): dropping a checkpoint while the object
-    /// survives would launder a rollback.
+    /// every checkpoint must verify against the roster in force, every
+    /// new or changed checkpoint must match an authorized object's
+    /// update_seq, and an honest update never downgrades a known
+    /// checkpoint. A dropped checkpoint is honest only when the object
+    /// it tracks is gone from the tree (permanent purge): dropping a
+    /// checkpoint while the object survives would launder a rollback.
+    #[allow(clippy::too_many_arguments)]
     fn integrity_delta_ok(
         old: Option<&[u8]>,
         new: Option<&[u8]>,
         roster: &DeviceRoster,
         signer: &str,
+        member_id: Option<&str>,
+        role: crate::sync::policy::CommitRole,
+        scope: &crate::sync::policy::CollectionScope,
+        resolve_object: &dyn Fn(&str) -> Option<(String, u64)>,
         dropped_object_ok: &dyn Fn(&str) -> bool,
     ) -> Result<(), BaluardError> {
         let deny = || {
@@ -10868,6 +10925,8 @@ impl SyncEngine {
         };
         let manifest: crate::integrity::IntegrityManifest =
             serde_json::from_slice(new).map_err(|_| deny())?;
+        let old_manifest = old
+            .and_then(|bytes| serde_json::from_slice::<crate::integrity::IntegrityManifest>(bytes).ok());
         for (object_id, cp) in &manifest.checkpoints {
             // verify_checkpoint signs cp.object_id, not the map key; a
             // signed entry must not hide under another key.
@@ -10880,11 +10939,37 @@ impl SyncEngine {
             manifest
                 .verify_checkpoint(object_id, &vk.ed25519_vk)
                 .map_err(|_| deny())?;
+
+            let unchanged = old_manifest
+                .as_ref()
+                .and_then(|m| m.checkpoints.get(object_id))
+                .is_some_and(|old_cp| {
+                    old_cp.seq == cp.seq
+                        && old_cp.device_id == cp.device_id
+                        && old_cp.signature == cp.signature
+                });
+            if !unchanged {
+                let Some((obj_path, obj_seq)) = resolve_object(object_id) else {
+                    return Err(deny());
+                };
+                if obj_seq != cp.seq {
+                    return Err(deny());
+                }
+                if crate::sync::policy::authorize_scoped(
+                    signer,
+                    member_id,
+                    role,
+                    &obj_path,
+                    scope,
+                    false,
+                )
+                .is_err()
+                {
+                    return Err(deny());
+                }
+            }
         }
-        if let Some(old) = old
-            && let Ok(old_manifest) =
-                serde_json::from_slice::<crate::integrity::IntegrityManifest>(old)
-        {
+        if let Some(old_manifest) = old_manifest.as_ref() {
             for (object_id, old_cp) in &old_manifest.checkpoints {
                 match manifest.checkpoints.get(object_id) {
                     // S3-7c review F1: seq is the envelope's
@@ -12569,6 +12654,7 @@ const NEW_ENTRIES: &[&str] = &[
     "meta/device-privkey.json.new",
     "meta/device-privkey.json.rotation",
     "meta/keywrap/*.json.new",
+    "meta/*.bak.*",
 ];
 
 /// .gitignore content for vault repos.
@@ -12583,6 +12669,7 @@ meta/identity-local.enc
 meta/device-privkey.json.new
 meta/device-privkey.json.rotation
 meta/keywrap/*.json.new
+meta/*.bak.*
 # Family-spaces: the kit phrase's signing half, device-local until the
 # first successful push publishes the device into every roster.
 meta/recovery-signer.key
@@ -20635,11 +20722,11 @@ mod tests {
         let exists_id = "11111111-1111-1111-1111-111111111111";
         let gone_id = "22222222-2222-2222-2222-222222222222";
         std::fs::create_dir_all(dir.path().join("ciphers")).unwrap();
-        std::fs::write(
-            dir.path().join("ciphers").join(format!("{exists_id}.enc")),
-            b"alive",
-        )
-        .unwrap();
+        let exists_path = dir.path().join("ciphers").join(format!("{exists_id}.enc"));
+        let gone_path = dir.path().join("ciphers").join(format!("{gone_id}.enc"));
+        let stub_env = br#"{"header":{"update_seq":1}}"#;
+        std::fs::write(&exists_path, stub_env).unwrap();
+        std::fs::write(&gone_path, stub_env).unwrap();
 
         let mut manifest = crate::integrity::IntegrityManifest {
             checkpoints: Default::default(),
@@ -20653,6 +20740,7 @@ mod tests {
             .unwrap();
         manifest.save(dir.path()).unwrap();
         engine.commit_all(&repo, "seed manifest").unwrap();
+        std::fs::remove_file(&gone_path).unwrap();
 
         // Drop the purged object's checkpoint: object absent → admitted.
         let mut manifest = crate::integrity::IntegrityManifest {

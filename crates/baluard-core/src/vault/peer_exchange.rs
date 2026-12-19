@@ -824,13 +824,21 @@ impl<'a> PeerExchangeView<'a> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
-        let link = crate::vault::outbox::load_links(&self.0.path, &*self.outbox_key()?)?
-            .into_iter()
+        let key = self.outbox_key()?;
+        let mut links = crate::vault::outbox::load_links(&self.0.path, &*key)?;
+        let link = links
+            .iter_mut()
             .find(|l| l.outbox_id == outbox_id)
             .ok_or_else(|| {
                 VaultError::InvalidOperation("that shared folder is not linked anymore".into())
             })?;
-        crate::vault::outbox::open_entry(std::path::Path::new(&link.path), &link, cipher_id)
+        let path = std::path::PathBuf::from(&link.path);
+        let (entry, changed) =
+            crate::vault::outbox::open_entry_pinned(&path, link, cipher_id)?;
+        if changed {
+            crate::vault::outbox::save_links(&self.0.path, &*key, &links)?;
+        }
+        Ok(entry)
     }
 
     /// List the entries of one linked outbox (view-only).
@@ -841,12 +849,19 @@ impl<'a> PeerExchangeView<'a> {
         if !self.0.is_unlocked() {
             return Err(VaultError::Locked.into());
         }
-        let link = crate::vault::outbox::load_links(&self.0.path, &*self.outbox_key()?)?
-            .into_iter()
+        let key = self.outbox_key()?;
+        let mut links = crate::vault::outbox::load_links(&self.0.path, &*key)?;
+        let link = links
+            .iter_mut()
             .find(|l| l.outbox_id == outbox_id)
             .ok_or_else(|| {
                 VaultError::InvalidOperation("that shared folder is not linked anymore".into())
             })?;
-        crate::vault::outbox::list_entries(std::path::Path::new(&link.path), &link)
+        let path = std::path::PathBuf::from(&link.path);
+        let (entries, changed) = crate::vault::outbox::list_entries_pinned(&path, link)?;
+        if changed {
+            crate::vault::outbox::save_links(&self.0.path, &*key, &links)?;
+        }
+        Ok(entries)
     }
 }

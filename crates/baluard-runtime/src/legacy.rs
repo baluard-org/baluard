@@ -256,8 +256,8 @@ pub async fn open_contact_view(
     letter: &str,
     passphrase: &str,
 ) -> Result<ContactViewOpened, BaluardError> {
-    let letter = letter.to_string();
-    let passphrase = passphrase.to_string();
+    let letter = zeroize::Zeroizing::new(letter.to_string());
+    let passphrase = zeroize::Zeroizing::new(passphrase.to_string());
     tokio::task::spawn_blocking(move || {
         let body = core_legacy::open_kit(&letter, &passphrase)?;
         let mut ek_raw = zeroize::Zeroizing::new(
@@ -419,7 +419,7 @@ pub async fn open_contact_view(
         Ok(ContactViewOpened {
             handle,
             kit_id: body.kit_id.clone(),
-            owner_note: letter_text(letter),
+            owner_note: letter_text(&letter),
             silence_days,
             window_days: record.window_days,
             vault_name,
@@ -430,7 +430,7 @@ pub async fn open_contact_view(
 }
 
 /// The plaintext note above the armor's BEGIN marker.
-fn letter_text(letter: String) -> String {
+fn letter_text(letter: &str) -> String {
     match letter.find(core_legacy::ARMOR_BEGIN) {
         Some(idx) => letter[..idx].trim_end().to_string(),
         None => String::new(),

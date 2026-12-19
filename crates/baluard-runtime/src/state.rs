@@ -91,6 +91,10 @@ pub(crate) fn mask_conflict(
 /// bridge `user_verified: true` claim. A ceremony window, not a session.
 pub const UV_VERIFICATION_TTL_SECONDS: u64 = 300;
 
+/// Window in which a daemon-observed `reprompt_verify` proof unlocks
+/// secret fields of reprompt-protected ciphers.
+pub const REPROMPT_WINDOW_SECONDS: u64 = 30;
+
 /// Shared vault state accessible from all connection handlers.
 pub struct VaultState {
     /// Path to the vault directory on disk.
@@ -129,6 +133,9 @@ pub struct VaultState {
     /// UV_VERIFICATION_TTL_SECONDS of this stamp. Cleared by lock(); the
     /// quick-unlock paths (PIN, biometric, KEK) deliberately never stamp.
     pub(crate) uv_verified_at: AtomicU64,
+    /// Epoch seconds of the last daemon-observed `reprompt_verify` proof;
+    /// 0 = never. Cleared by lock(); expires after REPROMPT_WINDOW_SECONDS.
+    pub(crate) reprompt_verified_at: AtomicU64,
     /// P1c: Generation at which the current token was minted (0 = none).
     session_token_generation: AtomicU64,
     /// Last activity timestamp (seconds since epoch). Updated on every IPC request.
@@ -168,6 +175,20 @@ pub struct VaultState {
     /// ADR 0102: the mobile app layer flips this off so a locked store build
     /// never auto-activates sync on unlock. Arc so all clones share one switch.
     pub(crate) autosync_allowed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl VaultState {
+    pub(crate) fn reprompt_fresh(&self) -> bool {
+        let stamped = self.reprompt_verified_at.load(Ordering::Relaxed);
+        if stamped == 0 {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        now.saturating_sub(stamped) < REPROMPT_WINDOW_SECONDS
+    }
 }
 
 impl Drop for VaultState {
@@ -280,6 +301,7 @@ impl VaultState {
             session_generation: AtomicU64::new(0),
             autosync_lock_generation: AtomicU64::new(0),
             uv_verified_at: AtomicU64::new(0),
+            reprompt_verified_at: AtomicU64::new(0),
             session_token_generation: AtomicU64::new(0),
             last_activity: AtomicU64::new(0),
             cover_timer: Arc::new(RwLock::new(None)),
@@ -1063,6 +1085,7 @@ impl VaultState {
         // depth for the lock chokepoint cascade).
         self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.uv_verified_at.store(0, Ordering::Relaxed);
+        self.reprompt_verified_at.store(0, Ordering::Relaxed);
         // Stop cover timer + auto-sync first
         self.stop_cover_timer().await;
         self.autosync.deactivate().await;

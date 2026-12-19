@@ -347,17 +347,22 @@ pub async fn run_registration(
         .map_err(|e| format!("Registration failed: {:?}", e))?;
 
     // Extract the new passkey from the store
-    let new_creds = extraction_clone.take_new_credentials();
-    let passkey = new_creds
-        .into_iter()
-        .next()
-        .ok_or("Registration produced no credential")?;
+    let mut new_creds = extraction_clone.take_new_credentials();
+    let mut drain = new_creds.drain(..);
+    let mut passkey = match drain.next() {
+        Some(pk) => pk,
+        None => return Err("Registration produced no credential".into()),
+    };
+    for mut extra in drain {
+        store::zeroize_passkey(&mut extra);
+    }
 
     let credential_id_b64 =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&*passkey.credential_id);
 
-    let passkey_data = store::passkey_to_passkey_data(&passkey, Some(&rp_name))
-        .ok_or("Failed to convert ceremony result to PasskeyData")?;
+    let passkey_data = store::passkey_to_passkey_data(&passkey, Some(&rp_name));
+    store::zeroize_passkey(&mut passkey);
+    let passkey_data = passkey_data.ok_or("Failed to convert ceremony result to PasskeyData")?;
 
     let attestation_response = serde_json::to_string(&created)
         .map_err(|e| format!("Failed to serialize attestation response: {e}"))?;
@@ -692,17 +697,22 @@ pub async fn run_provider_registration(
     }
     .map_err(|e| format!("Registration failed: {e:?}"))?;
 
-    let new_creds = extraction_clone.take_new_credentials();
-    let passkey = new_creds
-        .into_iter()
-        .next()
-        .ok_or("Registration produced no credential")?;
+    let mut new_creds = extraction_clone.take_new_credentials();
+    let mut drain = new_creds.drain(..);
+    let mut passkey = match drain.next() {
+        Some(pk) => pk,
+        None => return Err("Registration produced no credential".into()),
+    };
+    for mut extra in drain {
+        store::zeroize_passkey(&mut extra);
+    }
 
     let credential_id_b64 =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&*passkey.credential_id);
 
-    let passkey_data = store::passkey_to_passkey_data(&passkey, Some(&rp_name))
-        .ok_or("Failed to convert ceremony result to PasskeyData")?;
+    let passkey_data = store::passkey_to_passkey_data(&passkey, Some(&rp_name));
+    store::zeroize_passkey(&mut passkey);
+    let passkey_data = passkey_data.ok_or("Failed to convert ceremony result to PasskeyData")?;
 
     let mut attestation = serde_json::to_value(&created)
         .map_err(|e| format!("Failed to serialize attestation response: {e}"))?;

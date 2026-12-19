@@ -684,13 +684,16 @@ impl<'a> AuthHandle<'a> {
     }
 
     pub async fn reprompt_verify(&self, master_password: &str) -> Result<u64, RuntimeError> {
+        let gen_before = self.0.session_generation.load(Ordering::Acquire);
         self.verify_master_password(master_password).await?;
 
-        let expires_at = std::time::SystemTime::now()
+        let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_secs()
-            + 30;
-        Ok(expires_at)
+            .as_secs();
+        if self.0.session_generation.load(Ordering::Acquire) == gen_before {
+            self.0.reprompt_verified_at.store(now, Ordering::Relaxed);
+        }
+        Ok(now + crate::state::REPROMPT_WINDOW_SECONDS)
     }
 }

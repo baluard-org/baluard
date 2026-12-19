@@ -23,6 +23,7 @@ use passkey::types::{
     webauthn::PublicKeyCredentialDescriptor,
 };
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use crate::types::{Cipher, CipherKind, PasskeyData};
 
@@ -103,6 +104,19 @@ impl PasskeyIndex {
         entries.insert(pk.credential_id.to_vec(), (pk, data, cipher_id));
         Self { entries }
     }
+}
+
+/// Wipe the COSE private scalar (label -4) from a `passkey-rs` `Passkey`
+/// before drop (`passkey_types::Passkey` has no `Drop` implementation).
+pub(crate) fn zeroize_passkey(pk: &mut Passkey) {
+    for (label, value) in &mut pk.key.params {
+        if matches!(label, coset::Label::Int(-4))
+            && let coset::cbor::Value::Bytes(bytes) = value
+        {
+            bytes.zeroize();
+        }
+    }
+    pk.key.params.clear();
 }
 
 /// Convert `PasskeyData` → `passkey_types::Passkey`.
@@ -253,6 +267,12 @@ impl Drop for BaluardCredentialStore {
         // Best-effort: clear key material. Only effective when this is
         // the last Arc reference. Otherwise the Mutex is still shared.
         if let Ok(mut inner) = self.inner.lock() {
+            for pk in inner.credentials.values_mut() {
+                zeroize_passkey(pk);
+            }
+            for pk in &mut inner.new_credentials {
+                zeroize_passkey(pk);
+            }
             inner.credentials.clear();
             inner.new_credentials.clear();
             inner.counter_updates.clear();

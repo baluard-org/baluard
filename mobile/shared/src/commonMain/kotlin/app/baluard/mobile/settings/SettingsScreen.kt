@@ -604,10 +604,14 @@ fun SettingsScreen(
                                                 kek = kek,
                                                 title = t("login.biometricTitle"),
                                                 onSuccess = {
+                                                    kek.fill(0)
                                                     biometricBusy = false
                                                     biometricEnrolled = true
                                                 },
-                                                onError = { _, _ -> biometricBusy = false },
+                                                onError = { _, _ ->
+                                                    kek.fill(0)
+                                                    biometricBusy = false
+                                                },
                                             )
                                         }
                                     }

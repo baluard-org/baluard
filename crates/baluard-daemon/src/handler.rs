@@ -107,6 +107,64 @@ struct CloneFinalizePayload {
     master_password: Option<zeroize::Zeroizing<String>>,
 }
 
+#[derive(serde::Deserialize)]
+struct TokensPayload {
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    exclude_active: bool,
+    #[serde(default)]
+    tokens: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+}
+
+#[derive(serde::Deserialize)]
+struct CopyItemsPayload {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    source_slug: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
+    #[serde(default)]
+    target_slug: Option<String>,
+    #[serde(default)]
+    source_token: Option<zeroize::Zeroizing<String>>,
+    #[serde(default)]
+    target_token: Option<zeroize::Zeroizing<String>>,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    cipher_ids: Option<Vec<String>>,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchPayload {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
+    vault_slug: String,
+    #[serde(default)]
+    tokens: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+}
+
+#[derive(serde::Deserialize)]
+struct PinPayload {
+    #[serde(default)]
+    pin: Option<zeroize::Zeroizing<String>>,
+}
+
+struct ZeroizingRequest(GatewayRequest);
+
+impl Drop for ZeroizingRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.session_token.zeroize();
+        self.0.payload.zeroize();
+    }
+}
+
 /// Maximum frame size: 4MB (largest bucket is 1MB, leave headroom)
 const MAX_FRAME_SIZE: usize = 4 * 1024 * 1024;
 
@@ -160,8 +218,10 @@ async fn handle_connection_with_timeout(
             }
         }
 
-        let frame_data = buf.split_to(frame_len);
-        let request = match GatewayRequest::decode(frame_data) {
+        let mut frame_data = buf.split_to(frame_len);
+        let decoded = GatewayRequest::decode(&frame_data[..]);
+        zeroize::Zeroize::zeroize(frame_data.as_mut());
+        let request = match decoded {
             Ok(req) => req,
             Err(e) => {
                 let resp = error_response(format!("Invalid request: {e}"));
@@ -718,10 +778,11 @@ pub async fn route_host_request_with_peer(
     host: &SharedVaultHost,
     peer: Option<&baluard_runtime::agents::PeerBinding>,
 ) -> GatewayResponse {
-    if let Some(msg) = ipc_version_refusal(req.ipc_version) {
+    let mut req = ZeroizingRequest(req);
+    if let Some(msg) = ipc_version_refusal(req.0.ipc_version) {
         return err_response(msg);
     }
-    let mut resp = Box::pin(route_host_request_inner(req, host, peer)).await;
+    let mut resp = Box::pin(route_host_request_inner(&mut req.0, host, peer)).await;
     resp.ipc_version = baluard_core::IPC_PROTOCOL_VERSION;
     resp.ipc_min_version = baluard_core::IPC_PROTOCOL_MIN;
     resp.ipc_max_version = baluard_core::IPC_PROTOCOL_MAX;
@@ -729,7 +790,7 @@ pub async fn route_host_request_with_peer(
 }
 
 async fn route_host_request_inner(
-    req: GatewayRequest,
+    req: &mut GatewayRequest,
     host: &SharedVaultHost,
     peer: Option<&baluard_runtime::agents::PeerBinding>,
 ) -> GatewayResponse {
@@ -742,14 +803,14 @@ async fn route_host_request_inner(
     );
 
     if req.action.starts_with("agents.") || req.action.starts_with("agent.policy.") {
-        return crate::agents::handle_agent_route(&req, host, peer).await;
+        return crate::agents::handle_agent_route(req, host, peer).await;
     }
 
     // ADR 0116: MCP management routes are user-session surfaces (pairing,
     // revocation, yolo); tool calls never take this path (they arrive over
     // the HTTP transport or the stdio session routes).
     if req.action.starts_with("mcp.") {
-        return crate::mcp::handle_mcp_route(&req, host, peer).await;
+        return crate::mcp::handle_mcp_route(req, host, peer).await;
     }
 
     // ── Host-level routes: no target vault needed ──
@@ -821,7 +882,7 @@ async fn route_host_request_inner(
             if let Err(e) = active_state.verify_session_token(&req.session_token).await {
                 return err_response(e);
             }
-            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
+            let parsed = serde_json::from_str::<TokensPayload>(&req.payload).ok();
             // G24 §4.1/§4.2: the merge is eligibility-gated. An
             // ineligible Space (organization ceiling off, member
             // opt-out, never-classified) keeps its metadata row but
@@ -832,13 +893,8 @@ async fn route_host_request_inner(
             // active vault through vault.list_full, so nothing is
             // lost, and the exemption must NOT live in the shared
             // helper (it would leak org items into bridge.match).
-            let exclude_active = payload_val
-                .as_ref()
-                .and_then(|v| v.get("exclude_active").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
-            let tokens_map = payload_val
-                .as_ref()
-                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            let exclude_active = parsed.as_ref().is_some_and(|p| p.exclude_active);
+            let tokens_map = parsed.as_ref().map(|p| &p.tokens);
             let rows = merge_fanout_rows(host).await;
             let mut merged = Vec::with_capacity(rows.len());
             for row in rows {
@@ -853,10 +909,7 @@ async fn route_host_request_inner(
                     let authorized = if is_active {
                         true
                     } else {
-                        match tokens_map
-                            .and_then(|m| m.get(row_slug))
-                            .and_then(|v| v.as_str())
-                        {
+                        match tokens_map.and_then(|m| m.get(row_slug)) {
                             Some(tok) => state.verify_session_token(tok).await.is_ok(),
                             None => false,
                         }
@@ -908,14 +961,18 @@ async fn route_host_request_inner(
         // ── vault.search (G24 step 6, plan section 4.10) ──
         "vault.search" => return handle_vault_search(req, host).await,
         "vaults.switch" => {
-            let slug = match extract_slug(&req.payload) {
+            let parsed = serde_json::from_str::<TokensPayload>(&req.payload).ok();
+            let slug = match parsed
+                .as_ref()
+                .and_then(|p| p.slug.as_deref())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| extract_slug(&req.payload))
+            {
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.switch"),
             };
-            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
-            let tokens_map = payload_val
-                .as_ref()
-                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            let tokens_map = parsed.as_ref().map(|p| &p.tokens);
             if let Some(cur_slug) = host.active_slug().await
                 && let Some(cur_state) = host.get(&cur_slug).await
                 && cur_state.is_unlocked().await
@@ -952,14 +1009,18 @@ async fn route_host_request_inner(
             }
         }
         "vaults.set_active" => {
-            let slug = match extract_slug(&req.payload) {
+            let parsed = serde_json::from_str::<TokensPayload>(&req.payload).ok();
+            let slug = match parsed
+                .as_ref()
+                .and_then(|p| p.slug.as_deref())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| extract_slug(&req.payload))
+            {
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.set_active"),
             };
-            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
-            let tokens_map = payload_val
-                .as_ref()
-                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            let tokens_map = parsed.as_ref().map(|p| &p.tokens);
             if let Some(cur_slug) = host.active_slug().await
                 && let Some(cur_state) = host.get(&cur_slug).await
                 && cur_state.is_unlocked().await
@@ -984,14 +1045,18 @@ async fn route_host_request_inner(
             }
         }
         "vaults.close" => {
-            let slug = match extract_slug(&req.payload) {
+            let parsed = serde_json::from_str::<TokensPayload>(&req.payload).ok();
+            let slug = match parsed
+                .as_ref()
+                .and_then(|p| p.slug.as_deref())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| extract_slug(&req.payload))
+            {
                 Some(s) => s,
                 None => return err_response("Missing 'slug' for vaults.close"),
             };
-            let payload_val = serde_json::from_str::<serde_json::Value>(&req.payload).ok();
-            let tokens_map = payload_val
-                .as_ref()
-                .and_then(|v| v.get("tokens").and_then(|t| t.as_object()));
+            let tokens_map = parsed.as_ref().map(|p| &p.tokens);
             if let Some(target_state) = host.get(&slug).await
                 && target_state.is_unlocked().await
                 && let Err(e) = verify_vault_token_from_req(
@@ -1018,17 +1083,19 @@ async fn route_host_request_inner(
         // founding flow. Both vaults must already be unlocked on this
         // daemon; the route moves no keys and mints no session.
         "vaults.copy_items" => {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) else {
+            let Ok(v) = serde_json::from_str::<CopyItemsPayload>(&req.payload) else {
                 return err_response("vaults.copy_items needs a JSON payload");
             };
-            let source_slug = v["source"]
-                .as_str()
-                .or_else(|| v["source_slug"].as_str())
+            let source_slug = v
+                .source
+                .as_deref()
+                .or(v.source_slug.as_deref())
                 .unwrap_or("")
                 .to_string();
-            let target_slug = v["target"]
-                .as_str()
-                .or_else(|| v["target_slug"].as_str())
+            let target_slug = v
+                .target
+                .as_deref()
+                .or(v.target_slug.as_deref())
                 .unwrap_or("")
                 .to_string();
             if source_slug.is_empty() || target_slug.is_empty() {
@@ -1040,11 +1107,11 @@ async fn route_host_request_inner(
             // Token gate: this route reads every item's plaintext from the
             // source and writes it into the target, so it needs BOTH
             // capabilities (same in-place gating as vaults.list_full_all).
-            for (label, token_field, slug) in [
-                ("source", "source_token", &source_slug),
-                ("target", "target_token", &target_slug),
+            for (label, token_field, tok_opt, slug) in [
+                ("source", "source_token", v.source_token.as_deref(), &source_slug),
+                ("target", "target_token", v.target_token.as_deref(), &target_slug),
             ] {
-                let Some(tok) = v[token_field].as_str() else {
+                let Some(tok) = tok_opt else {
                     return err_response(format!("missing {token_field}"));
                 };
                 let Some(st) = host.get(slug).await else {
@@ -1064,22 +1131,19 @@ async fn route_host_request_inner(
                     "Target vault '{target_slug}' is not open in the daemon"
                 ));
             };
-            let ids = if v["all"].as_bool().unwrap_or(false) {
+            let ids = if v.all {
                 match baluard_runtime::founding::all_source_cipher_ids(&source_state).await {
                     Ok(ids) => ids,
                     Err(e) => return err_response(e),
                 }
             } else {
-                let Some(list) = v["cipher_ids"].as_array() else {
+                let Some(list) = v.cipher_ids.as_ref() else {
                     return err_response(
                         "Missing 'cipher_ids' (array of cipher UUIDs) or 'all': true",
                     );
                 };
                 let mut ids = Vec::with_capacity(list.len());
-                for item in list {
-                    let Some(s) = item.as_str() else {
-                        return err_response("cipher_ids entries must be UUID strings");
-                    };
+                for s in list {
                     match uuid::Uuid::parse_str(s) {
                         Ok(id) => ids.push(id),
                         Err(_) => return err_response(format!("'{s}' is not a cipher UUID")),
@@ -1321,7 +1385,7 @@ async fn route_host_request_inner(
         // "No active vault").
         a if SENTINEL_FORWARDED_ACTIONS.contains(&a) => {
             let sentinel = std::sync::Arc::new(VaultState::new(std::path::PathBuf::new()));
-            return route_request(req, &sentinel).await;
+            return route_request(std::mem::take(req), &sentinel).await;
         }
 
         // provider.create_repo stays vault-scoped (it writes to the
@@ -1453,7 +1517,7 @@ async fn route_host_request_inner(
     if req.session_token.len() == 64 {
         let pairing_id = host.bridge().read().await.verify_token(&req.session_token);
         if let Some(pairing_id) = pairing_id {
-            return route_bridge_request(req, host, pairing_id).await;
+            return route_bridge_request(std::mem::take(req), host, pairing_id).await;
         }
         // A bridge-shaped (64-hex) token that no longer matches a live
         // registry entry: the daemon restarted, the pairing was revoked, or
@@ -1497,7 +1561,7 @@ async fn route_host_request_inner(
     // The (slug, Arc<VaultState>) snapshot is now pinned for this request.
     let _slug_for_log = snapshot.0.clone();
     let state: SharedVaultState = snapshot.1;
-    route_request(req, &state).await
+    route_request(std::mem::take(req), &state).await
 }
 
 // ── Browser bridge routing ─────────────────────────────────────────────
@@ -1807,12 +1871,10 @@ impl baluard_runtime::bridge_policy::BridgeDispatcher for DaemonDispatcher {
 async fn verify_vault_token_from_req(
     state: &SharedVaultState,
     slug: &str,
-    tokens_map: Option<&serde_json::Map<String, serde_json::Value>>,
+    tokens_map: Option<&std::collections::HashMap<String, zeroize::Zeroizing<String>>>,
     fallback_token: &str,
 ) -> Result<(), String> {
-    let map_token = tokens_map
-        .and_then(|m| m.get(slug))
-        .and_then(|v| v.as_str());
+    let map_token = tokens_map.and_then(|m| m.get(slug)).map(|s| s.as_str());
     // A stale per-slug entry in the client's token cache must not shadow
     // the request's own session token: fall through to it before rejecting.
     if let Some(tok) = map_token
@@ -1829,17 +1891,17 @@ async fn verify_vault_token_from_req(
 /// vault_slug=<slug> is the CLI's "switch vaults": one explicit vault, an
 /// organization Space included, which must merely be unlocked. Each searched
 /// vault requires its own session token (`tokens` map or `req.session_token`).
-async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&req.payload) else {
+async fn handle_vault_search(req: &GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+    let Ok(v) = serde_json::from_str::<SearchPayload>(&req.payload) else {
         return err_response("Invalid JSON");
     };
-    let query = v["query"].as_str().unwrap_or("").trim().to_string();
+    let query = v.query.trim().to_string();
     if query.is_empty() {
         return err_response("search query is empty");
     }
-    let all = v["all"].as_bool().unwrap_or(false);
-    let slug = v["vault_slug"].as_str().unwrap_or("").trim().to_string();
-    let tokens_map = v.get("tokens").and_then(|t| t.as_object());
+    let all = v.all;
+    let slug = v.vault_slug.trim().to_string();
+    let tokens_map = Some(&v.tokens);
 
     let tag = |mut meta: serde_json::Value, vault_slug: &str, vault_name: &str| {
         if let Some(o) = meta.as_object_mut() {
@@ -1901,10 +1963,7 @@ async fn handle_vault_search(req: GatewayRequest, host: &SharedVaultHost) -> Gat
             let authorized = if slug == active_slug {
                 true
             } else {
-                match tokens_map
-                    .and_then(|m| m.get(&slug))
-                    .and_then(|x| x.as_str())
-                {
+                match tokens_map.and_then(|m| m.get(&slug)) {
                     Some(tok) => state.verify_session_token(tok).await.is_ok(),
                     None => false,
                 }
@@ -2005,7 +2064,7 @@ async fn finalize_pair(
 /// active). If the slug is not yet in the host map, looks up its path in
 /// the registry, builds a fresh `VaultState`, and inserts it. Then runs
 /// KDF + unlock on that state. Returns `{ slug, token, info }`.
-async fn handle_vault_unlock(mut req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_unlock(req: &mut GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let (payload_slug, password) = match serde_json::from_str::<UnlockPayload>(&req.payload) {
         Ok(p) => match p.password {
             Some(pw) => (p.slug, pw),
@@ -2029,7 +2088,7 @@ async fn handle_vault_unlock(mut req: GatewayRequest, host: &SharedVaultHost) ->
     }
 }
 
-async fn handle_vault_open(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_open(req: &GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let slug = if !req.slug.is_empty() {
         Some(req.slug.clone())
     } else {
@@ -2042,7 +2101,7 @@ async fn handle_vault_open(req: GatewayRequest, host: &SharedVaultHost) -> Gatew
 }
 
 async fn handle_vault_biometric_unlock(
-    req: GatewayRequest,
+    req: &GatewayRequest,
     host: &SharedVaultHost,
 ) -> GatewayResponse {
     let slug = if !req.slug.is_empty() {
@@ -2059,20 +2118,15 @@ async fn handle_vault_biometric_unlock(
     }
 }
 
-async fn handle_vault_pin_unlock(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_pin_unlock(req: &GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let slug = if !req.slug.is_empty() {
         Some(req.slug.clone())
     } else {
         extract_slug(&req.payload)
     };
-    let pin = serde_json::from_str::<serde_json::Value>(&req.payload)
+    let pin = serde_json::from_str::<PinPayload>(&req.payload)
         .map_err(|e| e.to_string())
-        .and_then(|v| {
-            v["pin"]
-                .as_str()
-                .map(|s| zeroize::Zeroizing::new(s.to_string()))
-                .ok_or_else(|| "missing pin".to_string())
-        });
+        .and_then(|v| v.pin.ok_or_else(|| "missing pin".to_string()));
     match host.pin_unlock_vault(slug.as_deref(), pin).await {
         Ok(outcome) => ok_resp(
             inject_slug(outcome.body_json, &outcome.slug),
@@ -2093,7 +2147,7 @@ fn inject_slug(body: String, slug: &str) -> String {
     }
 }
 
-async fn handle_space_create(mut req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_space_create(req: &mut GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     if req.payload.is_empty() {
         return err_response("Missing space creation JSON in payload");
     }
@@ -2117,7 +2171,7 @@ async fn handle_space_create(mut req: GatewayRequest, host: &SharedVaultHost) ->
     }
 }
 
-async fn handle_vault_create(mut req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_create(req: &mut GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let res = host.create_vault(&req.payload).await;
     req.payload.zeroize();
     match res {
@@ -2190,7 +2244,7 @@ static CLONE_JOBS: std::sync::LazyLock<
 /// the joiner has no session token (their vault never unlocked yet) and
 /// the route reads no decrypted secrets.
 async fn handle_join_introduce(
-    mut req: GatewayRequest,
+    req: &mut GatewayRequest,
     _host: &SharedVaultHost,
 ) -> GatewayResponse {
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
@@ -2255,7 +2309,7 @@ async fn handle_join_introduce(
 /// `git.git_hostkey_trust`: bless a daemon-observed SSH host key. Consumes
 /// the pending observation (one trust per handshake) and appends the
 /// known_hosts line. Never accepts key material from the client.
-fn handle_git_hostkey_trust(req: GatewayRequest) -> GatewayResponse {
+fn handle_git_hostkey_trust(req: &GatewayRequest) -> GatewayResponse {
     let attempt_id = serde_json::from_str::<serde_json::Value>(&req.payload)
         .ok()
         .and_then(|v| {
@@ -2286,7 +2340,7 @@ fn handle_git_hostkey_trust(req: GatewayRequest) -> GatewayResponse {
 /// Runs a ls-remote against the remote's HEAD and returns a structured
 /// result the UI can map to plain language. Never writes anything.
 #[cfg(feature = "git-sync")]
-fn handle_git_probe(mut req: GatewayRequest) -> GatewayResponse {
+fn handle_git_probe(req: &mut GatewayRequest) -> GatewayResponse {
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
         Ok(v) => v,
         Err(e) => {
@@ -2351,12 +2405,12 @@ fn parse_remote_credentials(
 }
 
 #[cfg(not(feature = "git-sync"))]
-fn handle_git_probe(_req: GatewayRequest) -> GatewayResponse {
+fn handle_git_probe(_req: &GatewayRequest) -> GatewayResponse {
     err_response("git-sync feature not enabled".to_string())
 }
 
 async fn handle_enroll_with_phrase(
-    mut req: GatewayRequest,
+    req: &mut GatewayRequest,
     host: &SharedVaultHost,
 ) -> GatewayResponse {
     let payload: CloneFinalizePayload = match serde_json::from_str(&req.payload) {
@@ -2488,7 +2542,7 @@ const CONTACT_VIEW_ALLOWED: &[&str] = &[
 ];
 
 async fn handle_legacy_contact_view(
-    mut req: GatewayRequest,
+    req: &mut GatewayRequest,
     host: &SharedVaultHost,
 ) -> GatewayResponse {
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
@@ -2547,7 +2601,7 @@ async fn handle_legacy_contact_view(
     )
 }
 
-async fn handle_recover_kit(mut req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_recover_kit(req: &mut GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
         Ok(v) => v,
         Err(e) => {
@@ -2620,7 +2674,7 @@ async fn handle_recover_kit(mut req: GatewayRequest, host: &SharedVaultHost) -> 
         Err(e) => err_response(e),
     }
 }
-fn handle_reveal_open_guest(req: GatewayRequest) -> GatewayResponse {
+fn handle_reveal_open_guest(req: &GatewayRequest) -> GatewayResponse {
     let parsed: serde_json::Value = match serde_json::from_str(&req.payload) {
         Ok(v) => v,
         Err(_) => serde_json::json!({}),
@@ -2657,7 +2711,7 @@ fn handle_reveal_open_guest(req: GatewayRequest) -> GatewayResponse {
 /// approval artifacts arrive, then reports `{ introduced, approved }`
 /// from pure filesystem checks (member unlock material + keywrap
 /// presence). Host-level, same trust level as the clone progress route.
-async fn handle_join_poll(req: GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_join_poll(req: &GatewayRequest, host: &SharedVaultHost) -> GatewayResponse {
     let v: serde_json::Value = match serde_json::from_str(&req.payload) {
         Ok(v) => v,
         Err(e) => return err_response(format!("Invalid join payload: {e}")),
@@ -2709,7 +2763,7 @@ fn registry_vault_path(slug: &str) -> Option<std::path::PathBuf> {
 const CLONE_REFUSAL_DIR_EXISTS: &str = "Target directory already exists";
 const CLONE_REFUSAL_ALREADY_REGISTERED: &str = "is already registered";
 
-async fn handle_vault_clone_start(req: GatewayRequest, _host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_clone_start(req: &GatewayRequest, _host: &SharedVaultHost) -> GatewayResponse {
     if req.payload.is_empty() {
         return err_response("Missing clone JSON in payload".to_string());
     }
@@ -2986,7 +3040,7 @@ fn parse_job_id(payload: &str) -> Result<uuid::Uuid, GatewayResponse> {
 /// `vault.clone_progress`: poll a clone job. Returns phase/objects/bytes/pct.
 #[cfg(feature = "git-sync")]
 async fn handle_vault_clone_progress(
-    req: GatewayRequest,
+    req: &GatewayRequest,
     _host: &SharedVaultHost,
 ) -> GatewayResponse {
     let job_id = match parse_job_id(&req.payload) {
@@ -3031,7 +3085,7 @@ async fn handle_vault_clone_progress(
 /// (which resolves the path from the registry and inserts into the host map).
 #[cfg(feature = "git-sync")]
 async fn handle_vault_clone_finalize(
-    req: GatewayRequest,
+    req: &GatewayRequest,
     _host: &SharedVaultHost,
 ) -> GatewayResponse {
     let job_id = match parse_job_id(&req.payload) {
@@ -3073,7 +3127,7 @@ async fn handle_vault_clone_finalize(
 
 #[cfg(not(feature = "git-sync"))]
 async fn handle_vault_clone_start(
-    _req: GatewayRequest,
+    _req: &GatewayRequest,
     _host: &SharedVaultHost,
 ) -> GatewayResponse {
     err_response("git-sync feature not enabled".to_string())

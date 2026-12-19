@@ -18,6 +18,74 @@ type MetaLists = (
 #[derive(Clone, Copy)]
 pub struct CiphersHandle<'a>(pub(crate) &'a VaultState);
 
+/// Strip secret fields from a reprompt-protected cipher JSON object when
+/// the daemon-side `reprompt_verify` window is not active.
+fn redact_reprompt_json(mut json: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = json.as_object_mut() {
+        obj.insert("reprompt_locked".into(), serde_json::Value::Bool(true));
+        obj.insert("notes".into(), serde_json::Value::Null);
+        obj.insert("custom_fields".into(), serde_json::json!([]));
+        obj.insert("password_history".into(), serde_json::json!([]));
+        if let Some(kind) = obj.get_mut("kind").and_then(|k| k.as_object_mut()) {
+            let kind_type = kind
+                .get("type")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(data) = kind.get_mut("data").and_then(|d| d.as_object_mut()) {
+                match kind_type.as_str() {
+                    "login" => {
+                        data.remove("password");
+                        data.remove("totp_uri");
+                        data.remove("fido2_credentials");
+                    }
+                    "card" => {
+                        data.remove("number");
+                        data.remove("code");
+                        data.remove("exp_month");
+                        data.remove("exp_year");
+                    }
+                    "identity" => {
+                        for k in [
+                            "ssn",
+                            "passport_number",
+                            "license_number",
+                            "phone",
+                            "email",
+                            "address1",
+                            "address2",
+                            "address3",
+                        ] {
+                            data.remove(k);
+                        }
+                    }
+                    "secure_note" => {
+                        data.clear();
+                    }
+                    "bank" => {
+                        for k in ["account_number", "routing_number", "iban", "swift", "pin"] {
+                            data.remove(k);
+                        }
+                    }
+                    "crypto" => {
+                        for k in ["seed_phrase", "private_key", "passphrase"] {
+                            data.remove(k);
+                        }
+                    }
+                    "passkey" => {
+                        data.remove("private_key");
+                        data.remove("prf_key");
+                    }
+                    _ => {
+                        data.clear();
+                    }
+                }
+            }
+        }
+    }
+    json
+}
+
 impl<'a> CiphersHandle<'a> {
     /// List all cipher IDs (works locked or unlocked).
     #[allow(dead_code)]
@@ -107,6 +175,7 @@ impl<'a> CiphersHandle<'a> {
             .map_err(|e| format!("{e}"))?;
         let by_id: std::collections::HashMap<_, _> = metas.iter().map(|m| (m.id, m)).collect();
 
+        let reprompt_ok = self.0.reprompt_fresh();
         let mut ciphers = Vec::with_capacity(ids.len());
         let mut missing = 0usize;
         for id in ids {
@@ -117,6 +186,9 @@ impl<'a> CiphersHandle<'a> {
             match handle.ciphers().get_cipher(id) {
                 Ok(CipherRead::Decrypted(ref c)) => {
                     let mut json = cipher_to_json(c);
+                    if c.reprompt && !reprompt_ok {
+                        json = redact_reprompt_json(json);
+                    }
                     json["_meta"] = serde_json::json!({
                         "id": meta.id.to_string(),
                         "name": meta.name,
@@ -155,11 +227,15 @@ impl<'a> CiphersHandle<'a> {
             .ciphers()
             .list_cipher_meta_full_with_skipped()
             .map_err(|e| format!("{e}"))?;
+        let reprompt_ok = self.0.reprompt_fresh();
         let mut ciphers = Vec::with_capacity(metas.len());
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
                 Ok(CipherRead::Decrypted(ref c)) => {
                     let mut json = cipher_to_json(c);
+                    if c.reprompt && !reprompt_ok {
+                        json = redact_reprompt_json(json);
+                    }
                     json["_meta"] = serde_json::json!({
                         "id": meta.id.to_string(),
                         "name": meta.name,
@@ -289,6 +365,7 @@ impl<'a> CiphersHandle<'a> {
         let mut matched: Vec<serde_json::Value> = Vec::new();
         // (entry json, web registrable domains) for suggestion assembly.
         let mut web_entries: Vec<(serde_json::Value, Vec<String>)> = Vec::new();
+        let reprompt_ok = self.0.reprompt_fresh();
         for meta in &metas {
             if meta.cipher_type != baluard_core::types::CipherType::Login {
                 continue;
@@ -297,6 +374,9 @@ impl<'a> CiphersHandle<'a> {
                 Ok(baluard_core::vault::handle::CipherRead::Decrypted(c)) => c,
                 _ => continue,
             };
+            if decrypted.reprompt && !reprompt_ok {
+                continue;
+            }
             let baluard_core::types::CipherKind::Login(login) = &decrypted.kind else {
                 continue;
             };
@@ -492,7 +572,11 @@ impl<'a> CiphersHandle<'a> {
 
         match result {
             baluard_core::vault::handle::CipherRead::Decrypted(c) => {
-                Ok(cipher_to_json(&c).to_string())
+                let mut json = cipher_to_json(&c);
+                if c.reprompt && !self.0.reprompt_fresh() {
+                    json = redact_reprompt_json(json);
+                }
+                Ok(json.to_string())
             }
             baluard_core::vault::handle::CipherRead::Locked(info) => {
                 if decrypt {
@@ -2265,6 +2349,13 @@ impl<'a> CiphersHandle<'a> {
                 parsed
             }
         };
+        let next_reprompt = update
+            .get("reprompt")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(existing_cipher.reprompt);
+        if existing_cipher.reprompt && !next_reprompt && !self.0.reprompt_fresh() {
+            return Err("Reprompt verification required to clear reprompt protection".into());
+        }
         let input = baluard_core::types::CipherInput {
             name: update
                 .get("name")
@@ -2768,10 +2859,19 @@ impl<'a> CiphersHandle<'a> {
             .ciphers()
             .list_cipher_meta_full()
             .map_err(|e| format!("{e}"))?;
+        let reprompt_ok = self.0.reprompt_fresh();
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
-                Ok(CipherRead::Decrypted(c)) => ciphers.push(*c),
+                Ok(CipherRead::Decrypted(c)) => {
+                    if c.reprompt && !reprompt_ok {
+                        return Err(
+                            "Reprompt verification required to export reprompt-protected entries"
+                                .into(),
+                        );
+                    }
+                    ciphers.push(*c);
+                }
                 Ok(CipherRead::Locked(_)) => continue,
                 Err(e) => log::warn!("[export] skipping {}: {e}", meta.id),
             }
@@ -2802,10 +2902,19 @@ impl<'a> CiphersHandle<'a> {
             .ciphers()
             .list_cipher_meta_full()
             .map_err(|e| format!("{e}"))?;
+        let reprompt_ok = self.0.reprompt_fresh();
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
-                Ok(CipherRead::Decrypted(c)) => ciphers.push(*c),
+                Ok(CipherRead::Decrypted(c)) => {
+                    if c.reprompt && !reprompt_ok {
+                        return Err(
+                            "Reprompt verification required to export reprompt-protected entries"
+                                .into(),
+                        );
+                    }
+                    ciphers.push(*c);
+                }
                 Ok(CipherRead::Locked(_)) => continue,
                 Err(e) => log::warn!("[export] skipping {}: {e}", meta.id),
             }
@@ -2831,10 +2940,19 @@ impl<'a> CiphersHandle<'a> {
             .ciphers()
             .list_cipher_meta_full()
             .map_err(|e| format!("{e}"))?;
+        let reprompt_ok = self.0.reprompt_fresh();
         let mut ciphers = Vec::new();
         for meta in &metas {
             match handle.ciphers().get_cipher(meta.id) {
-                Ok(CipherRead::Decrypted(c)) => ciphers.push(*c),
+                Ok(CipherRead::Decrypted(c)) => {
+                    if c.reprompt && !reprompt_ok {
+                        return Err(
+                            "Reprompt verification required to export reprompt-protected entries"
+                                .into(),
+                        );
+                    }
+                    ciphers.push(*c);
+                }
                 Ok(CipherRead::Locked(_)) => continue,
                 Err(e) => log::warn!("[export] skipping {}: {e}", meta.id),
             }

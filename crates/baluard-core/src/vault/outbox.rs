@@ -22,9 +22,10 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{hpke_wrap, signature};
 use crate::error::{BaluardError, VaultError};
@@ -104,6 +105,12 @@ pub struct OwnerOutbox {
     pub published: Vec<PublishedRef>,
 }
 
+impl Drop for OwnerOutbox {
+    fn drop(&mut self) {
+        self.content_key_hex.zeroize();
+    }
+}
+
 impl std::fmt::Debug for OwnerOutbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OwnerOutbox")
@@ -142,6 +149,16 @@ pub struct OutboxLink {
     pub owner_signing_pubkey: String,
     pub owner_name: String,
     pub owner_vault_id: Uuid,
+    /// Highest `updated_at` seen per cipher id, refusing stale/rewound
+    /// mirror blobs on later reads.
+    #[serde(default)]
+    pub seen_updated_at: BTreeMap<Uuid, u64>,
+}
+
+impl Drop for OutboxLink {
+    fn drop(&mut self) {
+        self.content_key_hex.zeroize();
+    }
 }
 
 impl std::fmt::Debug for OutboxLink {
@@ -205,12 +222,14 @@ pub fn save_owner_registry(
     outboxes: &[OwnerOutbox],
 ) -> Result<(), BaluardError> {
     let path = vault_path.join("meta").join(OWNER_REGISTRY_FILE);
-    let data = serde_json::to_vec(&OwnerRegistry {
-        outboxes: outboxes.to_vec(),
-    })
-    .map_err(|e| {
-        BaluardError::from(VaultError::Metadata(format!("encode outbox registry: {e}")))
-    })?;
+    let data = Zeroizing::new(
+        serde_json::to_vec(&OwnerRegistry {
+            outboxes: outboxes.to_vec(),
+        })
+        .map_err(|e| {
+            BaluardError::from(VaultError::Metadata(format!("encode outbox registry: {e}")))
+        })?,
+    );
     let sealed = crate::secret_file::seal_secret_blob(key, &data, OWNER_REGISTRY_PURPOSE)?;
     super::write_vault_file(&path, &sealed).map_err(|e| {
         BaluardError::from(VaultError::Metadata(format!("write outbox registry: {e}")))
@@ -237,10 +256,14 @@ pub fn save_links(
     links: &[OutboxLink],
 ) -> Result<(), BaluardError> {
     let path = vault_path.join("meta").join(LINKS_FILE);
-    let data = serde_json::to_vec(&LinkRegistry {
-        links: links.to_vec(),
-    })
-    .map_err(|e| BaluardError::from(VaultError::Metadata(format!("encode outbox links: {e}"))))?;
+    let data = Zeroizing::new(
+        serde_json::to_vec(&LinkRegistry {
+            links: links.to_vec(),
+        })
+        .map_err(|e| {
+            BaluardError::from(VaultError::Metadata(format!("encode outbox links: {e}")))
+        })?,
+    );
     let sealed = crate::secret_file::seal_secret_blob(key, &data, LINKS_PURPOSE)?;
     super::write_vault_file(&path, &sealed)
         .map_err(|e| BaluardError::from(VaultError::Metadata(format!("write outbox links: {e}"))))
@@ -851,13 +874,22 @@ pub fn open_entry(
     {
         return Err(deny("shared entry signature invalid"));
     }
+    if let Some(&prev_ts) = link.seen_updated_at.get(&cipher_id)
+        && payload.updated_at < prev_ts
+    {
+        return Err(deny(
+            "this shared entry is older than a version already seen",
+        ));
+    }
     // Rebuild the signed input from the OUTBOX's id (from the marker),
     // the requested entry id, and the payload's own bytes, then verify
     // against the sender card's identity key. A captured entry cannot
     // be transplanted across outboxes or re-labeled.
-    let item_bytes = serde_json::to_vec(&payload.item)
-        .map_err(|e| VaultError::Metadata(format!("encode item: {e}")))?;
-    let mut input = ENTRY_SIGNATURE_DOMAIN.as_bytes().to_vec();
+    let item_bytes = Zeroizing::new(
+        serde_json::to_vec(&payload.item)
+            .map_err(|e| VaultError::Metadata(format!("encode item: {e}")))?,
+    );
+    let mut input = Zeroizing::new(ENTRY_SIGNATURE_DOMAIN.as_bytes().to_vec());
     input.extend_from_slice(marker.outbox_id.as_bytes());
     input.push(b'\n');
     input.extend_from_slice(cipher_id.as_bytes());
@@ -976,6 +1008,7 @@ pub fn link_outbox(
         owner_signing_pubkey: marker.owner_card.card.identity_signing_pubkey.clone(),
         owner_name: marker.owner_card.card.display_name.clone(),
         owner_vault_id: marker.owner_vault_id,
+        seen_updated_at: BTreeMap::new(),
     };
 
     let mut links = load_links(vault_path, links_key)?;
@@ -995,6 +1028,24 @@ pub fn forget_link(
     save_links(vault_path, links_key, &links)
 }
 
+/// Open one entry and advance `link.seen_updated_at` if newer; returns
+/// `(entry, pin_advanced)` so callers persist updated freshness pins.
+pub fn open_entry_pinned(
+    outbox_path: &Path,
+    link: &mut OutboxLink,
+    cipher_id: Uuid,
+) -> Result<(OpenedEntry, bool), BaluardError> {
+    let entry = open_entry(outbox_path, link, cipher_id)?;
+    let advanced = link
+        .seen_updated_at
+        .get(&cipher_id)
+        .is_none_or(|&prev| entry.updated_at > prev);
+    if advanced {
+        link.seen_updated_at.insert(cipher_id, entry.updated_at);
+    }
+    Ok((entry, advanced))
+}
+
 /// List the entries of one linked outbox (view-only): decrypts each
 /// blob far enough for the name + timestamp. Entry counts are small by
 /// construction (one person's shared set).
@@ -1002,6 +1053,16 @@ pub fn list_entries(
     outbox_path: &Path,
     link: &OutboxLink,
 ) -> Result<Vec<OpenedEntry>, BaluardError> {
+    let mut scratch = link.clone();
+    Ok(list_entries_pinned(outbox_path, &mut scratch)?.0)
+}
+
+/// Variant of [list_entries] that updates `link.seen_updated_at` and
+/// reports whether any pin advanced.
+pub fn list_entries_pinned(
+    outbox_path: &Path,
+    link: &mut OutboxLink,
+) -> Result<(Vec<OpenedEntry>, bool), BaluardError> {
     let marker = read_marker(outbox_path)?;
     if marker.outbox_id != link.outbox_id
         || marker.owner_card.card.identity_signing_pubkey != link.owner_signing_pubkey
@@ -1012,6 +1073,7 @@ pub fn list_entries(
     }
     let entries_dir = outbox_path.join(ENTRIES_DIR);
     let mut out = Vec::new();
+    let mut changed = false;
     if entries_dir.exists() {
         let mut ids: Vec<Uuid> = std::fs::read_dir(&entries_dir)
             .map_err(|e| deny(&format!("entries unreadable: {e}")))?
@@ -1029,12 +1091,13 @@ pub fn list_entries(
             // Skip unreadable/tampered entries instead of failing the
             // whole listing: one corrupt file must not hide every valid
             // entry from the recipient.
-            if let Ok(entry) = open_entry(outbox_path, link, id) {
+            if let Ok((entry, advanced)) = open_entry_pinned(outbox_path, link, id) {
+                changed |= advanced;
                 out.push(entry);
             }
         }
     }
-    Ok(out)
+    Ok((out, changed))
 }
 
 // ── tests ──
