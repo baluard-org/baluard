@@ -14845,4 +14845,89 @@ mod tests {
         assert!(err.to_string().contains("update Baluard"));
         assert!(!err.to_string().contains("expected 32 bytes"));
     }
+
+    #[test]
+    fn torn_smk_pending_heals_metadata_on_unlock() {
+        let (dir, password) = create_test_vault();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
+
+        handle.spaces_mut().space_prepare().unwrap();
+        handle.spaces_mut().space_flip().unwrap();
+
+        let folder = crate::vault::manifest::Folder {
+            id: Uuid::new_v4(),
+            name: "PinnedFolder".into(),
+            parent_id: None,
+            icon: None,
+        };
+        handle.ciphers().save_folders(&[folder]).unwrap();
+
+        // Simulate a torn SMK rotation: old_smk is recorded in smk.pending,
+        // space_meta rotates to a new SMK, but folders remain sealed under old_smk.
+        let root = handle.unlocked().root().unwrap().clone();
+        let old_smk = handle.unlocked().smk.clone().unwrap();
+        crate::vault::space_meta::write_smk_pending(dir.path(), &old_smk).unwrap();
+        crate::vault::space_meta::rotate(dir.path(), &root).unwrap();
+        handle.lock();
+
+        let mut reopened = VaultHandle::open(dir.path()).unwrap();
+        reopened.unlock(&password).unwrap();
+        let folders = reopened.ciphers().list_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "PinnedFolder");
+        assert!(crate::vault::space_meta::read_smk_pending(dir.path()).is_none());
+    }
+
+    #[test]
+    fn non_admin_cannot_manage_members() {
+        let (dir, password) = create_test_vault();
+        let mut handle = VaultHandle::open(dir.path()).unwrap();
+        handle.unlock(&password).unwrap();
+
+        let member_id = Uuid::new_v4();
+        let row = crate::vault::members::MemberFile {
+            id: member_id,
+            display_name: "Editor".into(),
+            email: None,
+            role: crate::vault::members::MemberRole::Editor,
+            trust: crate::vault::members::TrustLevel::Verified,
+            identity_signing_pubkey: Some("00".repeat(32)),
+            identity_signing_pubkey_previous: None,
+            identity_rotation_signature: None,
+            identity_rotated_at: None,
+            reset: None,
+            removed: None,
+            removed_reason: None,
+            transport_username: None,
+            identity_wrap_pubkey: None,
+            identity_hybrid_wrap_pubkey: None,
+            extra: Default::default(),
+        };
+        crate::vault::members::write_member(dir.path(), &row).unwrap();
+        crate::vault::members::write_device_binding(
+            dir.path(),
+            &crate::vault::members::DeviceBinding {
+                device_id: handle.device_id,
+                member_id,
+                extra: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let other_id = Uuid::new_v4();
+        let err_role = handle
+            .spaces_mut()
+            .member_set_role(other_id, crate::vault::members::MemberRole::Viewer)
+            .unwrap_err();
+        assert!(
+            matches!(err_role, BaluardError::Vault(VaultError::InvalidOperation(_))),
+            "expected InvalidOperation for member_set_role, got: {err_role}"
+        );
+        let err_rm = handle.spaces_mut().member_remove(&[other_id]).unwrap_err();
+        assert!(
+            matches!(err_rm, BaluardError::Vault(VaultError::InvalidOperation(_))),
+            "expected InvalidOperation for member_remove, got: {err_rm}"
+        );
+    }
 }

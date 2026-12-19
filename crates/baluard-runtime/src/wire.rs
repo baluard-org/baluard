@@ -2443,12 +2443,13 @@ impl<'a> WireAdapter<'a> {
                         "Vault is locked. Unlock first.".into(),
                     ));
                 }
-                let pw = serde_json::from_str::<serde_json::Value>(payload.as_str())
-                    .ok()
-                    .and_then(|v| {
-                        v.get("master_password")
-                            .and_then(|p| p.as_str().map(|s| Zeroizing::new(s.to_string())))
-                    })
+                #[derive(serde::Deserialize)]
+                struct MasterPasswordPayload {
+                    #[serde(default)]
+                    master_password: Zeroizing<String>,
+                }
+                let pw = serde_json::from_str::<MasterPasswordPayload>(payload.as_str())
+                    .map(|p| p.master_password)
                     .unwrap_or_default();
                 let vault_key = self.0.vault_path.to_string_lossy().into_owned();
                 let permit = crate::rate_limit::claim_vault_attempt(&vault_key)

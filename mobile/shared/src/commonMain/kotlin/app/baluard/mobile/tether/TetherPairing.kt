@@ -414,7 +414,7 @@ object TetherStore {
     }
 
     fun detach() {
-        pendingConsent?.deferred?.complete(false)
+        pendingConsent?.deferred?.complete(TetherPairingFlow.ConsentDecision(false))
         pendingConsent = null
         flow?.close()
         serveJob?.cancel()

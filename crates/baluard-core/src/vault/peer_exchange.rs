@@ -825,7 +825,7 @@ impl<'a> PeerExchangeView<'a> {
             return Err(VaultError::Locked.into());
         }
         let key = self.outbox_key()?;
-        let mut links = crate::vault::outbox::load_links(&self.0.path, &*key)?;
+        let mut links = crate::vault::outbox::load_links(&self.0.path, &key)?;
         let link = links
             .iter_mut()
             .find(|l| l.outbox_id == outbox_id)
@@ -836,7 +836,7 @@ impl<'a> PeerExchangeView<'a> {
         let (entry, changed) =
             crate::vault::outbox::open_entry_pinned(&path, link, cipher_id)?;
         if changed {
-            crate::vault::outbox::save_links(&self.0.path, &*key, &links)?;
+            crate::vault::outbox::save_links(&self.0.path, &key, &links)?;
         }
         Ok(entry)
     }
@@ -850,7 +850,7 @@ impl<'a> PeerExchangeView<'a> {
             return Err(VaultError::Locked.into());
         }
         let key = self.outbox_key()?;
-        let mut links = crate::vault::outbox::load_links(&self.0.path, &*key)?;
+        let mut links = crate::vault::outbox::load_links(&self.0.path, &key)?;
         let link = links
             .iter_mut()
             .find(|l| l.outbox_id == outbox_id)
@@ -860,7 +860,7 @@ impl<'a> PeerExchangeView<'a> {
         let path = std::path::PathBuf::from(&link.path);
         let (entries, changed) = crate::vault::outbox::list_entries_pinned(&path, link)?;
         if changed {
-            crate::vault::outbox::save_links(&self.0.path, &*key, &links)?;
+            crate::vault::outbox::save_links(&self.0.path, &key, &links)?;
         }
         Ok(entries)
     }

@@ -10462,7 +10462,7 @@ impl SyncEngine {
                     d.new_file()
                         .path()
                         .or_else(|| d.old_file().path())
-                        .is_some_and(|p| p.starts_with("entries/"))
+                        .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
                 });
             let scope = Self::collection_scope_for_tree(
                 repo,
@@ -10471,6 +10471,13 @@ impl SyncEngine {
                 member_id,
                 build_domains,
             )?;
+            let deleted_ciphers: std::collections::HashSet<String> = residue_diff
+                .deltas()
+                .filter(|d| d.status() == git2::Delta::Deleted)
+                .filter_map(|d| d.old_file().path())
+                .filter_map(|p| p.to_str().map(str::to_owned))
+                .filter(|p| p.starts_with("ciphers/") && p.ends_with(".enc"))
+                .collect();
             for delta in residue_diff.deltas() {
                 if verified_devices_conflict
                     && delta
@@ -10481,6 +10488,7 @@ impl SyncEngine {
                 {
                     continue;
                 }
+                Self::check_cipher_domain_shadowing(role, &delta, &scope, &deleted_ciphers)?;
                 Self::check_delta_path(
                     repo,
                     &delta,
@@ -23689,5 +23697,61 @@ mod tests {
             res_merge.is_ok(),
             "signed merge with ancient pre-enrollment second-parent must verify, got {res_merge:?}"
         );
+    }
+
+    #[test]
+    fn merge_residue_cipher_domain_shadowing_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SyncEngine::new(dir.path(), TEST_DEVICE, None);
+        let repo = engine.init_repo().unwrap();
+
+        let col_id = uuid::Uuid::new_v4();
+        let scope_dir = format!("ciphers/{col_id}");
+
+        let flat_id = uuid::Uuid::new_v4();
+        let flat_path = format!("ciphers/{flat_id}.enc");
+        let planted_path = format!("{scope_dir}/{flat_id}.enc");
+        std::fs::create_dir_all(dir.path().join(&scope_dir)).unwrap();
+        std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
+        engine.commit_all_unfiltered(&repo, "base").unwrap();
+        let base_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+
+        std::fs::write(dir.path().join(&planted_path), b"planted").unwrap();
+        engine.commit_all_unfiltered(&repo, "merge").unwrap();
+        let merge_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+
+        let scope = SyncEngine::collection_scope_for_tree(
+            &repo,
+            &merge_tree,
+            Some(&base_tree),
+            None,
+            true,
+        )
+        .unwrap();
+
+        let residue_diff = repo
+            .diff_tree_to_tree(Some(&base_tree), Some(&merge_tree), None)
+            .unwrap();
+        let deleted: std::collections::HashSet<String> = residue_diff
+            .deltas()
+            .filter(|d| d.status() == git2::Delta::Deleted)
+            .filter_map(|d| d.old_file().path())
+            .filter_map(|p| p.to_str().map(str::to_owned))
+            .filter(|p| p.starts_with("ciphers/") && p.ends_with(".enc"))
+            .collect();
+        let mut refused = false;
+        for delta in residue_diff.deltas() {
+            if SyncEngine::check_cipher_domain_shadowing(
+                crate::sync::policy::CommitRole::Editor,
+                &delta,
+                &scope,
+                &deleted,
+            )
+            .is_err()
+            {
+                refused = true;
+            }
+        }
+        assert!(refused, "merge residue planting a shadowed cipher must refuse");
     }
 }

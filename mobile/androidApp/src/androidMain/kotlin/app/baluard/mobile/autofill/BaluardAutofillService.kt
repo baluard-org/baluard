@@ -184,12 +184,15 @@ class BaluardAutofillService : AutofillService() {
         var password: String? = null
         var webDomain: String? = null
         var webScheme: String? = null
-        val browser = A11yUri.isTrustedBrowserPackage(packageName, applicationContext)
         var packageName: String? = null
 
         for (context in request.fillContexts) {
             val structure = context.structure ?: continue
-            packageName = packageName ?: structure.activityComponent?.packageName
+            val pkg = structure.activityComponent?.packageName
+            if (packageName == null && pkg != null) {
+                packageName = pkg
+            }
+            val browser = A11yUri.isTrustedBrowserPackage(pkg ?: packageName, applicationContext)
             for (i in 0 until structure.windowNodeCount) {
                 val window = structure.getWindowNodeAt(i)
                 AutofillFormParser.walkNode(window.rootViewNode) { node ->
