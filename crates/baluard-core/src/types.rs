@@ -1211,6 +1211,7 @@ pub struct PasskeyData {
     /// at registration, verified by the RP on every assertion. BW imports
     /// instead store the original PKCS#8 `keyValue` (private-carrying) for
     /// Bitwarden round trips; the wire projection redacts this field.
+    #[serde(default)]
     pub key_value: String,
     /// Relying Party identifier (domain string). Scopes the credential.
     pub rp_id: String,

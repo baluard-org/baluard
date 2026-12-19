@@ -6,6 +6,17 @@ use base64::Engine as _;
 
 use crate::types::Cipher;
 
+/// Strip private key material from a single serialized `PasskeyData` JSON object.
+/// BW imports keep the original PKCS#8 (private) `key_value` at rest for
+/// Bitwarden round trips; it never crosses IPC.
+pub fn redact_passkey_json(cred: &mut serde_json::Value) {
+    if let Some(obj) = cred.as_object_mut() {
+        obj.remove("private_key");
+        obj.remove("prf_key");
+        obj.remove("key_value");
+    }
+}
+
 /// Strip passkey private key material from the nested kind JSON. Flat
 /// top-level fields keep their values; the desktop reads both shapes.
 fn redact_kind_secrets(mut kind: serde_json::Value) -> serde_json::Value {
@@ -15,13 +26,7 @@ fn redact_kind_secrets(mut kind: serde_json::Value) -> serde_json::Value {
         .and_then(|v| v.as_array_mut())
     {
         for cred in creds {
-            if let Some(obj) = cred.as_object_mut() {
-                obj.remove("private_key");
-                obj.remove("prf_key");
-                // BW imports keep the original PKCS#8 (private) keyValue at
-                // rest for Bitwarden round trips; it never crosses IPC.
-                obj.remove("key_value");
-            }
+            redact_passkey_json(cred);
         }
     }
     kind
@@ -249,5 +254,15 @@ mod tests {
             "flat projection carries key_value"
         );
         assert_eq!(flat["user_handle"], "AQIDBA");
+
+        let round_trip: CipherKind = serde_json::from_value(json["kind"].clone())
+            .expect("redacted wire kind must deserialize back into CipherKind");
+        let CipherKind::Login(login) = round_trip else {
+            panic!("expected Login");
+        };
+        let rt_cred = &login.fido2_credentials.unwrap()[0];
+        assert!(rt_cred.key_value.is_empty());
+        assert!(rt_cred.private_key.is_none());
+        assert!(rt_cred.prf_key.is_none());
     }
 }

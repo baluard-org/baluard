@@ -120,6 +120,20 @@ class EditCipherPayloadTest {
     }
 
     @Test
+    fun secureNoteOmitsDataKey() {
+        val form = EditForm(name = "Router note", typeTag = "secureNote", notes = "restart")
+        val addKind = Json.parseToJsonElement(build(null, form, id = null))
+            .jsonObject["kind"]!!.jsonObject
+        val editKind = Json.parseToJsonElement(build("{}", form, id = "c1"))
+            .jsonObject["kind"]!!.jsonObject
+
+        assertEquals("secureNote", addKind["type"]!!.jsonPrimitive.content)
+        assertNull(addKind["data"])
+        assertEquals("secureNote", editKind["type"]!!.jsonPrimitive.content)
+        assertNull(editKind["data"])
+    }
+
+    @Test
     fun parseLoadedCipherReadsWireShape() {
         val raw = """
             {"id":"c1","name":"GH","favorite":true,"reprompt":true,

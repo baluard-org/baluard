@@ -438,7 +438,7 @@ class EditCipherViewModel(private val repo: VaultRepository) {
                 } }))
             put("kind", buildJsonObject {
                 put("type", f.typeTag)
-                put("data", data)
+                if (f.typeTag != "secureNote") put("data", data)
             })
         }
         return root.toString()

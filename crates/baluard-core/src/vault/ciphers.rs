@@ -701,7 +701,9 @@ impl<'a> CiphersMut<'a> {
                 // material) must not overwrite live credentials with
                 // keyless copies: inherit the stored secrets by id.
                 for cred in new_creds.iter_mut() {
-                    if (cred.private_key.is_none() || cred.prf_key.is_none())
+                    if (cred.private_key.is_none()
+                        || cred.prf_key.is_none()
+                        || cred.key_value.is_empty())
                         && let Some(stored) = old_creds
                             .iter()
                             .find(|c| c.credential_id == cred.credential_id)
@@ -711,6 +713,9 @@ impl<'a> CiphersMut<'a> {
                         }
                         if cred.prf_key.is_none() {
                             cred.prf_key = stored.prf_key.clone();
+                        }
+                        if cred.key_value.is_empty() {
+                            cred.key_value = stored.key_value.clone();
                         }
                     }
                 }

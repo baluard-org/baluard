@@ -793,10 +793,7 @@ impl<'a> CiphersHandle<'a> {
         // the passkey back from the cache, never from the client echo.
         let mut pk_public = serde_json::to_value(&result.passkey_data)
             .map_err(|e| format!("Serialize error: {e}"))?;
-        if let Some(obj) = pk_public.as_object_mut() {
-            obj.remove("private_key");
-            obj.remove("prf_key");
-        }
+        baluard_core::wire::redact_passkey_json(&mut pk_public);
 
         self.0
             .ceremony_cache
