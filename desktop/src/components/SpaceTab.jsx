@@ -202,16 +202,28 @@ export default function SpaceTab() {
     }
   }
 
-  // BL0132: a quorum approver must see WHO gains ownership before
-  // confirming. The ask only carries ids, so resolve them against the
-  // member list the daemon already serves this role.
-  function memberName(id) {
-    return members().find((m) => m.id === id)?.display_name || t("people.unknownMember");
+  // BL0132 + audit follow-up: a quorum approver must see WHO gains
+  // ownership (display name + key fingerprint) before confirming, so a
+  // lookalike display name cannot spoof a teammate.
+  function formatMemberFingerprint(pubkey) {
+    const trimmed = typeof pubkey === "string" ? pubkey.trim() : "";
+    if (!trimmed) return "";
+    return trimmed.length > 16
+      ? `${trimmed.slice(0, 8)}…${trimmed.slice(-8)}`
+      : trimmed;
+  }
+
+  function memberLabel(id) {
+    const m = members().find((x) => x.id === id);
+    if (!m) return t("people.unknownMember");
+    const name = m.display_name || t("people.unknownMember");
+    const fp = formatMemberFingerprint(m.identity_signing_pubkey);
+    return fp ? `${name} (${fp})` : name;
   }
 
   function opSubject(op) {
-    if (op.kind === "transfer_ownership") return memberName(op.params?.new_member_id);
-    if (op.kind === "ownership_claim") return memberName(op.params?.new_owner_id || op.initiated_by);
+    if (op.kind === "transfer_ownership") return memberLabel(op.params?.new_member_id);
+    if (op.kind === "ownership_claim") return memberLabel(op.params?.new_owner_id || op.initiated_by);
     return null;
   }
 

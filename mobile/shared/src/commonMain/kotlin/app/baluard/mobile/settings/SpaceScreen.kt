@@ -73,15 +73,24 @@ fun SpaceScreen(
     var members by remember(vault) { mutableStateOf<List<MobileMemberInfo>>(emptyList()) }
     var confirmOp by remember(vault) { mutableStateOf<MobilePendingOp?>(null) }
 
-    // BL0132: a quorum approver must see WHO gains ownership before
-    // confirming. The ask only carries ids; resolve them against the
-    // member list the repository already serves this role.
-    fun memberName(id: String?): String =
-        members.firstOrNull { it.id == id }?.name ?: t("shared.unknownMember", id ?: "")
+    // BL0132 + audit follow-up: a quorum approver must see WHO gains
+    // ownership (display name + key fingerprint) before confirming, so
+    // a lookalike display name cannot spoof a teammate.
+    fun formatMemberFingerprint(pubkey: String): String {
+        val trimmed = pubkey.trim()
+        if (trimmed.isEmpty()) return ""
+        return if (trimmed.length > 16) "${trimmed.take(8)}…${trimmed.takeLast(8)}" else trimmed
+    }
+
+    fun memberLabel(id: String?): String {
+        val m = members.firstOrNull { it.id == id } ?: return t("shared.unknownMember", id ?: "")
+        val fp = formatMemberFingerprint(m.identityPub)
+        return if (fp.isNotEmpty()) "${m.name} ($fp)" else m.name
+    }
 
     fun opSubject(op: MobilePendingOp): String? = when (op.kind) {
-        "transfer_ownership" -> memberName(op.transferTarget)
-        "ownership_claim" -> memberName(op.claimantId)
+        "transfer_ownership" -> memberLabel(op.transferTarget)
+        "ownership_claim" -> memberLabel(op.claimantId)
         else -> null
     }
     var spacePolicies by remember(vault) { mutableStateOf(mapOf<String, String>()) }
