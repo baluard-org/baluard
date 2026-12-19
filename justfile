@@ -1007,6 +1007,7 @@ build-ios-linux:
 	[[ -r "$ASC_KEY_PATH" ]] || fail "ASC key unreadable at $ASC_KEY_PATH"
 	# 1. Rust staticlib cross-compile.
 	cat > /tmp/clang-ios-wrapper.sh <<'CC'
+	#!/usr/bin/env bash
 	exec "$HOME/Apps/swift/usr/bin/clang" -target arm64-apple-ios17.0 -isysroot "$HOME/.config/xtool/darwin.xtoolsdk/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk" "$@"
 	CC
 	chmod +x /tmp/clang-ios-wrapper.sh
