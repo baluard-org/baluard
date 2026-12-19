@@ -270,6 +270,60 @@ private final class SwiftTetherWrapper: MobileTetherInterface {
         return toKotlinByteArray(r)
     }
     func sessionStaticB64() -> String { try! inner.sessionStaticB64() }
+    func clearSiteGrants() { try? inner.clearSiteGrants() }
+    func consentResolve(reqId: KotlinByteArray, approved: Bool, grantSite: Bool, uvVerified: Bool, nowMs: UInt64) async throws -> KotlinByteArray {
+        try await withMappedErrors {
+            toKotlinByteArray(try await inner.consentResolve(reqId: toData(reqId), approved: approved, grantSite: grantSite, uvVerified: uvVerified, nowMs: nowMs))
+        }
+    }
+    func exportCounters() -> KotlinByteArray {
+        guard let r = try? inner.exportCounters() else { return KotlinByteArray(size: 0) }
+        return toKotlinByteArray(r)
+    }
+    func importCounters(data: KotlinByteArray) {
+        try? inner.importCounters(data: toData(data))
+    }
+    func pairingState() -> BaluardShared.MobileTetherState {
+        switch try? inner.pairingState() {
+        case .active: return .active
+        case .paused: return .paused
+        case .revoked: return .revoked
+        case .none: return .revoked
+        }
+    }
+    func resumePairing() -> Bool {
+        (try? inner.resumePairing()) ?? false
+    }
+    func revokePairing() {
+        try? inner.revokePairing()
+    }
+    func sessionInbound(frame: KotlinByteArray, nowMs: UInt64) async throws -> BaluardShared.MobileInboundReply {
+        try await withMappedErrors {
+            let r = try await inner.sessionInbound(frame: toData(frame), nowMs: nowMs)
+            let p = r.prompt.map { prompt in
+                BaluardShared.MobileConsentPrompt(
+                    reqId: toKotlinByteArray(prompt.reqId),
+                    action: prompt.action,
+                    entryTitle: prompt.entryTitle,
+                    entryUsername: prompt.entryUsername,
+                    entryDomain: prompt.entryDomain,
+                    claimedOrigin: prompt.claimedOrigin,
+                    grantDomain: prompt.grantDomain,
+                    requiresUv: prompt.requiresUv,
+                    tsMs: prompt.tsMs
+                )
+            }
+            return BaluardShared.MobileInboundReply(
+                needConsent: r.needConsent,
+                sealed: toKotlinByteArray(r.sealed),
+                prompt: p
+            )
+        }
+    }
+    func setActiveVault(vault: BaluardShared.MobileVault?) {
+        // iOS stays out of scope for tether v1 (ADR 0114 decision 1).
+        try? inner.setActiveVault(vault: nil)
+    }
 }
 
 private final class SwiftVaultWrapper: MobileVaultInterface {
