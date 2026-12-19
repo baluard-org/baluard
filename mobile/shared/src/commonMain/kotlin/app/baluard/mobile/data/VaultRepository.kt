@@ -519,6 +519,12 @@ class VaultRepository {
         }
     }
 
+    /** Create a new root folder and return its id. */
+    suspend fun createFolder(vault: MobileVaultInterface, name: String): String {
+        val payload = buildJsonObject { put("name", name) }.toString()
+        return vault.createFolder(payload)
+    }
+
     // ── Sharing surfaces (§4.8-6): thin wrappers over the uniffi
     // methods, which delegate to the same runtime wrappers the desktop
     // daemon routes through. JSON in / JSON out — the payload contracts

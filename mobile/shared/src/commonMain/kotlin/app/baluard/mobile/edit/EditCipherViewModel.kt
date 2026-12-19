@@ -224,6 +224,23 @@ class EditCipherViewModel(private val repo: VaultRepository) {
         _folders.value = runCatching { repo.listFolders(vault) }.getOrDefault(_folders.value)
     }
 
+    /** Create a folder inline from the edit screen, refresh options, and select it. */
+    suspend fun createFolder(vault: MobileVault, name: String): Result<String> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("Folder name required"))
+        return try {
+            val id = repo.createFolder(vault, trimmed)
+            val refreshed = runCatching { repo.listFolders(vault) }.getOrNull()
+            _folders.value = refreshed ?: (_folders.value + MobileFolderInfo(id = id, name = trimmed))
+            setFolderId(id)
+            Result.success(id)
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     /** Openable shared folders for the picker; members see only their grants. */
     suspend fun loadCollections(vault: MobileVault) {
         _collections.value = runCatching { repo.listCollections(vault) }.getOrDefault(_collections.value)

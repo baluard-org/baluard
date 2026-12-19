@@ -37,6 +37,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
@@ -126,6 +127,10 @@ fun EditCipherScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var attachmentError by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var creatingFolder by remember { mutableStateOf(false) }
+    var newFolderError by remember { mutableStateOf<String?>(null) }
     val attachPicker = rememberImportFilePicker()
     // Password generator knobs (desktop parity: 8-64 slider + 3 toggles).
     var genLen by remember { mutableStateOf(16) }
@@ -208,6 +213,11 @@ fun EditCipherScreen(
                     folders = folders,
                     enabled = !saving,
                     onSelect = { viewModel.setFolderId(it) },
+                    onCreateNew = {
+                        newFolderName = ""
+                        newFolderError = null
+                        showNewFolderDialog = true
+                    },
                 )
 
                 if (collections.isNotEmpty()) {
@@ -660,6 +670,65 @@ fun EditCipherScreen(
         }
     }
 
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!creatingFolder) showNewFolderDialog = false },
+            title = { Text(t("edit.newFolderTitle")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BaluardTextField(
+                        value = newFolderName,
+                        onValueChange = {
+                            newFolderName = it
+                            newFolderError = null
+                        },
+                        label = t("edit.newFolderNameLabel"),
+                        enabled = !creatingFolder,
+                        singleLine = true,
+                    )
+                    newFolderError?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        creatingFolder = true
+                        newFolderError = null
+                        scope.launch {
+                            viewModel.createFolder(vault, newFolderName)
+                                .onSuccess {
+                                    creatingFolder = false
+                                    showNewFolderDialog = false
+                                    newFolderName = ""
+                                }
+                                .onFailure {
+                                    creatingFolder = false
+                                    newFolderError = it.message?.removePrefix("detail=") ?: it.message
+                                }
+                        }
+                    },
+                    enabled = !creatingFolder && newFolderName.isNotBlank(),
+                ) {
+                    Text(t("edit.newFolderCreate"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showNewFolderDialog = false },
+                    enabled = !creatingFolder,
+                ) {
+                    Text(t("common.cancel"))
+                }
+            },
+        )
+    }
+
     if (confirmDelete && cipherId != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -892,6 +961,7 @@ private fun FolderPicker(
     folders: List<MobileFolderInfo>,
     enabled: Boolean,
     onSelect: (String?) -> Unit,
+    onCreateNew: () -> Unit,
 ) {
     // Desktop flatFolderTree parity: DFS order, parents before children,
     // depth shown as non-breaking-space indentation.
@@ -906,6 +976,8 @@ private fun FolderPicker(
         options = options,
         enabled = enabled,
         onSelect = { onSelect(it.ifEmpty { null }) },
+        actionLabel = t("edit.newFolder"),
+        onAction = onCreateNew,
     )
 }
 
@@ -951,6 +1023,8 @@ private fun DropdownField(
     options: List<Pair<String, String>>,
     enabled: Boolean,
     onSelect: (String) -> Unit,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = options.firstOrNull { it.first == selected }?.second?.let { t(it) } ?: selected
@@ -978,7 +1052,7 @@ private fun DropdownField(
             onDismissRequest = { expanded = false },
             modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
-            options.forEach { (value, labelKey) ->
+            options.forEachIndexed { index, (value, labelKey) ->
                 DropdownMenuItem(
                     text = { Text(if (labelKey.contains(".")) t(labelKey) else labelKey) },
                     onClick = {
@@ -986,6 +1060,31 @@ private fun DropdownField(
                         expanded = false
                     },
                 )
+                if (index == 0 && actionLabel != null && onAction != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = actionLabel,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onAction()
+                        },
+                    )
+                    if (options.size > 1) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                }
             }
         }
     }
