@@ -153,10 +153,15 @@ class TetherPairingFlow(
      * [onFaults] reports the consecutive-fault count so the UI can
      * flag the browser as unreachable; 0 means serving recovered.
      */
+    data class ConsentDecision(
+        val approved: Boolean,
+        val grantSite: Boolean = false,
+    )
+
     suspend fun serveSessions(
         onFaults: (Int) -> Unit = {},
         onCountersChanged: () -> Unit = {},
-        onConsentPrompt: suspend (MobileConsentPrompt) -> Boolean = { false },
+        onConsentPrompt: suspend (MobileConsentPrompt) -> ConsentDecision = { ConsentDecision(false) },
     ) {
         val ffi = ffi ?: throw TetherFailed("phase")
         val record = record ?: throw TetherFailed("phase")
@@ -198,8 +203,13 @@ class TetherPairingFlow(
                         sock.send(inbound.sealed)
                         val prompt = inbound.prompt
                         if (inbound.needConsent && prompt != null) {
-                            val approved = onConsentPrompt(prompt)
-                            val resolved = ffi.consentResolve(prompt.reqId, approved, now().toULong())
+                            val decision = onConsentPrompt(prompt)
+                            val resolved = ffi.consentResolve(
+                                prompt.reqId,
+                                decision.approved,
+                                decision.grantSite,
+                                now().toULong(),
+                            )
                             sock.send(resolved)
                         }
                         onCountersChanged()
@@ -226,6 +236,7 @@ class TetherPairingFlow(
                 onFaults(faults)
                 platformLogE(LOG_TAG, "serve fault $faults: ${e.message ?: "unknown"}")
             } finally {
+                runCatching { ffi.clearSiteGrants() }
                 runCatching { sock.close() }
             }
             if (closed) break
@@ -298,7 +309,7 @@ object TetherStore {
     data class PendingConsent(
         val prompt: MobileConsentPrompt,
         val browserLabel: String,
-        val deferred: CompletableDeferred<Boolean>,
+        val deferred: CompletableDeferred<TetherPairingFlow.ConsentDecision>,
     )
 
     var pendingConsent by androidx.compose.runtime.mutableStateOf<PendingConsent?>(null)
@@ -312,18 +323,19 @@ object TetherStore {
         flow?.setActiveVault(vault)
     }
 
-    fun answerConsent(approved: Boolean) {
-        pendingConsent?.deferred?.complete(approved)
+    fun answerConsent(approved: Boolean, grantSite: Boolean = false) {
+        pendingConsent?.deferred?.complete(TetherPairingFlow.ConsentDecision(approved, grantSite))
     }
 
     private suspend fun requestConsent(
         prompt: MobileConsentPrompt,
         browserLabel: String,
-    ): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
+    ): TetherPairingFlow.ConsentDecision {
+        val deferred = CompletableDeferred<TetherPairingFlow.ConsentDecision>()
         pendingConsent = PendingConsent(prompt, browserLabel, deferred)
         return try {
-            withTimeoutOrNull(60_000L) { deferred.await() } ?: false
+            withTimeoutOrNull(60_000L) { deferred.await() }
+                ?: TetherPairingFlow.ConsentDecision(false)
         } finally {
             if (pendingConsent?.deferred === deferred) {
                 pendingConsent = null

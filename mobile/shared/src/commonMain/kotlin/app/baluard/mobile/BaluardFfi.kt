@@ -207,8 +207,9 @@ interface MobileVaultInterface {
 
 interface MobileTetherInterface {
     fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
+    fun clearSiteGrants()
     fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
-    suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
     fun exportCounters(): kotlin.ByteArray
     fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
     fun importCounters(data: kotlin.ByteArray)
@@ -429,8 +430,9 @@ expect class MobileVault : MobileVaultInterface {
 
 expect class MobileTether : MobileTetherInterface {
     override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin
+    override fun clearSiteGrants()
     override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray
-    override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
+    override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray
     override fun exportCounters(): kotlin.ByteArray
     override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray
     override fun importCounters(data: kotlin.ByteArray)
@@ -482,6 +484,7 @@ data class MobileConsentPrompt(
     var entryUsername: kotlin.String?,
     var entryDomain: kotlin.String?,
     var claimedOrigin: kotlin.String?,
+    var grantDomain: kotlin.String?,
     var tsMs: kotlin.ULong,
 )
 
@@ -622,3 +625,29 @@ enum class MobileTransportProtocol {
     USB,
 }
 
+expect suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean
+expect suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob
+expect suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob
+expect suspend fun connectPat(provider: MobileProvider, token: kotlin.String, config: MobileProviderConfig)
+expect suspend fun createVault(path: kotlin.String, masterPassword: kotlin.String, deviceName: kotlin.String): MobileVault
+expect suspend fun createVaultWithRecovery(path: kotlin.String, displayName: kotlin.String?, masterPassword: kotlin.String, deviceName: kotlin.String, family: kotlin.Boolean): MobileCreateResult
+expect suspend fun deriveKekForVault(vaultPath: kotlin.String, password: kotlin.String): kotlin.ByteArray
+expect suspend fun enrollDeviceWithPhrase(vaultPath: kotlin.String, masterPassword: kotlin.String, recoveryPhrase: kotlin.String, deviceName: kotlin.String): MobileVault
+expect fun generatePassphrase(config: PassphraseConfig): kotlin.String
+expect fun generatePassword(config: PasswordConfig): kotlin.String
+expect fun generateRecoveryPhrase(): MobileRecoveryPhrase
+expect suspend fun gitHostkeyTrust(attemptId: kotlin.String): kotlin.String
+expect suspend fun gitProbe(url: kotlin.String, credentialsJson: kotlin.String?): kotlin.String
+expect fun initDataDir(dataDir: kotlin.String)
+expect suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo>
+expect fun mobileVersion(): kotlin.UInt
+expect suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String
+expect suspend fun openVault(path: kotlin.String): MobileVault
+expect suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault
+expect suspend fun providerDisconnect(provider: MobileProvider)
+expect suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String
+expect fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray
+expect fun setTokenEncryptionKey(key: kotlin.ByteArray)
+expect suspend fun startDeviceFlow(provider: MobileProvider, config: MobileProviderConfig): MobileDeviceFlow
+expect suspend fun webOauthStart(provider: MobileProvider, config: MobileProviderConfig): kotlin.String
+expect suspend fun webOauthStatus(provider: MobileProvider): kotlin.String

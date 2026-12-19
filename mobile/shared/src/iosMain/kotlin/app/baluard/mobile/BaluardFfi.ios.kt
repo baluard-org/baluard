@@ -6,6 +6,32 @@ package app.baluard.mobile
 interface IosBaluardFfiBridge {
     fun mobileTetherNew(): MobileTether
     fun mobileTetherResume(sessionStaticB64: kotlin.String, pairingIdB64: kotlin.String, sessionRidB64: kotlin.String, extAlg: kotlin.UByte, extKey: kotlin.ByteArray): MobileTether
+    suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean
+    suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob
+    suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob
+    suspend fun connectPat(provider: MobileProvider, token: kotlin.String, config: MobileProviderConfig)
+    suspend fun createVault(path: kotlin.String, masterPassword: kotlin.String, deviceName: kotlin.String): MobileVault
+    suspend fun createVaultWithRecovery(path: kotlin.String, displayName: kotlin.String?, masterPassword: kotlin.String, deviceName: kotlin.String, family: kotlin.Boolean): MobileCreateResult
+    suspend fun deriveKekForVault(vaultPath: kotlin.String, password: kotlin.String): kotlin.ByteArray
+    suspend fun enrollDeviceWithPhrase(vaultPath: kotlin.String, masterPassword: kotlin.String, recoveryPhrase: kotlin.String, deviceName: kotlin.String): MobileVault
+    fun generatePassphrase(config: PassphraseConfig): kotlin.String
+    fun generatePassword(config: PasswordConfig): kotlin.String
+    fun generateRecoveryPhrase(): MobileRecoveryPhrase
+    suspend fun gitHostkeyTrust(attemptId: kotlin.String): kotlin.String
+    suspend fun gitProbe(url: kotlin.String, credentialsJson: kotlin.String?): kotlin.String
+    fun initDataDir(dataDir: kotlin.String)
+    suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo>
+    fun mobileVersion(): kotlin.UInt
+    suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String
+    suspend fun openVault(path: kotlin.String): MobileVault
+    suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault
+    suspend fun providerDisconnect(provider: MobileProvider)
+    suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String
+    fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray
+    fun setTokenEncryptionKey(key: kotlin.ByteArray)
+    suspend fun startDeviceFlow(provider: MobileProvider, config: MobileProviderConfig): MobileDeviceFlow
+    suspend fun webOauthStart(provider: MobileProvider, config: MobileProviderConfig): kotlin.String
+    suspend fun webOauthStatus(provider: MobileProvider): kotlin.String
 }
 
 object IosBaluardBridgeRegistry {
@@ -248,8 +274,9 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
 
 actual class MobileTether(private val inner: MobileTetherInterface, private val onClose: () -> Unit = {}) : MobileTetherInterface {
     actual override fun begin(qrBytes: kotlin.ByteArray, nowMs: kotlin.ULong): MobileTetherBegin = mapIosErrors { inner.begin(qrBytes, nowMs) }
+    actual override fun clearSiteGrants() = mapIosErrors { inner.clearSiteGrants() }
     actual override fun confirm(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.confirm(nowMs) }
-    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.consentResolve(reqId, approved, nowMs) }
+    actual override suspend fun consentResolve(reqId: kotlin.ByteArray, approved: kotlin.Boolean, grantSite: kotlin.Boolean, nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.consentResolve(reqId, approved, grantSite, nowMs) }
     actual override fun exportCounters(): kotlin.ByteArray = mapIosErrors { inner.exportCounters() }
     actual override fun frame1(nowMs: kotlin.ULong): kotlin.ByteArray = mapIosErrors { inner.frame1(nowMs) }
     actual override fun importCounters(data: kotlin.ByteArray) = mapIosErrors { inner.importCounters(data) }
@@ -271,3 +298,29 @@ actual class MobileTether(private val inner: MobileTetherInterface, private val 
     actual fun close() = onClose()
 }
 
+actual suspend fun backgroundFetch(path: kotlin.String): kotlin.Boolean = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().backgroundFetch(path) }
+actual suspend fun cloneVaultStart(provider: MobileProvider, cloneUrl: kotlin.String, localPath: kotlin.String): MobileCloneJob = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().cloneVaultStart(provider, cloneUrl, localPath) }
+actual suspend fun cloneVaultStartCustom(cloneUrl: kotlin.String, localPath: kotlin.String, credentialsJson: kotlin.String?): MobileCloneJob = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().cloneVaultStartCustom(cloneUrl, localPath, credentialsJson) }
+actual suspend fun connectPat(provider: MobileProvider, token: kotlin.String, config: MobileProviderConfig) = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().connectPat(provider, token, config) }
+actual suspend fun createVault(path: kotlin.String, masterPassword: kotlin.String, deviceName: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().createVault(path, masterPassword, deviceName) }
+actual suspend fun createVaultWithRecovery(path: kotlin.String, displayName: kotlin.String?, masterPassword: kotlin.String, deviceName: kotlin.String, family: kotlin.Boolean): MobileCreateResult = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().createVaultWithRecovery(path, displayName, masterPassword, deviceName, family) }
+actual suspend fun deriveKekForVault(vaultPath: kotlin.String, password: kotlin.String): kotlin.ByteArray = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().deriveKekForVault(vaultPath, password) }
+actual suspend fun enrollDeviceWithPhrase(vaultPath: kotlin.String, masterPassword: kotlin.String, recoveryPhrase: kotlin.String, deviceName: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().enrollDeviceWithPhrase(vaultPath, masterPassword, recoveryPhrase, deviceName) }
+actual fun generatePassphrase(config: PassphraseConfig): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().generatePassphrase(config) }
+actual fun generatePassword(config: PasswordConfig): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().generatePassword(config) }
+actual fun generateRecoveryPhrase(): MobileRecoveryPhrase = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().generateRecoveryPhrase() }
+actual suspend fun gitHostkeyTrust(attemptId: kotlin.String): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().gitHostkeyTrust(attemptId) }
+actual suspend fun gitProbe(url: kotlin.String, credentialsJson: kotlin.String?): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().gitProbe(url, credentialsJson) }
+actual fun initDataDir(dataDir: kotlin.String) = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().initDataDir(dataDir) }
+actual suspend fun listVaultRepos(provider: MobileProvider): List<MobileRepo> = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().listVaultRepos(provider) }
+actual fun mobileVersion(): kotlin.UInt = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().mobileVersion() }
+actual suspend fun openSharedGuest(revealB64: kotlin.String, passphrase: kotlin.String): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openSharedGuest(revealB64, passphrase) }
+actual suspend fun openVault(path: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openVault(path) }
+actual suspend fun openVaultForRemoteEnroll(path: kotlin.String): MobileVault = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().openVaultForRemoteEnroll(path) }
+actual suspend fun providerDisconnect(provider: MobileProvider) = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().providerDisconnect(provider) }
+actual suspend fun recoverKitForPath(vaultPath: kotlin.String, phrase: kotlin.String, newPassword: kotlin.String, deviceName: kotlin.String): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().recoverKitForPath(vaultPath, phrase, newPassword, deviceName) }
+actual fun recoverySheetBytes(format: kotlin.String, title: kotlin.String, warning: kotlin.String, phrase: kotlin.String): kotlin.ByteArray = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().recoverySheetBytes(format, title, warning, phrase) }
+actual fun setTokenEncryptionKey(key: kotlin.ByteArray) = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().setTokenEncryptionKey(key) }
+actual suspend fun startDeviceFlow(provider: MobileProvider, config: MobileProviderConfig): MobileDeviceFlow = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().startDeviceFlow(provider, config) }
+actual suspend fun webOauthStart(provider: MobileProvider, config: MobileProviderConfig): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().webOauthStart(provider, config) }
+actual suspend fun webOauthStatus(provider: MobileProvider): kotlin.String = mapIosErrors { IosBaluardBridgeRegistry.requireBridge().webOauthStatus(provider) }

@@ -2,12 +2,16 @@ package app.baluard.mobile.tether
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
@@ -61,13 +65,28 @@ fun TetherConsentDialog() {
             }
         },
         confirmButton = {
-            Button(onClick = { TetherStore.answerConsent(true) }) {
-                Text("Allow")
-            }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = { TetherStore.answerConsent(false) }) {
-                Text("Deny")
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, androidx.compose.ui.Alignment.End),
+                ) {
+                    TextButton(onClick = { TetherStore.answerConsent(approved = false) }) {
+                        Text("Deny")
+                    }
+                    Button(onClick = { TetherStore.answerConsent(approved = true, grantSite = false) }) {
+                        Text("Allow once")
+                    }
+                }
+                prompt.grantDomain?.takeIf { it.isNotBlank() }?.let { domain ->
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { TetherStore.answerConsent(approved = true, grantSite = true) },
+                    ) {
+                        Text("Allow $domain for 30 min")
+                    }
+                }
             }
         },
     )

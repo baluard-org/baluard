@@ -21,6 +21,14 @@ pub const REQUEST_MAX_DEADLINE_MS: u64 = 60_000;
 pub const REQUEST_MAX_PENDING: usize = 3;
 /// Terminal request ids remembered per pairing, oldest evicted.
 pub const REQUEST_ID_CACHE_MAX: usize = 256;
+/// Site grant absolute lifetime: 30 minutes (decision 5b A).
+pub const SITE_GRANT_MAX_AGE_MS: u64 = 30 * 60 * 1000;
+/// Site grant idle timeout: 10 minutes (decision 5b A).
+pub const SITE_GRANT_IDLE_MS: u64 = 10 * 60 * 1000;
+/// Maximum reads per site grant (decision 5b A).
+pub const SITE_GRANT_MAX_READS: u32 = 20;
+/// Maximum concurrent site grants per pairing (decision 5b A).
+pub const SITE_GRANT_MAX_COUNT: usize = 3;
 
 /// Consent class of a bridge action on the tether channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,10 +334,31 @@ pub struct PendingRequest {
     pub origin: Option<String>,
     pub payload: Option<Vec<u8>>,
     pub cipher_id: Option<String>,
+    pub grant_domain: Option<String>,
+}
+
+/// Ephemeral in-memory site grant (ADR 0114 decision 5b A).
+/// Keyed by `(domain, class)` per pairing; never persisted to disk.
+#[derive(Debug, Clone)]
+struct SiteGrant {
+    domain: String,
+    class: ActionClass,
+    created_ms: u64,
+    last_used_ms: u64,
+    reads: u32,
+}
+
+impl SiteGrant {
+    fn is_valid(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.created_ms) <= SITE_GRANT_MAX_AGE_MS
+            && now_ms.saturating_sub(self.last_used_ms) <= SITE_GRANT_IDLE_MS
+            && self.reads < SITE_GRANT_MAX_READS
+    }
 }
 
 /// The pairing-level request FSM: single-use ids, bounded pending
-/// slots, terminal-state memory, fill bundle, and deny escalation.
+/// slots, terminal-state memory, fill bundle, site grants, and deny
+/// escalation.
 #[derive(Debug, Default)]
 pub struct RequestGate {
     pending: Vec<PendingRequest>,
@@ -337,6 +366,7 @@ pub struct RequestGate {
     counters: PairingCounters,
     epoch: u64,
     fill_bundle: Option<(String, u64)>,
+    grants: Vec<SiteGrant>,
     deny_stamps_ms: Vec<u64>,
     /// Wave 3's consent surface sets this; until then no pending slot
     /// is ever taken, so a quiet phone cannot throttle itself out.
@@ -356,14 +386,80 @@ impl RequestGate {
         self.epoch
     }
 
-    /// Bumps the session epoch and cancels all pending prompts from
-    /// previous sessions so an old prompt can never be answered late.
+    /// Bumps the session epoch, cancels all pending prompts from
+    /// previous sessions, and clears in-memory site grants.
     pub fn bump_epoch(&mut self) {
         self.epoch = self.epoch.saturating_add(1);
         let cancelled: Vec<[u8; 16]> = self.pending.drain(..).map(|p| p.id).collect();
         for id in cancelled {
             self.remember(&id, RequestStatus::Expired);
         }
+        self.clear_grants();
+    }
+
+    /// Clears all in-memory site grants (called on lock, pause,
+    /// revoke, service stop, or session close).
+    pub fn clear_grants(&mut self) {
+        self.grants.clear();
+    }
+
+    /// Grants `(domain, class)` for 30 min / 10 min idle / 20 reads,
+    /// capped at 3 concurrent grants per pairing (oldest-used evicted).
+    pub fn grant_site(&mut self, domain: &str, class: ActionClass, now_ms: u64) {
+        if !matches!(class, ActionClass::Secret | ActionClass::Totp) {
+            return;
+        }
+        let domain = domain.trim().to_ascii_lowercase();
+        if domain.is_empty() {
+            return;
+        }
+        self.grants.retain(|g| g.is_valid(now_ms));
+        self.grants
+            .retain(|g| !(g.domain == domain && g.class == class));
+        if self.grants.len() >= SITE_GRANT_MAX_COUNT
+            && let Some((idx, _)) = self
+                .grants
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, g)| g.last_used_ms)
+        {
+            self.grants.remove(idx);
+        }
+        self.grants.push(SiteGrant {
+            domain,
+            class,
+            created_ms: now_ms,
+            last_used_ms: now_ms,
+            reads: 0,
+        });
+    }
+
+    fn consume_site_grant(&mut self, domain: &str, class: ActionClass, now_ms: u64) -> bool {
+        if !matches!(class, ActionClass::Secret | ActionClass::Totp) {
+            return false;
+        }
+        let domain = domain.trim().to_ascii_lowercase();
+        self.grants.retain(|g| g.is_valid(now_ms));
+        let Some(pos) = self
+            .grants
+            .iter()
+            .position(|g| g.domain == domain && g.class == class)
+        else {
+            return false;
+        };
+        let g = &mut self.grants[pos];
+        g.reads += 1;
+        g.last_used_ms = now_ms;
+        if g.reads >= SITE_GRANT_MAX_READS {
+            self.grants.remove(pos);
+        }
+        true
+    }
+
+    /// Number of currently valid site grants (sweeps expired ones).
+    pub fn grant_count(&mut self, now_ms: u64) -> usize {
+        self.grants.retain(|g| g.is_valid(now_ms));
+        self.grants.len()
     }
 
     /// Arms a 120 s fill-bundle allowance for `cipher_id` after a
@@ -387,7 +483,7 @@ impl RequestGate {
 
     /// Classifies and admits one request.
     pub fn admit(&mut self, req: &RequestEnvelope, now_ms: u64) -> GateDecision {
-        self.admit_with_cipher(req, None, now_ms)
+        self.admit_with_context(req, None, None, now_ms)
     }
 
     /// Classifies and admits one request, using `cipher_id` (when known)
@@ -396,6 +492,19 @@ impl RequestGate {
         &mut self,
         req: &RequestEnvelope,
         cipher_id: Option<&str>,
+        now_ms: u64,
+    ) -> GateDecision {
+        self.admit_with_context(req, cipher_id, None, now_ms)
+    }
+
+    /// Classifies and admits one request with optional `cipher_id` (for
+    /// fill-bundle matching) and verified `grant_domain` (for site-grant
+    /// matching and offering).
+    pub fn admit_with_context(
+        &mut self,
+        req: &RequestEnvelope,
+        cipher_id: Option<&str>,
+        grant_domain: Option<&str>,
         now_ms: u64,
     ) -> GateDecision {
         if let Some((_, st)) = self.seen.iter().find(|(id, _)| id == &req.id) {
@@ -412,6 +521,7 @@ impl RequestGate {
             return self.reject(req.id, RequestStatus::Bad);
         };
         if self.counters.state() != PairingState::Active {
+            self.clear_grants();
             return self.reject(req.id, RequestStatus::Blocked);
         }
         if req.ts_ms.abs_diff(now_ms) > crate::params::TIMESTAMP_SKEW_MS {
@@ -456,6 +566,15 @@ impl RequestGate {
                 {
                     return GateDecision::AutoApproved { class };
                 }
+                let grant_domain_norm = grant_domain
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase);
+                if let Some(ref dom) = grant_domain_norm
+                    && self.consume_site_grant(dom, class, now_ms)
+                {
+                    return GateDecision::AutoApproved { class };
+                }
                 if self.pending.len() >= REQUEST_MAX_PENDING {
                     return self.reject(req.id, RequestStatus::Throttled);
                 }
@@ -468,6 +587,7 @@ impl RequestGate {
                     origin: req.origin.clone(),
                     payload: req.payload.clone(),
                     cipher_id: cipher_id.map(str::to_string),
+                    grant_domain: grant_domain_norm,
                 });
                 GateDecision::NeedConsent { class }
             }
@@ -490,9 +610,12 @@ impl RequestGate {
     }
 
     /// Wave 3: enables the pending-slot path so consent classes come
-    /// back as [`GateDecision::NeedConsent`].
+    /// back as [`GateDecision::NeedConsent`]. Disabling clears grants.
     pub fn set_consent_active(&mut self, active: bool) {
         self.consent_active = active;
+        if !active {
+            self.clear_grants();
+        }
     }
 
     /// Resolves a pending slot with a terminal status (wave 3: the
@@ -536,6 +659,7 @@ impl RequestGate {
             self.deny_stamps_ms.push(now_ms);
             if self.deny_stamps_ms.len() >= DENY_PAUSE_COUNT {
                 self.counters.pause();
+                self.clear_grants();
             }
             RequestStatus::Denied
         };
@@ -879,5 +1003,144 @@ mod tests {
         assert_eq!(out_id, id);
         assert_eq!(st, RequestStatus::Ok);
         assert_eq!(payload.as_deref(), Some(&br#"{"code":"123456"}"#[..]));
+    }
+
+    #[test]
+    fn site_grant_covers_matching_domain_and_class_only() {
+        let mut gate = RequestGate::default();
+        gate.set_consent_active(true);
+        gate.grant_site("Example.COM", ActionClass::Secret, 10_000);
+
+        // Matching domain + class auto-approves.
+        let mut e1 = env("vault.get", 11_000);
+        e1.id = [40u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e1, Some("c1"), Some("example.com"), 11_000),
+            GateDecision::AutoApproved {
+                class: ActionClass::Secret
+            }
+        );
+
+        // Different class (Totp) still needs consent.
+        let mut e2 = env("cipher.totp_code", 12_000);
+        e2.id = [41u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e2, Some("c1"), Some("example.com"), 12_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Totp
+            }
+        );
+
+        // Different domain still needs consent.
+        let mut e3 = env("vault.get", 13_000);
+        e3.id = [42u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e3, Some("c1"), Some("other.com"), 13_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+
+        // URL-less request (grant_domain = None) never rides a grant.
+        let mut e4 = env("vault.get", 14_000);
+        e4.id = [43u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e4, Some("c1"), None, 14_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+    }
+
+    #[test]
+    fn site_grant_respects_idle_absolute_and_read_caps() {
+        let mut gate = RequestGate::default();
+        gate.set_consent_active(true);
+
+        // 20-read cap: 20 reads succeed, 21st needs consent.
+        gate.grant_site("a.com", ActionClass::Secret, 10_000);
+        for i in 0..20u8 {
+            let mut e = env("vault.get", 10_000 + u64::from(i) * 100);
+            e.id = [50 + i; 16];
+            assert_eq!(
+                gate.admit_with_context(&e, Some("c1"), Some("a.com"), 10_000 + u64::from(i) * 100),
+                GateDecision::AutoApproved {
+                    class: ActionClass::Secret
+                }
+            );
+        }
+        let mut e21 = env("vault.get", 15_000);
+        e21.id = [80u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e21, Some("c1"), Some("a.com"), 15_000),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+
+        // 10 min idle cap.
+        gate.grant_site("b.com", ActionClass::Secret, 20_000);
+        let mut e_idle = env("vault.get", 20_000 + SITE_GRANT_IDLE_MS + 1);
+        e_idle.id = [81u8; 16];
+        assert_eq!(
+            gate.admit_with_context(
+                &e_idle,
+                Some("c1"),
+                Some("b.com"),
+                20_000 + SITE_GRANT_IDLE_MS + 1
+            ),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+
+        // 30 min absolute cap even when kept warm every 5 min.
+        gate.grant_site("c.com", ActionClass::Secret, 100_000);
+        for step in 1..=5u64 {
+            let t = 100_000 + step * (5 * 60 * 1000);
+            let mut e = env("vault.get", t);
+            e.id = [90 + step as u8; 16];
+            assert_eq!(
+                gate.admit_with_context(&e, Some("c1"), Some("c.com"), t),
+                GateDecision::AutoApproved {
+                    class: ActionClass::Secret
+                }
+            );
+        }
+        let t_past = 100_000 + SITE_GRANT_MAX_AGE_MS + 1;
+        let mut e_abs = env("vault.get", t_past);
+        e_abs.id = [99u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e_abs, Some("c1"), Some("c.com"), t_past),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+    }
+
+    #[test]
+    fn site_grant_caps_at_three_and_clears_on_epoch() {
+        let mut gate = RequestGate::default();
+        gate.set_consent_active(true);
+        gate.grant_site("one.com", ActionClass::Secret, 1_000);
+        gate.grant_site("two.com", ActionClass::Secret, 2_000);
+        gate.grant_site("three.com", ActionClass::Secret, 3_000);
+        assert_eq!(gate.grant_count(3_000), 3);
+
+        // 4th grant evicts least-recently-used ("one.com").
+        gate.grant_site("four.com", ActionClass::Secret, 4_000);
+        assert_eq!(gate.grant_count(4_000), 3);
+
+        let mut e_one = env("vault.get", 4_100);
+        e_one.id = [100u8; 16];
+        assert_eq!(
+            gate.admit_with_context(&e_one, Some("c1"), Some("one.com"), 4_100),
+            GateDecision::NeedConsent {
+                class: ActionClass::Secret
+            }
+        );
+
+        gate.bump_epoch();
+        assert_eq!(gate.grant_count(4_200), 0);
     }
 }

@@ -77,6 +77,7 @@ pub struct MobileConsentPrompt {
     pub entry_username: Option<String>,
     pub entry_domain: Option<String>,
     pub claimed_origin: Option<String>,
+    pub grant_domain: Option<String>,
     pub ts_ms: u64,
 }
 
@@ -438,10 +439,21 @@ impl MobileTether {
     }
 
     /// Attaches or clears the active unlocked [`MobileVault`] for
-    /// tethered request dispatch.
+    /// tethered request dispatch. Clearing drops all in-memory grants.
     pub fn set_active_vault(&self, vault: Option<Arc<MobileVault>>) -> Result<(), TetherError> {
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        if vault.is_none() {
+            st.gate.clear_grants();
+        }
         st.vault = vault;
+        Ok(())
+    }
+
+    /// Clears all ephemeral in-memory site grants (called on lock,
+    /// service stop, or session close).
+    pub fn clear_site_grants(&self) -> Result<(), TetherError> {
+        let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+        st.gate.clear_grants();
         Ok(())
     }
 
@@ -499,14 +511,50 @@ impl MobileTether {
                 None => false,
             };
             if !unlocked {
+                if let Ok(mut st) = self.st.lock() {
+                    st.gate.clear_grants();
+                }
                 let reply = encode_reply(&req.id, RequestStatus::Locked);
                 return Ok(reply_only(self.session_seal(reply)?));
             }
         }
 
+        // Origin binding for secret/TOTP reads that carry a page URL
+        // (bridge_policy.rs:395-411). Only origin-bound requests carry
+        // a grant_domain; URL-less requests never ride or create a grant.
+        let mut grant_domain: Option<String> = None;
+        if matches!(
+            baluard_tether::request::action_class(&req.action),
+            Some(ActionClass::Secret | ActionClass::Totp)
+        ) && let Some(page_url) = req_json
+            .as_ref()
+            .and_then(|v| v.get("url"))
+            .and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some(cid) = cipher_id.as_deref() else {
+                let reply = encode_reply(&req.id, RequestStatus::Bad);
+                return Ok(reply_only(self.session_seal(reply)?));
+            };
+            let v = vault.as_ref().ok_or_else(|| failed("locked"))?;
+            let matched = v
+                .state
+                .ciphers()
+                .cipher_matches_uri(cid, page_url)
+                .await
+                .unwrap_or(false);
+            if !matched {
+                let reply = encode_reply(&req.id, RequestStatus::Blocked);
+                return Ok(reply_only(self.session_seal(reply)?));
+            }
+            grant_domain = baluard_core::types::web_uri_registrable(page_url);
+        }
+
         let decision = {
             let mut st = self.st.lock().map_err(|_| failed("lock"))?;
-            st.gate.admit_with_cipher(&req, cipher_id.as_deref(), now_ms)
+            st.gate
+                .admit_with_context(&req, cipher_id.as_deref(), grant_domain.as_deref(), now_ms)
         };
 
         match decision {
@@ -639,6 +687,7 @@ impl MobileTether {
                         entry_username: meta.1,
                         entry_domain: meta.2,
                         claimed_origin: req.origin,
+                        grant_domain,
                         ts_ms: req.ts_ms,
                     }),
                 })
@@ -647,11 +696,13 @@ impl MobileTether {
     }
 
     /// Resolves a pending consent prompt after a human tap (or expiry)
-    /// and returns the sealed terminal reply.
+    /// and returns the sealed terminal reply. When `grant_site` is true
+    /// and the request was origin-bound, grants the site for 30 min.
     pub async fn consent_resolve(
         &self,
         req_id: Vec<u8>,
         approved: bool,
+        grant_site: bool,
         now_ms: u64,
     ) -> Result<Vec<u8>, TetherError> {
         let id: [u8; 16] = req_id.try_into().map_err(|_| failed("id len"))?;
@@ -667,9 +718,15 @@ impl MobileTether {
             return self.session_seal(encode_reply(&id, status));
         }
         let Some(vault) = vault else {
+            if let Ok(mut st) = self.st.lock() {
+                st.gate.clear_grants();
+            }
             return self.session_seal(encode_reply(&id, RequestStatus::Locked));
         };
         if !vault.state.is_unlocked().await {
+            if let Ok(mut st) = self.st.lock() {
+                st.gate.clear_grants();
+            }
             return self.session_seal(encode_reply(&id, RequestStatus::Locked));
         }
         let charge = {
@@ -701,6 +758,10 @@ impl MobileTether {
                     let mut st = self.st.lock().map_err(|_| failed("lock"))?;
                     st.gate.arm_fill_bundle(cid, now_ms);
                 }
+                if grant_site && let Some(dom) = pending.grant_domain {
+                    let mut st = self.st.lock().map_err(|_| failed("lock"))?;
+                    st.gate.grant_site(&dom, pending.class, now_ms);
+                }
                 self.session_seal(encode_reply_with_payload(
                     &id,
                     RequestStatus::Ok,
@@ -715,6 +776,7 @@ impl MobileTether {
     pub fn revoke_pairing(&self) -> Result<(), TetherError> {
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
         st.gate.counters_mut().revoke();
+        st.gate.clear_grants();
         st.session = None;
         Ok(())
     }
@@ -1231,7 +1293,7 @@ mod tests {
             .unwrap();
 
         let (phone, mut ext, pin, ext_ident) = paired_pair();
-        phone.set_active_vault(Some(vault)).unwrap();
+        phone.set_active_vault(Some(vault.clone())).unwrap();
         let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
 
         let seal_req = |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
@@ -1294,7 +1356,7 @@ mod tests {
         assert_eq!(pst, RequestStatus::Pending);
 
         let ok_sealed = phone
-            .consent_resolve(prompt.req_id, true, SESSION_NOW + 400)
+            .consent_resolve(prompt.req_id, true, false, SESSION_NOW + 400)
             .await
             .unwrap();
         let n = ext_transport.read_message(&ok_sealed, &mut buf).unwrap();
@@ -1302,5 +1364,63 @@ mod tests {
         assert_eq!(ost, RequestStatus::Ok);
         let secret_json = String::from_utf8(opayload.unwrap()).unwrap();
         assert!(secret_json.contains("s3cr3t-password"));
+
+        // 3. Origin-bound vault.get with grant_site=true grants example.com.
+        let bound_payload = serde_json::json!({
+            "id": cipher_id,
+            "url": "https://example.com/login"
+        })
+        .to_string();
+        let f3 = seal_req(&mut ext_transport, [3u8; 16], "vault.get", bound_payload.as_bytes());
+        let r3 = phone.session_inbound(f3, SESSION_NOW + 500).await.unwrap();
+        assert!(r3.need_consent);
+        let p3 = r3.prompt.unwrap();
+        assert_eq!(p3.grant_domain.as_deref(), Some("example.com"));
+        ext_transport.read_message(&r3.sealed, &mut buf).unwrap();
+        let r3_resolved = phone
+            .consent_resolve(p3.req_id, true, true, SESSION_NOW + 600)
+            .await
+            .unwrap();
+        ext_transport.read_message(&r3_resolved, &mut buf).unwrap();
+
+        // Next origin-bound vault.get on app.example.com auto-approves.
+        let bound2_payload = serde_json::json!({
+            "id": cipher_id,
+            "url": "https://app.example.com/settings"
+        })
+        .to_string();
+        let f4 = seal_req(&mut ext_transport, [4u8; 16], "vault.get", bound2_payload.as_bytes());
+        let r4 = phone.session_inbound(f4, SESSION_NOW + 700).await.unwrap();
+        assert!(!r4.need_consent);
+        let n = ext_transport.read_message(&r4.sealed, &mut buf).unwrap();
+        let (_, st4, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(st4, RequestStatus::Ok);
+
+        // URL-less vault.get never rides the grant.
+        let f5 = seal_req(&mut ext_transport, [5u8; 16], "vault.get", get_payload.as_bytes());
+        let r5 = phone.session_inbound(f5, SESSION_NOW + 800).await.unwrap();
+        assert!(r5.need_consent);
+        assert!(r5.prompt.unwrap().grant_domain.is_none());
+        ext_transport.read_message(&r5.sealed, &mut buf).unwrap();
+
+        // Mismatched page URL is blocked by origin binding.
+        let evil_payload = serde_json::json!({
+            "id": cipher_id,
+            "url": "https://evil.example.org/login"
+        })
+        .to_string();
+        let f6 = seal_req(&mut ext_transport, [6u8; 16], "vault.get", evil_payload.as_bytes());
+        let r6 = phone.session_inbound(f6, SESSION_NOW + 900).await.unwrap();
+        assert!(!r6.need_consent);
+        let n = ext_transport.read_message(&r6.sealed, &mut buf).unwrap();
+        let (_, st6, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
+        assert_eq!(st6, RequestStatus::Blocked);
+
+        // Clearing active vault (lock) wipes all grants.
+        phone.set_active_vault(None).unwrap();
+        phone.set_active_vault(Some(vault)).unwrap();
+        let f7 = seal_req(&mut ext_transport, [7u8; 16], "vault.get", bound_payload.as_bytes());
+        let r7 = phone.session_inbound(f7, SESSION_NOW + 1_000).await.unwrap();
+        assert!(r7.need_consent);
     }
 }
