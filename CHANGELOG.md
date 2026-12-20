@@ -4,6 +4,12 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.21.2 - 2026-12-20
+
+- Mobile: replaced the duplicated entry title in the detail top bar with a localized "Viewing entry" label, auto-sized long header card names to stay on one line, and ellipsized default top bar titles.
+- Mobile: kept the Android predictive back exit animation visible behind the exiting card, hid the floating entry edit footer while the keyboard is open (keeping errors visible above the keyboard), and aligned top bar trailing icons with the content margin.
+- Desktop: added a clickable `https://baluard.app` project link in About (native macOS About panel and Settings -> About on Windows, Linux, and macOS), animated switching between open entries in the detail pane, and added the entry count badge to the No folder row.
+
 ## 0.21.1 - 2026-12-19
 
 - Mobile: pinned Delete, Cancel, and Save to a floating bottom bar on the entry edit screen with inline errors displayed above the buttons, added inline New folder creation in the Folder dropdown, and aligned section header trailing actions with the title.
