@@ -199,10 +199,12 @@ internal fun <T> PredictiveNavHost(
                 val dragging = gestureState as? NavGestureState.Dragging
                 if (dragging != null && dragging.from == targetState) {
                     val p = currentProgress()
-                    isActivelyDragging = false
-                    scope.launch { predictiveProgress.snapTo(p) }
-                    // Hold the scale/corner transform while AnimatedContent slides
-                    // the exiting card off-screen to the right.
+                    // Keep activeDragProgress until snapTo finishes so the exiting
+                    // card does not flash back to full scale for one frame.
+                    scope.launch {
+                        predictiveProgress.snapTo(p)
+                        isActivelyDragging = false
+                    }
                     gestureState = NavGestureState.Committing(
                         from = dragging.from,
                         destination = dragging.destination,
@@ -316,9 +318,13 @@ internal fun <T> PredictiveNavHost(
                 when (resolveNavTransitionKind(gestureState, initialState, forward)) {
                     NavTransitionKind.IosSwipePop -> EnterTransition.None togetherWith ExitTransition.None
                     NavTransitionKind.AndroidPredictivePop -> {
-                        EnterTransition.None.togetherWith(
-                            slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } +
+                        // Draw destination behind the exiting card; default zIndex 0f
+                        // places the opaque EnterTransition.None on top and hides the exit.
+                        ContentTransform(
+                            targetContentEnter = EnterTransition.None,
+                            initialContentExit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it } +
                                 fadeOut(tween(220, easing = FastOutLinearInEasing)),
+                            targetContentZIndex = -1f,
                         )
                     }
                     NavTransitionKind.Push, NavTransitionKind.Pop -> {
