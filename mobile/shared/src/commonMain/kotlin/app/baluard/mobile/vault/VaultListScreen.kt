@@ -176,6 +176,8 @@ fun EntryListScreen(
                         phase = syncPhase,
                         onClick = onSyncClick,
                         pending = pending,
+                        // Align with 16.dp content margin: TopAppBar adds 4.dp and SyncIconButton adds 3.dp.
+                        modifier = Modifier.padding(end = 9.dp),
                     )
                 },
             )

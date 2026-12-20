@@ -358,9 +358,12 @@ fun VaultHomeScreen(
                         modifier = Modifier.testTag(E2eTags.HOME_SETTINGS),
                     )
                     TopBarActionIcon(
-                    Icons.Default.Lock, t("vault.lockVault"), onLock,
-                    modifier = Modifier.testTag(E2eTags.LIST_LOCK),
-                )
+                        Icons.Default.Lock, t("vault.lockVault"), onLock,
+                        modifier = Modifier
+                            .testTag(E2eTags.LIST_LOCK)
+                            // Align with 16.dp content margin: TopAppBar adds 4.dp and TopBarActionIcon adds 3.dp.
+                            .padding(end = 9.dp),
+                    )
                 },
             )
         },
