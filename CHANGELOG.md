@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.21.3 - 2026-12-20
+
+- Mobile (Android): switched `MainActivity` to `adjustResize` to remove the blank gap above the keyboard on the entry edit screen, and added `imePadding` (plus scrolling on unlock) across non-`Scaffold` form screens so focused fields remain reachable.
+- Mobile: fixed the autosync status icon blinking between the checkmark and refresh states after a successful background push, and cleared pending push state when switching vaults.
+
 ## 0.21.2 - 2026-12-20
 
 - Mobile: replaced the duplicated entry title in the detail top bar with a localized "Viewing entry" label, auto-sized long header card names to stay on one line, and ellipsized default top bar titles.
