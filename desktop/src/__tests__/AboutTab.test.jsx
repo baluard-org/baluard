@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup } from "@solidjs/testing-library";
 
-const { updaterStatus, invoke, daemonMock, slugSignal } = await vi.hoisted(async () => {
+const { updaterStatus, invoke, daemonMock, slugSignal, openUrlMock } = await vi.hoisted(async () => {
   const solid = await import("solid-js");
   const [slug, _setSlug] = solid.createSignal("personal");
   return {
@@ -9,8 +9,13 @@ const { updaterStatus, invoke, daemonMock, slugSignal } = await vi.hoisted(async
     invoke: vi.fn(),
     daemonMock: vi.fn(),
     slugSignal: slug,
+    openUrlMock: vi.fn().mockResolvedValue(undefined),
   };
 });
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: (...a) => openUrlMock(...a),
+}));
 
 vi.mock("../lib/update.js", () => ({
   updaterStatus: (...a) => updaterStatus(...a),
@@ -37,6 +42,8 @@ describe("AboutTab", () => {
     updaterStatus.mockReset();
     invoke.mockReset();
     daemonMock.mockReset();
+    openUrlMock.mockReset();
+    openUrlMock.mockResolvedValue(undefined);
     daemonMock.mockResolvedValue(JSON.stringify({ verdict: "up_to_date", hasRemote: false }));
   });
   afterEach(() => cleanup());
@@ -86,5 +93,15 @@ describe("AboutTab", () => {
     await screen.findByText("settings.aboutAdvanced");
     expect(screen.getByText("diag.title")).toBeTruthy();
     await vi.waitFor(() => expect(daemonMock).toHaveBeenCalledWith("sync.diagnostics", "", "personal"));
+  });
+
+  it("renders a clickable project URL link", async () => {
+    updaterStatus.mockResolvedValue({ version: "0.5.2" });
+    invoke.mockResolvedValue({ version: "0.7.4", expected: "0.7.4", matches: true });
+    render(() => <AboutTab />);
+    const link = await screen.findByRole("link", { name: "https://baluard.app" });
+    expect(link.getAttribute("href")).toBe("https://baluard.app");
+    link.click();
+    expect(openUrlMock).toHaveBeenCalledWith("https://baluard.app");
   });
 });

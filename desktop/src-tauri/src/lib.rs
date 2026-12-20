@@ -13,7 +13,7 @@ use std::time::Duration;
 #[cfg(not(target_os = "linux"))]
 use tauri::menu::MenuBuilder;
 #[cfg(target_os = "macos")]
-use tauri::menu::{AboutMetadata, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{MenuItemBuilder, SubmenuBuilder};
 #[cfg(not(target_os = "linux"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
@@ -1318,6 +1318,71 @@ fn restore_dock(app: &AppHandle) {
     let _ = app.set_dock_visibility(true);
 }
 
+#[cfg(target_os = "macos")]
+fn show_macos_about_panel(app: &AppHandle) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
+        NSAboutPanelOptionCredits, NSAboutPanelOptionKey, NSApplication, NSLinkAttributeName,
+        NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
+    };
+    use objc2_foundation::{NSAttributedString, NSDictionary, NSString, NSURL};
+
+    const PROJECT_URL: &str = "https://baluard.app";
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+
+    let pkg_info = app.package_info();
+    let config = app.config();
+
+    let mut keys: Vec<&NSAboutPanelOptionKey> = Vec::new();
+    let mut objects: Vec<Retained<AnyObject>> = Vec::new();
+
+    keys.push(unsafe { NSAboutPanelOptionApplicationName });
+    objects.push(Retained::into_super(Retained::into_super(
+        NSString::from_str(&pkg_info.name),
+    )));
+
+    keys.push(unsafe { NSAboutPanelOptionApplicationVersion });
+    objects.push(Retained::into_super(Retained::into_super(
+        NSString::from_str(&pkg_info.version.to_string()),
+    )));
+
+    let copyright_key = NSString::from_str("Copyright");
+    if let Some(copyright) = config.bundle.copyright.as_deref() {
+        keys.push(&copyright_key);
+        objects.push(Retained::into_super(Retained::into_super(
+            NSString::from_str(copyright),
+        )));
+    }
+
+    let url_str = NSString::from_str(PROJECT_URL);
+    if let Some(url) = NSURL::URLWithString(&url_str) {
+        let paragraph = NSMutableParagraphStyle::new();
+        paragraph.setAlignment(NSTextAlignment::Center);
+
+        let attr_keys = unsafe { [NSLinkAttributeName, NSParagraphStyleAttributeName] };
+        let attr_values: Vec<Retained<AnyObject>> = vec![
+            Retained::into_super(Retained::into_super(url)),
+            Retained::into_super(Retained::into_super(Retained::into_super(paragraph))),
+        ];
+        let attrs = NSDictionary::from_retained_objects(&attr_keys, &attr_values);
+        let credits = unsafe { NSAttributedString::new_with_attributes(&url_str, &attrs) };
+
+        keys.push(unsafe { NSAboutPanelOptionCredits });
+        objects.push(Retained::into_super(Retained::into_super(credits)));
+    }
+
+    let options = NSDictionary::from_retained_objects(&keys, &objects);
+    unsafe {
+        NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanelWithOptions(&options);
+    }
+}
+
 /// Whether a functioning tray exists to hide to. None (no state yet, or the
 /// ksni service never registered) reads as offline: minimize is always a
 /// safe landing, hide is not.
@@ -2411,6 +2476,10 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_menu_event(|app, event| {
             match event.id().as_ref() {
+                #[cfg(target_os = "macos")]
+                "about-baluard" => {
+                    show_macos_about_panel(app);
+                }
                 "check-updates" => {
                     let _ = app.emit("menu:check-updates", ());
                 }
@@ -2613,14 +2682,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 let pkg_info = app.package_info();
-                let config = app.config();
-                let about_metadata = AboutMetadata {
-                    name: Some(pkg_info.name.clone()),
-                    version: Some(pkg_info.version.to_string()),
-                    copyright: config.bundle.copyright.clone(),
-                    authors: config.bundle.publisher.clone().map(|p| vec![p]),
-                    ..Default::default()
-                };
+                // Custom item instead of predefined about: muda ignores AboutMetadata::website
+                // on macOS and passes credits as plain text without NSLinkAttributeName.
+                let about = MenuItemBuilder::with_id("about-baluard", format!("About {}", pkg_info.name))
+                    .build(app)?;
 
                 let check_updates = MenuItemBuilder::with_id("check-updates", "Check for Updates...")
                     .build(app)?;
@@ -2629,7 +2694,8 @@ pub fn run() {
                     .build(app)?;
 
                 let app_menu = SubmenuBuilder::new(app, &pkg_info.name)
-                    .about(Some(about_metadata))
+                    .item(&about)
+                    .separator()
                     .item(&check_updates)
                     .separator()
                     .item(&settings)

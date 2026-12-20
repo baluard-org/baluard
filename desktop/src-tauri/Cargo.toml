@@ -4,6 +4,7 @@ version = "0.21.1"
 description = "Baluard desktop app"
 authors = ["EstebanForge"]
 license = "GPL-3.0-or-later"
+homepage = "https://baluard.app"
 repository = "https://github.com/baluard-org/baluard"
 edition = "2024"
 
@@ -79,8 +80,21 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSString", "NSData"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSApplication",
+    "NSAttributedString",
+    "NSParagraphStyle",
+    "NSPasteboard",
+    "NSText",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "NSAttributedString",
+    "NSData",
+    "NSDictionary",
+    "NSString",
+    "NSURL",
+] }
 
 # Linux tray: pure-Rust SNI over DBus. tauri's own tray is pinned to
 # tray-icon 0.24 whose only Linux backend is the deprecated libayatana

@@ -2,6 +2,7 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n/index.jsx";
 import { updaterStatus } from "../lib/update.js";
+import ExternalLink from "./ExternalLink.jsx";
 import IconInfo from "./IconInfo.jsx";
 import VaultDiagnostics from "./VaultDiagnostics.jsx";
 
@@ -56,6 +57,12 @@ export default function AboutTab() {
               </p>
             </Show>
             <p class="text-sm text-[var(--color-muted)] truncate">{t("settings.aboutSubtitle")}</p>
+            <ExternalLink
+              href="https://baluard.app"
+              class="inline-block mt-1 text-xs font-medium text-[var(--color-primary-strong)] hover:underline"
+            >
+              https://baluard.app
+            </ExternalLink>
           </div>
         </div>
       </div>
