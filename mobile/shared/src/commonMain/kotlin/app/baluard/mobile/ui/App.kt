@@ -394,6 +394,8 @@ fun App(
                     homeSyncPhase = SyncPhase.Idle
                     listSyncPhase = SyncPhase.Idle
                     pushPending = false
+                    pushInFlight = false
+                    pendingBaselineSync = null
                     // A cleanup gate armed for the outgoing vault must
                     // never act on the new one; the keyed effect below
                     // re-evaluates against the fresh vault.
@@ -416,6 +418,8 @@ fun App(
                     homeSyncPhase = SyncPhase.Idle
                     listSyncPhase = SyncPhase.Idle
                     pushPending = false
+                    pushInFlight = false
+                    pendingBaselineSync = null
                 }
             }
         }
@@ -708,6 +712,7 @@ fun App(
                     PendingPushAction.Keep -> Unit
                     PendingPushAction.Success -> {
                         pushPending = false
+                        pushInFlight = false
                         scope.launch { flashPushResult(true, { homeSyncPhase = it }, { homeSyncPhase }) }
                         scope.launch { flashPushResult(true, { listSyncPhase = it }, { listSyncPhase }) }
                     }
