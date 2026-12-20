@@ -1,10 +1,17 @@
 package app.baluard.mobile.edit
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +19,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +70,7 @@ import app.baluard.mobile.ui.components.BaluardTopBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,6 +88,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -169,16 +182,33 @@ fun EditCipherScreen(
             )
         },
     ) { padding ->
+        val density = LocalDensity.current
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val imeInsets = WindowInsets.ime
+        val imeVisible by remember(density, imeInsets) {
+            derivedStateOf { imeInsets.getBottom(density) > 0 }
+        }
+        val scrollBottomPadding by animateDpAsState(targetValue = if (imeVisible) 16.dp else 120.dp)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = scrollBottomPadding),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
             // Category / Type Selector Card
@@ -619,115 +649,130 @@ fun EditCipherScreen(
                     .fillMaxWidth()
                     .imePadding(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    MaterialTheme.colorScheme.background,
-                                ),
-                            ),
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.background)
-                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    error?.let {
-                        Text(
-                            text = it,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    viewModel.loadError?.let {
-                        Text(
-                            text = it,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                val hasError = error != null || viewModel.loadError != null
+                if (hasError) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (imeVisible) 8.dp else 0.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (cipherId != null) {
-                            val deleteEnabled = !saving && !deleting && viewModel.loadError == null
-                            val dangerColor = MaterialTheme.colorScheme.error
-                            Surface(
-                                onClick = { confirmDelete = true },
-                                enabled = deleteEnabled,
-                                shape = RoundedCornerShape(12.dp),
-                                color = dangerColor.copy(alpha = if (deleteEnabled) 0.12f else 0.05f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    dangerColor.copy(alpha = if (deleteEnabled) 0.28f else 0.12f),
-                                ),
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .testTag(E2eTags.EDIT_DELETE),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = t("detail.delete"),
-                                        tint = dangerColor.copy(alpha = if (deleteEnabled) 1f else 0.38f),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        Button(
-                            onClick = onCancelled,
-                            enabled = !saving && !deleting,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f),
-                                disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                        ) {
+                        error?.let {
                             Text(
-                                text = t("common.cancel"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
+                                text = it,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
                             )
                         }
+                        viewModel.loadError?.let {
+                            Text(
+                                text = it,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
 
-                        BaluardPrimaryButton(
+                AnimatedVisibility(
+                    visible = !imeVisible,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag(E2eTags.EDIT_SAVE),
-                            text = if (saving) t("common.saving") else t("common.save"),
-                            onClick = {
-                                saving = true
-                                error = null
-                                scope.launch {
-                                    viewModel.save(vault)
-                                        .onSuccess { saving = false; onSaved() }
-                                        .onFailure {
-                                            saving = false
-                                            error = it.message?.removePrefix("detail=") ?: it.message
-                                        }
-                                }
-                            },
-                            // A failed load leaves an empty form; saving would overwrite
-                            // the entry with blank data.
-                            enabled = form.name.isNotBlank() && viewModel.loadError == null && !deleting,
-                            loading = saving,
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            MaterialTheme.colorScheme.background,
+                                        ),
+                                    ),
+                                ),
                         )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.background)
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (cipherId != null) {
+                                val deleteEnabled = !saving && !deleting && viewModel.loadError == null
+                                val dangerColor = MaterialTheme.colorScheme.error
+                                Surface(
+                                    onClick = { confirmDelete = true },
+                                    enabled = deleteEnabled,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = dangerColor.copy(alpha = if (deleteEnabled) 0.12f else 0.05f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        dangerColor.copy(alpha = if (deleteEnabled) 0.28f else 0.12f),
+                                    ),
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .testTag(E2eTags.EDIT_DELETE),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = t("detail.delete"),
+                                            tint = dangerColor.copy(alpha = if (deleteEnabled) 1f else 0.38f),
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = onCancelled,
+                                enabled = !saving && !deleting,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f),
+                                    disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp),
+                            ) {
+                                Text(
+                                    text = t("common.cancel"),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                )
+                            }
+
+                            BaluardPrimaryButton(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag(E2eTags.EDIT_SAVE),
+                                text = if (saving) t("common.saving") else t("common.save"),
+                                onClick = {
+                                    saving = true
+                                    error = null
+                                    scope.launch {
+                                        viewModel.save(vault)
+                                            .onSuccess { saving = false; onSaved() }
+                                            .onFailure {
+                                                saving = false
+                                                error = it.message?.removePrefix("detail=") ?: it.message
+                                            }
+                                    }
+                                },
+                                // A failed load leaves an empty form; saving would overwrite
+                                // the entry with blank data.
+                                enabled = form.name.isNotBlank() && viewModel.loadError == null && !deleting,
+                                loading = saving,
+                            )
+                        }
                     }
                 }
             }
