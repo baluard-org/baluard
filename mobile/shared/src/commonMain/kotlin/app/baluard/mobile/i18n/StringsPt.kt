@@ -202,6 +202,7 @@ internal val PT: Map<String, String> = mapOf(
     "generator.passphraseSettings" to "Configurações de frase de senha",
     "generator.historyTitle" to "Histórico",
     "generator.historyClear" to "Limpar histórico",
+    "detail.viewingEntry" to "Visualizando item",
     "detail.edit" to "Editar",
     "detail.delete" to "Excluir",
     "detail.archive" to "Arquivar",

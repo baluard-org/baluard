@@ -73,7 +73,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import app.baluard.mobile.MobileVault
@@ -156,7 +158,7 @@ fun CipherDetailScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             BaluardTopBar(
-                title = state?.name ?: "",
+                title = t("detail.viewingEntry"),
                 onBack = onBack,
                 actions = {
                     // Overflow mirror of the desktop entry footer (ADR 0125
@@ -278,10 +280,22 @@ fun CipherDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
+                            // Shrink long unspaced names (e.g. emails) to stay on one line
+                            // instead of breaking mid-word; keep star beside short names.
+                            BasicText(
                                 text = s.name,
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(
+                                    minFontSize = 14.sp,
+                                    maxFontSize = 22.sp,
+                                    stepSize = 1.sp,
+                                ),
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (s.favorite) {
                                 Icon(

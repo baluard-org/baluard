@@ -234,6 +234,7 @@ internal val ES: Map<String, String> = mapOf(
     "generator.historyClear" to "Borrar historial",
 
     // cipher detail
+    "detail.viewingEntry" to "Viendo entrada",
     "detail.edit" to "Editar",
     "detail.delete" to "Eliminar",
     "detail.archive" to "Archivar",
