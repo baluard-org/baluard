@@ -41,6 +41,13 @@ export default function VaultView() {
 
   // Local state (was global signals)
   const [viewCipher, setViewCipher] = createSignal(null);
+  let prevDetailKey = null;
+  createEffect(
+    () => vault.activePane() === "detail" && !!viewCipher(),
+    (showingDetail) => {
+      if (!showingDetail) prevDetailKey = null;
+    },
+  );
   const [newCipher, setNewCipher] = createSignal({ ...EMPTY_CIPHER });
   const [showDeleteConfirm, setShowDeleteConfirm] = createSignal(false);
   const [showArchiveConfirm, setShowArchiveConfirm] = createSignal(false);
@@ -262,6 +269,15 @@ export default function VaultView() {
   // Server-derived admin marker (vault.is_admin_device): true = this
   // device manages the space; members see the ask-for-access entry
   // instead of management controls. null = unknown, hide both.
+
+  const noFolderCount = createMemo(() => {
+    const all = [
+      ...(vault.ciphers() || []),
+      ...(vault.archivedCiphers() || []),
+      ...(vault.trashCiphers() || []),
+    ];
+    return all.filter(c => !(c.folder_id || c._meta?.folder_id)).length;
+  });
 
   function startAdd(type = "login") {
     setNewCipher({
@@ -523,7 +539,10 @@ export default function VaultView() {
                 style={{ "padding-left": "14px", "padding-right": "14px" }}
               >
                 <IconFolder filled={vault.selectedFolder() === NO_FOLDER} class={`w-3.5 h-3.5 shrink-0 transition-colors ${vault.selectedFolder() === NO_FOLDER ? "text-[var(--color-primary-strong)]" : ""}`} />
-                <span>{t("entry.noFolder")}</span>
+                <span class="truncate">{t("entry.noFolder")}</span>
+                <span class="ml-auto h-[18px] inline-flex items-center text-[10px] leading-none bg-[var(--color-sidebar)] border border-[var(--color-border)] px-1.5 rounded-md font-mono text-[var(--color-muted)] shrink-0">
+                  {noFolderCount()}
+                </span>
               </button>
               <Show when={vault.tags() && vault.tags().length > 0}>
                 <div class="mt-3 pt-3 border-t border-[var(--color-border)]">
@@ -749,18 +768,24 @@ export default function VaultView() {
           <Switch>
             <Match when={vault.activePane() === "detail" && viewCipher()}>
               <Show when={viewCipher() && `${viewCipher()._vault?.slug || ""}:${viewCipher().id}`} keyed>
-                {() => (
-                  <CipherDetail
-                    cipher={viewCipher()}
-                    onEdit={(cipherData) => { setNewCipher(cipherData); vault.setActivePane("edit"); }}
-                    onClose={() => { setViewCipher(null); vault.setActivePane("welcome"); }}
-                    setViewCipher={setViewCipher}
-                    setActivePane={vault.setActivePane}
-                    selectedCategory={vault.selectedCategory()}
-                    onArchive={() => setShowArchiveConfirm(true)}
-                    onDelete={(id) => setShowDeleteConfirm(true)}
-                  />
-                )}
+                {(key) => {
+                  const animateSwitch = prevDetailKey !== null && prevDetailKey !== key;
+                  prevDetailKey = key;
+                  return (
+                    <div class={animateSwitch ? "h-full motion-slide-enter" : "h-full"}>
+                      <CipherDetail
+                        cipher={viewCipher()}
+                        onEdit={(cipherData) => { setNewCipher(cipherData); vault.setActivePane("edit"); }}
+                        onClose={() => { setViewCipher(null); vault.setActivePane("welcome"); }}
+                        setViewCipher={setViewCipher}
+                        setActivePane={vault.setActivePane}
+                        selectedCategory={vault.selectedCategory()}
+                        onArchive={() => setShowArchiveConfirm(true)}
+                        onDelete={(id) => setShowDeleteConfirm(true)}
+                      />
+                    </div>
+                  );
+                }}
               </Show>
             </Match>
             <Match when={vault.activePane() === "add"}>

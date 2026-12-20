@@ -130,4 +130,32 @@ describe("VaultView detail close clears selection (regression)", () => {
     expect(row("Alpha").getAttribute("data-active")).toBe("false");
     expect(row("Beta").getAttribute("data-active")).toBe("false");
   });
+
+  it("applies slide entrance animation only when switching between already-open entries", async () => {
+    render(() => (
+      <VaultProvider>
+        <VaultView />
+      </VaultProvider>
+    ));
+
+    await waitFor(() => expect(row("Alpha")).toBeTruthy());
+
+    // Empty -> Alpha: outer Transition handles the entrance, no inner double animation.
+    fireEvent.click(row("Alpha"));
+    const firstDetail = await waitFor(() => screen.getByTestId("detail"));
+    expect(firstDetail.parentElement.classList.contains("motion-slide-enter")).toBe(false);
+
+    // Alpha -> Beta: stays inside the same Match, inner wrapper runs the entrance animation.
+    fireEvent.click(row("Beta"));
+    await waitFor(() => expect(row("Beta").getAttribute("data-active")).toBe("true"));
+    const switchedDetail = screen.getByTestId("detail");
+    expect(switchedDetail.parentElement.classList.contains("motion-slide-enter")).toBe(true);
+
+    // Close -> Alpha: resets so outer Transition handles the entrance again.
+    fireEvent.click(screen.getByTestId("detail-close"));
+    await waitFor(() => expect(screen.getByText("entry.selectPrompt")).toBeTruthy());
+    fireEvent.click(row("Alpha"));
+    await waitFor(() => expect(row("Alpha").getAttribute("data-active")).toBe("true"));
+    expect(screen.getByTestId("detail").parentElement.classList.contains("motion-slide-enter")).toBe(false);
+  });
 });
