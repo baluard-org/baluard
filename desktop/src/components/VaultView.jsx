@@ -41,13 +41,6 @@ export default function VaultView() {
 
   // Local state (was global signals)
   const [viewCipher, setViewCipher] = createSignal(null);
-  let prevDetailKey = null;
-  createEffect(
-    () => vault.activePane() === "detail" && !!viewCipher(),
-    (showingDetail) => {
-      if (!showingDetail) prevDetailKey = null;
-    },
-  );
   const [newCipher, setNewCipher] = createSignal({ ...EMPTY_CIPHER });
   const [showDeleteConfirm, setShowDeleteConfirm] = createSignal(false);
   const [showArchiveConfirm, setShowArchiveConfirm] = createSignal(false);
@@ -768,24 +761,19 @@ export default function VaultView() {
           <Switch>
             <Match when={vault.activePane() === "detail" && viewCipher()}>
               <Show when={viewCipher() && `${viewCipher()._vault?.slug || ""}:${viewCipher().id}`} keyed>
-                {(key) => {
-                  const animateSwitch = prevDetailKey !== null && prevDetailKey !== key;
-                  prevDetailKey = key;
-                  return (
-                    <div class={animateSwitch ? "h-full motion-slide-enter" : "h-full"}>
-                      <CipherDetail
-                        cipher={viewCipher()}
-                        onEdit={(cipherData) => { setNewCipher(cipherData); vault.setActivePane("edit"); }}
-                        onClose={() => { setViewCipher(null); vault.setActivePane("welcome"); }}
-                        setViewCipher={setViewCipher}
-                        setActivePane={vault.setActivePane}
-                        selectedCategory={vault.selectedCategory()}
-                        onArchive={() => setShowArchiveConfirm(true)}
-                        onDelete={(id) => setShowDeleteConfirm(true)}
-                      />
-                    </div>
-                  );
-                }}
+                {/* Keep one parameter so Solid's <Show keyed> remounts on key change and runs <Transition>. */}
+                {(_key) => (
+                  <CipherDetail
+                    cipher={viewCipher()}
+                    onEdit={(cipherData) => { setNewCipher(cipherData); vault.setActivePane("edit"); }}
+                    onClose={() => { setViewCipher(null); vault.setActivePane("welcome"); }}
+                    setViewCipher={setViewCipher}
+                    setActivePane={vault.setActivePane}
+                    selectedCategory={vault.selectedCategory()}
+                    onArchive={() => setShowArchiveConfirm(true)}
+                    onDelete={(id) => setShowDeleteConfirm(true)}
+                  />
+                )}
               </Show>
             </Match>
             <Match when={vault.activePane() === "add"}>

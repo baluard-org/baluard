@@ -542,22 +542,6 @@ select option {
   transform: translateX(-8px);
 }
 
-/* Re-run the same entrance when switching between already-open entries in Column 3. */
-@keyframes slideEnter {
-  from {
-    opacity: 0;
-    transform: translateX(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-.motion-slide-enter {
-  will-change: transform, opacity;
-  animation: slideEnter var(--motion-duration-fast) var(--motion-ease-standard) both;
-}
-
 /* Sync status label — slides in right-to-left with fade, sits in titlebar drag band */
 .sync-status-enter-active,
 .sync-status-exit-active {
@@ -607,7 +591,6 @@ select option {
   .copy-feedback,
   .animate-shake,
   .motion-progress-indeterminate,
-  .motion-slide-enter,
   .notes-panel-enter {
     animation-duration: 0.001ms;
   }

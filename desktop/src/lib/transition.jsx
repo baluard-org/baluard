@@ -17,45 +17,57 @@ function nextFrame(fn) {
   requestAnimationFrame(() => requestAnimationFrame(fn));
 }
 
-function enterTransition(classes, el, done) {
-  el.classList.add(...classes.enter);
-  el.classList.add(...classes.enterActive);
+function parseMaxTimeMs(value) {
+  if (!value) return 0;
+  let max = 0;
+  for (const part of value.split(",")) {
+    const raw = part.trim();
+    const ms = raw.endsWith("ms") ? parseFloat(raw) : raw.endsWith("s") ? parseFloat(raw) * 1000 : 0;
+    if (Number.isFinite(ms) && ms > max) max = ms;
+  }
+  return max;
+}
+
+function maxMotionMs(el) {
+  const style = getComputedStyle(el);
+  return Math.max(
+    parseMaxTimeMs(style.transitionDuration) + parseMaxTimeMs(style.transitionDelay),
+    parseMaxTimeMs(style.animationDuration) + parseMaxTimeMs(style.animationDelay),
+  );
+}
+
+function runTransition(el, startClasses, activeClasses, endClasses, done) {
+  let finished = false;
+  let timer;
+  function endTransition(e) {
+    if (finished || (e && e.target !== el)) return;
+    finished = true;
+    clearTimeout(timer);
+    el.removeEventListener("transitionend", endTransition);
+    el.removeEventListener("animationend", endTransition);
+    el.classList.remove(...startClasses, ...activeClasses, ...endClasses);
+    done?.();
+  }
+  el.classList.add(...startClasses, ...activeClasses);
+  // Guarantee completion if transitionend/animationend never fires (e.g., overridden by CSS fill or throttled rAF).
+  timer = setTimeout(endTransition, maxMotionMs(el) + 150);
   nextFrame(() => {
-    el.classList.remove(...classes.enter);
-    el.classList.add(...classes.enterTo);
+    if (finished) return;
+    if (!el.isConnected) return endTransition();
+    el.classList.remove(...startClasses);
+    el.classList.add(...endClasses);
     el.addEventListener("transitionend", endTransition);
     el.addEventListener("animationend", endTransition);
   });
-  function endTransition(e) {
-    if (!e || e.target === el) {
-      done?.();
-      el.removeEventListener("transitionend", endTransition);
-      el.removeEventListener("animationend", endTransition);
-      el.classList.remove(...classes.enterActive);
-      el.classList.remove(...classes.enterTo);
-    }
-  }
+}
+
+function enterTransition(classes, el, done) {
+  runTransition(el, classes.enter, classes.enterActive, classes.enterTo, done);
 }
 
 function exitTransition(classes, el, done) {
   if (!el.parentNode) return done?.();
-  el.classList.add(...classes.exit);
-  el.classList.add(...classes.exitActive);
-  nextFrame(() => {
-    el.classList.remove(...classes.exit);
-    el.classList.add(...classes.exitTo);
-    el.addEventListener("transitionend", endTransition);
-    el.addEventListener("animationend", endTransition);
-  });
-  function endTransition(e) {
-    if (!e || e.target === el) {
-      done?.();
-      el.removeEventListener("transitionend", endTransition);
-      el.removeEventListener("animationend", endTransition);
-      el.classList.remove(...classes.exitActive);
-      el.classList.remove(...classes.exitTo);
-    }
-  }
+  runTransition(el, classes.exit, classes.exitActive, classes.exitTo, done);
 }
 
 /**
