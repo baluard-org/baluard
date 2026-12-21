@@ -281,6 +281,15 @@ class VaultListViewModel(private val repo: VaultRepository) {
 
     /** Permanently delete every trashed entry. Returns how many entries
      * could not be deleted (partial failure keeps them in the list). */
+    suspend fun createFolder(vault: MobileVaultInterface, name: String): Result<String> =
+        runCatching { repo.createFolder(vault, name.trim()) }.also { refresh(vault) }
+
+    suspend fun renameFolder(vault: MobileVaultInterface, id: String, name: String): Result<Unit> =
+        runCatching { repo.renameFolder(vault, id, name.trim()) }.also { refresh(vault) }
+
+    suspend fun deleteFolder(vault: MobileVaultInterface, id: String): Result<Unit> =
+        runCatching { repo.deleteFolder(vault, id) }.also { refresh(vault) }
+
     suspend fun emptyTrash(vault: MobileVaultInterface): Int {
         var failed = 0
         for (meta in _trash.value) {

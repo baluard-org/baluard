@@ -46,6 +46,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -237,6 +239,8 @@ fun VaultHomeScreen(
     val archived by listViewModel.archived.collectAsState()
     val trash by listViewModel.trash.collectAsState()
     val query by listViewModel.query.collectAsState()
+    val folderScope = rememberCoroutineScope()
+    var newFolderName by remember { mutableStateOf<String?>(null) }
 
     val searchFocus = remember { FocusRequester() }
     // Set only by edits made inside the field itself (typing and
@@ -866,13 +870,36 @@ fun VaultHomeScreen(
             Spacer(Modifier.height(14.dp))
 
             // ── Folders ──
+            newFolderName?.let { draft ->
+                NewFolderDialog(
+                    name = draft,
+                    onNameChange = { newFolderName = it },
+                    onConfirm = {
+                        newFolderName = null
+                        folderScope.launch {
+                            listViewModel.createFolder(vault, draft)
+                                .onFailure { Toast.error(t("toast.actionFailed")) }
+                        }
+                    },
+                    onDismiss = { newFolderName = null },
+                )
+            }
             if (folders.isEmpty()) {
                 HubEmptyCard(Icons.Default.Folder)
+                TextButton(
+                    onClick = { newFolderName = "" },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) { Text(t("edit.newFolder")) }
             } else {
                 SectionCard(
                     title = "${t("home.folders")} (${folders.size})",
                     modifier = Modifier.padding(horizontal = 16.dp),
                     contentPadding = PaddingValues(vertical = 4.dp),
+                    trailing = {
+                        IconButton(onClick = { newFolderName = "" }) {
+                            Icon(Icons.Default.Add, contentDescription = t("edit.newFolder"))
+                        }
+                    },
                 ) {
                     val sorted = folders.sortedBy { it.name.lowercase() }
                     sorted.forEach { folder ->
@@ -1159,6 +1186,31 @@ private fun HubEmptyText(text: String) {
 /** Empty-section card: muted icon badge + "Nothing here yet." Reuses the
  * Favorites empty state so an empty hub section never renders a bare
  * outline. */
+@Composable
+private fun NewFolderDialog(
+    name: String,
+    onNameChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("edit.newFolderTitle")) },
+        text = {
+            BaluardTextField(
+                value = name,
+                onValueChange = onNameChange,
+                label = t("edit.newFolderNameLabel"),
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank(), onClick = onConfirm) { Text(t("edit.newFolderCreate")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("common.cancel")) } },
+    )
+}
+
 @Composable
 private fun HubEmptyCard(icon: ImageVector) {
     SectionCard(

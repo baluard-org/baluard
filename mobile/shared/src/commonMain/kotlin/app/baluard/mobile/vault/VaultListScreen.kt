@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Restore
@@ -53,6 +54,7 @@ import app.baluard.mobile.detail.typeLabelKey
 import app.baluard.mobile.i18n.t
 import app.baluard.mobile.sync.SyncPhase
 import app.baluard.mobile.ui.components.BaluardSearchField
+import app.baluard.mobile.ui.components.BaluardTextField
 import app.baluard.mobile.ui.toast.Toast
 import app.baluard.mobile.ui.components.BaluardTopBar
 import app.baluard.mobile.ui.components.CipherRowCard
@@ -97,6 +99,8 @@ fun EntryListScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     var confirmEmptyTrash by remember { mutableStateOf(false) }
+    var renameFolderName by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteFolder by remember { mutableStateOf(false) }
     var restoreTarget by remember { mutableStateOf<MobileCipherMeta?>(null) }
 
     // Display window: starts at LIST_INITIAL_COUNT, grows by LIST_PAGE_SIZE
@@ -172,6 +176,16 @@ fun EntryListScreen(
                 title = title,
                 onBack = onBack,
                 actions = {
+                    if (kind is EntryListKind.Folder) {
+                        IconButton(onClick = {
+                            renameFolderName = folders.firstOrNull { it.id == kind.id }?.name.orEmpty()
+                        }) {
+                            Icon(Icons.Default.Edit, contentDescription = t("folder.rename"))
+                        }
+                        IconButton(onClick = { confirmDeleteFolder = true }) {
+                            Icon(Icons.Default.Delete, contentDescription = t("folder.delete"))
+                        }
+                    }
                     SyncIconButton(
                         phase = syncPhase,
                         onClick = onSyncClick,
@@ -315,6 +329,62 @@ fun EntryListScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (kind is EntryListKind.Folder) {
+        renameFolderName?.let { draft ->
+            AlertDialog(
+                onDismissRequest = { renameFolderName = null },
+                title = { Text(t("folder.renameTitle")) },
+                text = {
+                    BaluardTextField(
+                        value = draft,
+                        onValueChange = { renameFolderName = it },
+                        label = t("edit.newFolderNameLabel"),
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = draft.isNotBlank(),
+                        onClick = {
+                            renameFolderName = null
+                            scope.launch {
+                                listViewModel.renameFolder(vault, kind.id, draft)
+                                    .onSuccess { onSyncNudge() }
+                                    .onFailure { Toast.error(t("toast.actionFailed")) }
+                            }
+                        },
+                    ) { Text(t("common.save")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameFolderName = null }) { Text(t("common.cancel")) }
+                },
+            )
+        }
+        if (confirmDeleteFolder) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteFolder = false },
+                title = { Text(t("folder.deleteTitle")) },
+                text = { Text(t("folder.deleteBody")) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDeleteFolder = false
+                        scope.launch {
+                            listViewModel.deleteFolder(vault, kind.id)
+                                .onSuccess {
+                                    onSyncNudge()
+                                    onBack()
+                                }
+                                .onFailure { Toast.error(t("toast.actionFailed")) }
+                        }
+                    }) { Text(t("common.delete"), color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteFolder = false }) { Text(t("common.cancel")) }
+                },
+            )
         }
     }
 

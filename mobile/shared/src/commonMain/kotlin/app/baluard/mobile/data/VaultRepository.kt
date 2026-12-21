@@ -525,6 +525,14 @@ class VaultRepository {
         return vault.createFolder(payload)
     }
 
+    suspend fun renameFolder(vault: MobileVaultInterface, id: String, name: String) {
+        val payload = buildJsonObject { put("id", id); put("name", name) }.toString()
+        vault.renameFolder(payload)
+    }
+
+    /** Delete a folder; the runtime unassigns its ciphers first. */
+    suspend fun deleteFolder(vault: MobileVaultInterface, id: String) = vault.deleteFolder(id)
+
     // ── Sharing surfaces (§4.8-6): thin wrappers over the uniffi
     // methods, which delegate to the same runtime wrappers the desktop
     // daemon routes through. JSON in / JSON out — the payload contracts
