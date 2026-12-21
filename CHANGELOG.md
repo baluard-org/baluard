@@ -4,6 +4,10 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.21.4 - 2026-12-21
+
+- Desktop: fixed a detail pane lockup that blocked opening, editing, or closing entries until restarting the app.
+
 ## 0.21.3 - 2026-12-20
 
 - Mobile (Android): switched `MainActivity` to `adjustResize` to remove the blank gap above the keyboard on the entry edit screen, and added `imePadding` (plus scrolling on unlock) across non-`Scaffold` form screens so focused fields remain reachable.
