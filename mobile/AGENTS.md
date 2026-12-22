@@ -109,13 +109,7 @@ New flows that skip these rediscover solved failures:
   `platformLogE` calls surface. The diagnosis channels: `DeviceCode` (device-flow
   code), `JoinSpace` (intro code), `JoinInvite` (invite code), `JoinPoll` (raw poll
   response), `ProviderFlow` (clone failures), `ContactCard` (contact card).
-- Sync nudges: every mutation surface that writes `meta/` artifacts must arm the
-  debounced push on success (`onSyncNudge` → `App.kt` `notifyMutation`), and a
-  vault whose remote is attached after creation needs the explicit autosync
-  activation in `setup_sync` — the unlock-time activation skips remote-less
-  vaults. A remote tree missing artifacts that exist on-device is the signature of
-  a missing nudge, not a gitignore problem (`meta/invites`, `settings-pub.json`,
-  `space-shape.json` are tracked).
+- Sync nudges: the runtime arms the debounced push after every tracked mutation; the `baluard-uniffi` classification test pins each `MobileVault` method as nudging or skipping. Screen and app code must not call `syncOnMutation` or duplicate the nudge. New `MobileVault` methods need a classification in `NUDGE_METHODS` or `SKIP_NUDGE_METHODS`. A vault whose remote is attached after creation still needs explicit autosync activation in `setup_sync` because unlock-time activation skips remote-less vaults. A remote tree missing artifacts that exist on-device is the signature of a missing nudge, not a gitignore problem (`meta/invites`, `settings-pub.json`, `space-shape.json` are tracked).
 - Sync failures are invisible by design (runCatching-wrapped, no logging): diagnose
   from remote-side forensics (GitHub contents API, `ls-remote` with the PAT in the
   URL because plain ls-remote silently returns empty under a pushInsteadOf SSH

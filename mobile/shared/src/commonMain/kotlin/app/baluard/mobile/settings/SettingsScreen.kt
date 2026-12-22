@@ -207,7 +207,6 @@ fun SettingsScreen(
     repo: VaultRepository,
     onIconsChanged: () -> Unit = {},
     onOpenPeople: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
     onOpenCollections: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
     onOpenSpace: () -> Unit = {},

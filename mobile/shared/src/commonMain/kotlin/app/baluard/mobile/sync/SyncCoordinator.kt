@@ -13,8 +13,9 @@ import app.baluard.mobile.platform.isMeteredNetwork
  * Mobile hosts the coordinator WITHOUT a background tokio loop: the OS host
  * (Android `ProcessLifecycleOwner` / iOS `SceneDelegate`) calls these methods
  * from lifecycle callbacks, and they delegate to the runtime's `AutoSyncHandle`
- * event methods (Phase 0 Task #2). One implementation of the debounce /
- * offline-retry / conflict-queue logic; two hosting strategies; zero drift.
+ * event methods (Phase 0 Task #2). The runtime owns the debounce, mutation
+ * nudge, offline-retry, and conflict-queue logic; this coordinator only gates
+ * and forwards lifecycle events.
  *
  * The two pieces of `background_loop` that mobile MUST reproduce:
  *  - pull-on-unlock + pull-on-foreground (event-driven; the 10-min guard lives
@@ -43,8 +44,9 @@ class SyncCoordinator(
     private fun gated(): Boolean = !Entitlements.current().syncUnlocked
 
     /**
-     * Wi-Fi-only gate (plan §3.5, advisory): the host skips AUTOMATIC sync
-     * triggers on metered networks. Explicit user gestures (`syncNow`) and
+     * Wi-Fi-only gate (plan §3.5): the host skips automatic lifecycle triggers
+     * on metered networks. The runtime enforces the mutation-nudge policy
+     * pushed through setNudgePolicy. Explicit user gestures (`syncNow`) and
      * the mandatory background flush always run.
      */
     private fun blockedByNetwork(): Boolean =
@@ -54,15 +56,6 @@ class SyncCoordinator(
     suspend fun onUnlock(vault: MobileVaultInterface) {
         if (gated() || !config.syncOnUnlock || blockedByNetwork()) return
         vault.syncOnUnlock()
-    }
-
-    /** CRUD mutation → arm the 5s debounced push (if enabled). Returns true
-     * only when the runtime was actually invoked, so the UI can show a
-     * truthful "changes waiting" state instead of guessing. */
-    suspend fun onMutation(vault: MobileVaultInterface): Boolean {
-        if (gated() || !config.syncAfterChange || blockedByNetwork()) return false
-        vault.syncOnMutation()
-        return true
     }
 
     /** App foreground → pull with the runtime's 10-min guard (if enabled). */

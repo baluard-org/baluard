@@ -48,7 +48,6 @@ fun GroupsScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var groups by remember(vault) { mutableStateOf<List<MobileGroupInfo>>(emptyList()) }
@@ -158,7 +157,6 @@ fun GroupsScreen(
                                 .onSuccess {
                                     showCreate = false
                                     refreshAll()
-                                    onSyncNudge()
                                 }
                                 .onFailure { Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic")) }
                             busy = false
@@ -202,7 +200,6 @@ fun GroupsScreen(
                                         .onSuccess {
                                             editTarget = null
                                             refreshAll()
-                                            onSyncNudge()
                                         }
                                         .onFailure { Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic")) }
                                     busy = false
@@ -235,7 +232,6 @@ fun GroupsScreen(
                                             .onSuccess {
                                                 editTarget = null
                                                 refreshAll()
-                                                onSyncNudge()
                                             }
                                             .onFailure { Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic")) }
                                         busy = false
@@ -271,7 +267,6 @@ fun GroupsScreen(
                                             editTarget = null
                                             deleteArm = false
                                             refreshAll()
-                                            onSyncNudge()
                                         }
                                         .onFailure {
                                             Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic"))

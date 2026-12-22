@@ -85,7 +85,6 @@ fun EntryListScreen(
     syncPhase: SyncPhase,
     pending: Boolean = false,
     onSyncClick: () -> Unit,
-    onSyncNudge: () -> Unit = {},
     onCipherClick: (String) -> Unit,
     onBack: () -> Unit = {},
     revision: Int = 0,
@@ -352,7 +351,6 @@ fun EntryListScreen(
                             renameFolderName = null
                             scope.launch {
                                 listViewModel.renameFolder(vault, kind.id, draft)
-                                    .onSuccess { onSyncNudge() }
                                     .onFailure { Toast.error(t("toast.actionFailed")) }
                             }
                         },
@@ -374,7 +372,6 @@ fun EntryListScreen(
                         scope.launch {
                             listViewModel.deleteFolder(vault, kind.id)
                                 .onSuccess {
-                                    onSyncNudge()
                                     onBack()
                                 }
                                 .onFailure { Toast.error(t("toast.actionFailed")) }
@@ -405,7 +402,6 @@ fun EntryListScreen(
                     confirmEmptyTrash = false
                     scope.launch {
                         val failed = listViewModel.emptyTrash(vault)
-                        onSyncNudge()
                         if (failed == 0) {
                             Toast.success(t("toast.trashEmptied"))
                         } else {

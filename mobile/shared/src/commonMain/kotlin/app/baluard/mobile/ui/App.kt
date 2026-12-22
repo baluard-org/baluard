@@ -267,16 +267,10 @@ fun App(
         // from (back goes there).
         var homeSyncPhase by remember { mutableStateOf(SyncPhase.Idle) }
         var listSyncPhase by remember { mutableStateOf(SyncPhase.Idle) }
-        // True while a debounced push sits in the runtime's queue; shown as
-        // a muted upload icon on the sync buttons and cleared from polled
-        // runtime status, never from a UI timer. Each new mutation bumps
-        // [pushArmEpoch], restarting the watcher with a fresh budget; the
-        // baseline is the last_sync stamp at arm time, because a FAILED
-        // cycle returns to Idle without advancing it.
+        // True while a runtime-armed push sits in the queue or in flight;
+        // shown as a muted upload icon on the sync buttons and mirrored from
+        // polled runtime status, never from a UI timer.
         var pushPending by remember { mutableStateOf(false) }
-        var pushInFlight by remember { mutableStateOf(false) }
-        var pushArmEpoch by remember { mutableStateOf(0) }
-        var pendingBaselineSync by remember { mutableStateOf<ULong?>(null) }
         val supporterBannerPrefs = remember { app.baluard.mobile.platform.SupporterBannerPrefs() }
         var firstManualSyncDone by remember { mutableStateOf(supporterBannerPrefs.hasCompletedFirstManualSync()) }
         var lastBannerDismissedMs by remember { mutableStateOf(supporterBannerPrefs.lastDismissedEpochMs()) }
@@ -405,8 +399,6 @@ fun App(
                     homeSyncPhase = SyncPhase.Idle
                     listSyncPhase = SyncPhase.Idle
                     pushPending = false
-                    pushInFlight = false
-                    pendingBaselineSync = null
                     // A cleanup gate armed for the outgoing vault must
                     // never act on the new one; the keyed effect below
                     // re-evaluates against the fresh vault.
@@ -429,8 +421,6 @@ fun App(
                     homeSyncPhase = SyncPhase.Idle
                     listSyncPhase = SyncPhase.Idle
                     pushPending = false
-                    pushInFlight = false
-                    pendingBaselineSync = null
                 }
             }
         }
@@ -453,7 +443,6 @@ fun App(
                     onResult = { ok, tag, detail ->
                         if (ok) {
                             pushPending = false
-                            pushInFlight = false
                             if (!firstManualSyncDone) {
                                 supporterBannerPrefs.markFirstManualSyncCompleted()
                                 firstManualSyncDone = true
@@ -671,83 +660,90 @@ fun App(
             }
         }
 
-        /** Fire-and-forget the 5s debounced push after any local mutation. */
-        fun notifyMutation() {
-            auth.vault()?.let { v ->
-                scope.launch {
-                    val armed = runCatching { sync.onMutation(v) }.getOrDefault(false)
-                    val st = runCatching { sync.status(v) }.getOrNull()
-                    // Only an active remote is a truthful "waiting" state, and
-                    // a conflict-paused vault queues the edit without arming a
-                    // push, so neither may light the icon. Never write false
-                    // here: a second mutation must not clear the first one's
-                    // still-armed push.
-                    if (st != null && st.active &&
-                        !st.state.equals("needsdecision", true)
-                    ) {
-                        if (armed) {
-                            pendingBaselineSync = st.lastSync
-                            pushPending = true
-                            pushInFlight = true
-                            pushArmEpoch++
-                        } else {
-                            pushPending = true
-                            pushInFlight = false
-                            Toast.show("info", t("sync.savedLocallyTapToSync"), manual = true)
-                        }
-                    }
-                    conflictVm.refresh(v)
-                    runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(v) }
-                }
+        // Mirror runtime automatic pushes in the sync buttons. The runtime owns
+        // the debounce and nudge; the UI polls status, flashes the terminal
+        // beat, and clears on conflict, lock, or a wedged runtime.
+        LaunchedEffect(unlocked, path) {
+            if (!unlocked) {
+                pushPending = false
+                return@LaunchedEffect
             }
-        }
-
-        // Watch the runtime while a debounced push is queued. The cycle is
-        // invisible to runSyncCycle (which only drives manual syncs), so the
-        // end of the wait and its outcome are read from polled status. The
-        // wall-clock cap only backs a wedged runtime (SYNC_OP_TIMEOUT is 60s);
-        // every new mutation restarts the watcher with a fresh budget.
-        LaunchedEffect(pushInFlight, pushArmEpoch) {
-            if (!pushInFlight) return@LaunchedEffect
-            val startMark = TimeSource.Monotonic.markNow()
+            var watching = false
+            var timedOut = false
+            var baseline: ULong? = null
             var sawQueued = false
             var sawFlight = false
-            while (startMark.elapsedNow() < 75.seconds) {
-                val v = auth.vault() ?: break
-                val st = try {
-                    sync.status(v)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
+            var watchMark = TimeSource.Monotonic.markNow()
+            while (isActive) {
+                val v = auth.vault()
+                val st = if (v == null) {
                     null
-                } ?: break
-                if (st.pending > 0u || st.state.equals("dirty", true)) sawQueued = true
-                if (st.state.equals("syncing", true)) sawFlight = true
-                val advanced = st.lastSync != null && st.lastSync != pendingBaselineSync
-                when (pendingPushAction(st.state, sawQueued, sawFlight, advanced)) {
-                    PendingPushAction.Keep -> Unit
-                    PendingPushAction.Success -> {
-                        pushPending = false
-                        pushInFlight = false
-                        scope.launch { flashPushResult(true, { homeSyncPhase = it }, { homeSyncPhase }) }
-                        scope.launch { flashPushResult(true, { listSyncPhase = it }, { listSyncPhase }) }
-                    }
-                    PendingPushAction.Failure -> {
-                        pushPending = false
-                        pushInFlight = false
-                        scope.launch { flashPushResult(false, { homeSyncPhase = it }, { homeSyncPhase }) }
-                        scope.launch { flashPushResult(false, { listSyncPhase = it }, { listSyncPhase }) }
-                    }
-                    PendingPushAction.Clear -> {
-                        pushPending = false
-                        pushInFlight = false
+                } else {
+                    try {
+                        sync.status(v)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        null
                     }
                 }
-                if (!pushInFlight) break
+                if (st == null || !st.active || st.state.equals("needsdecision", true)) {
+                    pushPending = false
+                    watching = false
+                    timedOut = false
+                } else {
+                    val cfg = configState.value
+                    val policyBlocked = !cfg.syncAfterChange || (cfg.wifiOnly && networkMetered)
+                    val queued = !policyBlocked && (st.pending > 0u || st.state.equals("dirty", true))
+                    val flight = st.state.equals("syncing", true)
+                    if (queued || flight) {
+                        if (timedOut) {
+                            pushPending = false
+                        } else {
+                            if (!watching) {
+                                baseline = st.lastSync
+                                watchMark = TimeSource.Monotonic.markNow()
+                                watching = true
+                                sawQueued = false
+                                sawFlight = false
+                            }
+                            pushPending = true
+                            if (queued) sawQueued = true
+                            if (flight) sawFlight = true
+                            if (watchMark.elapsedNow() > 75.seconds) {
+                                pushPending = false
+                                watching = false
+                                timedOut = true
+                            }
+                        }
+                    } else if (watching) {
+                        val advanced = st.lastSync != null && st.lastSync != baseline
+                        when (pendingPushAction(st.state, sawQueued, sawFlight, advanced)) {
+                            PendingPushAction.Keep -> Unit
+                            PendingPushAction.Success -> {
+                                pushPending = false
+                                watching = false
+                                scope.launch { flashPushResult(true, { homeSyncPhase = it }, { homeSyncPhase }) }
+                                scope.launch { flashPushResult(true, { listSyncPhase = it }, { listSyncPhase }) }
+                            }
+                            PendingPushAction.Failure -> {
+                                pushPending = false
+                                watching = false
+                                scope.launch { flashPushResult(false, { homeSyncPhase = it }, { homeSyncPhase }) }
+                                scope.launch { flashPushResult(false, { listSyncPhase = it }, { listSyncPhase }) }
+                            }
+                            PendingPushAction.Clear -> {
+                                pushPending = false
+                                watching = false
+                            }
+                        }
+                    } else {
+                        pushPending = false
+                        timedOut = false
+                    }
+                }
                 delay(1_000)
             }
-            pushPending = false
-            pushInFlight = false
         }
 
         val currentRoot = when {
@@ -923,7 +919,6 @@ fun App(
                                     syncPhase = listSyncPhase,
                                     pending = pushPending,
                                     onSyncClick = { startSync(vault) { listSyncPhase = it } },
-                                    onSyncNudge = { notifyMutation() },
                                     onCipherClick = {
                                         detailOrigin = nav
                                         nav = Nav.Detail(it)
@@ -973,13 +968,19 @@ fun App(
                                     onPrefillConsumed = onSavePrefillConsumed,
                                     onSaved = {
                                         saveRevision++
-                                        notifyMutation()
+                                        scope.launch {
+                                            conflictVm.refresh(vault)
+                                            runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(vault) }
+                                        }
                                         nav = if (n.cipherId == null) Nav.List else Nav.Detail(n.cipherId)
                                         Toast.success(t("toast.saved"))
                                     },
                                     onDeleted = { permanent ->
                                         saveRevision++
-                                        notifyMutation()
+                                        scope.launch {
+                                            conflictVm.refresh(vault)
+                                            runCatching { app.baluard.mobile.platform.CredentialStoreSync.refresh(vault) }
+                                        }
                                         n.cipherId?.takeIf { permanent }?.let(listVm::evictContent)
                                         nav = Nav.List
                                         Toast.success(t(if (permanent) "toast.deleted" else "toast.trashed"))
@@ -1030,7 +1031,6 @@ fun App(
                                     onOpenCollections = { nav = Nav.Collections },
                                     onOpenGroups = { nav = Nav.Groups },
                                     onOpenSpace = { nav = Nav.Space },
-                                    onSyncNudge = { notifyMutation() },
                                     onOpenActivity = { nav = Nav.Activity },
                                     onOpenContacts = { nav = Nav.Contacts },
                                     onOpenOutboxes = { nav = Nav.Outboxes },
@@ -1054,25 +1054,21 @@ fun App(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.Collections -> CollectionsScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.Groups -> GroupsScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.Space -> SpaceScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                     onFamilyCreated = { newPath, newVault ->
                                         scope.launch {
                                             path = newPath
@@ -1095,25 +1091,21 @@ fun App(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.Outboxes -> OutboxesScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.GitBackup -> GitBackupScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.P2pSettings -> P2pSettingsScreen(
                                     vault = vault,
                                     repo = repo,
                                     onBack = { nav = Nav.Settings },
-                                    onSyncNudge = { notifyMutation() },
                                 )
                                 Nav.Diagnostics -> VaultDiagnosticsScreen(
                                     vault = vault,

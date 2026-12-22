@@ -91,7 +91,6 @@ fun P2pSettingsScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var p2pRunning by remember { mutableStateOf(false) }
@@ -296,7 +295,6 @@ fun P2pSettingsScreen(
                                     Toast.success(t("settings.p2pSynced"))
                                     p2pPeer = ""
                                     loadP2pStatus()
-                                    onSyncNudge()
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {

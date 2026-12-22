@@ -48,7 +48,6 @@ fun CollectionsScreen(
     vault: app.baluard.mobile.MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var collections by remember { mutableStateOf<List<MobileCollectionFull>>(emptyList()) }
@@ -76,7 +75,6 @@ fun CollectionsScreen(
             if (ok) {
                 Toast.success(done)
                 reload()
-                onSyncNudge()
             } else {
                 Toast.error(t("error.generic"))
             }

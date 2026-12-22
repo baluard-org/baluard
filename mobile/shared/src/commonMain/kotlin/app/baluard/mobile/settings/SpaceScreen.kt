@@ -63,7 +63,6 @@ fun SpaceScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
     onFamilyCreated: (String, MobileVault) -> Unit = { _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
@@ -156,7 +155,6 @@ fun SpaceScreen(
                 spaceTeam = repo.spaceStatus(vault)
                 Toast.success(t("space.teamDone"))
                 showFlipConfirm = false
-                onSyncNudge()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -228,7 +226,6 @@ fun SpaceScreen(
                     kitEnabled = true
                 }
                 Toast.success(t("space.familyConvertDone"))
-                onSyncNudge()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

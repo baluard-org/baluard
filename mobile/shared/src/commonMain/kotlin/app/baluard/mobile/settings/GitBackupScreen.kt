@@ -89,7 +89,6 @@ fun GitBackupScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val folderBridge = rememberFolderSyncBridge()
@@ -727,7 +726,6 @@ fun GitBackupScreen(
                                 gitCustomToken = ""
                                 gitCustomUrl = ""
                                 Toast.success(t("settings.customDone"))
-                                onSyncNudge()
                                 onBack()
                                 return@launch
                             }
@@ -741,7 +739,6 @@ fun GitBackupScreen(
                             gitPat = ""
                             gitRepo = ""
                             Toast.success(t("settings.gitBackupDone", url ?: ""))
-                            onSyncNudge()
                             onBack()
                         } catch (e: CancellationException) {
                             throw e
@@ -780,7 +777,6 @@ fun GitBackupScreen(
                                         repo.setupSyncFolder(vault, mirrorPath)
                                         folderBridge.pushMirrorToRemote(mirrorPath)
                                         Toast.success(t("settings.folderSyncDone"))
-                                        onSyncNudge()
                                         onBack()
                                     } catch (e: CancellationException) {
                                         throw e

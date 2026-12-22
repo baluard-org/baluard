@@ -76,7 +76,6 @@ fun PeopleScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     // ADR 0102: member surfaces are paid on store builds. A single-user vault
     // stays fully usable — this screen just shows the upgrade path when locked.
@@ -382,7 +381,6 @@ fun PeopleScreen(
                                                 }.onSuccess {
                                                     Toast.success(t("people.joinApproved"))
                                                     refreshAll()
-                                                    onSyncNudge()
                                                 }.onFailure { Toast.error(it.message ?: t("error.generic")) }
                                             }
                                         },
@@ -448,7 +446,6 @@ fun PeopleScreen(
                                                 }.onSuccess {
                                                     Toast.success(t("people.askApproved", ask.requesterName))
                                                     refreshAll()
-                                                    onSyncNudge()
                                                 }.onFailure { Toast.error(it.message ?: t("error.generic")) }
                                             }
                                         },
@@ -464,7 +461,6 @@ fun PeopleScreen(
                                             }.onSuccess {
                                                 Toast.success(t("people.askApproved", ask.requesterName))
                                                 refreshAll()
-                                                onSyncNudge()
                                             }.onFailure { Toast.error(it.message ?: t("error.generic")) }
                                         }
                                     }) { Text(t("people.grantWrite")) }
@@ -672,10 +668,6 @@ fun PeopleScreen(
                                             // harness reads the one-time code from logcat (JoinInvite.*invite=)
                                             platformLogE("JoinInvite", "invite=$inviteCode")
                                         }
-                                        // The pending-invite file is a local
-                                        // artifact; only the debounced push
-                                        // carries it to the remote.
-                                        onSyncNudge()
                                     }.onFailure { Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic")) }
                                     inviteBusy = false
                                 }
@@ -858,7 +850,6 @@ fun PeopleScreen(
                         }.onSuccess {
                             Toast.success(t("people.revoked"))
                             refreshAll()
-                            onSyncNudge()
                         }.onFailure { Toast.error(it.message?.removePrefix("detail=") ?: t("error.generic")) }
                         revokeBusy = false
                         revokeAsk = null

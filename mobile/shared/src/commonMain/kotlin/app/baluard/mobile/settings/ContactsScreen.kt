@@ -52,7 +52,6 @@ fun ContactsScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var contacts by remember(vault) { mutableStateOf<List<MobileContactRow>>(emptyList()) }
@@ -150,7 +149,6 @@ fun ContactsScreen(
                                     cardInput = ""
                                     Toast.success(t("contacts.importedToast"))
                                     refreshAll()
-                                    onSyncNudge()
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -223,7 +221,6 @@ fun ContactsScreen(
                                                         repo.contactMarkVerified(vault, c.identitySigningPubkey)
                                                         Toast.success(t("contacts.verifiedToast"))
                                                         refreshAll()
-                                                        onSyncNudge()
                                                     } catch (e: CancellationException) {
                                                         throw e
                                                     } catch (e: Exception) {
@@ -267,7 +264,6 @@ fun ContactsScreen(
                                 Toast.success(t("contacts.removedToast"))
                                 removeTarget = null
                                 refreshAll()
-                                onSyncNudge()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {

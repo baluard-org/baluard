@@ -62,7 +62,6 @@ fun OutboxesScreen(
     vault: MobileVault,
     repo: VaultRepository,
     onBack: () -> Unit = {},
-    onSyncNudge: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val folderBridge = rememberOutboxFolderBridge()
@@ -267,7 +266,6 @@ fun OutboxesScreen(
                                     pubPath = ""
                                     Toast.success(t("outbox.publishedToast"))
                                     refreshAll()
-                                    onSyncNudge()
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -411,7 +409,6 @@ fun OutboxesScreen(
                                     linkPath = ""
                                     Toast.success(t("outbox.linkedToast"))
                                     refreshAll()
-                                    onSyncNudge()
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -560,7 +557,6 @@ fun OutboxesScreen(
                                 revokeTarget = null
                                 Toast.success(t("outbox.revokedToast"))
                                 refreshAll()
-                                onSyncNudge()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -598,7 +594,6 @@ fun OutboxesScreen(
                                 forgetTarget = null
                                 Toast.success(t("outbox.forgotToast"))
                                 refreshAll()
-                                onSyncNudge()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
