@@ -1014,15 +1014,20 @@ fun SyncIconButton(
     modifier: Modifier = Modifier,
     pending: Boolean = false,
 ) {
+    val pendingIdle = pending && phase == SyncPhase.Idle
+    val warning = BaluardTheme.colors.warning
     Box(
         modifier = modifier
             .padding(horizontal = 3.dp)
             .size(36.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .background(
+                if (pendingIdle) BaluardTheme.colors.warningContainer
+                else MaterialTheme.colorScheme.surfaceContainer,
+            )
             .border(
                 width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
+                color = if (pendingIdle) warning else MaterialTheme.colorScheme.outlineVariant,
                 shape = RoundedCornerShape(10.dp),
             )
             .clickable(enabled = phase == SyncPhase.Idle, onClick = onClick),
@@ -1051,7 +1056,7 @@ fun SyncIconButton(
                     Icon(
                         imageVector = Icons.Default.CloudUpload,
                         contentDescription = t("sync.pending"),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        tint = warning,
                         modifier = Modifier.size(18.dp),
                     )
                 } else {
