@@ -807,7 +807,7 @@ pub fn bridge_write_outside_decision_seven(
     if nonempty_list("attachments") {
         return Some("bridge tokens may not write attachments");
     }
-    if is_add && payload.get("collection_id").is_some() {
+    if is_add && payload.get("collection_id").is_some_and(|v| !v.is_null()) {
         // A paired page must not choose where the entry lands; the
         // daemon's own routing (family defaults / the member's granted
         // collection) applies. Otherwise the extension could file a

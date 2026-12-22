@@ -5061,11 +5061,15 @@ async fn bridge_vault_get_supports_non_login_kinds() {
     let host = Arc::new(VaultHost::new());
     host.insert("b10getcard".into(), state.clone()).await;
     host.switch("b10getcard").await.expect("switch");
-    let token_hex = {
+    let (pairing_id, token_hex) = {
         let mut reg = host.bridge().write().await;
         let _pair = reg.start_pair("test-harness");
-        reg.complete_pair("ext", "chrome").expect("pair").1
+        reg.complete_pair("ext", "chrome").expect("pair")
     };
+    host.bridge()
+        .write()
+        .await
+        .record_search_hits(&pairing_id, vec![(id.clone(), "b10getcard".to_string())]);
     let req = GatewayRequest {
         action: "vault.get".into(),
         payload: serde_json::json!({ "id": id, "decrypt": true }).to_string(),
