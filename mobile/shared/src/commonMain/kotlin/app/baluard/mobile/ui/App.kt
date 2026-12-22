@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,6 +73,8 @@ import app.baluard.mobile.onboarding.RepoPickerScreen
 import app.baluard.mobile.onboarding.slugFromGitUrl
 import app.baluard.mobile.platform.AppPaths
 import app.baluard.mobile.platform.VaultRegistry
+import app.baluard.mobile.platform.isMeteredNetwork
+import app.baluard.mobile.platform.observeMeteredNetwork
 import app.baluard.mobile.ui.components.ConflictResolutionPanel
 import app.baluard.mobile.ui.theme.BaluardTheme
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
@@ -307,10 +310,12 @@ fun App(
         var createTarget by remember { mutableStateOf<String?>(null) }
 
         val repo = remember { VaultRepository() }
-        val auth = remember { AuthViewModel(repo) }
         val configStore = remember { app.baluard.mobile.platform.SyncConfigStore() }
-        val sync = remember { SyncCoordinator(configStore.load()) }
-        val settingsVm = remember { SettingsViewModel(configStore.load()) }
+        val initialConfig = remember { configStore.load() }
+        var networkMetered by remember { mutableStateOf(isMeteredNetwork()) }
+        val sync = remember { SyncCoordinator(initialConfig) }
+        val settingsVm = remember { SettingsViewModel(initialConfig) }
+        val auth = remember { AuthViewModel(repo, initialConfig, networkMetered) }
         val conflictVm = remember { ConflictViewModel() }
         val listVm = remember { VaultListViewModel(repo) }
         // The hub search belongs to one vault; a query typed there must not
@@ -356,6 +361,12 @@ fun App(
         }
         var saveRevision by remember { mutableStateOf(0) }
         val scope = rememberCoroutineScope()
+        DisposableEffect(Unit) {
+            val sub = observeMeteredNetwork { metered ->
+                scope.launch { networkMetered = metered }
+            }
+            onDispose { sub.close() }
+        }
         // Land on the prefilled create editor when a save handoff arrives
         // (immediately if unlocked, right after unlock otherwise).
         LaunchedEffect(savePrefill) {
@@ -552,12 +563,17 @@ fun App(
         val configState = settingsVm.config.collectAsState()
         val bgScheduler = remember { app.baluard.mobile.platform.BackgroundSyncScheduler() }
         LaunchedEffect(configState.value) {
-            sync.updateConfig(configState.value)
-            configStore.save(configState.value)
+            val cfg = configState.value
+            sync.updateConfig(cfg)
+            configStore.save(cfg)
             bgScheduler.setEnabled(
-                configState.value.backgroundSyncEnabled,
-                configState.value.backgroundIntervalMinutes,
+                cfg.backgroundSyncEnabled,
+                cfg.backgroundIntervalMinutes,
             )
+        }
+        LaunchedEffect(configState.value, networkMetered) {
+            val cfg = configState.value
+            auth.applyNudgePolicy(cfg.syncAfterChange, cfg.wifiOnly, networkMetered)
         }
 
         /** B6: runtime idle-timeout reached — zeroize keys, drop to unlock. */

@@ -167,6 +167,7 @@ interface MobileVaultInterface {
     suspend fun rotateRecoveryPhrase(oldPassword: kotlin.String): kotlin.String
     suspend fun setAutosyncAllowed(allowed: kotlin.Boolean)
     suspend fun setCollection(cipherId: kotlin.String, collectionId: kotlin.String?)
+    suspend fun setNudgePolicy(syncAfterChange: kotlin.Boolean, wifiOnly: kotlin.Boolean, networkMetered: kotlin.Boolean)
     suspend fun setSettings(payload: kotlin.String)
     suspend fun setupSync(provider: MobileProvider, repoName: kotlin.String, cloneUrl: kotlin.String?): kotlin.String
     suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String
@@ -389,6 +390,7 @@ expect class MobileVault : MobileVaultInterface {
     override suspend fun rotateRecoveryPhrase(oldPassword: kotlin.String): kotlin.String
     override suspend fun setAutosyncAllowed(allowed: kotlin.Boolean)
     override suspend fun setCollection(cipherId: kotlin.String, collectionId: kotlin.String?)
+    override suspend fun setNudgePolicy(syncAfterChange: kotlin.Boolean, wifiOnly: kotlin.Boolean, networkMetered: kotlin.Boolean)
     override suspend fun setSettings(payload: kotlin.String)
     override suspend fun setupSync(provider: MobileProvider, repoName: kotlin.String, cloneUrl: kotlin.String?): kotlin.String
     override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String

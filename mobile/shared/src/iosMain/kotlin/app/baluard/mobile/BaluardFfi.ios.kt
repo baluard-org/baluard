@@ -233,6 +233,7 @@ actual class MobileVault(private val inner: MobileVaultInterface, private val on
     actual override suspend fun rotateRecoveryPhrase(oldPassword: kotlin.String): kotlin.String = mapIosErrors { inner.rotateRecoveryPhrase(oldPassword) }
     actual override suspend fun setAutosyncAllowed(allowed: kotlin.Boolean) = mapIosErrors { inner.setAutosyncAllowed(allowed) }
     actual override suspend fun setCollection(cipherId: kotlin.String, collectionId: kotlin.String?) = mapIosErrors { inner.setCollection(cipherId, collectionId) }
+    actual override suspend fun setNudgePolicy(syncAfterChange: kotlin.Boolean, wifiOnly: kotlin.Boolean, networkMetered: kotlin.Boolean) = mapIosErrors { inner.setNudgePolicy(syncAfterChange, wifiOnly, networkMetered) }
     actual override suspend fun setSettings(payload: kotlin.String) = mapIosErrors { inner.setSettings(payload) }
     actual override suspend fun setupSync(provider: MobileProvider, repoName: kotlin.String, cloneUrl: kotlin.String?): kotlin.String = mapIosErrors { inner.setupSync(provider, repoName, cloneUrl) }
     actual override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String = mapIosErrors { inner.setupSyncCustom(cloneUrl) }

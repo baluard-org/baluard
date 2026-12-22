@@ -1303,6 +1303,8 @@ internal object IntegrityCheckingUniffiLib {
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection(): Int
 
+  external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_nudge_policy(): Int
+
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings(): Int
 
   external fun uniffi_baluard_uniffi_checksum_method_mobilevault_setup_sync(): Int
@@ -2091,6 +2093,13 @@ internal object UniffiLib {
     `ptr`: Long,
     `cipherId`: RustBuffer.ByValue,
     `collectionId`: RustBuffer.ByValue,
+  ): Long
+
+  external fun uniffi_baluard_uniffi_fn_method_mobilevault_set_nudge_policy(
+    `ptr`: Long,
+    `syncAfterChange`: Byte,
+    `wifiOnly`: Byte,
+    `networkMetered`: Byte,
   ): Long
 
   external fun uniffi_baluard_uniffi_fn_method_mobilevault_set_settings(
@@ -3269,6 +3278,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection() and 0xFFFF) != 41075) {
+    throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+  }
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_nudge_policy() and 0xFFFF) != 55439) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings() and 0xFFFF) != 9486) {
@@ -6892,6 +6904,16 @@ public interface MobileVaultInterface {
   suspend fun `setCollection`(
     `cipherId`: kotlin.String,
     `collectionId`: kotlin.String?,
+  )
+
+  /**
+   * ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+   * state so runtime nudges honor the same gates as the host coordinator.
+   */
+  suspend fun `setNudgePolicy`(
+    `syncAfterChange`: kotlin.Boolean,
+    `wifiOnly`: kotlin.Boolean,
+    `networkMetered`: kotlin.Boolean,
   )
 
   /**
@@ -10553,6 +10575,33 @@ open class MobileVault :
     { },
     // Error FFI converter
     BaluardException.ErrorHandler,
+  )
+
+  /**
+   * ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+   * state so runtime nudges honor the same gates as the host coordinator.
+   */
+  @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+  override suspend fun `setNudgePolicy`(
+    `syncAfterChange`: kotlin.Boolean,
+    `wifiOnly`: kotlin.Boolean,
+    `networkMetered`: kotlin.Boolean,
+  ) = uniffiRustCallAsync(
+    callWithHandle { uniffiHandle ->
+      UniffiLib.uniffi_baluard_uniffi_fn_method_mobilevault_set_nudge_policy(
+        uniffiHandle,
+        FfiConverterBoolean.lower(`syncAfterChange`),
+        FfiConverterBoolean.lower(`wifiOnly`),
+        FfiConverterBoolean.lower(`networkMetered`),
+      )
+    },
+    { future, callback, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_poll_void(future, callback, continuation) },
+    { future, continuation -> UniffiLib.ffi_baluard_uniffi_rust_future_complete_void(future, continuation) },
+    { future -> UniffiLib.ffi_baluard_uniffi_rust_future_free_void(future) },
+    // lift function
+    { },
+    // Error FFI converter
+    UniffiNullRustCallStatusErrorHandler,
   )
 
   /**

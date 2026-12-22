@@ -712,6 +712,15 @@ private final class SwiftVaultWrapper: MobileVaultInterface {
     func setAutosyncAllowed(allowed: Bool) async throws {
         try await withMappedErrors { try await inner.setAutosyncAllowed(allowed: allowed) }
     }
+    func setNudgePolicy(syncAfterChange: Bool, wifiOnly: Bool, networkMetered: Bool) async throws {
+        try await withMappedErrors {
+            try await inner.setNudgePolicy(
+                syncAfterChange: syncAfterChange,
+                wifiOnly: wifiOnly,
+                networkMetered: networkMetered
+            )
+        }
+    }
     func setCollection(cipherId: String, collectionId: String?) async throws {
         try await withMappedErrors { try await inner.setCollection(cipherId: cipherId, collectionId: collectionId) }
     }

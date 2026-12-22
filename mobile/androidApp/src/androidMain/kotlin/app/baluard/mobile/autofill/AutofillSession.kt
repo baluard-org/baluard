@@ -10,7 +10,9 @@ import org.json.JSONObject
 import app.baluard.mobile.BaluardException
 import app.baluard.mobile.MobileVault
 import app.baluard.mobile.openVault
+import app.baluard.mobile.platform.SyncConfigStore
 import app.baluard.mobile.platform.VaultRegistry
+import app.baluard.mobile.platform.isMeteredNetwork
 
 /**
  * Autofill-side vault sessions (ADR 0090, merged per ADR 0098 §4.8):
@@ -162,6 +164,10 @@ object AutofillSession {
     private suspend fun unlockLocked(path: String, kek: ByteArray): Boolean {
         val v = handles[path] ?: runCatching { openVault(path) }.getOrNull() ?: return false
         handles[path] = v
+        val cfg = runCatching { SyncConfigStore().load() }.getOrNull()
+        if (cfg != null) {
+            runCatching { v.setNudgePolicy(cfg.syncAfterChange, cfg.wifiOnly, isMeteredNetwork()) }
+        }
         runCatching { v.unlockWithKek(kek) }.getOrElse { return false }
         return v.isUnlocked()
     }

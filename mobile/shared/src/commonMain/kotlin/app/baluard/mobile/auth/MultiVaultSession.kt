@@ -1,5 +1,6 @@
 package app.baluard.mobile.auth
 
+import kotlin.concurrent.Volatile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import app.baluard.mobile.MobileVault
@@ -58,6 +59,16 @@ class MultiVaultSession(
     // this map from a Binder thread. LRU order is maintained by re-inserting
     // on the mutation paths instead.
     private val sessions = LinkedHashMap<String, SessionEntry>()
+    private val policyLock = Mutex()
+
+    @Volatile
+    private var nudgeSyncAfterChange: Boolean = true
+
+    @Volatile
+    private var nudgeWifiOnly: Boolean = true
+
+    @Volatile
+    private var nudgeNetworkMetered: Boolean = false
 
     /**
      * ADR 0102: apply the entitlement to every session's unlock-tail sync
@@ -65,8 +76,8 @@ class MultiVaultSession(
      * lapse lands without waiting for the next lock.
      */
     suspend fun applyAutosyncPolicy(allowed: Boolean) {
-        for (entry in sessions.values) {
-            val handle = entry.vault.mobile ?: continue
+        val handles = mapLock.withLock { sessions.values.mapNotNull { it.vault.mobile } }
+        for (handle in handles) {
             runCatching { handle.setAutosyncAllowed(allowed) }
             // A Locked or Unknown cache at unlock leaves the coordinator
             // down even after refresh() flips the entitlement to unlocked;
@@ -75,6 +86,34 @@ class MultiVaultSession(
             if (allowed) runCatching { handle.activateAutosyncAfterRemote() }
         }
     }
+
+    /** Store the runtime nudge gate without pushing (used at ViewModel init). */
+    fun setNudgePolicy(syncAfterChange: Boolean, wifiOnly: Boolean, networkMetered: Boolean) {
+        nudgeSyncAfterChange = syncAfterChange
+        nudgeWifiOnly = wifiOnly
+        nudgeNetworkMetered = networkMetered
+    }
+
+    /** ADR 0129: push the stored nudge gate to one handle. */
+    suspend fun pushNudgePolicyTo(handle: MobileVault) {
+        policyLock.withLock { pushPolicy(handle) }
+    }
+
+    /** ADR 0129: update the stored gate and push it to every unlocked session. */
+    suspend fun applyNudgePolicy(syncAfterChange: Boolean, wifiOnly: Boolean, networkMetered: Boolean) {
+        policyLock.withLock {
+            setNudgePolicy(syncAfterChange, wifiOnly, networkMetered)
+            val handles = mapLock.withLock { sessions.values.mapNotNull { it.vault.mobile } }
+            for (handle in handles) pushPolicy(handle)
+        }
+    }
+
+    private suspend fun pushPolicy(handle: MobileVault) {
+        runCatching {
+            handle.setNudgePolicy(nudgeSyncAfterChange, nudgeWifiOnly, nudgeNetworkMetered)
+        }
+    }
+
     private val mapLock = Mutex()
 
     /** The active vault's handle, or null when nothing is unlocked. */
@@ -102,6 +141,7 @@ class MultiVaultSession(
             sessions[path] = SessionEntry(vault, kek)
             evictBeyondBound(path)
         }
+        vault.mobile?.let { pushNudgePolicyTo(it) }
     }
 
     /**

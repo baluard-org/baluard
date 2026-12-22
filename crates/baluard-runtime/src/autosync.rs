@@ -152,6 +152,10 @@ impl PullReport {
 /// paths through the runtime seam, so the toast carries this sentence.
 const SKIPPED_DETAIL: &str = "Pull skipped: uncommitted local changes are blocking the vault sync.";
 
+fn nudge_blocked(g: &Inner) -> bool {
+    !g.nudge_sync_after_change || (g.nudge_wifi_only && g.nudge_network_metered)
+}
+
 /// Shared post-pull state transition for every pull-only surface (unlock,
 /// focus, background loop, manual pull). One seam so a FSM change lands on
 /// all of them: the frozen-dot wedge lived in exactly the divergence
@@ -183,12 +187,13 @@ fn apply_pull_outcome(
             // it refuses; the empty-commit guard keeps a converged
             // nothing from shipping as a padded commit.
             if g.state != AutoSyncState::Syncing && g.state != AutoSyncState::NeedsDecision {
-                if g.pending > 0 || facts.needs_push || facts.dirty {
+                let blocked = nudge_blocked(g);
+                if g.pending > 0 || facts.needs_push || (facts.dirty && !blocked) {
                     g.state = AutoSyncState::Dirty;
-                    if facts.dirty && g.pending == 0 && !facts.needs_push {
+                    if facts.dirty && !blocked && g.pending == 0 && !facts.needs_push {
                         g.sweeps = g.sweeps.saturating_add(1);
                     }
-                } else {
+                } else if !(blocked && g.state == AutoSyncState::Dirty) {
                     g.state = AutoSyncState::Idle;
                 }
             }
@@ -208,10 +213,14 @@ fn apply_pull_outcome(
             (false, None)
         }
         PullReport::Skipped => {
-            if g.state != AutoSyncState::Syncing && g.state != AutoSyncState::NeedsDecision {
-                g.state = AutoSyncState::Dirty;
+            if nudge_blocked(g) {
+                log::debug!("[autosync] pull skipped: dirty worktree; nudge policy blocks sync");
+            } else {
+                if g.state != AutoSyncState::Syncing && g.state != AutoSyncState::NeedsDecision {
+                    g.state = AutoSyncState::Dirty;
+                }
+                log::debug!("[autosync] pull skipped: dirty worktree; scheduling sync cycle");
             }
-            log::debug!("[autosync] pull skipped: dirty worktree; scheduling sync cycle");
             (false, Some(SKIPPED_DETAIL.to_string()))
         }
         PullReport::Paused => {
@@ -267,6 +276,10 @@ struct Inner {
     /// background flush, offline probe) is allowed. False on mobile free tier
     /// while keeping `active` true so manual `sync_now` still works.
     auto_enabled: bool,
+    /// Host-pushed nudge gate (ADR 0129). Defaults keep desktop unconditional.
+    nudge_sync_after_change: bool,
+    nudge_wifi_only: bool,
+    nudge_network_metered: bool,
     state: AutoSyncState,
     last_sync: Option<u64>,
     pending: u32,
@@ -396,6 +409,9 @@ impl AutoSyncHandle {
             inner: Arc::new(Mutex::new(Inner {
                 active: false,
                 auto_enabled: true,
+                nudge_sync_after_change: true,
+                nudge_wifi_only: false,
+                nudge_network_metered: false,
                 state: AutoSyncState::Idle,
                 last_sync: None,
                 pending: 0,
@@ -778,6 +794,21 @@ impl AutoSyncHandle {
         }
     }
 
+    /// Mobile pushes its sync-after-change and Wi-Fi-only settings plus live
+    /// network metering (ADR 0129). Defaults keep the desktop daemon
+    /// unconditional; this gates automatic arming only, never explicit syncs.
+    pub async fn set_nudge_policy(
+        &self,
+        sync_after_change: bool,
+        wifi_only: bool,
+        network_metered: bool,
+    ) {
+        let mut g = self.inner.lock().await;
+        g.nudge_sync_after_change = sync_after_change;
+        g.nudge_wifi_only = wifi_only;
+        g.nudge_network_metered = network_metered;
+    }
+
     /// Test-only: force the coordinator into a given state. Used to exercise
     /// guard logic (e.g. the `NeedsDecision` short-circuit in `pull_only`)
     /// that depends on state a unit test cannot otherwise reach without a
@@ -1081,6 +1112,9 @@ impl AutoSyncHandle {
             g.pending = g.pending.saturating_add(1);
             return;
         }
+        if nudge_blocked(&g) {
+            return;
+        }
         g.pending = g.pending.saturating_add(1);
         g.state = AutoSyncState::Dirty;
         // Retire any pending timer by generation (never abort: the task
@@ -1094,7 +1128,7 @@ impl AutoSyncHandle {
             // Generation mismatch = a newer nudge replaced this timer.
             {
                 let g = me.inner.lock().await;
-                if g.debounce_gen != debounce_id {
+                if g.debounce_gen != debounce_id || nudge_blocked(&g) {
                     return;
                 }
             }
@@ -1962,6 +1996,124 @@ mod tests {
         assert_eq!(s.pending, 2, "burst must accumulate in pending");
         assert_eq!(s.state, AutoSyncState::Dirty);
 
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_sync_after_change_blocks_arming_until_enabled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(false, false, false).await;
+
+        h.on_mutation("test-device".to_string()).await;
+        let s = h.status().await;
+        assert_eq!(s.state, AutoSyncState::Idle, "blocked nudge must not arm");
+        assert_eq!(s.pending, 0, "blocked nudge must not count pending");
+
+        h.set_nudge_policy(true, false, false).await;
+        h.on_mutation("test-device".to_string()).await;
+        let s = h.status().await;
+        assert_eq!(s.state, AutoSyncState::Dirty, "enabled nudge must arm");
+        assert_eq!(s.pending, 1);
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_blocks_dirty_worktree_promotion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.set_nudge_policy(false, false, false).await;
+        {
+            let mut inner = h.inner.lock().await;
+            let facts = PullFacts {
+                dirty: true,
+                ..Default::default()
+            };
+            apply_pull_outcome(&mut inner, PullReport::UpToDate, facts, &h.paused_flag);
+            assert_eq!(inner.state, AutoSyncState::Idle);
+            apply_pull_outcome(
+                &mut inner,
+                PullReport::Skipped,
+                PullFacts::default(),
+                &h.paused_flag,
+            );
+            assert_eq!(inner.state, AutoSyncState::Idle);
+        }
+        h.set_nudge_policy(true, false, false).await;
+        {
+            let mut inner = h.inner.lock().await;
+            let facts = PullFacts {
+                dirty: true,
+                ..Default::default()
+            };
+            apply_pull_outcome(&mut inner, PullReport::UpToDate, facts, &h.paused_flag);
+            assert_eq!(inner.state, AutoSyncState::Dirty);
+        }
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_still_queues_pending_during_conflict() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(false, true, true).await;
+        h.inner.lock().await.state = AutoSyncState::NeedsDecision;
+        h.on_mutation("test-device".to_string()).await;
+        let inner = h.inner.lock().await;
+        assert_eq!(inner.state, AutoSyncState::NeedsDecision);
+        assert_eq!(inner.pending, 1);
+        assert!(inner.debounce.is_none());
+        drop(inner);
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_wifi_only_blocks_only_on_metered_network() {
+        let tmp = tempfile::tempdir().unwrap();
+        let metered = AutoSyncHandle::new(tmp.path());
+        metered
+            .activate("test-device".to_string(), None, None)
+            .await;
+        metered.set_nudge_policy(true, true, true).await;
+        metered.on_mutation("test-device".to_string()).await;
+        assert_eq!(metered.status().await.state, AutoSyncState::Idle);
+        assert_eq!(metered.status().await.pending, 0);
+        metered.deactivate().await;
+
+        let unmetered = AutoSyncHandle::new(tmp.path());
+        unmetered
+            .activate("test-device".to_string(), None, None)
+            .await;
+        unmetered.set_nudge_policy(true, true, false).await;
+        unmetered.on_mutation("test-device".to_string()).await;
+        assert_eq!(unmetered.status().await.state, AutoSyncState::Dirty);
+        assert_eq!(unmetered.status().await.pending, 1);
+        unmetered.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_leaves_manual_and_background_paths_ungated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(false, true, true).await;
+
+        let (report, _) = h.sync_now_detailed("test-device".to_string()).await;
+        assert_ne!(report, PullReport::Idle, "manual sync_now must still run");
+
+        let pull = h.pull_now("test-device".to_string()).await;
+        assert_ne!(pull, PullReport::Idle, "lifecycle pull must still run");
+
+        h.set_nudge_policy(true, false, false).await;
+        h.on_mutation("test-device".to_string()).await;
+        assert_eq!(h.status().await.state, AutoSyncState::Dirty);
+        h.set_nudge_policy(false, true, true).await;
+        h.on_background().await;
+        assert!(
+            h.last_error().await.is_some(),
+            "background flush must run even when nudge policy blocks arming"
+        );
         h.deactivate().await;
     }
 

@@ -564,6 +564,20 @@ impl MobileVault {
         self.state.sync().set_autosync_allowed(allowed).await;
     }
 
+    /// ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+    /// state so runtime nudges honor the same gates as the host coordinator.
+    pub async fn set_nudge_policy(
+        &self,
+        sync_after_change: bool,
+        wifi_only: bool,
+        network_metered: bool,
+    ) {
+        self.state
+            .sync()
+            .set_nudge_policy(sync_after_change, wifi_only, network_metered)
+            .await;
+    }
+
     // ── Cipher CRUD (Phase 3 list/detail + Phase 4 edit/TOTP) ────────────
     // The runtime's get/add/update ciphers use JSON strings (the daemon wire
     // format — see AGENTS.md "Daemon Wire Format"). We pass those through the
@@ -3753,6 +3767,7 @@ mod tests {
         "unlock_with_kek",
         "is_unlocked",
         "set_autosync_allowed",
+        "set_nudge_policy",
         "list_ciphers",
         "get_cipher",
         "export_data",

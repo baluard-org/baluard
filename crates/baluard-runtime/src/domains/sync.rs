@@ -112,6 +112,20 @@ impl<'a> SyncHandle<'a> {
         self.0.autosync.set_auto_enabled(allowed).await;
     }
 
+    /// ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+    /// state so runtime nudges honor the same gates as the host coordinator.
+    pub async fn set_nudge_policy(
+        &self,
+        sync_after_change: bool,
+        wifi_only: bool,
+        network_metered: bool,
+    ) {
+        self.0
+            .autosync
+            .set_nudge_policy(sync_after_change, wifi_only, network_metered)
+            .await;
+    }
+
     /// Phase 2b-2: decrypt the head pending conflict's base/local/remote
     /// versions, run `merge_ciphers`, and either auto-resolve (Merged) or
     /// return a masked conflict for the UI. Returns a JSON body shaped for

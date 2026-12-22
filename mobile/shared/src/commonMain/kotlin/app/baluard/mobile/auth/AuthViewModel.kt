@@ -5,6 +5,7 @@ import app.baluard.mobile.data.VaultRepository
 import app.baluard.mobile.BaluardException
 import app.baluard.mobile.MobileVault
 import app.baluard.mobile.monetization.Entitlements
+import app.baluard.mobile.sync.SyncConfig
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
@@ -21,10 +22,25 @@ import app.baluard.mobile.platform.withSecurityKeyTransport
  * the Argon2id KDF runs on the parked shared tokio Runtime under the hood.
  * The KDF stays user-serialized — one password prompt runs one KDF.
  */
-class AuthViewModel(private val repo: VaultRepository) {
+class AuthViewModel(
+    private val repo: VaultRepository,
+    initialConfig: SyncConfig = SyncConfig(),
+    initialMetered: Boolean = false,
+) {
+    // Process-wide store: the main-process passkey provider service reads
+    // the same unlocked handles (SharedVaultSession doc).
+    private val session = SharedVaultSession.multi
+
+    init {
+        session.setNudgePolicy(initialConfig.syncAfterChange, initialConfig.wifiOnly, initialMetered)
+    }
 
     /** ADR 0102: apply the entitlement to every session's unlock-tail sync switch. */
     suspend fun applyAutosyncPolicy(allowed: Boolean) = session.applyAutosyncPolicy(allowed)
+
+    /** ADR 0129: push the sync-after-change, Wi-Fi-only, and metered gate. */
+    suspend fun applyNudgePolicy(syncAfterChange: Boolean, wifiOnly: Boolean, networkMetered: Boolean) =
+        session.applyNudgePolicy(syncAfterChange, wifiOnly, networkMetered)
 
     /**
      * G24 §4.9 merged app-search source: every OTHER still-unlocked session
@@ -42,9 +58,6 @@ class AuthViewModel(private val repo: VaultRepository) {
         }
         return out
     }
-    // Process-wide store: the main-process passkey provider service reads
-    // the same unlocked handles (SharedVaultSession doc).
-    private val session = SharedVaultSession.multi
 
     /**
      * KEK retained from the most recent biometric quick-unlock of the ACTIVE
@@ -70,6 +83,7 @@ class AuthViewModel(private val repo: VaultRepository) {
             // ADR 0102: set the unlock-tail sync switch BEFORE unlocking so a
             // locked entitlement never activates sync for a vault with a remote.
             runCatching { v.setAutosyncAllowed(Entitlements.current().syncUnlocked) }
+            session.pushNudgePolicyTo(v)
             if (requiresSecurityKey(v)) {
                 withSecurityKeyTransport { v.unlockWithSecurityKey(password, it) }
             } else {
@@ -108,6 +122,7 @@ class AuthViewModel(private val repo: VaultRepository) {
             val syncUnlocked = Entitlements.current().syncUnlocked
             // ADR 0102: same pre-unlock policy switch as the password path.
             runCatching { v.setAutosyncAllowed(syncUnlocked) }
+            session.pushNudgePolicyTo(v)
             if (requiresSecurityKey(v)) {
                 withSecurityKeyTransport { v.unlockWithSecurityKeyAndKek(kek, it) }
             } else {

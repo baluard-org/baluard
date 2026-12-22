@@ -260,6 +260,7 @@ actual class MobileVault(internal val inner: UniffiMobileVault) : MobileVaultInt
     actual override suspend fun rotateRecoveryPhrase(oldPassword: kotlin.String): kotlin.String = mapUniffiErrors { inner.rotateRecoveryPhrase(oldPassword) }
     actual override suspend fun setAutosyncAllowed(allowed: kotlin.Boolean) = mapUniffiErrors { inner.setAutosyncAllowed(allowed) }
     actual override suspend fun setCollection(cipherId: kotlin.String, collectionId: kotlin.String?) = mapUniffiErrors { inner.setCollection(cipherId, collectionId) }
+    actual override suspend fun setNudgePolicy(syncAfterChange: kotlin.Boolean, wifiOnly: kotlin.Boolean, networkMetered: kotlin.Boolean) = mapUniffiErrors { inner.setNudgePolicy(syncAfterChange, wifiOnly, networkMetered) }
     actual override suspend fun setSettings(payload: kotlin.String) = mapUniffiErrors { inner.setSettings(payload) }
     actual override suspend fun setupSync(provider: MobileProvider, repoName: kotlin.String, cloneUrl: kotlin.String?): kotlin.String = mapUniffiErrors { inner.setupSync(provider.toUniffi(), repoName, cloneUrl) }
     actual override suspend fun setupSyncCustom(cloneUrl: kotlin.String): kotlin.String = mapUniffiErrors { inner.setupSyncCustom(cloneUrl) }
