@@ -137,13 +137,14 @@ uniffi = "0.33"
 
 # WebAuthn / FIDO2
 passkey = { version = "0.6", default-features = false, features = ["rust-crypto"] }
+passkey-client = { version = "0.6.1", default-features = false, features = ["android-asset-validation"] }
 # Response JSON must be browser-shaped (base64url strings, PublicKeyCredential.toJSON).
 passkey-types = { version = "0.6", features = ["serialize_bytes_as_base64_string"] }
 webauthn-rs = { version = "0.6", default-features = false }
 webauthn-rs-proto = { version = "0.6", default-features = false }
 webauthn-rs-core = { version = "0.6", default-features = false }
 url = "2"
-public-suffix = "0.1"
+public-suffix = "0.2"
 regex-lite = "0.1"
 coset = "0.4"
 

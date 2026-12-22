@@ -20,6 +20,7 @@ use passkey::types::webauthn::{
     PublicKeyCredentialDescriptor, PublicKeyCredentialType, PublicKeyCredentialUserEntity,
     ResidentKeyRequirement, UserVerificationRequirement,
 };
+use passkey_client::{Origin, UnverifiedAssetLink};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::Url;
@@ -497,7 +498,7 @@ fn effective_rp_id(origin: &Url, rp_id: Option<&str>) -> Result<String, String> 
     // links) belongs to the platform service layer.
     if origin.scheme() == "android" {
         return rp_id
-            .map(str::to_string)
+            .map(str::to_ascii_lowercase)
             .ok_or_else(|| "android origins require rp.id".to_string());
     }
     let domain = origin
@@ -526,6 +527,48 @@ fn effective_rp_id(origin: &Url, rp_id: Option<&str>) -> Result<String, String> 
         }
         None => Ok(domain),
     }
+}
+
+/// Build the passkey-rs origin for a provider ceremony. Android native apps
+/// send an `android:apk-key-hash:` origin; passkey-rs only accepts it as
+/// `Origin::Android`, not as a parsed web URL.
+fn ceremony_origin(origin: &Url, rp_id: &str) -> Result<Origin<'static>, String> {
+    if origin.scheme() != "android" {
+        return Ok(Origin::Web(std::borrow::Cow::Owned(origin.clone())));
+    }
+    // passkey-rs rejects localhost in its Android branch; the debug/E2E
+    // loopback grant uses the equivalent https://localhost web origin.
+    if rp_id == "localhost" {
+        let local = Url::parse("https://localhost").map_err(|e| e.to_string())?;
+        return Ok(Origin::Web(std::borrow::Cow::Owned(local)));
+    }
+    let hash_b64 = origin
+        .as_str()
+        .strip_prefix("android:apk-key-hash:")
+        .ok_or_else(|| "invalid android origin".to_string())?;
+    let fingerprint = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(hash_b64.trim_end_matches('='))
+        .map_err(|_| "android origin fingerprint is not valid base64url".to_string())?;
+    if fingerprint.len() != 32 {
+        return Err("android origin fingerprint must be 32 bytes".to_string());
+    }
+    let fingerprint_hex = fingerprint
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let asset_link_url = Url::parse(&format!("https://{rp_id}/.well-known/assetlinks.json"))
+        .map_err(|e| format!("invalid android rp.id: {e}"))?;
+    // Kotlin already verified the caller package and DAL; passkey-rs uses
+    // only the host and fingerprint here.
+    let link = UnverifiedAssetLink::new(
+        String::new(),
+        &fingerprint_hex,
+        rp_id.to_string(),
+        asset_link_url,
+    )
+    .map_err(|e| format!("invalid android origin: {e:?}"))?;
+    Ok(Origin::Android(link))
 }
 
 fn decode_credential_id_b64(b64: &str) -> Result<Vec<u8>, String> {
@@ -672,7 +715,7 @@ pub async fn run_provider_registration(
     let created = if let Some(hash) = client_data_hash.as_deref() {
         client
             .register(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialCreationOptions { public_key },
                 DefaultClientDataWithCustomHash(hash.to_vec()),
             )
@@ -681,7 +724,7 @@ pub async fn run_provider_registration(
         let hash = Sha256::digest(cdj).to_vec();
         client
             .register(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialCreationOptions { public_key },
                 DefaultClientDataWithCustomHash(hash),
             )
@@ -689,7 +732,7 @@ pub async fn run_provider_registration(
     } else {
         client
             .register(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialCreationOptions { public_key },
                 DefaultClientData,
             )
@@ -797,7 +840,7 @@ pub async fn run_provider_assertion(
     let authenticated = if let Some(hash) = client_data_hash.as_deref() {
         client
             .authenticate(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialRequestOptions {
                     public_key: options,
                 },
@@ -808,7 +851,7 @@ pub async fn run_provider_assertion(
         let hash = Sha256::digest(cdj).to_vec();
         client
             .authenticate(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialRequestOptions {
                     public_key: options,
                 },
@@ -818,7 +861,7 @@ pub async fn run_provider_assertion(
     } else {
         client
             .authenticate(
-                origin,
+                ceremony_origin(origin, &rp_id)?,
                 CredentialRequestOptions {
                     public_key: options,
                 },
@@ -1025,6 +1068,66 @@ mod provider_tests {
         .await
         .expect("registration");
         (origin, result)
+    }
+
+    #[tokio::test]
+    async fn android_origin_registers_and_asserts_with_apk_key_hash_origin() {
+        let fingerprint = [0xABu8; 32];
+        let origin_str = format!("android:apk-key-hash:{}", b64url(&fingerprint));
+        let origin = url::Url::parse(&origin_str).unwrap();
+        let reg = run_provider_registration(
+            &origin,
+            &create_options_json(&[31u8; 32], Some(RP), "preferred", None, -7, false),
+            None,
+            None,
+            true,
+            &empty_index(),
+        )
+        .await
+        .expect("android registration");
+        let attestation: serde_json::Value =
+            serde_json::from_str(&reg.attestation_response).expect("attestation json");
+        let cdj: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(attestation["response"]["clientDataJSON"].as_str().unwrap())
+                .expect("clientDataJSON"),
+        )
+        .expect("clientDataJSON json");
+        assert_eq!(cdj["origin"], origin_str);
+        let index = index_with(&reg);
+        let assertion = run_provider_assertion(
+            &origin,
+            &assertion_options_json(&[32u8; 32], Some(RP), "preferred", None),
+            &reg.credential_id_b64,
+            None,
+            None,
+            true,
+            &index,
+        )
+        .await
+        .expect("android assertion");
+        let response: serde_json::Value =
+            serde_json::from_str(&assertion.assertion_response).expect("assertion json");
+        let cdj: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(response["response"]["clientDataJSON"].as_str().unwrap())
+                .expect("clientDataJSON"),
+        )
+        .expect("clientDataJSON json");
+        assert_eq!(cdj["origin"], origin_str);
+    }
+
+    #[tokio::test]
+    async fn android_origin_rejects_bad_fingerprint_and_missing_rp_id() {
+        let short = url::Url::parse("android:apk-key-hash:AAAA").unwrap();
+        assert!(ceremony_origin(&short, RP).is_err());
+        let good =
+            url::Url::parse(&format!("android:apk-key-hash:{}", b64url(&[0xABu8; 32]))).unwrap();
+        assert!(ceremony_origin(&good, "").is_err());
+        assert_eq!(
+            effective_rp_id(&good, Some("Example.COM")).unwrap(),
+            "example.com"
+        );
     }
 
     #[tokio::test]
