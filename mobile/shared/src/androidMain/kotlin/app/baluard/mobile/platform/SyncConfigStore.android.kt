@@ -21,7 +21,7 @@ actual class SyncConfigStore {
             syncOnForeground = p.getBoolean("syncOnForeground", true),
             backgroundSyncEnabled = p.getBoolean("backgroundSyncEnabled", false),
             backgroundIntervalMinutes = p.getInt("backgroundIntervalMinutes", 30).coerceAtLeast(15),
-            wifiOnly = p.getBoolean("wifiOnly", true),
+            wifiOnly = p.getBoolean("wifiOnly", false),
             offlineRetryForegroundSecs = p.getInt("offlineRetryForegroundSecs", 30),
         )
     }

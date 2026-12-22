@@ -112,7 +112,7 @@ impl<'a> SyncHandle<'a> {
         self.0.autosync.set_auto_enabled(allowed).await;
     }
 
-    /// ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+    /// ADR 0130: mobile pushes sync-after-change, Wi-Fi-only, and live metered
     /// state so runtime nudges honor the same gates as the host coordinator.
     pub async fn set_nudge_policy(
         &self,

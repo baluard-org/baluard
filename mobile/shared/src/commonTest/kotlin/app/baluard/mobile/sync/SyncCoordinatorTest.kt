@@ -80,23 +80,39 @@ class SyncCoordinatorTest {
         )
         sync.onUnlock(vault)
         sync.onForeground(vault)
-        // onBackground is NOT gated: flushing the debounce on background is
-        // mandatory (the OS drops the 5s timer on suspension).
+        // onBackground is not gated by the sync event toggles.
         sync.onBackground(vault)
         assertEquals(listOf("syncOnBackground"), vault.calls)
     }
 
     @Test
-    fun wifiOnlySkipsAutomaticEventsOnMeteredNetwork() = runTest {
+    fun defaultConfigSyncsOnMeteredNetwork() = runTest {
         val vault = StubVault()
         val sync = SyncCoordinator(isMeteredNetwork = { true })
         sync.onUnlock(vault)
         sync.onForeground(vault)
-        sync.offlineTick(vault)
-        // Explicit gesture + mandatory flush are NOT gated by Wi-Fi-only.
-        sync.syncNow(vault)
         sync.onBackground(vault)
-        assertEquals(listOf("syncNow", "syncOnBackground"), vault.calls)
+        sync.offlineTick(vault)
+        assertEquals(
+            listOf("syncOnUnlock", "syncOnForeground", "syncOnBackground", "syncOfflineTick"),
+            vault.calls,
+        )
+    }
+
+    @Test
+    fun wifiOnlySkipsAutomaticEventsOnMeteredNetwork() = runTest {
+        val vault = StubVault()
+        val sync = SyncCoordinator(
+            SyncConfig(wifiOnly = true),
+            isMeteredNetwork = { true },
+        )
+        sync.onUnlock(vault)
+        sync.onForeground(vault)
+        sync.offlineTick(vault)
+        sync.onBackground(vault)
+        // Explicit gestures are never network-gated.
+        sync.syncNow(vault)
+        assertEquals(listOf("syncNow"), vault.calls)
     }
 
     @Test

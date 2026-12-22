@@ -38,7 +38,7 @@ class AuthViewModel(
     /** ADR 0102: apply the entitlement to every session's unlock-tail sync switch. */
     suspend fun applyAutosyncPolicy(allowed: Boolean) = session.applyAutosyncPolicy(allowed)
 
-    /** ADR 0129: push the sync-after-change, Wi-Fi-only, and metered gate. */
+    /** ADR 0130: push the sync-after-change, Wi-Fi-only, and metered gate. */
     suspend fun applyNudgePolicy(syncAfterChange: Boolean, wifiOnly: Boolean, networkMetered: Boolean) =
         session.applyNudgePolicy(syncAfterChange, wifiOnly, networkMetered)
 

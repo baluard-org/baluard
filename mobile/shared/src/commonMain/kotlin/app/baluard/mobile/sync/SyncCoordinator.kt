@@ -45,9 +45,9 @@ class SyncCoordinator(
 
     /**
      * Wi-Fi-only gate (plan §3.5): the host skips automatic lifecycle triggers
-     * on metered networks. The runtime enforces the mutation-nudge policy
-     * pushed through setNudgePolicy. Explicit user gestures (`syncNow`) and
-     * the mandatory background flush always run.
+     * on metered networks. The runtime enforces the same policy for mutation
+     * nudges and the background flush. Explicit user gestures (`syncNow`)
+     * always run.
      */
     private fun blockedByNetwork(): Boolean =
         config.wifiOnly && isMeteredNetwork()
@@ -65,11 +65,12 @@ class SyncCoordinator(
     }
 
     /**
-     * App background → FLUSH any pending debounce immediately (mandatory; the OS
-     * suspends the process within seconds and would drop the 5s timer).
+     * App background → FLUSH any pending debounce immediately. The OS suspends
+     * the process within seconds and drops the 5s timer, so this stays enabled
+     * unless the user chose Wi-Fi-only and the network is metered.
      */
     suspend fun onBackground(vault: MobileVaultInterface) {
-        if (gated()) return
+        if (gated() || blockedByNetwork()) return
         vault.syncOnBackground()
     }
 
@@ -99,7 +100,7 @@ class SyncCoordinator(
 
 /**
  * Sync settings (plan §3.5). Defaults match the desktop: sync on unlock +
- * after change + on foreground ON, background sync OFF, Wi-Fi-only advisory.
+ * after change + on foreground ON, background sync OFF, Wi-Fi-only OFF.
  * Persisted by the host's SyncConfigStore (SharedPreferences on Android).
  */
 data class SyncConfig(
@@ -108,6 +109,6 @@ data class SyncConfig(
     val syncOnForeground: Boolean = true,
     val backgroundSyncEnabled: Boolean = false,
     val backgroundIntervalMinutes: Int = 30,
-    val wifiOnly: Boolean = true,
+    val wifiOnly: Boolean = false,
     val offlineRetryForegroundSecs: Int = 30,
 )

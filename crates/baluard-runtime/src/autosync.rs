@@ -152,8 +152,12 @@ impl PullReport {
 /// paths through the runtime seam, so the toast carries this sentence.
 const SKIPPED_DETAIL: &str = "Pull skipped: uncommitted local changes are blocking the vault sync.";
 
+fn wifi_only_blocked(g: &Inner) -> bool {
+    g.nudge_wifi_only && g.nudge_network_metered
+}
+
 fn nudge_blocked(g: &Inner) -> bool {
-    !g.nudge_sync_after_change || (g.nudge_wifi_only && g.nudge_network_metered)
+    !g.nudge_sync_after_change || wifi_only_blocked(g)
 }
 
 /// Shared post-pull state transition for every pull-only surface (unlock,
@@ -276,7 +280,7 @@ struct Inner {
     /// background flush, offline probe) is allowed. False on mobile free tier
     /// while keeping `active` true so manual `sync_now` still works.
     auto_enabled: bool,
-    /// Host-pushed nudge gate (ADR 0129). Defaults keep desktop unconditional.
+    /// Host-pushed nudge gate (ADR 0130). Defaults keep desktop unconditional.
     nudge_sync_after_change: bool,
     nudge_wifi_only: bool,
     nudge_network_metered: bool,
@@ -622,7 +626,9 @@ impl AutoSyncHandle {
     /// OS suspends a backgrounded mobile process within seconds; if a user
     /// edits then backgrounds the app (the common case), the 5s debounce timer
     /// would be silently dropped and the edit would sit local-only. This fires
-    /// the push NOW, bounded by the OS background-task budget.
+    /// the push NOW, bounded by the OS background-task budget. A Wi-Fi-only
+    /// policy on a metered network skips the flush and leaves the vault Dirty
+    /// so the policy-unblock path can re-arm it.
     ///
     /// Implementation notes (peer-reviewed, isolated session 2026-07-23):
     /// - `device_id` is read from `Inner` (set once at `activate`) rather
@@ -647,7 +653,11 @@ impl AutoSyncHandle {
     pub async fn on_background(&self) {
         let (device_id, generation) = {
             let mut g = self.inner.lock().await;
-            if !g.active || !g.auto_enabled || g.state != AutoSyncState::Dirty {
+            if !g.active
+                || !g.auto_enabled
+                || g.state != AutoSyncState::Dirty
+                || wifi_only_blocked(&g)
+            {
                 return;
             }
             // Explicit cancel (amendment #1): don't race the timer.
@@ -795,8 +805,10 @@ impl AutoSyncHandle {
     }
 
     /// Mobile pushes its sync-after-change and Wi-Fi-only settings plus live
-    /// network metering (ADR 0129). Defaults keep the desktop daemon
-    /// unconditional; this gates automatic arming only, never explicit syncs.
+    /// network metering (ADR 0130). Defaults keep the desktop daemon
+    /// unconditional. `sync_after_change` gates automatic arming; `wifi_only`
+    /// also gates the background flush on metered networks. Explicit syncs
+    /// stay ungated.
     pub async fn set_nudge_policy(
         &self,
         sync_after_change: bool,
@@ -804,9 +816,22 @@ impl AutoSyncHandle {
         network_metered: bool,
     ) {
         let mut g = self.inner.lock().await;
+        let was_blocked = nudge_blocked(&g);
         g.nudge_sync_after_change = sync_after_change;
         g.nudge_wifi_only = wifi_only;
         g.nudge_network_metered = network_metered;
+        let now_blocked = nudge_blocked(&g);
+        let debounce_idle = g.debounce.as_ref().is_none_or(|h| h.is_finished());
+        if was_blocked
+            && !now_blocked
+            && g.active
+            && g.auto_enabled
+            && g.state == AutoSyncState::Dirty
+            && debounce_idle
+        {
+            let device_id = g.device_id.clone();
+            self.arm_debounce(&mut g, device_id);
+        }
     }
 
     /// Test-only: force the coordinator into a given state. Used to exercise
@@ -1095,6 +1120,27 @@ impl AutoSyncHandle {
         let _ = self.pull_only(device_id).await;
     }
 
+    /// Arm a fresh 5s debounce. The caller holds `inner` and already checked
+    /// `active`, `auto_enabled`, and the nudge policy. The timer re-checks the
+    /// generation and policy before firing.
+    fn arm_debounce(&self, g: &mut Inner, device_id: String) {
+        g.debounce_gen = g.debounce_gen.wrapping_add(1);
+        let me = self.clone();
+        let gen_id = g.generation;
+        let debounce_id = g.debounce_gen;
+        g.debounce = Some(tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(PUSH_DEBOUNCE_SECS)).await;
+            // Generation mismatch = a newer nudge replaced this timer.
+            {
+                let g = me.inner.lock().await;
+                if g.debounce_gen != debounce_id || nudge_blocked(&g) {
+                    return;
+                }
+            }
+            me.fire_sync(device_id, gen_id, SYNC_OP_TIMEOUT).await;
+        }));
+    }
+
     /// Arm (or re-arm) the push debounce. Called after every successful vault
     /// mutation. The pending counter accumulates so the UI can show "3 changes
     /// syncing".
@@ -1117,23 +1163,7 @@ impl AutoSyncHandle {
         }
         g.pending = g.pending.saturating_add(1);
         g.state = AutoSyncState::Dirty;
-        // Retire any pending timer by generation (never abort: the task
-        // may already be inside fire_sync holding cycle_lock).
-        g.debounce_gen = g.debounce_gen.wrapping_add(1);
-        let me = self.clone();
-        let gen_id = g.generation;
-        let debounce_id = g.debounce_gen;
-        g.debounce = Some(tokio::spawn(async move {
-            tokio::time::sleep(tokio::time::Duration::from_secs(PUSH_DEBOUNCE_SECS)).await;
-            // Generation mismatch = a newer nudge replaced this timer.
-            {
-                let g = me.inner.lock().await;
-                if g.debounce_gen != debounce_id || nudge_blocked(&g) {
-                    return;
-                }
-            }
-            me.fire_sync(device_id, gen_id, SYNC_OP_TIMEOUT).await;
-        }));
+        self.arm_debounce(&mut g, device_id);
     }
 
     /// Run one pull → merge → push cycle. Called from the debounce timer and
@@ -2020,6 +2050,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn nudge_policy_rearms_pending_dirty_edit_when_unblocked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(false, true, true).await;
+        {
+            let mut inner = h.inner.lock().await;
+            inner.state = AutoSyncState::Dirty;
+            inner.pending = 1;
+        }
+
+        h.set_nudge_policy(true, true, false).await;
+        let inner = h.inner.lock().await;
+        assert_eq!(inner.state, AutoSyncState::Dirty);
+        assert_eq!(inner.pending, 1);
+        assert!(
+            inner.debounce.as_ref().is_some_and(|h| !h.is_finished()),
+            "unblocking the policy must re-arm a pending dirty edit"
+        );
+        drop(inner);
+
+        h.set_nudge_policy(false, true, true).await;
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_rearm_skips_conflict_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(false, true, true).await;
+        {
+            let mut inner = h.inner.lock().await;
+            inner.state = AutoSyncState::NeedsDecision;
+            inner.pending = 1;
+        }
+
+        h.set_nudge_policy(true, true, false).await;
+        let inner = h.inner.lock().await;
+        assert_eq!(inner.state, AutoSyncState::NeedsDecision);
+        assert!(inner.debounce.is_none(), "conflict pause must not arm");
+        drop(inner);
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
     async fn nudge_policy_blocks_dirty_worktree_promotion() {
         let tmp = tempfile::tempdir().unwrap();
         let h = AutoSyncHandle::new(tmp.path());
@@ -2093,7 +2169,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nudge_policy_leaves_manual_and_background_paths_ungated() {
+    async fn nudge_policy_leaves_manual_and_sync_after_change_background_paths_ungated() {
         let tmp = tempfile::tempdir().unwrap();
         let h = AutoSyncHandle::new(tmp.path());
         h.activate("test-device".to_string(), None, None).await;
@@ -2108,12 +2184,46 @@ mod tests {
         h.set_nudge_policy(true, false, false).await;
         h.on_mutation("test-device".to_string()).await;
         assert_eq!(h.status().await.state, AutoSyncState::Dirty);
-        h.set_nudge_policy(false, true, true).await;
+        h.set_nudge_policy(false, false, false).await;
         h.on_background().await;
         assert!(
             h.last_error().await.is_some(),
-            "background flush must run even when nudge policy blocks arming"
+            "sync_after_change=false must not gate the background flush"
         );
+        h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_policy_wifi_only_gates_background_flush_on_metered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        h.set_nudge_policy(true, true, false).await;
+        h.on_mutation("test-device".to_string()).await;
+        assert_eq!(h.status().await.state, AutoSyncState::Dirty);
+        assert_eq!(h.status().await.pending, 1);
+
+        h.set_nudge_policy(true, true, true).await;
+        h.on_background().await;
+        let s = h.status().await;
+        assert_eq!(
+            s.state,
+            AutoSyncState::Dirty,
+            "blocked flush must keep Dirty"
+        );
+        assert_eq!(s.pending, 1, "blocked flush must keep pending work");
+        assert!(
+            h.last_error().await.is_none(),
+            "blocked background flush must not run fire_sync"
+        );
+
+        h.set_nudge_policy(true, true, false).await;
+        let inner = h.inner.lock().await;
+        assert!(
+            inner.debounce.as_ref().is_some_and(|h| !h.is_finished()),
+            "unblocking Wi-Fi-only must re-arm the pending edit"
+        );
+        drop(inner);
         h.deactivate().await;
     }
 

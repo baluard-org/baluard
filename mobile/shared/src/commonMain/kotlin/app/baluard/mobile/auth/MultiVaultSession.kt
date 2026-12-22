@@ -94,12 +94,12 @@ class MultiVaultSession(
         nudgeNetworkMetered = networkMetered
     }
 
-    /** ADR 0129: push the stored nudge gate to one handle. */
+    /** ADR 0130: push the stored nudge gate to one handle. */
     suspend fun pushNudgePolicyTo(handle: MobileVault) {
         policyLock.withLock { pushPolicy(handle) }
     }
 
-    /** ADR 0129: update the stored gate and push it to every unlocked session. */
+    /** ADR 0130: update the stored gate and push it to every unlocked session. */
     suspend fun applyNudgePolicy(syncAfterChange: Boolean, wifiOnly: Boolean, networkMetered: Boolean) {
         policyLock.withLock {
             setNudgePolicy(syncAfterChange, wifiOnly, networkMetered)

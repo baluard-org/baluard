@@ -3280,7 +3280,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_collection() and 0xFFFF) != 41075) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
-  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_nudge_policy() and 0xFFFF) != 55439) {
+  if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_nudge_policy() and 0xFFFF) != 17373) {
     throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
   }
   if ((lib.uniffi_baluard_uniffi_checksum_method_mobilevault_set_settings() and 0xFFFF) != 9486) {
@@ -6907,7 +6907,7 @@ public interface MobileVaultInterface {
   )
 
   /**
-   * ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+   * ADR 0130: mobile pushes sync-after-change, Wi-Fi-only, and live metered
    * state so runtime nudges honor the same gates as the host coordinator.
    */
   suspend fun `setNudgePolicy`(
@@ -10578,7 +10578,7 @@ open class MobileVault :
   )
 
   /**
-   * ADR 0129: mobile pushes sync-after-change, Wi-Fi-only, and live metered
+   * ADR 0130: mobile pushes sync-after-change, Wi-Fi-only, and live metered
    * state so runtime nudges honor the same gates as the host coordinator.
    */
   @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")

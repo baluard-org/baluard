@@ -460,7 +460,7 @@ internal val FR: Map<String, String> = mapOf(
     "settings.syncOnForeground" to "Synchroniser au retour au premier plan",
     "settings.backgroundSync" to "Synchronisation en arrière-plan (toutes les {0} min)",
     "settings.backgroundHint" to "Consomme davantage de batterie. Inutile pour la plupart des utilisateurs.",
-    "settings.wifiOnly" to "Synchroniser uniquement en Wi-Fi (recommandé)",
+    "settings.wifiOnly" to "Synchroniser uniquement en Wi-Fi",
     "settings.gitBackup" to "Sauvegarder sur votre compte en ligne",
     "settings.gitBackupDesc" to "Enregistrez une copie chiffrée de ce coffre dans un dépôt privé sur GitHub, GitLab, Bitbucket ou Codeberg.",
     "settings.onlineBackupTitle" to "Sauvegarde en ligne",

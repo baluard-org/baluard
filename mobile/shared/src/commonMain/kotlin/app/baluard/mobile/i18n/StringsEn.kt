@@ -469,7 +469,7 @@ internal val EN: Map<String, String> = mapOf(
     "settings.syncOnForeground" to "Sync when app returns to foreground",
     "settings.backgroundSync" to "Background sync (every {0} min)",
     "settings.backgroundHint" to "Uses more battery. Most users don't need this.",
-    "settings.wifiOnly" to "Sync over Wi-Fi only (advisory)",
+    "settings.wifiOnly" to "Sync over Wi-Fi only",
     "settings.gitBackup" to "Back up to your online account",
     "settings.gitBackupDesc" to "Save an encrypted copy of this vault to a private repository on GitHub, GitLab, Bitbucket, or Codeberg.",
     "settings.onlineBackupTitle" to "Online backup",

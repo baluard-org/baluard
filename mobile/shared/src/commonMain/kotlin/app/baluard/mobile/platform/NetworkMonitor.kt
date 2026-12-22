@@ -14,6 +14,6 @@ expect fun isMeteredNetwork(): Boolean
 
 /**
  * Observe metered-network changes so the host can push live state to the
- * runtime nudge policy (ADR 0129). The callback runs on the main thread.
+ * runtime nudge policy (ADR 0130). The callback runs on the main thread.
  */
 expect fun observeMeteredNetwork(onChange: (Boolean) -> Unit): NetworkMonitorSubscription
