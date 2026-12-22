@@ -31,8 +31,9 @@ no central server, user control).
   - Decrypt every `.enc` blob written before revocation.
 - **The recovery phrase** (if it was compromised before revocation) can
   still unwrap the old Root Key from `meta/recovery.json` history.
-- **The emergency access config** (if it was approved before revocation)
-  can still unwrap the old Root Key from `meta/emergency.json` history.
+- **The Legacy Contact kit** (if its passphrase was known before revocation)
+  can still open old-epoch ciphertext from `meta/legacy/<kit_id>.json` history;
+  denying or replacing a kit rotates the Root Key for future writes only.
 
 ## What to do after a device compromise
 
@@ -79,7 +80,7 @@ local device is trusted for **current** secrecy.
 | Compromised device (post-revocation, old writes) | None (inherent) | Full history readable |
 | Compromised git remote | Encryption at rest | Metadata only (see M2) |
 | Compromised recovery phrase | Re-wrap on rotation | Old history readable |
-| Compromised emergency grant | Owner-signed approval | Old history readable |
+| Compromised Legacy Contact kit | Passphrase seal; deny/replace rotates the Root Key | Old history readable |
 | Malicious same-UID process | Session token + peer cred | Token must be obtained first |
 | Brute-force master password | Argon2id + rate limit | Argon2id cost |
 
@@ -87,7 +88,7 @@ local device is trusted for **current** secrecy.
 
 - Internal security review finding L8 (historical)
 - Root Key rotation: `crates/baluard-core/src/keys/rotation.rs`
-- Recovery re-wrap: `crates/baluard-core/src/vault/handle.rs::rewrap_recovery_key`
-- Emergency access: `crates/baluard-core/src/emergency.rs`
-- Change password: `crates/baluard-core/src/vault/handle.rs::change_master_password`
-- Metadata leakage: Padded buckets mitigate file sizes; see `docs/adr/0001-rust-core-memory-security.md`
+- Recovery re-wrap: `crates/baluard-core/src/vault/key_lifecycle.rs::rewrap_recovery_key`
+- Legacy Contact (the trusted-contact feature; the old time-gated emergency design was deleted in ADR 0100): `crates/baluard-core/src/legacy.rs`
+- Change password: `crates/baluard-core/src/vault/key_lifecycle.rs::change_master_password`
+- Metadata leakage: Padded buckets mitigate file sizes; see [ADR 0001](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0001-rust-core-memory-security.md)

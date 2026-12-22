@@ -4,7 +4,7 @@
 
 ## Architecture Decision Records
 
-Every design decision has a numbered record in [../pylos/decisions/](../../pylos/decisions/). The numbering follows the design chronology: the original core and platform records, the frontend and sharing series, the larger design records in lineage order, and the domain appendix.
+Every design decision has a numbered record in the sibling [pylos repository](https://github.com/baluard-org/pylos/tree/main/decisions). The numbering follows the design chronology: the original core and platform records, the frontend and sharing series, the larger design records in lineage order, and the domain appendix. Numbers skip where a record was superseded and deleted.
 
 | Range | Content |
 |-------|---------|
@@ -12,10 +12,10 @@ Every design decision has a numbered record in [../pylos/decisions/](../../pylos
 | 0012-0061 | Frontend architecture, quick unlock, browser bridge, conflict panel, Android autofill, item sharing, collections, roles, and mobile surfaces |
 | 0062-0084 | Quorum and power-pack records, enrollment proofs, updater and Linux distribution, scoped agent credential access, signing keys and certificates |
 | 0085-0100 | The larger design records: sharing, family spaces, power pack, git providers, mobile apps, Android autofill and tile, browser extension, conflict panel, passkeys, YubiKey seal, hardware-backed keys, merged search, encrypted backup, legacy contact |
-| 0101-0116 | Domain appendix; the subscription and entitlement series (0102-0104), vault empty and side channels (0105-0109), desktop UI stack, SSH agent, local folder and P2P sync transports, browser tethering, the dependency advisory backlog, and the MCP agent server |
-| 0117-0120 | Post-quantum transition (hybrid X25519MLKEM768 keywrap, ML-DSA commit signatures), browser standalone Git mode (`baluard-browser-wasm`), standalone ephemeral access requests, and persistent device enrollment over the side-channel message bus |
+| 0101-0120 | Domain appendix; the subscription and entitlement series (0103-0104), vault empty, attachment side channel, and message bus (0105-0109), SSH agent (0110-0111), local folder and P2P sync transports (0112-0113), browser tethering (0114), the dependency advisory backlog (0115), the MCP agent server (0116), post-quantum transition (0117), browser standalone Git mode (`baluard-browser-wasm`, 0118), standalone ephemeral access requests (0119), and persistent device enrollment over the side-channel message bus (0120) |
+| 0122-0130 | Supporter gates (0122), per-vault P2P NodeId discovery (0123), rostered-device proofs on regular commits (0124), cipher type conversion (0125), macOS DMG from the Linux release chain (0126), desktop UI stack (0127), Windows portable WebView2 on demand (0128), and mobile sync background policy (0130) |
 
-See [the ADR index](../../pylos/references/adr-index.md) for the full numbered list.
+See [the ADR index](https://github.com/baluard-org/pylos/blob/main/references/adr-index.md) for the full numbered list.
 
 ## Security
 
@@ -32,13 +32,13 @@ See [the ADR index](../../pylos/references/adr-index.md) for the full numbered l
 
 ## Architecture & Development
 
-Architecture records, domain entities, plans, quirks, conventions, and developer/release guides live in `../pylos/`.
+Architecture records, domain entities, plans, quirks, conventions, and developer/release guides live in the sibling [pylos repository](https://github.com/baluard-org/pylos).
 
 ## Design
 
 | Document | Description |
 |----------|-------------|
 | [Brand Guidelines](brand/brand-guidelines.md) | Color palette, design tokens, visual identity rules |
-| [Design Language Tokens](brand/design-language-tokens.json) | Machine-readable design tokens (single source for the CSS pipeline) |
+| [Design Language Tokens](brand/design-language-tokens.json) | Machine-readable mirror of the CSS tokens in `desktop/src/app.css` |
 | [App Icons](brand/app-icons.md) | Regenerate the platform icon set from `assets/baluard-appicon.svg` via the tauri CLI |
 | [Store Kits](../assets/store/) | Chrome Web Store and Google Play listing graphics |

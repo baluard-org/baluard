@@ -72,11 +72,13 @@ guess is no longer sufficient, which closes adversary D's offline brute-force pa
 sealed vaults. The master password stays the single user-facing credential; the chip is a
 silent second lock on the at-rest seal.
 
-The chips ship on mainstream hardware, so no YubiKey is required: Secure Enclave on
-macOS, TPM 2.0 through PCP on Windows, TPM 2.0 through `tss-esapi` on Linux (needs
-`/dev/tpmrm0` access, absent on many desktops and VMs), and the FIDO2 backend for users
-who prefer a physical key. Per-use consent (a biometric gate on every unlock) exists on
-Secure Enclave only. Machines without a usable chip simply hide the guard card.
+The chips ship on mainstream hardware, so no YubiKey is required: TPM 2.0 through PCP on
+Windows, TPM 2.0 through `tss-esapi` on Linux (needs `/dev/tpmrm0` access, absent on many
+desktops and VMs), and the FIDO2 backend for users who prefer a physical key (desktop and
+Android NFC/USB). A Secure Enclave backend exists on macOS, but release shipping is
+pending on-device verification and provisioning profile packaging. Per-use consent (a
+biometric gate on every unlock) exists on Secure Enclave only. Machines without a usable
+chip simply hide the guard card.
 
 `crates/baluard-core/src/hwkey/` holds the `HardwareKeyStore` trait and all backends. The
 chip backends compile under the `hw-seal` feature, which every release recipe now enables;
@@ -98,12 +100,13 @@ device. The test `phrase_rescue_after_simulated_hardware_death` pins this contra
 |---|---|---|
 | Enable `hw-seal` in build recipes so shipped builds install chip backends | Days | Done (release recipes + deb/rpm/aur deps) |
 | Binding-gone detection ("sealed file present, chip binding gone") routed to phrase rescue | Days | Done (typed error + login-screen routing + phrase ack gate) |
-| Windows PCP real-hardware acceptance, macOS on-device verification + entitlement | Weeks | Pending |
+| Windows PCP real-hardware acceptance | Weeks | Release build shipped (0.16.0); hardware acceptance sign-off pending |
+| macOS on-device verification + entitlement | Weeks | Pending (backend exists; not shipped) |
 | `swtpm` leg in CI | Days | Pending (local leg done: `just test-hw-swtpm`) |
 | OS keychain sync gate (former Tier 3): separate auth for git sync | Days | Planned |
-| TOTP for device enrollment (former Tier 4): ephemeral secret, liveness check only | Days | With multi-device work |
+| TOTP for device enrollment (former Tier 4): ephemeral secret, liveness check only | Days | Planned (not implemented) |
 | FIDO2-only unlock, no master password (former Tier 5) | Weeks | Orgs era |
-| Mobile platform keystores (Android Keystore, iOS Secure Enclave) | Weeks | Post-1.0 |
+| Platform-keystore device key seal (Android Keystore, iOS Secure Enclave) | Weeks | Post-1.0 (mobile identity sealing on the platform keystore shipped in 0.21.0; this row is the device key seal) |
 
 ### Why TOTP for vault unlock stays rejected
 
@@ -131,8 +134,8 @@ is a liveness check, not a second factor, and it is not a persistent vault crede
 
 ## Cross-References
 
-- [ADR 0097 hardware-backed device key seals](../adr/0097-hardware-backed-keys.md), the seal design and phase status
-- [ADR 0096 YubiKey seal](../adr/0096-yubikey-seal.md), the FIDO2 backend
-- [the ADR index](../adr/index.md), device lifecycle, enrollment, epoch rotation (ADR 0101)
+- [ADR 0097 hardware-backed device key seals](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0097-hardware-backed-keys.md), the seal design and phase status
+- [ADR 0096 YubiKey seal](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0096-yubikey-seal.md), the FIDO2 backend
+- [the ADR index](https://github.com/baluard-org/pylos/blob/main/references/adr-index.md), device lifecycle, enrollment, epoch rotation (ADR 0101)
 - [threat-model.md](threat-model.md), formal threat model
-- [software-architecture.md](../dev/software-architecture.md), key hierarchy, derivation, and cryptographic ceremonies
+- [software-architecture.md](https://github.com/baluard-org/pylos/blob/main/references/software-architecture.md), key hierarchy, derivation, and cryptographic ceremonies

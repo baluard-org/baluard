@@ -34,38 +34,44 @@ Do not introduce ad-hoc colors. Extend tokens here first, then reference the CSS
 | `--color-danger` | `#ef4444` | 🟥 | Destructive actions |
 | `--color-danger-strong` | `#f87171` | 🟥 | Danger text/icons on tinted surfaces |
 | `--color-success` | `#10b981` | 🟩 | Success states |
+| `--color-info` | `#75b3f8` | 🟦 | Informational accents (widget sky) |
 | `--color-primary-strong` | `#b3e55c` | 🟩 | Primary text/icons on tinted surfaces |
 | `--color-accent-strong` | `#cfc6f9` | 🟩 | Accent text/icons on tinted surfaces |
+| `--color-digit` | `#75b3f8` | 🟦 | Secret character class: digits |
+| `--color-symbol` | `#ef9b5e` | 🟧 | Secret character class: symbols |
 
 Dark aliases the base tones for the `strong` variants; they already clear 4.5:1 everywhere. The four tokens the legacy terminal palette never declared (`surface`, `text-secondary`, `text-muted`/`muted`, `warning`) are derived in-family.
 
-## Light Mode: Catppuccin Latte / Green Accent (WCAG 2.2 AA)
+## Light Mode: Baluard Light / Warm Paper Ramp (WCAG 2.2 AA)
 
 | Token | Hex | Swatch | Role |
 |---|---|---|---|
-| `--color-bg` | `#eff1f5` | ⬜ | Page background (Latte Base) |
-| `--color-sidebar` | `#e6e9ef` | ⬜ | Sidebar surface (Mantle) |
-| `--color-list` | `#dce0e8` | ⬜ | Cipher list pane (Crust) |
-| `--color-detail` | `#ccd0da` | ⬜ | Detail/editor pane (Surface0) |
-| `--color-card` | `#e6e9ef` | ⬜ | Cards within surfaces (Mantle) |
-| `--color-surface` | `#ccd0da` | ⬜ | Raised surfaces (Surface0) |
-| `--color-border` | `#bcc0cc` | ⬜ | Default borders (Surface1) |
-| `--color-border-focus` | `#256015` | 🟩 | Focus ring / active border (green, >= 3:1 on all surfaces) |
-| `--color-text` | `#4c4f69` | 🟩 | Primary text (Latte Text) |
-| `--color-text-secondary` | `#5c5f77` | 🟩 | Secondary text (Subtext1) |
-| `--color-text-muted` / `--color-muted` | `#55586a` | 🟩 | Muted text (darkened Subtext0: 4.5:1 on every surface) |
-| `--color-primary` | `#40a02b` | 🟩 | Primary action (Latte green; FILL token for buttons/fills) |
-| `--color-primary-text` | `#102427` | 🟩 | Text on primary (dark text on green fills) |
-| `--color-primary-hover` | `#55b83b` | 🟩 | Primary hover state (green tint) |
-| `--color-accent` | `#66bf4f` | 🟩 | Accent/highlight (soft green companion; FILL token, totp bar) |
-| `--color-warning` | `#7c4d0d` | 🟨 | Warning states (yellow darkened to 4.5:1 on all surfaces) |
-| `--color-danger` | `#b70f2a` | 🟥 | Destructive actions (red darkened: text >= 4.5:1, white on fill 6.7:1) |
-| `--color-danger-strong` | `#a90e26` | 🟥 | Danger text/icons (4.9:1 even on detail) |
-| `--color-success` | `#40a02b` | 🟩 | Success states (green) |
-| `--color-primary-strong` | `#256015` | 🟩 | Primary text/icons (4.9-6.7:1 on all four surfaces) |
-| `--color-accent-strong` | `#256015` | 🟩 | Accent text/icons on tinted surfaces |
+| `--color-bg` | `#f2ece7` | ⬜ | Page background (warmed paper canvas) |
+| `--color-sidebar` | `#e9e1db` | ⬜ | Sidebar surface |
+| `--color-list` | `#ede6e0` | ⬜ | Cipher list pane |
+| `--color-detail` | `#e2dad3` | ⬜ | Detail/editor pane |
+| `--color-card` | `#f6f2ee` | ⬜ | Cards and input surfaces |
+| `--color-surface` | `#d9d3ce` | ⬜ | Raised surfaces / selection |
+| `--color-border` | `#a98a78` | ⬜ | Default borders |
+| `--color-border-focus` | `#b45309` | 🟧 | Focus ring / active border (>= 3.3:1 on all surfaces) |
+| `--color-text` | `#423324` | 🟩 | Primary text |
+| `--color-text-secondary` | `#54433a` | 🟩 | Secondary text |
+| `--color-text-muted` / `--color-muted` | `#695647` | 🟩 | Muted text (>= 4.6:1 on all surfaces) |
+| `--color-primary` | `#34593e` | 🟩 | Primary action (7.1:1 with primary-text) |
+| `--color-primary-text` | `#f6f2ee` | 🟩 | Text on primary |
+| `--color-primary-hover` | `#456e50` | 🟩 | Primary hover state (5.2:1 with primary-text) |
+| `--color-accent` | `#b45309` | 🟧 | Accent/highlight (widget burnt orange, totp bar) |
+| `--color-warning` | `#7a5308` | 🟨 | Warning states (ochre, >= 4.6:1 on all surfaces) |
+| `--color-danger` | `#993a33` | 🟥 | Destructive actions (>= 4.7:1 as text) |
+| `--color-danger-strong` | `#7d2e29` | 🟥 | Danger text/icons on tinted surfaces |
+| `--color-success` | `#376346` | 🟩 | Success states (>= 4.6:1 on surface) |
+| `--color-info` | `#334199` | 🟦 | Informational accents (widget pill indigo) |
+| `--color-primary-strong` | `#274634` | 🟩 | Primary text/icons on tinted surfaces |
+| `--color-accent-strong` | `#94400a` | 🟧 | Accent text/icons on tinted surfaces |
+| `--color-digit` | `#334199` | 🟦 | Secret character class: digits |
+| `--color-symbol` | `#94400a` | 🟧 | Secret character class: symbols |
 
-Light darkens the green family for `strong` variants so text on tinted surfaces passes WCAG 1.4.3. `desktop/src/app.css` is the runtime source of truth; [design-language-tokens.json](design-language-tokens.json) mirrors it.
+Light is built on the Melange Redux Light base with a warm paper surface ramp and EstebanForge widget accents. `desktop/src/app.css` is the runtime source of truth; [design-language-tokens.json](design-language-tokens.json) mirrors it.
 
 ## Semantic Tokens (shared across themes)
 

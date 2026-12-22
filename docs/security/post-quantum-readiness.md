@@ -3,7 +3,7 @@
 **Status:** Implemented through ADR 0117 (Waves PQ-0 through PQ-5 landed December 2026); this document replaces the 2026-06-17 gap assessment, which described the pre-PQ tree. Historical framing kept where still true.
 **Trigger:** Cloudflare and Google post-quantum roadmap announcements (2026); the December 2026 ONCD/NSA/CISA joint statement on AI-disclosed cryptanalytic advances; EO 14412.
 **Scope:** Baluard's local cryptographic stack and the sync payloads it writes. Live transport to git providers is shared with the providers (see Transit).
-**Plan of record:** `docs/adr/0117-post-quantum-transition.md`.
+**Plan of record:** [ADR 0117](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0117-post-quantum-transition.md).
 
 ## Summary
 
@@ -25,7 +25,7 @@ The residual gaps are deliberate and documented: classic wraps already written t
 | Updater anchor | Detached ML-DSA-87 sidecar over SHA256SUMS (`updater-pq.pub` committed; seed is a release-machine secret); CLI and portable updaters verify when present, require it from generation 1 | PQ-2 |
 | Desktop transit TLS | rustls + aws-lc-rs with `prefer-post-quantum`; hermetic loopback handshake test proves X25519MLKEM768, live probes confirm GitHub and GitLab serve it (`desktop/src-tauri/tests/pq3_tls.rs`) | PQ-3 |
 | SSH agent | Imported OpenSSH 10.6 hybrid `ssh-mldsa44-ed25519` keys list and sign (composite draft-ietf-lamps-pq-composite-sigs-18; hand-decoded container because the ssh-key crate has no ML-DSA) | PQ-4 |
-| Forward-compat | v3.x-era binaries refuse hybrid wraps, oversized markers, and newer clients with an update-needed error, never a confusing KEM-length failure | PQ-0 |
+| Forward-compat | Pre-PQ (vault-format v3) binaries refuse hybrid wraps, oversized markers, and newer clients with an update-needed error, never a confusing KEM-length failure | PQ-0 |
 
 ## Deliberate residual gaps
 
@@ -41,7 +41,7 @@ The residual gaps are deliberate and documented: classic wraps already written t
 - CLI updater, git2 HTTPS, provider traffic outside the desktop: OpenSSL 3.5, whose TLS 1.3 defaults include X25519MLKEM768.
 - Git over SSH: inherits OpenSSH 10 defaults (`mlkem768x25519-sha256` KEX).
 - iroh P2P: rides upstream; the iroh upgrade carrying PQ TLS clears the tracked pins together.
-- Pairing: no Noise handshake exists (verified 2026-12-03); device pairing is the signed enrollment payload with TOFU at first transfer.
+- Device pairing: no Noise handshake exists (verified 2026-12-03); device enrollment is the signed payload with TOFU at first transfer. The separate phone-tethered browser channel (ADR 0114) does use Noise (`Noise_XN_25519_ChaChaPoly_BLAKE2s` ceremony, `Noise_NK_25519_ChaChaPoly_BLAKE2s` session, via snow); that channel is classical X25519 + ChaCha20-Poly1305 today and is not PQ-protected.
 
 ## Size and schema impact (measured, not projected)
 
@@ -78,11 +78,12 @@ Unchanged from the prior assessment: the plaintext token-gated IPC socket runs n
 - Interop gates live in `crates/baluard-core/tests/pq1_interop.rs`: a real pre-PQ vault fixture opens on v4; hybrid wraps and unknown suites fail closed; the mixed-fleet rotation cutover runs end to end; and Gate 4 drives the dual-signature publish, the downgrade refusal, and old-binary compatibility through the unchanged Ed25519 path.
 - Suite 0x0002 is pinned to a fixed KAT (any output change is a reviewed event, never silent); the ML-DSA KATs pin digests of the primitive outputs.
 - The updater sidecar verifier is exercised with locally generated anchor pairs; the committed `updater-pq.pub` stays out of test data.
-- PQ-4's claim corrections: the old pass-through premise was disproven at source (the agent signs in-process), and the "Noise pairing surface" from the review round closed as verified-absent.
+- PQ-4's claim corrections: the old pass-through premise was disproven at source (the agent signs in-process), and the "Noise pairing surface" from the review round closed as verified-absent (the device-pairing path has none; the later ADR 0114 tether channel is separate).
+- PQ-5 record-size checks live in `crates/baluard-core/src/vault/recovery_kit.rs` (kit with hybrid recipient under 64 KiB) and `crates/baluard-core/src/device_manager.rs` (fully PQ-loaded enrollment payload under 64 KiB).
 
 ## References
 
-- Plan of record: `docs/adr/0117-post-quantum-transition.md`
+- Plan of record: [ADR 0117](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0117-post-quantum-transition.md)
 - Threat model: `docs/security/threat-model.md`
 - Forward secrecy model: `docs/security/forward-secrecy-model.md`
 - Hybrid HPKE and suites: `crates/baluard-core/src/crypto/hpke_wrap.rs`

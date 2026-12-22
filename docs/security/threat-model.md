@@ -1,6 +1,6 @@
 # Baluard: Threat Model
 
-> Formal adversary model for the Rust-backed Space Manager.
+> Formal adversary model for Baluard.
 > Covers: adversary classes, in-scope threats, local socket security, bucket metadata leakage, biometric attack surface, attachment handling, import parser risks, TOTP secret lifecycle, and JIT sync security.
 
 ---
@@ -9,8 +9,8 @@
 
 | Adversary Class | Capability Level | Primary Threat | Security Guarantee |
 |-----------------|-----------------|----------------|-------------------|
-| A, Honest-but-curious Git Provider | Passive read of all repository objects | Metadata inference (bucket distribution), timing analysis | Cannot read entry plaintexts. File names are UUID hashes; entry sizes are uniform buckets (5KB, 30KB, 100KB, 250KB, 2MB). Cover commits obscure push frequency. |
-| B, Malicious Git Provider | Active: can modify refs, inject corrupted index | Rollback attacks, corrupted index injection | index.enc auto-healed locally by baluard-core. Rebuilt from entries if corrupted or conflicted. Unsigned commits rejected. Integrity manifest (Ed25519 checkpoints) detects rollback. |
+| A, Honest-but-curious Git Provider | Passive read of all repository objects | Metadata inference (bucket distribution), timing analysis | Cannot read entry plaintexts. File names are opaque random UUIDs; entry sizes are uniform buckets (5KB, 30KB, 100KB, 250KB, 2MB). Cover commits obscure commit timing. |
+| B, Malicious Git Provider | Active: can modify refs, inject corrupted index | Rollback attacks, corrupted index injection | index.enc auto-healed locally by baluard-core. Rebuilt from entries if corrupted or conflicted. Unsigned commits rejected on enrolled vaults. Integrity manifest checkpoints (Ed25519, plus ML-DSA-65 under the roster AND policy) detect rollback. |
 | C, Local Process (on same device) | Read IPC socket or pipes | Intercept IPC commands, steal secrets | Unix: `0600` socket permissions + SO_PEERCRED (Linux) / getpeereid (macOS). Windows: named-pipe transport shipped with a per-user DACL (GENERIC_ALL restricted to the daemon user's SID, pipe name suffixed with that SID) and client-side verification of the server process owner before writing. Capability-based authorization: a per-vault 256-bit session token is required for all cipher/sync operations (R7-2). |
 | D, Local Attacker (physical disk access) | Read stored files directly | Offline brute force or cache recovery | Files are AES-256-GCM encrypted. Keys are isolated in host OS Keyring or `zeroize`-protected memory. |
 | E, Malware with OS root privileges | Full process memory interception | Dump memory, steal secrets | `zeroize`-protected memory with `mlock` guards prevents standard paging and core dump leakage. Key material mlock'd to prevent swap persistence (R7-3). Multi-vault (Phase 6) widens the amount of resident key material; bounded by per-vault auto-lock. See T15. |
@@ -58,7 +58,7 @@ The session token is a capability in the object-capability sense: it is the only
 
 ### T1: Git Provider Observing File Counts and Sizes
 - **Threat**: Attacker infers vault contents based on specific file size signatures.
-- **Control**: All entries under `entries/` are padded to uniform bucket sizes (Xs:5KB, S:30KB, M:100KB, L:250KB, XL:2MB) prior to encryption. Filenames are random UUID hashes. Attacker only observes counts of files per size bucket. `Tier::fit()` auto-selects the smallest bucket that fits the plaintext plus the padding length prefix.
+- **Control**: All entries under `ciphers/` and `trash/` are padded to uniform bucket sizes (Xs:5KB, S:30KB, M:100KB, L:250KB, XL:2MB) prior to encryption. Filenames are opaque random UUIDs (collection directories use a salted hash). Attacker only observes counts of files per size bucket. `Tier::fit()` auto-selects the smallest bucket that fits the plaintext plus the padding length prefix.
 - **Attachments (audit C4, fixed)**: attachment blobs join the same tier padding and carry AAD binding (vault + cipher + attachment + tier + epoch + seq), so neither exact plaintext sizes nor same-cipher blob swaps are available to a push-capable attacker. Input cap is 1.9 MB so the padded XL envelope stays within budget.
 - **Attachments side channel**: blobs no longer ride `main`; they publish to a signed, content-addressed append-only line at `refs/notes/baluard-attachments`, so a provider observing branch history sees ciphertext tree entries only, keyed by the SHA-256 of the stored bytes. The provider sees the same per-bucket size classes as before plus raw padded byte counts on the line (identical to the old main-tree exposure). Deletion is logical until the owner runs compaction, which force-replaces the line with only still-referenced files.
 
@@ -77,9 +77,9 @@ The session token is a capability in the object-capability sense: it is the only
 
 ### T5: Active Git Remote Adversary (Swap/Rollback)
 - **Threat**: The git remote host (or any party with push access) modifies vault entries by renaming, replacing, or rolling back encrypted files. Without integrity binding, the victim decrypts the wrong entry and sends its contents to an attacker-controlled service (CVE-2020-28086 class attack).
-- **Control**: Every encrypted envelope includes AES-256-GCM AAD (Additional Authenticated Data). The AAD is derived via SHA-256 hash over length-prefixed fields: `vault_id || object_type || object_id || tier || alg_id || key_epoch || update_seq` with domain separation prefix `baluard-aad-v3`. On decryption, the daemon recomputes expected AAD from caller parameters and asserts before decryption. Mismatches are rejected with `Corrupt("cipher identity mismatch")`. This blocks swap attacks, rename attacks, and cross-entry cut-and-paste.
-- **Control**: Git commit signing (Ed25519) provides repository-level integrity. Unsigned commits are rejected.
-- **Control**: Ed25519-signed integrity manifest checkpoints detect rollback. Fresh devices bootstrap trust from the manifest.
+- **Control**: Every encrypted envelope includes AES-256-GCM AAD (Additional Authenticated Data). The AAD is derived via SHA-256 hash over length-prefixed fields: `vault_id || object_type || object_id || tier || alg_id || key_epoch || update_seq`, plus the envelope format version, with domain separation prefix `baluard-aad-v3`. On decryption, the daemon recomputes expected AAD from caller parameters and asserts before decryption. Mismatches are rejected with `Corrupt("cipher identity mismatch")`. This blocks swap attacks, rename attacks, and cross-entry cut-and-paste.
+- **Control**: Git commit signing (Ed25519, plus ML-DSA-65 once the roster requires it) provides repository-level integrity. Enrolled vaults refuse to create or accept unsigned commits; pre-enrollment local vaults commit unsigned until the first enrollment.
+- **Control**: Signed integrity manifest checkpoints detect rollback. Fresh devices bootstrap trust from the manifest.
 
 ### T6: Key Material Paged to Swap
 - **Threat**: OOM kill, `kill -9`, or process crash bypasses Rust `Drop` destructors. Key material (RootKey, ItemKey, TOTP secrets) may persist in RAM pages or be paged to swap/hibernation files, where it can be recovered by anyone with disk access.
@@ -98,7 +98,7 @@ The session token is a capability in the object-capability sense: it is the only
 
 ### T9: TOTP Secret Exposure
 - **Threat**: TOTP secret is extracted from daemon memory or intercepted over IPC.
-- **Control**: TOTP secrets are stored encrypted in the vault (part of Login cipher data). The dedicated code route (`cipher.totp`) returns only the derived numeric code; the stored `otpauth://` URI also rides inside full cipher reads (`vault.get`, `vault.list_full`) because the editor round-trips it. Treat the seed as session-scope material behind the session token, not socket-absent. `TotpParams.secret` is zeroized on drop. TOTP codes are short-lived (30/60s), limiting replay window.
+- **Control**: TOTP secrets are stored encrypted in the vault (part of Login cipher data). The dedicated code route (`cipher.totp_code`) returns only the derived numeric code; the stored `otpauth://` URI also rides inside full cipher reads (`vault.get`, `vault.list_full`) because the editor round-trips it. Treat the seed as session-scope material behind the session token, not socket-absent. `TotpParams.secret` is zeroized on drop. TOTP codes are short-lived (30/60s), limiting replay window.
 
 ### T10: Biometric Unlock / OS Keychain Compromise
 - **Threat**: An attacker with access to the OS keychain extracts the stored master password, gaining full vault access without user interaction.
@@ -121,16 +121,16 @@ The session token is a capability in the object-capability sense: it is the only
 
 ### T14: Cover Commit Correlation
 - **Threat**: A git remote adversary (compromised host, MITM, or rogue admin) observes commit timestamps, push timing, frequency patterns, and tree diffs to infer active usage hours, edit frequency, file count changes, or silence gaps.
-- **Control**: Cover commits use CSPRNG-backed timing jitter on push/pull intervals. Commit content is padded to uniform bucket sizes, so diff sizes are indistinguishable from real commits.
+- **Control**: Cover commit delays use CSPRNG-backed timing jitter. Commit content is padded to uniform bucket sizes, so diff sizes are indistinguishable from real commits.
 - **Defense Mechanism**: Cover commits are no-op commits (same tree as HEAD) combined with static commit messages (`COMMIT_MESSAGE` in engine.rs), a generic git author (`"Baluard User" <vault@baluard.local>`), encrypted metadata, and timestamp normalization on vault lock. Timing jitter helpers exist (`push_with_jitter`/`pull_with_jitter` in engine.rs) but are NOT wired into the sync cycle — push/pull timing jitter is planned, not active.
 - **Scheduling Policy**:
   * **Triggered Cover Commits**: After every real vault operation that triggers a `commit_all()`, a cover commit is scheduled at a uniform random delay (Min: 30 minutes, Max: 4 hours).
-  * **Periodic Cover Commits**: A background timer fires cover commits independently of user activity at random intervals of 2–6 hours (jittered ±30 minutes) if the vault is unlocked.
+  * **Periodic Cover Commits**: A background timer fires cover commits independently of user activity at uniform random intervals of 2–6 hours (no extra ±30 minute offset) if the vault is unlocked.
   * **Push Policy**: Cover commits accumulate locally and push on the next sync push or periodic auto-sync to avoid detectable push correlation patterns.
   * **Interactions**:
     * *Real commit*: Schedule cover commit at T+random(30m, 4h).
     * *Timer fires*: Create no-op commit if vault is unlocked.
-    * *Push*: Push all local commits (real + cover) with jitter.
+    * *Push*: Push all local commits (real + cover) on the next sync push.
     * *Lock*: Cancel pending cover commit timers.
     * *Unlock*: Start periodic cover timer.
 - **Residual**: High-frequency push patterns may still leak usage timing. Mitigation is probabilistic, not deterministic.
@@ -142,9 +142,9 @@ The session token is a capability in the object-capability sense: it is the only
   * **All existing key-protection controls still apply, unchanged.** Every Root/Item Key remains `mlock`'d immediately on creation and zeroized on drop (T6); the daemon socket is `0600` with peer-credential UID checks and a **per-vault** 256-bit session token (R7-2), so a same-UID process cannot read a vault's data without that vault's token.
   * **Switching never touches key material.** `vaults.switch` flips only the `active` pointer; it performs no zeroization and no token rotation, so it cannot widen or reset any vault's residency. Key material leaves memory only via per-vault auto-lock, explicit `lock`/`vaults.close`, or daemon shutdown.
   * **Explicit unload.** `vaults.close` removes one vault from the in-memory map and zeroizes its keys (via Arc-drain, in-flight handlers finish and zeroize on last drop) without disturbing other open vaults, letting a user reduce exposure on demand.
-  * **Lock-all on unattended/device events.** Screen lock, system sleep / lid-close, and app-resign-active (Tauri window blur + OS suspend hooks) trigger an immediate lock of **every** currently-unlocked vault, not just the active one. This caps the multi-vault exposure the moment the device becomes unattended instead of waiting for each vault's idle timer. App quit locks all as well.
-  * **Aggregate `mlock` budget monitoring.** Each unlocked vault mlocks its Root Key (64 B), SGK (32 B), and active Item Keys (32 B each). With N vaults the total mlocked footprint scales with N and can approach `RLIMIT_MEMLOCK` on low-default systems (older Linux defaults are 64 KB). The daemon logs total mlocked bytes across all open vaults at unlock time; `mlock` failure remains best-effort (logged, not fatal) per T6.
-- **Residual**: For the window a vault sits idle-but-unlocked, its keys are exposed to the same memory-interception vectors as a single-vault setup (T6/E). Multi-vault increases the *amount* of simultaneously-exposed material, not the strength of protection per key. Legibility control: settings surface the count of currently-unlocked vaults and their per-vault timers so the exposure is visible. See `docs/adr/0088-git-providers-multi-vault.md` Phase 6.
+  * **Lock-all on unattended/device events.** Desktop window blur (debounced) sends `vaults.on_app_blur`, which locks every open vault whose timeout policy is `Immediately` and skips vaults with a live agent grant or a pending approval prompt; the default `Minutes(15)` and `OnAppExit` policies do not lock on blur. OS suspend and screen-lock hooks are not wired yet (the per-platform hooks are a follow-up); the idle timer covers those cases today. App quit locks all as well.
+  * **Aggregate `mlock` budget monitoring.** Each unlocked vault mlocks its Root Key (64 B) and SGK (32 B); Item Keys (32 B each) are derived per operation and dropped after. With N vaults the total mlocked footprint scales with N and can approach `RLIMIT_MEMLOCK` on low-default systems (older Linux defaults are 64 KB). The daemon logs the aggregate baseline and the soft `RLIMIT_MEMLOCK` at unlock time and warns when the baseline is within 2x of the limit; per-key `mlock` failure remains best-effort and silent per T6.
+- **Residual**: For the window a vault sits idle-but-unlocked, its keys are exposed to the same memory-interception vectors as a single-vault setup (T6/E). Multi-vault increases the *amount* of simultaneously-exposed material, not the strength of protection per key. The per-vault timeout setting is the user's legibility and control surface. See [ADR 0088](https://github.com/baluard-org/pylos/blob/main/decisions/ADR0088-git-providers-multi-vault.md) Phase 6.
 
 ### T16: Mobile Autofill Process Isolation & Intent Spoofing
 - **Threat**: Untrusted Android apps intercept filled credentials, spoof save-login prompts via exported activities, or trigger OOM denial of service. Malicious apps could also craft custom URL schemes (`androidapp://`) to harvest web credentials.

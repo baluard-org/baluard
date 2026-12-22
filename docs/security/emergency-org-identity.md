@@ -1,15 +1,13 @@
 # Emergency, org, and identity: how recovery layers fit together
 
-Status: design record + shipped-kit reference. Covers the trusted-contact
-escrow, the personal identity recovery phrase, and the Space
-Recovery Kit (power-pack S4-7). Written 2026-09-29 (wave 42).
+Status: design record + shipped-kit reference, updated 2026-12-22 to match the tree. Covers Legacy Contact (the trusted-contact feature that replaced the deleted time-gated emergency escrow, ADR 0100), the personal identity recovery phrase, and the Space Recovery Kit (power-pack S4-7). Written 2026-09-29 (wave 42).
 
 ## 1. The three layers
 
 | Layer | What it protects | Mechanism | Where |
 |---|---|---|---|
 | Personal identity recovery | One human's vault | 24-word BIP-39 phrase wraps the Root Key (`meta/recovery.json`); recovery resets the device registry and enrolls one fresh device | `recovery.rs` + `device_manager.rs::recover_from_phrase` |
-| Trusted-contact emergency access | Delegated access while the owner lives | Contact's X25519 key wraps the Root Key in `meta/emergency.json`; the owner's Ed25519-signed approval gates the release; rotation rewraps | `emergency.rs` (core-wired; routes/CLI/UI deferred) |
+| Legacy Contact | Delegated read-only access after owner silence | Owner arms a kit letter plus four-word passphrase; the contact opens the kit after the silence window, verified against owner-signed heartbeats; the kit carries a Root Key layer sealed under an escrow key that lives only in the kit; deny/replace rotates the Root Key | `legacy.rs` core + runtime, `meta/legacy/<kit_id>.json`, `meta/legacy.enc`; desktop owner/contact UI, daemon `legacy.*` routes, CLI `legacy` verbs; mobile deferred |
 | Space Recovery Kit | A Space whose every admin device is lost | 24-word BIP-39 phrase wraps the Space's Root Key in `meta/recovery-kit.json` (git-tracked, syncs with the repo) | `vault/recovery_kit.rs` (shipped 2026-09-29) |
 
 The registry-reset rule matters: the personal flow resets the device
@@ -19,24 +17,27 @@ against, and wiping it would orphan the whole Space.
 
 ## 2. What recovery means in a Space
 
-A kit-recovered device lands **on the existing Owner member row as a new
-bound device**. Never a new member row; never the personal vault's
-registry reset. Concretely, the recovery ceremony (follow-up slice; see
-section 5):
+A kit-recovered device joins as a **fresh member row**, never the
+personal vault's registry reset. The shipped ceremony is phrase-only
+(`recover_device_with_kit` in `vault/space_access.rs`):
 
 1. Install Baluard fresh and clone the Space's git remote. The clone
    needs no keys — git transport is public to anyone with repo access.
-2. Run recovery with the phrase: the kit wrap unwraps the Root Key and
-   the result verifies against the root canary (`meta/rk-canary.enc`).
-3. Enroll a new device whose keywrap carries that Root Key, and write
-   its device binding inside the live Owner member row's own subtree
-   (`meta/members/<owner>/devices/<new-device>.json`).
-4. Unlock through the normal admin path, pull, and **rotate the Root
-   Key** so every lost device's keywrap dies.
+2. Run recovery with the phrase: the kit wrap (format 2, `root_check`
+   sealed) unwraps the Root Key and the result verifies against the root
+   canary (`meta/rk-canary.enc`).
+3. Enroll a fresh device whose keywrap carries that Root Key. The new
+   member row is Owner when no live admin survives (or the recoverer is
+   the only live row, in which case the founder is tombstoned with the
+   reset-successor marker) and Admin beside the surviving guardian
+   otherwise. Personal vaults with no member directory refuse.
+4. The device signs its first commit with the kit phrase's signer key
+   (peers verify it against the kit's verifier key), restores the
+   escrowed identity from `meta/identity-escrow.json` when present, and
+   unlocks through the normal admin path. Rotate the Root Key after
+   recovery so every lost device's keywrap dies.
 
-The identity rides the existing cross-device heal: the new device
-adopts the owner row's identity on first unlock. Old admin devices,
-if any survive, keep working untouched.
+Old admin devices, if any survive, keep working untouched.
 
 ## 3. Who approves recovery in an org
 
@@ -53,9 +54,10 @@ the only credential left. Two consequences, both deliberate:
   file). There is no expiry, no request flow, no status machine. A
   removed file and a phrase in a safe are the entire model.
 
-The trusted-contact flow keeps its owner-signed approval because
-it serves a different scenario: delegated access while the owner is
-alive to approve.
+Legacy Contact serves a different scenario (delegated access while the
+owner is alive to veto): the kit opens only after the configured silence
+window, verified against owner-signed heartbeats, and the owner can deny
+or replace it, which rotates the Root Key for future writes.
 
 ## 4. Interaction with the Team-shape flip
 
@@ -80,11 +82,11 @@ Shipped (core, tested; ceremony + routes 2026-09-29):
 - `space_recovery_kit_enable` / `_disable` / `_status` (Owner/Admin
   gated, founder equivalence) on `VaultHandle`.
 - `rewrap_kit` wired into both rotation paths (P4 failure semantics).
-- `recover_root_from_kit` (phrase + vault-id checked unwrap).
+- `recover_root_from_kit` (phrase + vault-id checked unwrap; format 2
+  `root_check` seal).
 - The recovery ceremony itself: `recover_device_with_kit` (canary
-  verified, fresh device enrolled into the existing registry, bound to
-  the live Owner member row, brick guard refusing devices that already
-  hold keys).
+  verified, fresh device enrolled as a new member row per section 2,
+  refuses vaults with no member directory).
 - Surfaces: daemon routes (`space.kit_enable/_disable/_status`
   token-gated admin; host-level `vault.recover_kit`), the desktop
   Space settings section (enable/disable/status, one-time phrase
@@ -109,7 +111,7 @@ onboarding restores a kit through `recoverKitForPath`. The CLI disaster path
   already hold the Root Key. The kit only matters when no admin device
   survives.
 - Domain separation: `space-recovery-kit` (this kit) vs
-  `recovery-keywrap` (personal vault phrase) vs `emergency-escrow`
-  (trusted contact). A phrase for one mechanism opens nothing in the
-  others, and the kit's vault-id field stops a phrase from opening a
-  different Space's clone.
+  `recovery-keywrap` (personal vault phrase) vs the Legacy Contact kit's
+  own `baluard/legacy-layer/v1` layer seal. A phrase for one mechanism
+  opens nothing in the others, and the kit's vault-id field stops a
+  phrase from opening a different Space's clone.

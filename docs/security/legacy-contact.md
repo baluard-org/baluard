@@ -1,6 +1,6 @@
 # Legacy Contact
 
-Baluard keeps one promise above all: your vault is yours, and nobody can open it without your master password. Legacy Contact is the planned exception — the one you choose in advance, for the day you cannot speak for yourself.
+Baluard keeps one promise above all: your vault is yours, and nobody can open it without your master password. Legacy Contact is the one exception you choose in advance, for the day you cannot speak for yourself. It ships on desktop and CLI; mobile owner setup and contact flow are deferred past 1.0.
 
 ## What it is
 
