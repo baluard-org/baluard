@@ -4,6 +4,13 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 0.22.0 - 2026-12-22
+
+- Mobile (Android): passkey sign-in for native apps now accepts `android:apk-key-hash:` origins, fixing `OriginMissingDomain` failures.
+- Mobile: sync-after-change and Wi-Fi-only settings now apply inside the runtime, including Android autofill and background flushes.
+- Mobile: Wi-Fi-only now defaults to off. Enabling it holds automatic pushes on metered networks until Wi-Fi returns, and pending edits re-arm when the policy unblocks.
+- Mobile: pending sync icon now uses the warning color so it stays visible on light backgrounds.
+
 ## 0.21.4 - 2026-12-21
 
 - Desktop: fixed a detail pane lockup that blocked opening, editing, or closing entries until restarting the app.
