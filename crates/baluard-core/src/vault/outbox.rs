@@ -96,9 +96,7 @@ mod hex_key_serde {
         s.serialize_str(&hex_str)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<Zeroizing<[u8; 32]>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Zeroizing<[u8; 32]>, D::Error> {
         let s = Zeroizing::new(String::deserialize(d)?);
         let raw = Zeroizing::new(hex::decode(&*s).map_err(serde::de::Error::custom)?);
         let arr: [u8; 32] = raw

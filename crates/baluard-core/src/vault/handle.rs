@@ -530,14 +530,15 @@ impl VaultHandle {
                     }
                     opened = Some((keys, ik.clone()));
                 } else {
-                    let effective = self.migrate_passphrase_identity(
-                        &meta,
-                        &meta_path,
-                        &identity_path,
-                        &keys,
-                        &wrap_key,
-                    )
-                    .unwrap_or_else(|| wrap_key.clone());
+                    let effective = self
+                        .migrate_passphrase_identity(
+                            &meta,
+                            &meta_path,
+                            &identity_path,
+                            &keys,
+                            &wrap_key,
+                        )
+                        .unwrap_or_else(|| wrap_key.clone());
                     opened = Some((keys, effective));
                 }
             } else if mode == "keystore" {
@@ -552,7 +553,8 @@ impl VaultHandle {
                     && let Ok(local_sealed) =
                         std::fs::read(self.path.join("meta/identity-local.enc"))
                     && let Ok(local_key) = kdf::derive_kek(pw, &params)
-                    && let Ok(keys) = crate::vault::identity::open_identity(&local_key, &local_sealed)
+                    && let Ok(keys) =
+                        crate::vault::identity::open_identity(&local_key, &local_sealed)
                 {
                     // The re-keyed synced blob must not carry the
                     // passphrase key into the session: a rotation on
@@ -3662,11 +3664,11 @@ fn scan_and_heal_integrity(
 mod tests {
     use super::*;
     use crate::types::CipherInput;
-    use serial_test::serial;
     use crate::types::KdfProfile;
     use crate::vault::cipher;
     use crate::vault::creation;
     use crate::vault::index;
+    use serial_test::serial;
 
     #[test]
     fn integrity_scan_counts_trash_and_heals_absent_checkpoints() {
@@ -6988,7 +6990,12 @@ mod tests {
         }
 
         fn secret(&self, key: &str) -> Vec<u8> {
-            self.store.lock().unwrap().get(key).cloned().unwrap_or_default()
+            self.store
+                .lock()
+                .unwrap()
+                .get(key)
+                .cloned()
+                .unwrap_or_default()
         }
     }
 
@@ -7022,10 +7029,8 @@ mod tests {
     }
 
     fn identity_meta(dir: &std::path::Path) -> serde_json::Value {
-        serde_json::from_str(
-            &std::fs::read_to_string(dir.join("meta/identity-meta.json")).unwrap(),
-        )
-        .unwrap()
+        serde_json::from_str(&std::fs::read_to_string(dir.join("meta/identity-meta.json")).unwrap())
+            .unwrap()
     }
 
     /// BL0126: an explicit (test-only) creation keystore seals the
@@ -7043,21 +7048,21 @@ mod tests {
         // Identity keys are allowed by prefix; the device keys stay
         // denied, which also exercises the sealed-file device fallback.
         mock.allow_prefix("identity:");
-        let (_handle, _secrets) = creation::VaultCreator::new(
-            dir.path(),
-            "original-password",
-            "test-device",
-        )
-        .kdf_profile(KdfProfile::MobileLow)
-        .keystore(mock.as_ref())
-        .initialize_git(false)
-        .execute()
-        .unwrap();
+        let (_handle, _secrets) =
+            creation::VaultCreator::new(dir.path(), "original-password", "test-device")
+                .kdf_profile(KdfProfile::MobileLow)
+                .keystore(mock.as_ref())
+                .initialize_git(false)
+                .execute()
+                .unwrap();
         let meta = identity_meta(dir.path());
         assert_eq!(meta["mode"].as_str(), Some("keystore"));
         // Explicit-keystore creation mints a random wrap key: no
         // passphrase may derive it.
-        assert!(meta["salt_hex"].is_null(), "no passphrase wrap key may exist");
+        assert!(
+            meta["salt_hex"].is_null(),
+            "no passphrase wrap key may exist"
+        );
         let key_name = meta["keystore_key"].as_str().unwrap().to_string();
         let sealed = std::fs::read(dir.path().join("meta/identity.enc")).unwrap();
         let wrap: [u8; 32] = mock.secret(&key_name).try_into().unwrap();
@@ -7100,7 +7105,11 @@ mod tests {
         let params = VaultHandle::identity_passphrase_params(&meta2b).unwrap();
         let local_key = kdf::derive_kek(&password, &params).unwrap();
         let local_keys = crate::vault::identity::open_identity(&local_key, &local_sealed).unwrap();
-        assert_eq!(local_keys.seed(), seeded, "fallback opens with the passphrase");
+        assert_eq!(
+            local_keys.seed(),
+            seeded,
+            "fallback opens with the passphrase"
+        );
 
         // Part 3 (BL0126 review A): rotation right after the migration
         // re-seals under the session's (now keystore) wrap key, so the
@@ -7123,26 +7132,31 @@ mod tests {
         assert_eq!(h3.identity().unwrap().seed(), seed_after);
         // Rotation is member-scoped on bound devices (S1a-4): the
         // rotated identity lands beside the member row.
-        let rotated_path = match crate::vault::members::member_id_for_device(dir2.path(), h3.device_id)
-        {
-            Some(m) if dir2
-                .path()
-                .join(crate::vault::members::MEMBERS_DIR)
-                .join(m.to_string())
-                .join("identity.enc")
-                .exists() =>
-            {
-                dir2.path()
-                    .join(crate::vault::members::MEMBERS_DIR)
-                    .join(m.to_string())
-                    .join("identity.enc")
-            }
-            _ => dir2.path().join("meta/identity.enc"),
-        };
+        let rotated_path =
+            match crate::vault::members::member_id_for_device(dir2.path(), h3.device_id) {
+                Some(m)
+                    if dir2
+                        .path()
+                        .join(crate::vault::members::MEMBERS_DIR)
+                        .join(m.to_string())
+                        .join("identity.enc")
+                        .exists() =>
+                {
+                    dir2.path()
+                        .join(crate::vault::members::MEMBERS_DIR)
+                        .join(m.to_string())
+                        .join("identity.enc")
+                }
+                _ => dir2.path().join("meta/identity.enc"),
+            };
         let sealed3 = std::fs::read(&rotated_path).unwrap();
         let wrap3: [u8; 32] = mock.secret(&key2).try_into().unwrap();
         let reopened3 = crate::vault::identity::open_identity(&wrap3, &sealed3).unwrap();
-        assert_eq!(reopened3.seed(), seed_after, "keystore key opens the rotated identity");
+        assert_eq!(
+            reopened3.seed(),
+            seed_after,
+            "keystore key opens the rotated identity"
+        );
     }
 
     /// BL0126 review round 2: the migration gate is the multi-device
@@ -7158,7 +7172,11 @@ mod tests {
         enroll_second_device(&mut handle, dir.path(), &password);
         // Persist the registry the way a real sync cycle would, so the
         // reopened vault sees two devices.
-        let reg_json = handle.device_manager.registry.to_deterministic_json().unwrap();
+        let reg_json = handle
+            .device_manager
+            .registry
+            .to_deterministic_json()
+            .unwrap();
         std::fs::write(dir.path().join("meta/devices.json"), reg_json).unwrap();
         handle.lock();
         drop(handle);
@@ -7182,7 +7200,10 @@ mod tests {
 
         let mut h2 = VaultHandle::open(dir.path()).unwrap();
         h2.unlock(&password).unwrap();
-        assert_eq!(identity_meta(dir.path())["mode"].as_str(), Some("passphrase"));
+        assert_eq!(
+            identity_meta(dir.path())["mode"].as_str(),
+            Some("passphrase")
+        );
         assert!(h2.identity().is_some(), "passphrase identity still loads");
         assert!(
             !dir.path().join("meta/identity-local.enc").exists(),
@@ -14921,7 +14942,10 @@ mod tests {
             .member_set_role(other_id, crate::vault::members::MemberRole::Viewer)
             .unwrap_err();
         assert!(
-            matches!(err_role, BaluardError::Vault(VaultError::InvalidOperation(_))),
+            matches!(
+                err_role,
+                BaluardError::Vault(VaultError::InvalidOperation(_))
+            ),
             "expected InvalidOperation for member_set_role, got: {err_role}"
         );
         let err_rm = handle.spaces_mut().member_remove(&[other_id]).unwrap_err();

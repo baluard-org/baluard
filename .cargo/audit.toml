@@ -51,4 +51,8 @@ ignore = [
     # The RSA import acceptance itself: Marvin timing side channel, no fixed
     # release upstream (0.10 rc included) - ADR 0111.
     "RUSTSEC-2023-0071",
+    # Family 4: git2 0.21 unsound DiffBinaryFile::data (RUSTSEC-2026-0706).
+    # Baluard does not call DiffBinaryFile. The git2 0.22 fix moves libgit2
+    # to 2.0 and changes RepositoryInitOptions builders to return Result.
+    "RUSTSEC-2026-0706",
 ]

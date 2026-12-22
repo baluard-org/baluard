@@ -213,7 +213,8 @@ pub(crate) fn is_bidi_or_zero_width(c: char) -> bool {
 /// labels must not carry control characters or bidi/zero-width marks
 /// that can reorder or hide text in approval prompts and lists.
 pub(crate) fn display_name_has_hidden_chars(name: &str) -> bool {
-    name.chars().any(|c| c.is_control() || is_bidi_or_zero_width(c))
+    name.chars()
+        .any(|c| c.is_control() || is_bidi_or_zero_width(c))
 }
 
 /// UTCTime ("YYMMDDHHMMSSZ", RFC 5280: YY < 50 is 20YY) and GeneralizedTime

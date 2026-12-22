@@ -1005,8 +1005,8 @@ mod tests {
             .unwrap();
         let sgk = handle.unlocked().sgk().unwrap().clone();
         let ck_before = {
-            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
-                .unwrap();
+            let (file, _) =
+                crate::vault::collections::open_collection(&handle.path, &sgk, &cid).unwrap();
             crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
         };
         handle
@@ -1017,8 +1017,8 @@ mod tests {
             )
             .unwrap();
         let ck_after = {
-            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
-                .unwrap();
+            let (file, _) =
+                crate::vault::collections::open_collection(&handle.path, &sgk, &cid).unwrap();
             crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
         };
         assert_ne!(
@@ -1035,8 +1035,11 @@ mod tests {
         let path = handle.path.clone();
         let member_id = uuid::Uuid::new_v4();
         let wrap_bytes = x25519_dalek::PublicKey::from([2u8; 32]);
-        let hex_wrap_pub: String =
-            wrap_bytes.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let hex_wrap_pub: String = wrap_bytes
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         crate::vault::members::write_member(
             &path,
             &MemberFile {
@@ -1079,8 +1082,8 @@ mod tests {
         .unwrap();
         let sgk = handle.unlocked().sgk().unwrap().clone();
         let ck_before = {
-            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
-                .unwrap();
+            let (file, _) =
+                crate::vault::collections::open_collection(&handle.path, &sgk, &cid).unwrap();
             crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
         };
         handle
@@ -1088,8 +1091,8 @@ mod tests {
             .group_member_remove(group, member_id)
             .unwrap();
         let ck_after = {
-            let (file, _) = crate::vault::collections::open_collection(&handle.path, &sgk, &cid)
-                .unwrap();
+            let (file, _) =
+                crate::vault::collections::open_collection(&handle.path, &sgk, &cid).unwrap();
             crate::vault::collections::unwrap_ck(&file, &sgk).unwrap()
         };
         assert_ne!(

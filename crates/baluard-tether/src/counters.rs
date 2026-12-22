@@ -372,10 +372,7 @@ fn read_u64_vec(r: &mut Reader<'_>, max_len: usize) -> Result<Vec<u64>, PairingE
     Ok(out)
 }
 
-fn read_domain_vec(
-    r: &mut Reader<'_>,
-    max_len: usize,
-) -> Result<Vec<(String, u64)>, PairingError> {
+fn read_domain_vec(r: &mut Reader<'_>, max_len: usize) -> Result<Vec<(String, u64)>, PairingError> {
     let n = r.array().map_err(|_| PairingError::LengthViolation)?;
     if n > max_len {
         return Err(PairingError::LengthViolation);
@@ -461,7 +458,10 @@ mod tests {
         // 201st read in rolling 24 h auto-revokes.
         assert_eq!(c.charge_secret_read(now), ChargeOutcome::Revoked);
         assert_eq!(c.state(), PairingState::Revoked);
-        assert_eq!(c.charge_secret_read(now + 90_000_000), ChargeOutcome::Blocked);
+        assert_eq!(
+            c.charge_secret_read(now + 90_000_000),
+            ChargeOutcome::Blocked
+        );
         assert!(!c.resume());
     }
 
@@ -471,7 +471,10 @@ mod tests {
         let mut now = 10_000;
         // Repeat probes of the same domain are free.
         for _ in 0..100 {
-            assert_eq!(c.charge_match_probe("example.com", now), ChargeOutcome::Allowed);
+            assert_eq!(
+                c.charge_match_probe("example.com", now),
+                ChargeOutcome::Allowed
+            );
         }
         assert_eq!(c.probed_in_day(now), 1);
 
@@ -554,12 +557,18 @@ mod tests {
 
         assert!(c.record_throttle(day3));
         assert_eq!(c.state(), PairingState::Paused);
-        assert_eq!(c.charge_match_probe("a.com", day3 + 1), ChargeOutcome::Blocked);
+        assert_eq!(
+            c.charge_match_probe("a.com", day3 + 1),
+            ChargeOutcome::Blocked
+        );
 
         assert!(c.resume());
         assert_eq!(c.state(), PairingState::Active);
         assert_eq!(c.throttle_day_count(), 0);
-        assert_eq!(c.charge_match_probe("a.com", day3 + 2), ChargeOutcome::Allowed);
+        assert_eq!(
+            c.charge_match_probe("a.com", day3 + 2),
+            ChargeOutcome::Allowed
+        );
     }
 
     #[test]
@@ -567,8 +576,14 @@ mod tests {
         let mut c = PairingCounters::new();
         let now = 5 * WINDOW_DAY_MS + 1_000;
         assert_eq!(c.charge_secret_read(now), ChargeOutcome::Allowed);
-        assert_eq!(c.charge_match_probe("example.com", now), ChargeOutcome::Allowed);
-        assert_eq!(c.charge_match_hit("example.com", now), ChargeOutcome::Allowed);
+        assert_eq!(
+            c.charge_match_probe("example.com", now),
+            ChargeOutcome::Allowed
+        );
+        assert_eq!(
+            c.charge_match_hit("example.com", now),
+            ChargeOutcome::Allowed
+        );
         c.record_throttle(now);
 
         let encoded = c.encode_cbor();

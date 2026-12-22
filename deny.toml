@@ -41,6 +41,10 @@ ignore = [
     # Family 3: RustCrypto rc line (rsa 0.10-rc, crypto-bigint 0.5); ADR 0111
     "RUSTSEC-2026-0387", # crypto-bigint 0.5.5
     "RUSTSEC-2023-0071", # rsa 0.10.0-rc.19
+    # Family 4: git2 0.21 unsound DiffBinaryFile::data (RUSTSEC-2026-0706).
+    # Baluard does not call DiffBinaryFile. The git2 0.22 fix moves libgit2
+    # to 2.0 and changes RepositoryInitOptions builders to return Result.
+    "RUSTSEC-2026-0706", # git2 0.21.0
     # Not in audit.toml: cargo-audit treats informational as warn-only.
     # Migration target jiff/time.
     "RUSTSEC-2026-0543", # chrono 0.4.45 unmaintained

@@ -436,14 +436,12 @@ impl<'a> SpaceAccessMut<'a> {
             .collections_list()?
             .into_iter()
             .filter(|(_, _, grants)| {
-                grants
-                    .iter()
-                    .any(|g| {
-                        matches!(
-                            g.target,
-                            crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
-                        )
-                    })
+                grants.iter().any(|g| {
+                    matches!(
+                        g.target,
+                        crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
+                    )
+                })
             })
             .map(|(cid, _, _)| cid)
             .collect();
@@ -491,10 +489,9 @@ impl<'a> SpaceAccessMut<'a> {
         // and re-encrypt every collection the group holds.
         let group = crate::vault::groups::parse_group_file(&self.0.path, &id)?;
         if !group.members.contains(&member_id) {
-            return Err(VaultError::InvalidOperation(
-                "That person is not in this group.".into(),
-            )
-            .into());
+            return Err(
+                VaultError::InvalidOperation("That person is not in this group.".into()).into(),
+            );
         }
         // BL0128: the evicted member derived every CK the group could
         // open, so each collection holding a live group grant re-keys —
@@ -511,14 +508,12 @@ impl<'a> SpaceAccessMut<'a> {
             .collections_list()?
             .into_iter()
             .filter(|(_, _, grants)| {
-                grants
-                    .iter()
-                    .any(|g| {
-                        matches!(
-                            g.target,
-                            crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
-                        )
-                    })
+                grants.iter().any(|g| {
+                    matches!(
+                        g.target,
+                        crate::vault::collections::GrantTarget::Group { id: gid } if gid == id
+                    )
+                })
             })
             .map(|(cid, _, _)| cid)
             .collect();

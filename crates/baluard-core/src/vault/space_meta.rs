@@ -566,7 +566,10 @@ pub fn write_smk_pending(
     old_smk: &Zeroizing<[u8; 32]>,
 ) -> Result<(), BaluardError> {
     let smk_hex = Zeroizing::new(hex::encode(old_smk.as_ref()));
-    let json = Zeroizing::new(format!("{{\n  \"format\": 1,\n  \"smk\": \"{}\"\n}}\n", *smk_hex));
+    let json = Zeroizing::new(format!(
+        "{{\n  \"format\": 1,\n  \"smk\": \"{}\"\n}}\n",
+        *smk_hex
+    ));
     write_vault_file(&vault_path.join(SMK_PENDING_PATH), json.as_bytes())
         .map_err(|e| VaultError::Metadata(format!("smk marker write: {e}")))?;
     Ok(())

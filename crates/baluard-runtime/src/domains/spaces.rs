@@ -990,15 +990,12 @@ impl<'a> SpacesHandle<'a> {
             // BL0128: snapshot the openable sets and the kit fact BEFORE
             // the removal tombstones the rows — the rotation below needs
             // the pre-removal view.
-            let snapshot: Result<
-                (Vec<(uuid::Uuid, Vec<uuid::Uuid>)>, bool),
-                String,
-            > = (|| {
+            type LeaverSnapshot = Result<(Vec<(uuid::Uuid, Vec<uuid::Uuid>)>, bool), String>;
+            let snapshot: LeaverSnapshot = (|| {
                 let mut leaver_sets: Vec<(uuid::Uuid, Vec<uuid::Uuid>)> = Vec::new();
                 let mut had_kit = false;
                 for id in &ids {
-                    leaver_sets
-                        .push((*id, Self::leaver_openable_collections(handle, *id)?));
+                    leaver_sets.push((*id, Self::leaver_openable_collections(handle, *id)?));
                     if baluard_core::vault::members::member_file_by_id(&handle.path, *id)
                         .map(|m| {
                             matches!(
@@ -1100,7 +1097,10 @@ impl<'a> SpacesHandle<'a> {
             for (member, collections) in &leaver_sets {
                 let mut remaining = Vec::new();
                 for cid in collections {
-                    match handle.spaces_mut().collection_rotate_key(*cid, Some(*member)) {
+                    match handle
+                        .spaces_mut()
+                        .collection_rotate_key(*cid, Some(*member))
+                    {
                         Ok(true) => rotated += 1,
                         Ok(false) => {}
                         Err(e) => {
@@ -1135,7 +1135,13 @@ impl<'a> SpacesHandle<'a> {
                     );
                 }
             }
-            (report, rotated, rotation_failed, kit_phrase, kit_reissue_failed)
+            (
+                report,
+                rotated,
+                rotation_failed,
+                kit_phrase,
+                kit_reissue_failed,
+            )
         };
         // P8c-2 review: a member added between the pre-flight and the
         // rotation would be offboarded with a seat no one struck —
@@ -1924,10 +1930,7 @@ impl<'a> SpacesHandle<'a> {
             );
             let demoting = was_admin
                 && flipped
-                && !matches!(
-                    parsed,
-                    baluard_core::vault::members::MemberRole::Admin
-                );
+                && !matches!(parsed, baluard_core::vault::members::MemberRole::Admin);
             let mut collections = if demoting {
                 Self::leaver_openable_collections(handle, uuid)?
             } else {
@@ -1942,10 +1945,7 @@ impl<'a> SpacesHandle<'a> {
             if flipped
                 && !matches!(parsed, baluard_core::vault::members::MemberRole::Admin)
                 && let Some((pending_cols, pending_kit)) =
-                    baluard_core::vault::space_meta::read_demote_rotate_pending(
-                        &handle.path,
-                        uuid,
-                    )
+                    baluard_core::vault::space_meta::read_demote_rotate_pending(&handle.path, uuid)
             {
                 for cid in pending_cols {
                     if !collections.contains(&cid) {
@@ -2010,10 +2010,7 @@ impl<'a> SpacesHandle<'a> {
             if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&result)
                 && let Some(obj) = v.as_object_mut()
             {
-                obj.insert(
-                    "collections_rotated".into(),
-                    serde_json::json!(rotated),
-                );
+                obj.insert("collections_rotated".into(), serde_json::json!(rotated));
                 if !rotation_failed.is_empty() {
                     obj.insert("rotation_failed".into(), serde_json::json!(rotation_failed));
                 }
@@ -3472,9 +3469,7 @@ mod tests {
     #[tokio::test]
     async fn demote_retry_resumes_pending_rotation_and_kit_reissue() {
         let dir = tempfile::tempdir().unwrap();
-        let state = std::sync::Arc::new(crate::state::VaultState::new(
-            dir.path().to_path_buf(),
-        ));
+        let state = std::sync::Arc::new(crate::state::VaultState::new(dir.path().to_path_buf()));
         state
             .create_vault(r#"{"password":"test-pw","profile":"mobile_low"}"#)
             .await

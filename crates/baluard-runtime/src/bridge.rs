@@ -570,13 +570,19 @@ fn write_read_limits_map(map: &HashMap<String, Vec<u64>>) {
                 .mode(0o700)
                 .create(parent)
             {
-                eprintln!("bridge read-limits mkdir failed ({}): {e}", parent.display());
+                eprintln!(
+                    "bridge read-limits mkdir failed ({}): {e}",
+                    parent.display()
+                );
             }
         }
         #[cfg(not(unix))]
         {
             if let Err(e) = std::fs::create_dir_all(parent) {
-                eprintln!("bridge read-limits mkdir failed ({}): {e}", parent.display());
+                eprintln!(
+                    "bridge read-limits mkdir failed ({}): {e}",
+                    parent.display()
+                );
             }
         }
     }
@@ -592,10 +598,7 @@ fn write_read_limits_map(map: &HashMap<String, Vec<u64>>) {
     }
 }
 
-fn load_pairing_read_stamps(
-    pairing_id: &PairingId,
-    now: u64,
-) -> std::collections::VecDeque<u64> {
+fn load_pairing_read_stamps(pairing_id: &PairingId, now: u64) -> std::collections::VecDeque<u64> {
     let map = load_read_limits_map();
     let mut stamps: std::collections::VecDeque<u64> = map
         .get(pairing_id.as_str())
@@ -903,7 +906,12 @@ mod tests {
 
         // Force token expiration so reauth mints a new token.
         reg.tokens.get_mut(&id).unwrap().created = 0;
-        let secret = PairingFile::load().unwrap().get(&id).unwrap().secret.clone();
+        let secret = PairingFile::load()
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .secret
+            .clone();
         assert!(matches!(reg.reauth(&secret), ReauthOutcome::Ok { .. }));
         assert_eq!(reg.tokens.get(&id).unwrap().read_stamps.len(), 2);
 

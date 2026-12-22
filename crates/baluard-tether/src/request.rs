@@ -245,8 +245,11 @@ pub fn decode_request(plaintext: &[u8]) -> Result<RequestEnvelope, PairingError>
     })
 }
 
+/// Decoded canonical status reply: `(id, status, payload)`.
+pub type DecodedReply = ([u8; 16], RequestStatus, Option<Vec<u8>>);
+
 /// Decodes a canonical status reply into `(id, status, payload)`.
-pub fn decode_reply(plaintext: &[u8]) -> Result<([u8; 16], RequestStatus, Option<Vec<u8>>), PairingError> {
+pub fn decode_reply(plaintext: &[u8]) -> Result<DecodedReply, PairingError> {
     let fail = |e: CborError| PairingError::Snow(format!("reply:{e}"));
     let mut r = Reader::new(plaintext);
     let count = r.map().map_err(fail)?;
@@ -1005,13 +1008,17 @@ mod tests {
             GateDecision::NeedConsent { .. }
         ));
         gate.bump_epoch();
-        assert_eq!(gate.admit(&e4, 20_001), GateDecision::Reject(RequestStatus::Expired));
+        assert_eq!(
+            gate.admit(&e4, 20_001),
+            GateDecision::Reject(RequestStatus::Expired)
+        );
     }
 
     #[test]
     fn reply_with_payload_round_trips() {
         let id = [9u8; 16];
-        let encoded = encode_reply_with_payload(&id, RequestStatus::Ok, Some(br#"{"code":"123456"}"#));
+        let encoded =
+            encode_reply_with_payload(&id, RequestStatus::Ok, Some(br#"{"code":"123456"}"#));
         let (out_id, st, payload) = decode_reply(&encoded).unwrap();
         assert_eq!(out_id, id);
         assert_eq!(st, RequestStatus::Ok);

@@ -188,11 +188,7 @@ impl<'a> rand::rand_core::TryCryptoRng for RngAdapter<'a> {}
 
 /// Identity sealing outcome: the wrap key, the meta mode string, and
 /// the passphrase salt (None in keystore mode).
-type IdentitySeal = (
-    zeroize::Zeroizing<[u8; 32]>,
-    &'static str,
-    Option<String>,
-);
+type IdentitySeal = (zeroize::Zeroizing<[u8; 32]>, &'static str, Option<String>);
 
 /// The WARNED passphrase identity-wrap key (keystore-less systems):
 /// Argon2id over the master password with a dedicated salt — never the

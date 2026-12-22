@@ -426,8 +426,7 @@ impl MobileTether {
 
     /// Restores persisted 5a counters and lifecycle state from strict CBOR.
     pub fn import_counters(&self, data: Vec<u8>) -> Result<(), TetherError> {
-        let counters = PairingCounters::decode_cbor(&data)
-            .map_err(|e| failed(short_reason(&e)))?;
+        let counters = PairingCounters::decode_cbor(&data).map_err(|e| failed(short_reason(&e)))?;
         let mut st = self.st.lock().map_err(|_| failed("lock"))?;
         *st.gate.counters_mut() = counters;
         Ok(())
@@ -505,10 +504,7 @@ impl MobileTether {
         let needs_vault = matches!(
             baluard_tether::request::action_class(&req.action),
             Some(
-                ActionClass::Meta
-                    | ActionClass::Secret
-                    | ActionClass::Totp
-                    | ActionClass::Passkey
+                ActionClass::Meta | ActionClass::Secret | ActionClass::Totp | ActionClass::Passkey
             )
         );
         if needs_vault {
@@ -615,7 +611,9 @@ impl MobileTether {
                                     Some(&bytes),
                                 ))?))
                             }
-                            Err(st_err) => Ok(reply_only(self.session_seal(encode_reply(&req.id, st_err))?)),
+                            Err(st_err) => Ok(reply_only(
+                                self.session_seal(encode_reply(&req.id, st_err))?,
+                            )),
                         }
                     } else {
                         let charge = {
@@ -645,13 +643,11 @@ impl MobileTether {
                         )
                         .await
                         {
-                                Ok((bytes, _)) => encode_reply_with_payload(
-                                    &req.id,
-                                    RequestStatus::Ok,
-                                    Some(&bytes),
-                                ),
-                                Err(st_err) => encode_reply(&req.id, st_err),
-                            };
+                            Ok((bytes, _)) => {
+                                encode_reply_with_payload(&req.id, RequestStatus::Ok, Some(&bytes))
+                            }
+                            Err(st_err) => encode_reply(&req.id, st_err),
+                        };
                         Ok(reply_only(self.session_seal(reply)?))
                     }
                 } else {
@@ -662,35 +658,27 @@ impl MobileTether {
                     match charge {
                         ChargeOutcome::Allowed => {}
                         ChargeOutcome::Throttled { .. } => {
-                            return Ok(reply_only(self.session_seal(encode_reply(
-                                &req.id,
-                                RequestStatus::Throttled,
-                            ))?));
+                            return Ok(reply_only(
+                                self.session_seal(encode_reply(&req.id, RequestStatus::Throttled))?,
+                            ));
                         }
                         ChargeOutcome::Revoked => {
                             self.revoke_pairing()?;
                             return Err(failed("revoked"));
                         }
                         ChargeOutcome::Blocked => {
-                            return Ok(reply_only(self.session_seal(encode_reply(
-                                &req.id,
-                                RequestStatus::Blocked,
-                            ))?));
+                            return Ok(reply_only(
+                                self.session_seal(encode_reply(&req.id, RequestStatus::Blocked))?,
+                            ));
                         }
                     }
-                    let reply = match dispatch_mobile_action(
-                        &vault,
-                        &req.action,
-                        req_json.as_ref(),
-                        false,
-                    )
-                    .await
-                    {
-                            Ok((bytes, _)) => encode_reply_with_payload(
-                                &req.id,
-                                RequestStatus::Ok,
-                                Some(&bytes),
-                            ),
+                    let reply =
+                        match dispatch_mobile_action(&vault, &req.action, req_json.as_ref(), false)
+                            .await
+                        {
+                            Ok((bytes, _)) => {
+                                encode_reply_with_payload(&req.id, RequestStatus::Ok, Some(&bytes))
+                            }
                             Err(st_err) => encode_reply(&req.id, st_err),
                         };
                     Ok(reply_only(self.session_seal(reply)?))
@@ -1454,27 +1442,28 @@ mod tests {
         phone.set_active_vault(Some(vault.clone())).unwrap();
         let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
 
-        let seal_req = |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
-            let mut plain = Vec::new();
-            baluard_tether::cbor::write_map_header(&mut plain, 7);
-            baluard_tether::cbor::write_text(&mut plain, "t");
-            baluard_tether::cbor::write_text(&mut plain, "req");
-            baluard_tether::cbor::write_text(&mut plain, "v");
-            baluard_tether::cbor::write_uint(&mut plain, 1);
-            baluard_tether::cbor::write_text(&mut plain, "id");
-            baluard_tether::cbor::write_bytes(&mut plain, &id);
-            baluard_tether::cbor::write_text(&mut plain, "ts_ms");
-            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
-            baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
-            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
-            baluard_tether::cbor::write_text(&mut plain, "action");
-            baluard_tether::cbor::write_text(&mut plain, action);
-            baluard_tether::cbor::write_text(&mut plain, "payload");
-            baluard_tether::cbor::write_bytes(&mut plain, payload);
-            let mut out = vec![0u8; 2048];
-            let n = tr.write_message(&plain, &mut out).unwrap();
-            out[..n].to_vec()
-        };
+        let seal_req =
+            |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
+                let mut plain = Vec::new();
+                baluard_tether::cbor::write_map_header(&mut plain, 7);
+                baluard_tether::cbor::write_text(&mut plain, "t");
+                baluard_tether::cbor::write_text(&mut plain, "req");
+                baluard_tether::cbor::write_text(&mut plain, "v");
+                baluard_tether::cbor::write_uint(&mut plain, 1);
+                baluard_tether::cbor::write_text(&mut plain, "id");
+                baluard_tether::cbor::write_bytes(&mut plain, &id);
+                baluard_tether::cbor::write_text(&mut plain, "ts_ms");
+                baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
+                baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
+                baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
+                baluard_tether::cbor::write_text(&mut plain, "action");
+                baluard_tether::cbor::write_text(&mut plain, action);
+                baluard_tether::cbor::write_text(&mut plain, "payload");
+                baluard_tether::cbor::write_bytes(&mut plain, payload);
+                let mut out = vec![0u8; 2048];
+                let n = tr.write_message(&plain, &mut out).unwrap();
+                out[..n].to_vec()
+            };
 
         // 1. bridge.match is Meta -> AutoApproved without tap.
         let match_frame = seal_req(
@@ -1497,7 +1486,12 @@ mod tests {
 
         // 2. vault.get -> NeedConsent with metadata, then consent_resolve(true) -> Ok + password.
         let get_payload = serde_json::json!({ "id": cipher_id }).to_string();
-        let get_frame = seal_req(&mut ext_transport, [2u8; 16], "vault.get", get_payload.as_bytes());
+        let get_frame = seal_req(
+            &mut ext_transport,
+            [2u8; 16],
+            "vault.get",
+            get_payload.as_bytes(),
+        );
         let res2 = phone
             .session_inbound(get_frame, SESSION_NOW + 300)
             .await
@@ -1507,9 +1501,7 @@ mod tests {
         assert_eq!(prompt.entry_title, "Example Login");
         assert_eq!(prompt.entry_username.as_deref(), Some("alice@example.com"));
         assert_eq!(prompt.entry_domain.as_deref(), Some("example.com"));
-        let n = ext_transport
-            .read_message(&res2.sealed, &mut buf)
-            .unwrap();
+        let n = ext_transport.read_message(&res2.sealed, &mut buf).unwrap();
         let (_, pst, _) = baluard_tether::request::decode_reply(&buf[..n]).unwrap();
         assert_eq!(pst, RequestStatus::Pending);
 
@@ -1529,7 +1521,12 @@ mod tests {
             "url": "https://example.com/login"
         })
         .to_string();
-        let f3 = seal_req(&mut ext_transport, [3u8; 16], "vault.get", bound_payload.as_bytes());
+        let f3 = seal_req(
+            &mut ext_transport,
+            [3u8; 16],
+            "vault.get",
+            bound_payload.as_bytes(),
+        );
         let r3 = phone.session_inbound(f3, SESSION_NOW + 500).await.unwrap();
         assert!(r3.need_consent);
         let p3 = r3.prompt.unwrap();
@@ -1547,7 +1544,12 @@ mod tests {
             "url": "https://app.example.com/settings"
         })
         .to_string();
-        let f4 = seal_req(&mut ext_transport, [4u8; 16], "vault.get", bound2_payload.as_bytes());
+        let f4 = seal_req(
+            &mut ext_transport,
+            [4u8; 16],
+            "vault.get",
+            bound2_payload.as_bytes(),
+        );
         let r4 = phone.session_inbound(f4, SESSION_NOW + 700).await.unwrap();
         assert!(!r4.need_consent);
         let n = ext_transport.read_message(&r4.sealed, &mut buf).unwrap();
@@ -1555,7 +1557,12 @@ mod tests {
         assert_eq!(st4, RequestStatus::Ok);
 
         // URL-less vault.get never rides the grant.
-        let f5 = seal_req(&mut ext_transport, [5u8; 16], "vault.get", get_payload.as_bytes());
+        let f5 = seal_req(
+            &mut ext_transport,
+            [5u8; 16],
+            "vault.get",
+            get_payload.as_bytes(),
+        );
         let r5 = phone.session_inbound(f5, SESSION_NOW + 800).await.unwrap();
         assert!(r5.need_consent);
         assert!(r5.prompt.unwrap().grant_domain.is_none());
@@ -1567,7 +1574,12 @@ mod tests {
             "url": "https://evil.example.org/login"
         })
         .to_string();
-        let f6 = seal_req(&mut ext_transport, [6u8; 16], "vault.get", evil_payload.as_bytes());
+        let f6 = seal_req(
+            &mut ext_transport,
+            [6u8; 16],
+            "vault.get",
+            evil_payload.as_bytes(),
+        );
         let r6 = phone.session_inbound(f6, SESSION_NOW + 900).await.unwrap();
         assert!(!r6.need_consent);
         let n = ext_transport.read_message(&r6.sealed, &mut buf).unwrap();
@@ -1577,8 +1589,16 @@ mod tests {
         // Clearing active vault (lock) wipes all grants.
         phone.set_active_vault(None).unwrap();
         phone.set_active_vault(Some(vault)).unwrap();
-        let f7 = seal_req(&mut ext_transport, [7u8; 16], "vault.get", bound_payload.as_bytes());
-        let r7 = phone.session_inbound(f7, SESSION_NOW + 1_000).await.unwrap();
+        let f7 = seal_req(
+            &mut ext_transport,
+            [7u8; 16],
+            "vault.get",
+            bound_payload.as_bytes(),
+        );
+        let r7 = phone
+            .session_inbound(f7, SESSION_NOW + 1_000)
+            .await
+            .unwrap();
         assert!(r7.need_consent);
     }
 
@@ -1597,31 +1617,33 @@ mod tests {
         let (phone, mut ext, pin, ext_ident) = paired_pair();
         phone.set_active_vault(Some(vault)).unwrap();
         let mut ext_transport = ext_open_session(&phone, &mut ext, &pin, &ext_ident);
-        let seal_req = |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
-            let mut plain = Vec::new();
-            baluard_tether::cbor::write_map_header(&mut plain, 7);
-            baluard_tether::cbor::write_text(&mut plain, "t");
-            baluard_tether::cbor::write_text(&mut plain, "req");
-            baluard_tether::cbor::write_text(&mut plain, "v");
-            baluard_tether::cbor::write_uint(&mut plain, 1);
-            baluard_tether::cbor::write_text(&mut plain, "id");
-            baluard_tether::cbor::write_bytes(&mut plain, &id);
-            baluard_tether::cbor::write_text(&mut plain, "ts_ms");
-            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
-            baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
-            baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
-            baluard_tether::cbor::write_text(&mut plain, "action");
-            baluard_tether::cbor::write_text(&mut plain, action);
-            baluard_tether::cbor::write_text(&mut plain, "payload");
-            baluard_tether::cbor::write_bytes(&mut plain, payload);
-            let mut out = vec![0u8; 2048];
-            let n = tr.write_message(&plain, &mut out).unwrap();
-            out[..n].to_vec()
-        };
+        let seal_req =
+            |tr: &mut snow::TransportState, id: [u8; 16], action: &str, payload: &[u8]| {
+                let mut plain = Vec::new();
+                baluard_tether::cbor::write_map_header(&mut plain, 7);
+                baluard_tether::cbor::write_text(&mut plain, "t");
+                baluard_tether::cbor::write_text(&mut plain, "req");
+                baluard_tether::cbor::write_text(&mut plain, "v");
+                baluard_tether::cbor::write_uint(&mut plain, 1);
+                baluard_tether::cbor::write_text(&mut plain, "id");
+                baluard_tether::cbor::write_bytes(&mut plain, &id);
+                baluard_tether::cbor::write_text(&mut plain, "ts_ms");
+                baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 200);
+                baluard_tether::cbor::write_text(&mut plain, "deadline_ms");
+                baluard_tether::cbor::write_uint(&mut plain, SESSION_NOW + 10_000);
+                baluard_tether::cbor::write_text(&mut plain, "action");
+                baluard_tether::cbor::write_text(&mut plain, action);
+                baluard_tether::cbor::write_text(&mut plain, "payload");
+                baluard_tether::cbor::write_bytes(&mut plain, payload);
+                let mut out = vec![0u8; 2048];
+                let n = tr.write_message(&plain, &mut out).unwrap();
+                out[..n].to_vec()
+            };
         let mut buf = vec![0u8; 4096];
 
         // passkey.verify requires consent with requires_uv=true and refuses when uv_verified=false.
-        let verify_payload = serde_json::json!({ "master_password": "MasterPass-123!" }).to_string();
+        let verify_payload =
+            serde_json::json!({ "master_password": "MasterPass-123!" }).to_string();
         let f1 = seal_req(
             &mut ext_transport,
             [21u8; 16],

@@ -833,8 +833,7 @@ impl<'a> PeerExchangeView<'a> {
                 VaultError::InvalidOperation("that shared folder is not linked anymore".into())
             })?;
         let path = std::path::PathBuf::from(&link.path);
-        let (entry, changed) =
-            crate::vault::outbox::open_entry_pinned(&path, link, cipher_id)?;
+        let (entry, changed) = crate::vault::outbox::open_entry_pinned(&path, link, cipher_id)?;
         if changed {
             crate::vault::outbox::save_links(&self.0.path, &key, &links)?;
         }

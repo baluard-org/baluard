@@ -759,12 +759,14 @@ mod tests {
             &scope,
         )
         .unwrap();
-        assert!(allowed_del(
-            &format!("entries/{cid_b}/attachments/abc.enc"),
-            CommitRole::Editor,
-            &scope,
-        )
-        .is_err());
+        assert!(
+            allowed_del(
+                &format!("entries/{cid_b}/attachments/abc.enc"),
+                CommitRole::Editor,
+                &scope,
+            )
+            .is_err()
+        );
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/devices.json").is_err());
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/settings.enc").is_err());
         assert!(authorize(DA, Some(MA), CommitRole::Editor, "meta/rekey/2.txn").is_err());
@@ -806,10 +808,14 @@ mod tests {
         // walk, so its leftover attachment blobs (which always live
         // under entries/) follow the trash home's write rule.
         let cid_t = Uuid::new_v4();
-        scope.cipher_domains.push((cid_t, CipherDomain::Collection("dirA".into())));
+        scope
+            .cipher_domains
+            .push((cid_t, CipherDomain::Collection("dirA".into())));
         allowed_del(&blob(&cid_t), CommitRole::Editor, &scope).unwrap();
         let cid_t2 = Uuid::new_v4();
-        scope.cipher_domains.push((cid_t2, CipherDomain::Collection("dirB".into())));
+        scope
+            .cipher_domains
+            .push((cid_t2, CipherDomain::Collection("dirB".into())));
         assert!(allowed_del(&blob(&cid_t2), CommitRole::Editor, &scope).is_err());
         // Admins keep full surface on any well-formed blob path.
         for p in [&blob(&cid_b), &blob(&cid_ghost)] {

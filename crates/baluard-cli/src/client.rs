@@ -39,7 +39,7 @@ mod proto {
     pub use baluard_proto::{GatewayRequest, GatewayResponse};
 }
 
-use proto::{GatewayRequest, GatewayResponse};
+use proto::GatewayResponse;
 
 // R7-2: Session token persisted to a file so it survives across CLI invocations.
 // Each `cargo run` is a separate process; thread-local storage dies with it.

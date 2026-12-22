@@ -970,7 +970,10 @@ impl SyncEngine {
                 let p = entry.path().ok()?;
                 let s = entry.status();
                 let is_del = s.intersects(git2::Status::WT_DELETED | git2::Status::INDEX_DELETED);
-                if is_del && (p.starts_with("ciphers/") || p.starts_with("trash/")) && p.ends_with(".enc") {
+                if is_del
+                    && (p.starts_with("ciphers/") || p.starts_with("trash/"))
+                    && p.ends_with(".enc")
+                {
                     Some(p.to_string())
                 } else {
                     None
@@ -10291,14 +10294,12 @@ impl SyncEngine {
                 .map_err(|e| SyncError::Git(format!("net diff: {e}")))?;
             // The domain map feeds the entries/ branch and the
             // BL0128 dual-domain shadowing check.
-            let build_domains = diff
-                .deltas()
-                .any(|d| {
-                    d.new_file()
-                        .path()
-                        .or_else(|| d.old_file().path())
-                        .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
-                });
+            let build_domains = diff.deltas().any(|d| {
+                d.new_file()
+                    .path()
+                    .or_else(|| d.old_file().path())
+                    .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
+            });
             let scope = Self::collection_scope_for_tree(
                 repo,
                 &tree,
@@ -10479,14 +10480,12 @@ impl SyncEngine {
             // the pre-merge head the merger built on.
             let merge_parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
             // The cipher-domain map only feeds the entries/ branch.
-            let build_domains = residue_diff
-                .deltas()
-                .any(|d| {
-                    d.new_file()
-                        .path()
-                        .or_else(|| d.old_file().path())
-                        .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
-                });
+            let build_domains = residue_diff.deltas().any(|d| {
+                d.new_file()
+                    .path()
+                    .or_else(|| d.old_file().path())
+                    .is_some_and(|p| p.starts_with("entries/") || p.starts_with("ciphers/"))
+            });
             let scope = Self::collection_scope_for_tree(
                 repo,
                 &tree,
@@ -10600,7 +10599,10 @@ impl SyncEngine {
         {
             return false;
         }
-        let Some(stem) = path.strip_prefix("ciphers/").and_then(|s| s.strip_suffix(".enc")) else {
+        let Some(stem) = path
+            .strip_prefix("ciphers/")
+            .and_then(|s| s.strip_suffix(".enc"))
+        else {
             return false;
         };
         let id = match uuid::Uuid::parse_str(stem) {
@@ -10629,7 +10631,9 @@ impl SyncEngine {
                     format!("trash/{dir}/{other_id}.enc")
                 }
             };
-            if other_path != path && !deleted.contains(&other_path) && !deleted.contains(&trash_twin)
+            if other_path != path
+                && !deleted.contains(&other_path)
+                && !deleted.contains(&trash_twin)
             {
                 return true;
             }
@@ -10653,7 +10657,10 @@ impl SyncEngine {
             let Ok(p) = std::str::from_utf8(&entry.path) else {
                 continue;
             };
-            let Some(stem) = p.strip_prefix("ciphers/").and_then(|s| s.strip_suffix(".enc")) else {
+            let Some(stem) = p
+                .strip_prefix("ciphers/")
+                .and_then(|s| s.strip_suffix(".enc"))
+            else {
                 continue;
             };
             let id = match uuid::Uuid::parse_str(stem) {
@@ -11139,7 +11146,7 @@ impl SyncEngine {
     /// is honest only when the object it tracks is gone from the tree
     /// (permanent purge): dropping a checkpoint while the object
     /// survives would launder a rollback.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn integrity_delta_ok(
         old: Option<&[u8]>,
         new: Option<&[u8]>,
@@ -11163,8 +11170,9 @@ impl SyncEngine {
         };
         let manifest: crate::integrity::IntegrityManifest =
             serde_json::from_slice(new).map_err(|_| deny())?;
-        let old_manifest = old
-            .and_then(|bytes| serde_json::from_slice::<crate::integrity::IntegrityManifest>(bytes).ok());
+        let old_manifest = old.and_then(|bytes| {
+            serde_json::from_slice::<crate::integrity::IntegrityManifest>(bytes).ok()
+        });
         for (object_id, cp) in &manifest.checkpoints {
             // verify_checkpoint signs cp.object_id, not the map key; a
             // signed entry must not hide under another key.
@@ -11198,12 +11206,7 @@ impl SyncEngine {
                     return Err(deny());
                 }
                 if crate::sync::policy::authorize_scoped(
-                    signer,
-                    member_id,
-                    role,
-                    &obj_path,
-                    scope,
-                    false,
+                    signer, member_id, role, &obj_path, scope, false,
                 )
                 .is_err()
                 {
@@ -11748,11 +11751,8 @@ impl SyncEngine {
         // walked diff actually touches entries/ (review round 2: the
         // scan dominates signature verification on every commit);
         // callers without a diff in hand pass true.
-        let mut cipher_domains: Vec<(uuid::Uuid, crate::sync::policy::CipherDomain)> =
-            Vec::new();
-        if build_cipher_domains
-            && let Some(parent) = parent_tree
-        {
+        let mut cipher_domains: Vec<(uuid::Uuid, crate::sync::policy::CipherDomain)> = Vec::new();
+        if build_cipher_domains && let Some(parent) = parent_tree {
             Self::collect_tree_cipher_domains(repo, parent, &mut cipher_domains);
         }
         let entry = tree.get_path(std::path::Path::new("meta/collections"));
@@ -13845,9 +13845,14 @@ mod tests {
         repo.commit(None, &sig, &sig, "expired grant", &tree, &[])
             .unwrap();
 
-        let scope =
-            SyncEngine::collection_scope_for_tree(&repo, &tree, None, Some(&member.to_string()), true)
-                .unwrap();
+        let scope = SyncEngine::collection_scope_for_tree(
+            &repo,
+            &tree,
+            None,
+            Some(&member.to_string()),
+            true,
+        )
+        .unwrap();
         assert_eq!(scope.dirs.len(), 1);
         assert_eq!(scope.writable, vec![col]);
     }
@@ -17116,11 +17121,7 @@ mod tests {
         let flat_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-0000000000a1").unwrap();
         let other_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-0000000000b2").unwrap();
         std::fs::create_dir_all(dir.path().join("ciphers/dirB")).unwrap();
-        std::fs::write(
-            dir.path().join(format!("ciphers/{flat_id}.enc")),
-            b"flat",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join(format!("ciphers/{flat_id}.enc")), b"flat").unwrap();
         std::fs::write(
             dir.path().join(format!("ciphers/dirB/{other_id}.enc")),
             b"other",
@@ -17138,10 +17139,15 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(scope.cipher_domains.contains(&(flat_id, crate::sync::policy::CipherDomain::Flat)));
-        assert!(scope
-            .cipher_domains
-            .contains(&(other_id, crate::sync::policy::CipherDomain::Collection("dirB".into()))));
+        assert!(
+            scope
+                .cipher_domains
+                .contains(&(flat_id, crate::sync::policy::CipherDomain::Flat))
+        );
+        assert!(scope.cipher_domains.contains(&(
+            other_id,
+            crate::sync::policy::CipherDomain::Collection("dirB".into())
+        )));
 
         let editor = crate::sync::policy::CommitRole::Editor;
 
@@ -17155,7 +17161,13 @@ mod tests {
         )
         .unwrap();
         engine.commit_all_unfiltered(&repo, "plant").unwrap();
-        let c1_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let c1_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
         let diff = repo
             .diff_tree_to_tree(Some(&parent_tree), Some(&c1_tree), None)
             .unwrap();
@@ -17173,7 +17185,13 @@ mod tests {
         // the old location, so the same added delta passes.
         std::fs::remove_file(dir.path().join(format!("ciphers/{flat_id}.enc"))).unwrap();
         engine.commit_all_unfiltered(&repo, "move").unwrap();
-        let c2_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let c2_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
         let diff = repo
             .diff_tree_to_tree(Some(&parent_tree), Some(&c2_tree), None)
             .unwrap();
@@ -23894,20 +23912,27 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(&scope_dir)).unwrap();
         std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
         engine.commit_all_unfiltered(&repo, "base").unwrap();
-        let base_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let base_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
 
         std::fs::write(dir.path().join(&planted_path), b"planted").unwrap();
         engine.commit_all_unfiltered(&repo, "merge").unwrap();
-        let merge_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let merge_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
 
-        let scope = SyncEngine::collection_scope_for_tree(
-            &repo,
-            &merge_tree,
-            Some(&base_tree),
-            None,
-            true,
-        )
-        .unwrap();
+        let scope =
+            SyncEngine::collection_scope_for_tree(&repo, &merge_tree, Some(&base_tree), None, true)
+                .unwrap();
 
         let residue_diff = repo
             .diff_tree_to_tree(Some(&base_tree), Some(&merge_tree), None)
@@ -23932,7 +23957,10 @@ mod tests {
                 refused = true;
             }
         }
-        assert!(refused, "merge residue planting a shadowed cipher must refuse");
+        assert!(
+            refused,
+            "merge residue planting a shadowed cipher must refuse"
+        );
     }
 
     #[test]
@@ -23950,17 +23978,35 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(&scope_dir)).unwrap();
         std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
         engine.commit_all_unfiltered(&repo, "p1").unwrap();
-        let p1_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let p1_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
 
         std::fs::remove_file(dir.path().join(&flat_path)).unwrap();
         std::fs::write(dir.path().join(&col_path), b"col").unwrap();
         engine.commit_all_unfiltered(&repo, "p2").unwrap();
-        let p2_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let p2_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
 
         // Merged tree carries BOTH p1's flat file and p2's collection file.
         std::fs::write(dir.path().join(&flat_path), b"flat").unwrap();
         engine.commit_all_unfiltered(&repo, "merged").unwrap();
-        let merged_tree = repo.head().unwrap().peel_to_commit().unwrap().tree().unwrap();
+        let merged_tree = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .tree()
+            .unwrap();
 
         let err = SyncEngine::check_merged_tree_no_shadowing(
             &repo,

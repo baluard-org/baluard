@@ -306,10 +306,9 @@ pub fn upsert_contact(
     let mut card = card.clone();
     card.display_name = sanitize_display_name(&card.display_name);
     if card.display_name.is_empty() {
-        return Err(VaultError::InvalidOperation(
-            "display name has no visible characters".into(),
-        )
-        .into());
+        return Err(
+            VaultError::InvalidOperation("display name has no visible characters".into()).into(),
+        );
     }
     let mut entries = load_contacts(vault_path, contacts_key)?;
     let rank = |t: &ContactTrust| match t {

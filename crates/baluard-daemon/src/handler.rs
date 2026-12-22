@@ -1108,8 +1108,18 @@ async fn route_host_request_inner(
             // source and writes it into the target, so it needs BOTH
             // capabilities (same in-place gating as vaults.list_full_all).
             for (label, token_field, tok_opt, slug) in [
-                ("source", "source_token", v.source_token.as_deref(), &source_slug),
-                ("target", "target_token", v.target_token.as_deref(), &target_slug),
+                (
+                    "source",
+                    "source_token",
+                    v.source_token.as_deref(),
+                    &source_slug,
+                ),
+                (
+                    "target",
+                    "target_token",
+                    v.target_token.as_deref(),
+                    &target_slug,
+                ),
             ] {
                 let Some(tok) = tok_opt else {
                     return err_response(format!("missing {token_field}"));
@@ -2763,7 +2773,10 @@ fn registry_vault_path(slug: &str) -> Option<std::path::PathBuf> {
 const CLONE_REFUSAL_DIR_EXISTS: &str = "Target directory already exists";
 const CLONE_REFUSAL_ALREADY_REGISTERED: &str = "is already registered";
 
-async fn handle_vault_clone_start(req: &GatewayRequest, _host: &SharedVaultHost) -> GatewayResponse {
+async fn handle_vault_clone_start(
+    req: &GatewayRequest,
+    _host: &SharedVaultHost,
+) -> GatewayResponse {
     if req.payload.is_empty() {
         return err_response("Missing clone JSON in payload".to_string());
     }
@@ -4606,8 +4619,15 @@ mod tests {
             &state,
         )
         .await;
-        assert!(ok_mut.success, "folder.create failed: {}", ok_mut.error_message);
-        assert!(ok_mut.mutated, "successful tracked mutation must set mutated=true");
+        assert!(
+            ok_mut.success,
+            "folder.create failed: {}",
+            ok_mut.error_message
+        );
+        assert!(
+            ok_mut.mutated,
+            "successful tracked mutation must set mutated=true"
+        );
 
         let read_resp = route_request(
             GatewayRequest {
@@ -4624,7 +4644,8 @@ mod tests {
         let bad_mut = route_request(
             GatewayRequest {
                 action: "vault.delete".to_string(),
-                payload: serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" }).to_string(),
+                payload: serde_json::json!({ "id": "00000000-0000-0000-0000-000000000000" })
+                    .to_string(),
                 session_token: token,
                 ..Default::default()
             },

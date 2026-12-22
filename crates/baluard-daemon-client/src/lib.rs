@@ -86,8 +86,8 @@ pub fn send_request_with_limit(
         );
     }
 
-    let response =
-        GatewayResponse::decode(&buf[offset..resp_end]).context("Failed to decode daemon response")?;
+    let response = GatewayResponse::decode(&buf[offset..resp_end])
+        .context("Failed to decode daemon response")?;
 
     check_daemon_ipc_range(
         response.ipc_version,

@@ -260,7 +260,7 @@ mod tests {
         let CipherKind::Login(login) = round_trip else {
             panic!("expected Login");
         };
-        let rt_cred = &login.fido2_credentials.unwrap()[0];
+        let rt_cred = &login.fido2_credentials.as_ref().expect("login credentials")[0];
         assert!(rt_cred.key_value.is_empty());
         assert!(rt_cred.private_key.is_none());
         assert!(rt_cred.prf_key.is_none());
