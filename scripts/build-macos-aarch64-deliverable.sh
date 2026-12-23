@@ -193,7 +193,7 @@ echo "BATTERY_OK"
 
 echo "== zip for notarization =="
 python3 - "$STAGE" "$WORK/notarize-upload.zip" <<'PYEOF'
-import os, sys, zipfile
+import os, stat, sys, zipfile
 stage, out = sys.argv[1:3]
 app = os.path.join(stage, "Baluard.app")
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -201,9 +201,11 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(files):
             full = os.path.join(root, f)
             rel = os.path.relpath(full, stage)
+            mode = stat.S_IFREG | stat.S_IMODE(os.lstat(full).st_mode)
             zi = zipfile.ZipInfo(rel, (1980, 1, 1, 0, 0, 0))
+            zi.create_system = 3
             zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.external_attr = (0o755 << 16) | 0o100644
+            zi.external_attr = mode << 16
             with open(full, "rb") as fh:
                 z.writestr(zi, fh.read())
 print(f"UPLOAD_SHA={__import__('hashlib').sha256(open(out,'rb').read()).hexdigest()}")
@@ -260,20 +262,23 @@ echo "== dmg =="
 
 echo "== zips =="
 python3 - "$STAGE" "$ROOT/dist" "$VERSION" <<'PYEOF'
-import hashlib, os, sys, zipfile
+import hashlib, os, stat, sys, zipfile
 stage, dist, version = sys.argv[1:4]
 app = os.path.join(stage, "Baluard.app")
 
 def make_zip(path):
-    # writestr(ZipInfo) defaults to ZIP_STORED per entry; set DEFLATED here.
+    # writestr(ZipInfo) defaults to ZIP_STORED and create_system=0 (DOS);
+    # mark entries Unix (3) with real file modes in the upper 16 bits so ditto preserves +x.
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(app):
             for f in sorted(files):
                 full = os.path.join(root, f)
                 rel = os.path.relpath(full, stage)
+                mode = stat.S_IFREG | stat.S_IMODE(os.lstat(full).st_mode)
                 zi = zipfile.ZipInfo(rel, (1980, 1, 1, 0, 0, 0))
+                zi.create_system = 3
                 zi.compress_type = zipfile.ZIP_DEFLATED
-                zi.external_attr = (0o755 << 16) | 0o100644
+                zi.external_attr = mode << 16
                 with open(full, "rb") as fh:
                     z.writestr(zi, fh.read())
     return hashlib.sha256(open(path, "rb").read()).hexdigest()

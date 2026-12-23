@@ -31,8 +31,9 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for name in ("baluard", "baluard-daemon"):
         full = os.path.join(src, name)
         zi = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+        zi.create_system = 3
         zi.compress_type = zipfile.ZIP_DEFLATED
-        zi.external_attr = (0o755 << 16) | 0o100755
+        zi.external_attr = 0o100755 << 16
         with open(full, "rb") as fh:
             z.writestr(zi, fh.read())
 PYEOF
