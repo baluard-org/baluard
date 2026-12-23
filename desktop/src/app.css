@@ -591,8 +591,14 @@ select option {
   .copy-feedback,
   .animate-shake,
   .motion-progress-indeterminate,
-  .notes-panel-enter {
+  .notes-panel-enter,
+  .palette-dialog-enter,
+  .palette-target-highlight {
     animation-duration: 0.001ms;
+  }
+  .palette-target-highlight {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
   }
   .motion-window-morph,
   .motion-vault-switch,
@@ -867,4 +873,58 @@ select option {
   position: absolute;
   top: 0.5rem;
   right: 0.75rem;
+}
+
+@keyframes palette-target-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-primary) 55%, transparent);
+    background-color: color-mix(in srgb, var(--color-primary) 16%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 6px transparent;
+    background-color: transparent;
+  }
+}
+
+.palette-target-highlight {
+  border-radius: 0.75rem;
+  animation: palette-target-pulse 1.5s var(--motion-ease-emphasized) 1;
+}
+
+@keyframes paletteDialogEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.palette-dialog-enter {
+  animation: paletteDialogEnter 180ms var(--motion-ease-emphasized) both;
+}
+
+/* Fade overlay variant without vertical shift for the command palette backdrop */
+.palette-fade-enter-active,
+.palette-fade-exit-active {
+  transition: opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+.palette-fade-enter,
+.palette-fade-exit-to {
+  opacity: 0;
+}
+.palette-fade-exit-active .palette-dialog-enter {
+  transition: opacity 120ms var(--motion-ease-standard), transform 120ms var(--motion-ease-standard);
+  opacity: 0;
+  transform: translateY(-4px) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette-fade-enter-active,
+  .palette-fade-exit-active,
+  .palette-fade-exit-active .palette-dialog-enter {
+    transition-duration: 0.001ms;
+  }
 }

@@ -212,6 +212,41 @@ export default function SettingsModal() {
   const [importFeedback, setImportFeedback] = createSignal(null);
   const [exportFeedback, setExportFeedback] = createSignal(null);
 
+  // Consume palette deep-links into a specific tab, subtab, or setting row.
+  createEffect(
+    () => (vault.showSettingsModal() ? vault.settingsTarget?.() : null),
+    (target) => {
+      if (!target) return;
+      if (target.tab) setActiveTab(target.tab);
+      if (target.tab === "shared-vaults" && target.subTab) setSharedVaultTab(target.subTab);
+      if (target.tab === "direct-sharing" && target.subTab) setDirectSharingTab(target.subTab);
+      vault.setSettingsTarget?.(null);
+
+      requestAnimationFrame(() => {
+        if (!contentRef) return;
+        if (target.expandAdvanced) {
+          const adv = contentRef.querySelector('[data-testid="settings-advanced-details"]');
+          if (adv) adv.open = true;
+        }
+        const row = target.settingId
+          ? contentRef.querySelector(`[data-setting-id="${target.settingId}"]`)
+          : null;
+        if (row) {
+          const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+          row.scrollIntoView?.({ block: "center", behavior: reducedMotion ? "auto" : "smooth" });
+          row.classList.remove("palette-target-highlight");
+          void row.offsetWidth;
+          row.classList.add("palette-target-highlight");
+          setTimeout(() => row.classList.remove("palette-target-highlight"), 1600);
+        }
+        const focusEl =
+          (target.focusSelector && contentRef.querySelector(target.focusSelector)) ||
+          row?.querySelector("button, input, select, textarea");
+        focusEl?.focus?.();
+      });
+    },
+  );
+
   // Sync profile to VaultContext when settings modal closes
   let wasSettingsOpen = false;
   createEffect(
@@ -994,7 +1029,7 @@ export default function SettingsModal() {
                   {t("settings.sectionProfileAppearance")}
                 </div>
                 {/* Profile */}
-                <div class="space-y-3">
+                <div class="space-y-3" data-setting-id="profile">
                   <label class="text-xs font-bold text-[var(--color-text)]">{t("settings.profile")}</label>
                   <p class="text-[10px] text-[var(--color-muted)]">{t("settings.profileDesc")}</p>
                   <div class="flex items-center gap-4">
@@ -1043,7 +1078,7 @@ export default function SettingsModal() {
                 </div>
 
                 {/* Theme Settings */}
-                <div class="space-y-2">
+                <div class="space-y-2" data-setting-id="theme">
                   <label class="text-xs font-bold text-[var(--color-text)]">{t("settings.appTheme")}</label>
                   <div class="grid grid-cols-3 gap-3">
                     <button
@@ -1075,7 +1110,7 @@ export default function SettingsModal() {
                   {t("settings.sectionSecurityPrivacy")}
                 </div>
                 {/* Auto-lock Settings */}
-                <div class="space-y-3">
+                <div class="space-y-3" data-setting-id="autolock">
                   <div class="flex flex-col">
                     <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.autolockTimeout")}</span>
                     <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.autolockDesc")}</span>
@@ -1098,7 +1133,7 @@ export default function SettingsModal() {
                 </div>
 
                 {/* Quick Unlock (Biometric) Settings */}
-                <div class="pt-4 border-t border-[var(--color-border)]">
+                <div class="pt-4 border-t border-[var(--color-border)]" data-setting-id="quick-unlock">
                   <div class="flex items-center justify-between">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.quickUnlock")}</span>
@@ -1177,7 +1212,7 @@ export default function SettingsModal() {
                 </div>
 
                 {/* Quick Unlock (Session PIN) Settings */}
-                <div class="pt-4 border-t border-[var(--color-border)]">
+                <div class="pt-4 border-t border-[var(--color-border)]" data-setting-id="pin-unlock">
                   <div class="flex items-center justify-between">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.pinUnlock")}</span>
@@ -1260,7 +1295,7 @@ export default function SettingsModal() {
 
                 {/* Favicon Settings */}
                 <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between" data-setting-id="favicons">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.faviconLabel")}</span>
                       <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.faviconDesc")}</span>
@@ -1277,7 +1312,7 @@ export default function SettingsModal() {
                       on macOS and SetWindowDisplayAffinity on Windows; Linux has no
                       backend, so the row hides there instead of toggling nothing) */}
                   <Show when={!isLinux()}>
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between" data-setting-id="allow-screenshots">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.allowScreenshots")}</span>
                       <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.allowScreenshotsDesc")}</span>
@@ -1300,7 +1335,7 @@ export default function SettingsModal() {
 
                 {/* Run in the background (close behavior) */}
                 <div class="space-y-3">
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between" data-setting-id="run-in-background">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.runInBackgroundLabel")}</span>
                       <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.runInBackgroundDesc")}</span>
@@ -1313,7 +1348,7 @@ export default function SettingsModal() {
                     </button>
                   </div>
                   <Show when={isMac && runInBackground()}>
-                    <div class="flex items-center justify-between pl-4 border-l border-[var(--color-border)]">
+                    <div class="flex items-center justify-between pl-4 border-l border-[var(--color-border)]" data-setting-id="close-to-tray">
                       <div class="flex flex-col flex-1 pr-4">
                         <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.closeToTrayLabel")}</span>
                         <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.closeToTrayDesc")}</span>
@@ -1331,7 +1366,7 @@ export default function SettingsModal() {
 
                 {/* Launch at login (OS autostart) + start hidden in tray */}
                 <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between" data-setting-id="launch-at-login">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.launchAtLoginLabel")}</span>
                       <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.launchAtLoginDesc")}</span>
@@ -1344,7 +1379,7 @@ export default function SettingsModal() {
                       {launchAtLogin() ? t("settings.enabled") : t("settings.disabled")}
                     </button>
                   </div>
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between" data-setting-id="start-hidden">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.startHiddenLabel")}</span>
                       <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.startHiddenDesc")}</span>
@@ -1378,7 +1413,7 @@ export default function SettingsModal() {
                   <div class="mt-4 space-y-4">
                     {/* SSH agent (serve vault keys over the local agent socket) */}
                     <div class="space-y-3">
-                      <div class="flex items-center justify-between">
+                      <div class="flex items-center justify-between" data-setting-id="ssh-agent">
                         <div class="flex flex-col flex-1 pr-4">
                           <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentLabel")}</span>
                           <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentDesc")}</span>
@@ -1391,7 +1426,7 @@ export default function SettingsModal() {
                           {sshAgent() ? t("settings.enabled") : t("settings.disabled")}
                         </button>
                       </div>
-                      <div class="flex items-center justify-between">
+                      <div class="flex items-center justify-between" data-setting-id="ssh-agent-auto-approve">
                         <div class="flex flex-col flex-1 pr-4">
                           <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.sshAgentAutoApproveLabel")}</span>
                           <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.sshAgentAutoApproveDesc")}</span>
@@ -1409,7 +1444,7 @@ export default function SettingsModal() {
                     {/* Linux compatible rendering (WebKitGTK blank-window fix). */}
                     <Show when={isLinux()}>
                       <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
-                        <div class="flex items-center justify-between">
+                        <div class="flex items-center justify-between" data-setting-id="compatible-rendering">
                           <div class="flex flex-col flex-1 pr-4">
                             <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.compatibleRenderingLabel")}</span>
                             <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.compatibleRenderingDesc")}</span>
@@ -1436,7 +1471,7 @@ export default function SettingsModal() {
                 {/* Device security chip: AND-wraps this device's key seal
                     with the platform keystore. Hidden unless capable. */}
                 <Show when={hwStatus()?.capable || hwStatus()?.seal === "v2-hw" || hwStatus()?.enabled}>
-                  <div class="space-y-3 mb-6" data-testid="hw-guard-card">
+                  <div class="space-y-3 mb-6" data-testid="hw-guard-card" data-setting-id="hw-guard">
                     <div class="flex items-center justify-between">
                       <div class="flex flex-col flex-1 pr-4">
                         <span class="text-xs font-bold text-[var(--color-text)]">{hwText("settings.hwTitle")}</span>
@@ -1537,7 +1572,7 @@ export default function SettingsModal() {
                 </ConfirmModal>
 
                 {/* Security check: whole-vault password analysis, run on demand. */}
-                <div class="space-y-3 mb-6">
+                <div class="space-y-3 mb-6" data-setting-id="health-check">
                   <div class="flex items-center justify-between">
                     <div class="flex flex-col flex-1 pr-4">
                       <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.healthCheck")}</span>
@@ -1559,7 +1594,7 @@ export default function SettingsModal() {
                 </div>
 
                 {/* Import Section */}
-                <div class="space-y-3">
+                <div class="space-y-3" data-setting-id="import">
                   <div class="flex flex-col">
                     <span class="text-xs font-bold text-[var(--color-text)]">{t("settings.importTitle")}</span>
                     <span class="text-[10px] text-[var(--color-muted)] mt-0.5">{t("settings.importDesc")}</span>
@@ -1616,7 +1651,7 @@ export default function SettingsModal() {
                 </div>
 
                 {/* Export Section */}
-                <div class="space-y-3 pt-4 border-t border-[var(--color-border)]">
+                <div class="space-y-3 pt-4 border-t border-[var(--color-border)]" data-setting-id="export">
                   <label class="text-xs font-bold text-[var(--color-text)]">{t("settings.exportTitle")}</label>
                   <div class="grid grid-cols-3 gap-3">
                     <button

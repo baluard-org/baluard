@@ -28,6 +28,7 @@ import ArchiveConfirmModal from "./ArchiveConfirmModal.jsx";
 import GeneratorModal from "./GeneratorModal.jsx";
 import RepromptModal from "./RepromptModal.jsx";
 import SettingsModal from "./SettingsModal.jsx";
+import CommandPalette from "./CommandPalette.jsx";
 import { FolderTree } from "./FolderTree.jsx";
 import VaultSwitcher from "./VaultSwitcher.jsx";
 import SwitchUnlockModal from "./SwitchUnlockModal.jsx";
@@ -365,6 +366,12 @@ export default function VaultView() {
       <GeneratorModal showGenerator={showGenerator()} setShowGenerator={setShowGenerator} />
       <RepromptModal />
       <SettingsModal />
+      <CommandPalette
+        onSelectEntry={(c) => {
+          setViewCipher(c);
+          vault.setActivePane("detail");
+        }}
+      />
 
       {/* Column 1: Left Navigation Sidebar */}
       <div class="vault__sidebar w-[260px] bg-[var(--color-sidebar)] border-r border-[var(--color-border)] flex flex-col shrink-0 select-none h-full relative">

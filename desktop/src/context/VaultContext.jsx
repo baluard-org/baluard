@@ -62,6 +62,12 @@ function VaultProvider(props) {
 
   // Settings modal (only accessible while unlocked)
   const [showSettingsModal, setShowSettingsModal] = createSignal(false);
+  const [settingsTarget, setSettingsTarget] = createSignal(null);
+
+  function openSettings(target = null) {
+    setSettingsTarget(target);
+    setShowSettingsModal(true);
+  }
 
   // Profile (loaded from settings)
   const [displayName, setDisplayName] = createSignal("");
@@ -477,6 +483,7 @@ function VaultProvider(props) {
     activePane, setActivePane,
     // Settings
     showSettingsModal, setShowSettingsModal,
+    settingsTarget, setSettingsTarget, openSettings,
     // Profile
     displayName, profileSubtitle, avatarB64, avatarExt,
     // Actions
