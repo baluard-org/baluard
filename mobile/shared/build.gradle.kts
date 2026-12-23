@@ -75,7 +75,7 @@ kotlin {
             // UniFFI 0.33 generates JNA-backed Kotlin bindings (com.sun.jna.*).
             // The aar is the Android artifact; the binding is Android-only by
             // nature, so JNA lives here, not in commonMain.
-            implementation("net.java.dev.jna:jna:5.14.0@aar")
+            implementation("net.java.dev.jna:jna:5.19.1@aar") // 5.17+ needed for 16 KB page alignment
             // Opt-in background sync (plan §3.5): WorkManager periodic job
             // running the Rust locked fetch (objects only, no unlock).
             implementation("androidx.work:work-runtime-ktx:2.9.1")
