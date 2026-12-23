@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Upload the Play-flavor AAB to a Google Play testing track through the
+# Upload the Play-flavor AAB to a Google Play release track through the
 # androidpublisher v3 edits API, mirroring ext-submit's conventions:
 # credentials gated on the environment with loud guidance when absent, and
 # secrets kept off argv in 0600 temp files.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="${BALUARD_PLAY_PACKAGE_NAME:-app.baluard.mobile}"
-TRACK="${BALUARD_PLAY_TRACK:-internal}"
+TRACK="${BALUARD_PLAY_TRACK:-production}"
 STATUS="${BALUARD_PLAY_RELEASE_STATUS:-completed}"
 MIN_TARGET_SDK="${BALUARD_PLAY_MIN_TARGET_SDK:-36}"
 SA_JSON="${BALUARD_PLAY_SERVICE_ACCOUNT_JSON:-$HOME/.baluard/play-service-account.json}"
@@ -24,12 +24,8 @@ for tool in curl jq python3 openssl; do
 done
 
 case "$TRACK" in
-  internal | alpha) ;;
-  production)
-    [[ "${BALUARD_PLAY_ALLOW_PRODUCTION:-0}" == 1 ]] \
-      || die "refusing track=production without BALUARD_PLAY_ALLOW_PRODUCTION=1; roll out production from the console where staged rollouts are configurable"
-    ;;
-  *) die "BALUARD_PLAY_TRACK '$TRACK' is not supported; use internal (default), alpha (closed testing), or production with the allow flag" ;;
+  internal | alpha | beta | production) ;;
+  *) die "BALUARD_PLAY_TRACK '$TRACK' is not supported; use production (default), internal, alpha (closed testing), or beta (open testing)" ;;
 esac
 case "$STATUS" in
   completed | draft) ;;
@@ -45,9 +41,8 @@ if [[ ! -r "$SA_JSON" ]]; then
   exit 1
 fi
 
-# --tracks: read-only mode. Lists internal + alpha versionCodes and fails
-# when the tracks disagree (the runbook rule: both pre-release tracks carry
-# the same version every release). No AAB needed.
+# --tracks: read-only mode. Lists the selected track's versionCodes and
+# fails when it does not serve the workspace code. No AAB needed.
 TRACKS_MODE=false
 if [[ "${1:-}" == "--tracks" ]]; then
   TRACKS_MODE=true
@@ -140,8 +135,7 @@ if $TRACKS_MODE; then
     local t="$1"
     if ! api "$API_BASE/edits/$EDIT/tracks/$t" > "$SEC/track-$t.json" 2>"$SEC/track-$t.err"; then
       # A missing track is legitimate (never published); any other API
-      # failure is a probe error, not a "none" -- failing open here would
-      # let two failures read as agreement.
+      # failure is a probe error, not a "none".
       if grep -q ' 404' "$SEC/track-$t.err" 2>/dev/null; then
         echo "none"
         return 0
@@ -150,25 +144,19 @@ if $TRACKS_MODE; then
     fi
     jq -r '[.releases[]?.versionCodes[]?] | if length == 0 then "none" else (map(tostring) | join(",")) end' "$SEC/track-$t.json"
   }
-  INTERNAL_CODES="$(read_track internal)"
-  ALPHA_CODES="$(read_track alpha)"
-  echo "play/internal: $INTERNAL_CODES"
-  echo "play/alpha:    $ALPHA_CODES"
-  if [[ "$INTERNAL_CODES" == "none" && "$ALPHA_CODES" == "none" ]]; then
-    die "neither track carries a release; expected the workspace code $CODE"
+  CODES="$(read_track "$TRACK")"
+  echo "play/$TRACK: $CODES"
+  if [[ "$CODES" == "none" ]]; then
+    die "track $TRACK carries no release; expected the workspace code $CODE"
   fi
-  # Compare the highest code per track: a multi-release track is not a
-  # divergence, and agreement on an old version is still wrong.
+  # Compare the highest code: a multi-release track is not a divergence,
+  # and a stale release on the track is still wrong.
   max_code() { tr ',' '\n' <<<"$1" | sort -n | tail -1; }
-  INTERNAL_MAX="$(max_code "$INTERNAL_CODES")"
-  ALPHA_MAX="$(max_code "$ALPHA_CODES")"
-  if [[ "$INTERNAL_MAX" != "$ALPHA_MAX" ]]; then
-    die "track divergence: internal=$INTERNAL_CODES alpha=$ALPHA_CODES; both pre-release tracks must carry the same version"
+  TRACK_MAX="$(max_code "$CODES")"
+  if [[ "$TRACK_MAX" != "$CODE" ]]; then
+    die "track $TRACK serves $TRACK_MAX but the workspace code is $CODE; upload the current bundle first"
   fi
-  if [[ "$INTERNAL_MAX" != "$CODE" ]]; then
-    die "tracks agree on $INTERNAL_MAX but the workspace code is $CODE; upload the current bundle first"
-  fi
-  echo "play: tracks agree on $INTERNAL_MAX"
+  echo "play: $TRACK serves $TRACK_MAX"
   exit 0
 fi
 
@@ -200,9 +188,41 @@ else
     || die "uploaded bundle reports versionCode '$UPLOADED', expected $CODE; workspace and AAB have drifted"
 fi
 
+NOTES="${BALUARD_PLAY_RELEASE_NOTES:-}"
+if [[ -z "$NOTES" && -r "$ROOT/CHANGELOG.md" ]]; then
+  NOTES="$(python3 - "$ROOT/CHANGELOG.md" "$VER" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+ver = sys.argv[2]
+m = re.search(r'^## ' + re.escape(ver) + r'(?:\s.*)?$', text, re.M)
+if m:
+    rest = text[m.end():]
+    nxt = re.search(r'^## ', rest, re.M)
+    body = rest[:nxt.start()] if nxt else rest
+    lines = []
+    for line in body.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        lines.append(line[2:] if line.startswith('- ') else line)
+    notes = '\n'.join(lines)
+    if len(notes) > 500:
+        notes = notes[:500].rsplit(' ', 1)[0].rstrip()
+    sys.stdout.write(notes)
+PY
+  )"
+fi
+BODY="$(python3 - "$TRACK" "$VER" "$CODE" "$STATUS" "$NOTES" <<'PY'
+import json, sys
+track, ver, code, status, notes = sys.argv[1:6]
+release = {"name": f"{ver} ({code})", "versionCodes": [int(code)], "status": status}
+if notes.strip():
+    release["releaseNotes"] = [{"language": "en-US", "text": notes}]
+print(json.dumps({"track": track, "releases": [release]}, separators=(",", ":")))
+PY
+)"
 api -X PUT "$API_BASE/edits/$EDIT/tracks/$TRACK" -H 'Content-Type: application/json' \
-  -d "{\"track\":\"$TRACK\",\"releases\":[{\"name\":\"$VER ($CODE)\",\"versionCodes\":[$CODE],\"status\":\"$STATUS\"}]}" \
-  > "$SEC/track.json" || die "track assignment failed: $(head -c 300 "$SEC/track.json")"
+  -d "$BODY" > "$SEC/track.json" || die "track assignment failed: $(head -c 300 "$SEC/track.json")"
 
 api -X POST -d '' "$API_BASE/edits/$EDIT:commit" > "$SEC/resp" \
   || die "committing the edit failed; the discarded edit takes the uploaded bundle with it: $(head -c 300 "$SEC/resp" 2>/dev/null || echo 'no response')"

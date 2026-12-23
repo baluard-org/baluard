@@ -18,6 +18,7 @@ cp "$ROOT/scripts/upload-play-release.sh" "$SANDBOX/scripts/" 2>/dev/null || {
 mkdir -p "$SANDBOX/mobile/androidApp/build/outputs/bundle/playRelease"
 mkdir -p "$SANDBOX/mobile/androidApp/build/outputs/apk/fdroid/release"
 printf '[workspace.package]\nversion = "0.1.11"\n' > "$SANDBOX/Cargo.toml"
+printf '## 0.1.11 - 2026-12-23\n\n- First fix.\n- Second fix.\n' > "$SANDBOX/CHANGELOG.md"
 printf 'AAB-PAYLOAD\n' > "$SANDBOX/mobile/androidApp/build/outputs/bundle/playRelease/androidApp-play-release.aab"
 
 # Throwaway service-account material: a real RSA key (the script signs a JWT
@@ -115,7 +116,6 @@ export SUB_PLAY_CURL_LOG="$CURL_LOG" SUB_PLAY_HDR_LOG="$HDR_LOG"
 # Pin every BALUARD_PLAY_* knob so machine-level exports cannot leak in.
 BASE_ENV=(BALUARD_PLAY_SERVICE_ACCOUNT_JSON="$TMP/sa.json"
   BALUARD_PLAY_PACKAGE_NAME=app.baluard.mobile
-  BALUARD_PLAY_TRACK=internal
   BALUARD_PLAY_RELEASE_STATUS=completed
   BALUARD_PLAY_MIN_TARGET_SDK=35)
 
@@ -123,11 +123,11 @@ AAB="$SANDBOX/mobile/androidApp/build/outputs/bundle/playRelease/androidApp-play
 APK="$SANDBOX/mobile/androidApp/build/outputs/apk/fdroid/release/androidApp-fdroid-release.apk"
 printf 'APK\n' > "$APK"
 
-# ── Happy path: full edit flow releases the AAB to internal ─────────────────
+# ── Happy path: full edit flow releases the AAB to production by default ────
 rm -f "$CURL_LOG" "$HDR_LOG"
-env -u BALUARD_PLAY_AAB -u BALUARD_PLAY_ALLOW_PRODUCTION "${BASE_ENV[@]}" \
+env -u BALUARD_PLAY_AAB -u BALUARD_PLAY_TRACK "${BASE_ENV[@]}" \
   "$SANDBOX/scripts/upload-play-release.sh" > "$TMP/happy.out"
-grep -q 'play/internal: released 0.1.11 (1011)' "$TMP/happy.out"
+grep -q 'play/production: released 0.1.11 (1011)' "$TMP/happy.out"
 
 test "$(wc -l < "$CURL_LOG")" = 6
 grep -q 'oauth2.googleapis.com/token' "$CURL_LOG"
@@ -149,10 +149,11 @@ grep 'upload/androidpublisher' "$CURL_LOG" | grep -q -- '-X POST'
 grep 'upload/androidpublisher' "$CURL_LOG" | grep -q -- "--data-binary @$AAB"
 grep 'upload/androidpublisher' "$CURL_LOG" | grep -q 'application/octet-stream'
 # Track assignment carries the computed code, the release name, and the verb.
-grep '/tracks/internal' "$CURL_LOG" | grep -q -- '-X PUT'
+grep '/tracks/production' "$CURL_LOG" | grep -q -- '-X PUT'
 grep -q '"versionCodes":\[1011\]' "$CURL_LOG"
 grep -q '"name":"0.1.11 (1011)"' "$CURL_LOG"
 grep -q '"status":"completed"' "$CURL_LOG"
+grep -q '"releaseNotes":\[{"language":"en-US","text":"First fix.\\nSecond fix."}\]' "$CURL_LOG"
 grep -q ':commit' "$CURL_LOG"
 
 # ── Burned versionCode refuses before any upload ────────────────────────────
@@ -164,10 +165,9 @@ grep -qi 'different bytes' "$TMP/burned.err"
 grep -q 'bump' "$TMP/burned.err"
 if grep -q '/upload/' "$CURL_LOG"; then echo 'upload ran past burn guard' >&2; exit 1; fi
 
-# ── Same bundle on a second track skips the upload and assigns ──────────────
-# While Baluard is in pre-release, internal and closed testing must carry
-# the SAME version: the second play-submit run sees the committed bundle
-# with identical bytes and goes straight to track assignment.
+# ── Same bundle on another track skips the upload and assigns ──────────────
+# An explicit track override sees the committed bundle with identical bytes
+# and goes straight to track assignment.
 rm -f "$CURL_LOG"
 AAB_SHA="$(sha256sum "$AAB" | awk '{print $1}')"
 env "${BASE_ENV[@]}" BALUARD_PLAY_TRACK=alpha SUB_PLAY_EXISTING_SHA="$AAB_SHA" \
@@ -222,19 +222,20 @@ env BALUARD_PLAY_SERVICE_ACCOUNT_JSON="$TMP/absent-key.json" \
 grep -q 'BALUARD_PLAY_SERVICE_ACCOUNT_JSON' "$TMP/nocreds.err"
 if [[ -s "$CURL_LOG" ]]; then echo 'network touched without creds' >&2; exit 1; fi
 
-# ── Production track is refused without the explicit allow flag ─────────────
-rm -f "$CURL_LOG"
-env "${BASE_ENV[@]}" BALUARD_PLAY_TRACK=production \
-  "$SANDBOX/scripts/upload-play-release.sh" > /dev/null 2> "$TMP/prod.err" \
-  && { echo 'production accepted without allow flag' >&2; exit 1; } || true
-grep -q 'BALUARD_PLAY_ALLOW_PRODUCTION' "$TMP/prod.err"
-if [[ -s "$CURL_LOG" ]]; then echo 'network touched for refused production' >&2; exit 1; fi
+# ── Explicit testing-track overrides remain supported ───────────────────────
+for track in internal alpha beta; do
+  rm -f "$CURL_LOG"
+  env "${BASE_ENV[@]}" BALUARD_PLAY_TRACK="$track" \
+    "$SANDBOX/scripts/upload-play-release.sh" > "$TMP/$track.out"
+  grep -q "play/$track: released 0.1.11 (1011)" "$TMP/$track.out"
+  grep -q -- '-X PUT' <(grep "/tracks/$track" "$CURL_LOG")
+done
 
 # ── Unsupported track names are refused ──────────────────────────────────────
-env "${BASE_ENV[@]}" BALUARD_PLAY_TRACK=beta \
-  "$SANDBOX/scripts/upload-play-release.sh" > /dev/null 2> "$TMP/beta.err" \
+env "${BASE_ENV[@]}" BALUARD_PLAY_TRACK=gamma \
+  "$SANDBOX/scripts/upload-play-release.sh" > /dev/null 2> "$TMP/gamma.err" \
   && { echo 'unsupported track accepted' >&2; exit 1; } || true
-grep -q 'is not supported' "$TMP/beta.err"
+grep -q 'is not supported' "$TMP/gamma.err"
 
 # ── targetSdk below the floor refuses with guidance ─────────────────────────
 env "${BASE_ENV[@]}" SUB_PLAY_TARGET_SDK=34 \
@@ -246,7 +247,7 @@ grep -qi 'targetSdk' "$TMP/tsdk.err"
 rm -f "$CURL_LOG"
 env "${BASE_ENV[@]}" BALUARD_PLAY_VERSION_NAME=1.0.0 BALUARD_PLAY_VERSION_CODE=1 SUB_PLAY_UPLOAD_VC=1 \
   "$SANDBOX/scripts/upload-play-release.sh" > "$TMP/override.out"
-grep -q 'play/internal: released 1.0.0 (1)' "$TMP/override.out"
+grep -q 'play/production: released 1.0.0 (1)' "$TMP/override.out"
 grep -q '"versionCodes":\[1\]' "$CURL_LOG"
 grep -q '"name":"1.0.0 (1)"' "$CURL_LOG"
 

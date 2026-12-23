@@ -849,7 +849,7 @@ build-android:
 	if [[ "${ANDROID_LEG_UPLOAD:-1}" == "1" ]]; then
 	  just play-submit-all
 	else
-	  echo "ANDROID_LEG_UPLOAD=0: skipping Play upload and track promotion"
+	  echo "ANDROID_LEG_UPLOAD=0: skipping Play upload and release"
 	fi
 	INNER
 	rm -f /tmp/leg-android.rc
@@ -1255,25 +1255,22 @@ smoke-pkg pkg:
 
 # ── App Icons ──────────────────────────────────────────────────────────────
 
-# Upload the play-flavor AAB to a Play testing track through the androidpublisher
+# Upload the play-flavor AAB to a Play release track through the androidpublisher
 # API (BALUARD_PLAY_SERVICE_ACCOUNT_JSON gated; default ~/.baluard/play-service-account.json).
-# BALUARD_PLAY_TRACK selects internal (default), alpha (closed), or production with
-# BALUARD_PLAY_ALLOW_PRODUCTION=1. Track: https://baluard.app ../pylos/references/google-play.md
+# BALUARD_PLAY_TRACK selects production (default), internal, alpha (closed), or
+# beta (open). Track: https://baluard.app ../pylos/references/google-play.md
 play-submit:
 	./scripts/upload-play-release.sh
 
-# Both pre-release tracks in one command: internal upload, then alpha (the
-# second run assigns the committed bundle instead of re-uploading), then
-# the track-parity read-back gate (release-protocol: both pre-release
-# tracks carry the same version every release).
+# Release directly to production in one command, then run the target-track
+# read-back gate. Set BALUARD_PLAY_TRACK to another track to override.
 play-submit-all:
 	./scripts/upload-play-release.sh
-	BALUARD_PLAY_TRACK=alpha ./scripts/upload-play-release.sh
 	./scripts/upload-play-release.sh --tracks
 
-# Read-only Play verdict: versionCodes on both pre-release tracks, failing
-# while either track still serves a code other than the workspace's (the
-# store-side close-out check, like ext-verdicts).
+# Read-only Play verdict: versionCodes on the release track (production by
+# default, or BALUARD_PLAY_TRACK), failing while the track serves a code
+# other than the workspace's (the store-side close-out check, like ext-verdicts).
 play-tracks:
 	./scripts/upload-play-release.sh --tracks
 
