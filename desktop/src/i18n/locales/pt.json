@@ -1739,6 +1739,7 @@
   },
   "commandPalette": {
     "title": "Paleta de comandos",
+    "openHint": "Abrir paleta de comandos ({shortcut})",
     "placeholder": "Buscar itens, detalhes ou configurações…",
     "groupEntries": "Itens",
     "groupSettings": "Configurações",

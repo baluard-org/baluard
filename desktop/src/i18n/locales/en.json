@@ -1739,6 +1739,7 @@
   },
   "commandPalette": {
     "title": "Command palette",
+    "openHint": "Open command palette ({shortcut})",
     "placeholder": "Search entries, details, or settings…",
     "groupEntries": "Entries",
     "groupSettings": "Settings",

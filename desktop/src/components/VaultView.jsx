@@ -39,6 +39,8 @@ export default function VaultView() {
   const vault = useVault();
   const switcher = useVaultSwitcher();
   const { t } = useI18n();
+  const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+  const paletteShortcut = isMac ? "⌘K" : "Ctrl+K";
 
   // Local state (was global signals)
   const [viewCipher, setViewCipher] = createSignal(null);
@@ -721,9 +723,23 @@ export default function VaultView() {
                 placeholder={t("vault.searchPlaceholder")}
                 value={vault.searchQuery()}
                 onInput={(e) => vault.setSearchQuery(e.target.value)}
-                class="flex-1 min-w-0 pl-1.5 pr-4 py-2.5 bg-transparent border-0 text-xs text-[var(--color-text)] placeholder-slate-500 outline-none"
+                class="flex-1 min-w-0 pl-1.5 pr-2 py-2.5 bg-transparent border-0 text-xs text-[var(--color-text)] placeholder-slate-500 outline-none"
               />
-              <Show when={vault.searchQuery()}>
+              <Show
+                when={vault.searchQuery()}
+                fallback={
+                  <button
+                    type="button"
+                    data-testid="vault-search-palette-hint"
+                    aria-label={t("commandPalette.openHint", { shortcut: paletteShortcut })}
+                    title={t("commandPalette.openHint", { shortcut: paletteShortcut })}
+                    onClick={() => window.dispatchEvent(new CustomEvent("baluard:open-command-palette"))}
+                    class="mr-2.5 shrink-0 flex items-center cursor-pointer rounded-md palette-keycap px-1.5 py-0.5 text-[11px] font-mono font-bold hover:opacity-85 transition-opacity duration-[var(--motion-duration-fast)]"
+                  >
+                    <kbd aria-hidden="true" class="leading-none">{paletteShortcut}</kbd>
+                  </button>
+                }
+              >
                 <button
                   onClick={() => vault.setSearchQuery("")}
                   class="pr-3 shrink-0 flex items-center text-[var(--color-muted)] hover:text-[var(--color-text)]"

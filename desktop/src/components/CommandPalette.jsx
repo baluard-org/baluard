@@ -21,7 +21,7 @@ function ModBadge(props) {
   return (
     <kbd
       aria-hidden="true"
-      class="px-1.5 py-0.5 rounded-md border border-[var(--color-border)] bg-[var(--color-sidebar)] text-[10px] font-mono font-semibold text-[var(--color-muted)] leading-none"
+      class="palette-keycap inline-flex items-center justify-center min-w-[1.5rem] px-1.5 py-0.5 rounded-md text-[11px] font-mono font-bold leading-none"
     >
       {props.children}
     </kbd>
@@ -42,6 +42,7 @@ export default function CommandPalette(props) {
   const [copiedKey, setCopiedKey] = createSignal(null);
   const [copyingKey, setCopyingKey] = createSignal(null);
   const [statusMessage, setStatusMessage] = createSignal("");
+  const [inputFocused, setInputFocused] = createSignal(false);
 
   let dialogRef;
   let inputRef;
@@ -95,6 +96,7 @@ export default function CommandPalette(props) {
     setQuery("");
     setActiveIndex(0);
     setStatusMessage("");
+    setInputFocused(false);
   }
 
   function showCopied(feedbackId, toastKey) {
@@ -249,9 +251,18 @@ export default function CommandPalette(props) {
       }
     }
 
+    const openEventHandler = () => {
+      if (auth.status() !== "unlocked") return;
+      setQuery("");
+      setActiveIndex(0);
+      setOpen(true);
+    };
+
     window.addEventListener("keydown", handleWindowKeyDown);
+    window.addEventListener("baluard:open-command-palette", openEventHandler);
     return () => {
       window.removeEventListener("keydown", handleWindowKeyDown);
+      window.removeEventListener("baluard:open-command-palette", openEventHandler);
       if (copiedTimer) clearTimeout(copiedTimer);
     };
   });
@@ -298,7 +309,7 @@ export default function CommandPalette(props) {
           runCopyAction(pillProps.item, pillProps.action);
         }}
         disabled={isBusy()}
-        class={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] font-semibold transition-all duration-[var(--motion-duration-fast)] cursor-pointer shrink-0 disabled:opacity-60 ${
+        class={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all duration-[var(--motion-duration-fast)] cursor-pointer shrink-0 disabled:opacity-60 ${
           isCopied()
             ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
             : "border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
@@ -307,11 +318,13 @@ export default function CommandPalette(props) {
       >
         <Show when={isCopied()} fallback={<span>{pillProps.label}</span>}>
           <span class="copy-feedback inline-flex items-center">
-            <IconCheck class="w-3 h-3 shrink-0" aria-hidden="true" />
+            <IconCheck class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           </span>
           <span>{t("commandPalette.copiedShort")}</span>
         </Show>
-        <span aria-hidden="true" class="text-[9px] font-mono text-[var(--color-muted)]">{modLabel}{pillProps.keyLabel}</span>
+        <kbd aria-hidden="true" class="palette-keycap inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold leading-none">
+          {modLabel}{pillProps.keyLabel}
+        </kbd>
       </button>
     );
   }
@@ -340,29 +353,42 @@ export default function CommandPalette(props) {
             </div>
 
             {/* Search input */}
-            <div class="flex items-center gap-3 px-4 py-3.5 border-b border-[var(--color-border)] bg-[var(--color-sidebar)]/40 shrink-0">
+            <div class="command-palette-search flex items-center gap-3 px-4 py-3.5 border-b border-[var(--color-border)] bg-[var(--color-sidebar)]/40 shrink-0">
               <IconSearch class="w-4 h-4 text-[var(--color-muted)] shrink-0" aria-hidden="true" />
-              <input
-                ref={inputRef}
-                data-testid="command-palette-input"
-                type="text"
-                role="combobox"
-                aria-autocomplete="list"
-                aria-expanded="true"
-                aria-controls="command-palette-listbox"
-                aria-activedescendant={activeOptionId()}
-                value={query()}
-                onInput={(e) => {
-                  setStatusMessage("");
-                  setQuery(e.currentTarget.value);
-                }}
-                onKeyDown={handleInputKeyDown}
-                placeholder={t("commandPalette.placeholder")}
-                aria-label={t("commandPalette.placeholder")}
-                autocomplete="off"
-                spellcheck={false}
-                class="flex-1 min-w-0 bg-transparent text-sm text-[var(--color-text)] placeholder:text-[var(--color-muted)] outline-none"
-              />
+              <div class="relative flex-1 min-w-0 flex items-center">
+                <Show when={inputFocused() && query().length === 0}>
+                  <span
+                    data-testid="command-palette-caret"
+                    aria-hidden="true"
+                    class="palette-caret absolute left-0 pointer-events-none"
+                  />
+                </Show>
+                <input
+                  ref={inputRef}
+                  data-testid="command-palette-input"
+                  type="text"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded="true"
+                  aria-controls="command-palette-listbox"
+                  aria-activedescendant={activeOptionId()}
+                  value={query()}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  onInput={(e) => {
+                    setStatusMessage("");
+                    setQuery(e.currentTarget.value);
+                  }}
+                  onKeyDown={handleInputKeyDown}
+                  placeholder={t("commandPalette.placeholder")}
+                  aria-label={t("commandPalette.placeholder")}
+                  autocomplete="off"
+                  spellcheck={false}
+                  class={`w-full min-w-0 pl-[6px] bg-transparent text-base text-[var(--color-text)] placeholder:text-[var(--color-muted)] outline-none ${
+                    inputFocused() && query().length === 0 ? "caret-transparent" : ""
+                  }`}
+                />
+              </div>
               <button
                 type="button"
                 onClick={close}
@@ -382,7 +408,7 @@ export default function CommandPalette(props) {
               aria-label={t("commandPalette.title")}
             >
               <Show when={flatItems().length === 0}>
-                <div class="py-10 text-center text-xs text-[var(--color-muted)]">
+                <div class="py-10 text-center text-sm text-[var(--color-muted)]">
                   {t("commandPalette.noResults")}
                 </div>
               </Show>
@@ -391,7 +417,7 @@ export default function CommandPalette(props) {
                 <div class="space-y-1" role="group" aria-labelledby="command-palette-group-entries">
                   <div
                     id="command-palette-group-entries"
-                    class="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
+                    class="px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
                   >
                     {t("commandPalette.groupEntries")}
                   </div>
@@ -418,19 +444,19 @@ export default function CommandPalette(props) {
                             aria-selected={isSelected() ? "true" : "false"}
                             class="flex items-center gap-3 flex-1 min-w-0"
                           >
-                            <div class="w-7 h-7 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary-strong)] shrink-0">
-                              <IconKey class="w-3.5 h-3.5" aria-hidden="true" />
+                            <div class="w-8 h-8 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary-strong)] shrink-0">
+                              <IconKey class="w-4 h-4" aria-hidden="true" />
                             </div>
                             <div class="flex-1 min-w-0">
                               <div class="flex items-center gap-1.5 min-w-0">
-                                <span class="text-xs font-bold text-[var(--color-text)] truncate">
+                                <span class="text-sm font-bold text-[var(--color-text)] truncate">
                                   {item.name || t("commandPalette.untitledEntry")}
                                 </span>
                                 <Show when={item.cipher.reprompt === true}>
-                                  <IconLock class="w-3 h-3 text-amber-400 shrink-0" title={t("entry.repromptLocked")} aria-hidden="true" />
+                                  <IconLock class="w-3.5 h-3.5 text-amber-400 shrink-0" title={t("entry.repromptLocked")} aria-hidden="true" />
                                 </Show>
                                 <Show when={item.vaultName}>
-                                  <span class="px-1.5 py-0.5 rounded-md border border-[var(--color-border)] text-[9px] font-semibold text-[var(--color-muted)] shrink-0">
+                                  <span class="px-1.5 py-0.5 rounded-md border border-[var(--color-border)] text-[10px] font-semibold text-[var(--color-muted)] shrink-0">
                                     {item.vaultName}
                                   </span>
                                 </Show>
@@ -439,7 +465,7 @@ export default function CommandPalette(props) {
                                 when={item.matchHint}
                                 fallback={
                                   <Show when={item.cipher.username}>
-                                    <div class="text-[11px] text-[var(--color-muted)] truncate">
+                                    <div class="text-xs text-[var(--color-muted)] truncate">
                                       {item.cipher.username}
                                     </div>
                                   </Show>
@@ -447,7 +473,7 @@ export default function CommandPalette(props) {
                               >
                                 <div
                                   data-testid={`palette-match-hint-${item.key}`}
-                                  class="text-[11px] text-[var(--color-primary-strong)] truncate"
+                                  class="text-xs text-[var(--color-primary-strong)] truncate"
                                 >
                                   {matchHintLabel(item.matchHint)}
                                 </div>
@@ -479,7 +505,7 @@ export default function CommandPalette(props) {
                 <div class="space-y-1" role="group" aria-labelledby="command-palette-group-settings">
                   <div
                     id="command-palette-group-settings"
-                    class="px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
+                    class="px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
                   >
                     {t("commandPalette.groupSettings")}
                   </div>
@@ -502,17 +528,17 @@ export default function CommandPalette(props) {
                               : "bg-transparent border-transparent hover:bg-[var(--color-sidebar)]/60"
                           }`}
                         >
-                          <div class="w-7 h-7 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-muted)] shrink-0">
-                            <IconCog class="w-3.5 h-3.5" aria-hidden="true" />
+                          <div class="w-8 h-8 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-muted)] shrink-0">
+                            <IconCog class="w-4 h-4" aria-hidden="true" />
                           </div>
                           <div class="flex-1 min-w-0">
-                            <div class="text-xs font-bold text-[var(--color-text)] truncate">{setting.label}</div>
+                            <div class="text-sm font-bold text-[var(--color-text)] truncate">{setting.label}</div>
                             <Show when={setting.description}>
-                              <div class="text-[11px] text-[var(--color-muted)] truncate">{setting.description}</div>
+                              <div class="text-xs text-[var(--color-muted)] truncate">{setting.description}</div>
                             </Show>
                           </div>
                           <Show when={isSelected()}>
-                            <span class="text-[10px] font-semibold text-[var(--color-muted)] shrink-0">
+                            <span class="text-xs font-semibold text-[var(--color-muted)] shrink-0">
                               {t("commandPalette.jumpToSetting")}
                             </span>
                           </Show>
@@ -524,36 +550,36 @@ export default function CommandPalette(props) {
               </Show>
             </div>
 
-            {/* Shortcut legend */}
-            <div class="px-4 py-2.5 border-t border-[var(--color-border)] bg-[var(--color-sidebar)]/40 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--color-muted)] shrink-0">
+            {/* Shortcut legend: cancel left, primary and copy actions right */}
+            <div class="px-4 py-3 border-t border-[var(--color-border)] bg-[var(--color-sidebar)]/40 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-muted)] shrink-0">
+              <span class="inline-flex items-center gap-1.5">
+                <ModBadge>Esc</ModBadge>
+                {t("commandPalette.hintClose")}
+              </span>
               <div class="flex flex-wrap items-center gap-3">
-                <span class="inline-flex items-center gap-1">
+                <span class="inline-flex items-center gap-1.5">
                   <ModBadge>↵</ModBadge>
                   {t("commandPalette.hintOpen")}
                 </span>
                 <Show when={activeEntryCaps().username}>
-                  <span class="inline-flex items-center gap-1">
+                  <span class="inline-flex items-center gap-1.5">
                     <ModBadge>{modLabel}U</ModBadge>
                     {t("commandPalette.copyUser")}
                   </span>
                 </Show>
                 <Show when={activeEntryCaps().password}>
-                  <span class="inline-flex items-center gap-1">
+                  <span class="inline-flex items-center gap-1.5">
                     <ModBadge>{modLabel}P</ModBadge>
                     {t("commandPalette.copyPass")}
                   </span>
                 </Show>
                 <Show when={activeEntryCaps().totp}>
-                  <span class="inline-flex items-center gap-1">
+                  <span class="inline-flex items-center gap-1.5">
                     <ModBadge>{modLabel}T</ModBadge>
                     {t("commandPalette.copyTotp")}
                   </span>
                 </Show>
               </div>
-              <span class="inline-flex items-center gap-1">
-                <ModBadge>Esc</ModBadge>
-                {t("commandPalette.hintClose")}
-              </span>
             </div>
           </div>
         </div>

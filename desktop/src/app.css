@@ -297,7 +297,8 @@
    indicator for that field (it covers the magnifier too); the global
    outline would draw a second, sharp-cornered box around just the input. */
 .vault-search input:focus-visible,
-.vault-tags input:focus-visible {
+.vault-tags input:focus-visible,
+.command-palette-search input:focus-visible {
   outline: none !important;
 }
 
@@ -593,8 +594,12 @@ select option {
   .motion-progress-indeterminate,
   .notes-panel-enter,
   .palette-dialog-enter,
-  .palette-target-highlight {
+  .palette-target-highlight,
+  .palette-caret {
     animation-duration: 0.001ms;
+  }
+  .palette-caret {
+    opacity: 1;
   }
   .palette-target-highlight {
     outline: 2px solid var(--color-primary);
@@ -904,6 +909,37 @@ select option {
 
 .palette-dialog-enter {
   animation: paletteDialogEnter 180ms var(--motion-ease-emphasized) both;
+}
+
+@keyframes paletteCaretBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.palette-caret {
+  width: 2.5px;
+  height: 1.25em;
+  border-radius: 1px;
+  background-color: var(--color-primary);
+  animation: paletteCaretBlink 1s step-end infinite;
+}
+
+.palette-keycap {
+  background-color: #ffffff;
+  color: #0b1517;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4);
+}
+
+.light-theme .palette-keycap {
+  background-color: #111827;
+  color: #ffffff;
+  border: 1px solid #111827;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
 }
 
 /* Fade overlay variant without vertical shift for the command palette backdrop */

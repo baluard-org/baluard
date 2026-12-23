@@ -1739,6 +1739,7 @@
   },
   "commandPalette": {
     "title": "Palette de commandes",
+    "openHint": "Ouvrir la palette de commandes ({shortcut})",
     "placeholder": "Rechercher des éléments, détails ou réglages…",
     "groupEntries": "Éléments",
     "groupSettings": "Réglages",

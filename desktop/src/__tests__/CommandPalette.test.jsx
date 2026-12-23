@@ -301,4 +301,39 @@ describe("CommandPalette", () => {
     pressCtrlKey("KeyU");
     await waitFor(() => expect(status.textContent).toBe("commandPalette.copiedUsername"));
   });
+
+  it("shows a hard blinking pipe when input is focused and empty, then yields to native caret", () => {
+    const { getByTestId, queryByTestId } = render(() => <CommandPalette onSelectEntry={vi.fn()} />);
+
+    pressCtrlKey("KeyK");
+    const input = getByTestId("command-palette-input");
+    fireEvent.focus(input);
+    flush();
+    expect(getByTestId("command-palette-caret")).toBeTruthy();
+    expect(input.className).toContain("caret-transparent");
+
+    fireEvent.input(input, { target: { value: "g" } });
+    flush();
+    expect(queryByTestId("command-palette-caret")).toBeNull();
+    expect(input.className).not.toContain("caret-transparent");
+
+    fireEvent.input(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    flush();
+    expect(queryByTestId("command-palette-caret")).toBeNull();
+  });
+
+  it("opens on baluard:open-command-palette event only when unlocked", () => {
+    mockAuthStatus.value = "locked";
+    const { queryByTestId, getByTestId } = render(() => <CommandPalette onSelectEntry={vi.fn()} />);
+
+    window.dispatchEvent(new CustomEvent("baluard:open-command-palette"));
+    flush();
+    expect(queryByTestId("command-palette")).toBeNull();
+
+    mockAuthStatus.value = "unlocked";
+    window.dispatchEvent(new CustomEvent("baluard:open-command-palette"));
+    flush();
+    expect(getByTestId("command-palette")).toBeTruthy();
+  });
 });
