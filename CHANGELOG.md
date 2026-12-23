@@ -4,6 +4,12 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 1.0.0 - 2026-12-23
+
+- Desktop: added the command palette (`Cmd+K` on macOS, `Ctrl+K` on Windows and Linux) with entry search, non-secret detail matching, settings jump, and sequential quick copy (`Cmd/Ctrl+U`, `Cmd/Ctrl+P`, `Cmd/Ctrl+T`).
+- Desktop: added a clickable shortcut keycap inside the empty vault search box to open the command palette.
+- Release: macOS and CLI zip archives now preserve Unix execute permissions when extracted.
+
 ## 0.22.0 - 2026-12-22
 
 - Mobile (Android): passkey sign-in for native apps now accepts `android:apk-key-hash:` origins, fixing `OriginMissingDomain` failures.

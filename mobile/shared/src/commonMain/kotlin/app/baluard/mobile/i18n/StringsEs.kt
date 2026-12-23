@@ -615,7 +615,7 @@ internal val ES: Map<String, String> = mapOf(
     "settings.idle" to "Inactiva",
     "settings.aboutTitle" to "Acerca de Baluard",
     "settings.advanced" to "Opciones avanzadas",
-    "settings.version" to "Baluard Mobile v0.22.0",
+    "settings.version" to "Baluard Mobile v1.0.0",
     "settings.aboutSubtitle" to "Gestor de contraseñas privado y cifrado • GPL-3.0-or-later",
     "conflict.title" to "Elige qué versión conservar",
     "conflict.body" to "\"{0}\" se editó en dos dispositivos antes de sincronizarse. Elige la versión que quieres conservar. La otra se reemplaza.",
