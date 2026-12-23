@@ -370,8 +370,14 @@ export default function VaultView() {
       <SettingsModal />
       <CommandPalette
         onSelectEntry={(c) => {
+          const pane = vault.activePane();
+          if (pane === "add" || pane === "edit") {
+            toastError(t("entry.linkFormBusy"));
+            return false;
+          }
           setViewCipher(c);
           vault.setActivePane("detail");
+          return true;
         }}
       />
 
@@ -733,10 +739,13 @@ export default function VaultView() {
                     data-testid="vault-search-palette-hint"
                     aria-label={t("commandPalette.openHint", { shortcut: paletteShortcut })}
                     title={t("commandPalette.openHint", { shortcut: paletteShortcut })}
-                    onClick={() => window.dispatchEvent(new CustomEvent("baluard:open-command-palette"))}
+                    onClick={() => vault.openPalette?.()}
                     class="mr-2.5 shrink-0 flex items-center cursor-pointer rounded-md palette-keycap px-1.5 py-0.5 text-[11px] font-mono font-bold hover:opacity-85 transition-opacity duration-[var(--motion-duration-fast)]"
                   >
-                    <kbd aria-hidden="true" class="leading-none">{paletteShortcut}</kbd>
+                    <kbd aria-hidden="true" class={`inline-flex items-center leading-none ${isMac ? "gap-[3px]" : "gap-[1px]"}`}>
+                      <span>{isMac ? "⌘" : "Ctrl+"}</span>
+                      <span>K</span>
+                    </kbd>
                   </button>
                 }
               >

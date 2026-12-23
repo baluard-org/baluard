@@ -1744,6 +1744,7 @@
     "groupEntries": "Itens",
     "groupSettings": "Configurações",
     "noResults": "Nenhum item ou configuração encontrado.",
+    "moreResults": "Mostrando {shown} de {total} itens. Continue digitando para refinar.",
     "resultCountOne": "1 resultado disponível.",
     "resultCount": "{count} resultados disponíveis.",
     "copyActionAria": "Copiar {action} de {name}",

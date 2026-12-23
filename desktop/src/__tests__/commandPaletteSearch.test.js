@@ -122,6 +122,21 @@ describe("buildSettingsRegistry", () => {
     const compatible = settings.find((s) => s.id === "compatible-rendering");
     expect(compatible?.expandAdvanced).toBe(true);
   });
+
+  it("filters platform- and state-dependent settings when opts are supplied", () => {
+    const macOn = buildSettingsRegistry(t, { isMac: true, isLinux: false, runInBackground: true });
+    expect(macOn.some((s) => s.id === "allow-screenshots")).toBe(true);
+    expect(macOn.some((s) => s.id === "close-to-tray")).toBe(true);
+    expect(macOn.some((s) => s.id === "compatible-rendering")).toBe(false);
+
+    const macNoBg = buildSettingsRegistry(t, { isMac: true, isLinux: false, runInBackground: false });
+    expect(macNoBg.some((s) => s.id === "close-to-tray")).toBe(false);
+
+    const linux = buildSettingsRegistry(t, { isMac: false, isLinux: true, runInBackground: true });
+    expect(linux.some((s) => s.id === "allow-screenshots")).toBe(false);
+    expect(linux.some((s) => s.id === "close-to-tray")).toBe(false);
+    expect(linux.some((s) => s.id === "compatible-rendering")).toBe(true);
+  });
 });
 
 describe("buildEntrySearchItems & searchPalette", () => {
@@ -199,6 +214,60 @@ describe("buildEntrySearchItems & searchPalette", () => {
     const res = searchPalette("   ", { entries, settings });
     expect(res.entries.length).toBeGreaterThan(0);
     expect(res.settings.length).toBeGreaterThan(0);
+    expect(res.hasMoreEntries).toBe(false);
+    expect(res.totalEntries).toBe(entries.length);
+  });
+
+  it("excludes notes and Text custom-field values for reprompt entries", () => {
+    const repromptEntry = {
+      id: "rp-1",
+      name: "Vault Recovery",
+      type: "login",
+      username: "owner@example.com",
+      uris: [{ uri: "https://secure.example.com" }],
+      tags: ["critical"],
+      folder_id: "f-work",
+      notes: "BACKUP-RECOVERY-CODE-777",
+      custom_fields: [{ name: "Hint", value: "SECRET-HINT-888", field_type: "Text" }],
+      reprompt: true,
+    };
+    const items = buildEntrySearchItems([repromptEntry], [], folders);
+    expect(searchPalette("BACKUP-RECOVERY-CODE-777", { entries: items, settings }).entries).toEqual([]);
+    expect(searchPalette("SECRET-HINT-888", { entries: items, settings }).entries).toEqual([]);
+    expect(searchPalette("critical", { entries: items, settings }).entries[0]?.cipher.id).toBe("rp-1");
+    expect(searchPalette("secure.example.com", { entries: items, settings }).entries[0]?.cipher.id).toBe("rp-1");
+  });
+
+  it("supports diacritic-insensitive and multi-word AND matching", () => {
+    const spanishEntries = buildEntrySearchItems(
+      [{ id: "es-1", name: "Configuración Correo", username: "esteban@baluard.app", notes: "Acceso rápido al servidor" }],
+      [],
+      [],
+    );
+    expect(searchPalette("configuracion", { entries: spanishEntries, settings }).entries).toHaveLength(1);
+    expect(searchPalette("rapido esteban", { entries: spanishEntries, settings }).entries).toHaveLength(1);
+    expect(searchPalette("rapido missing", { entries: spanishEntries, settings }).entries).toHaveLength(0);
+  });
+
+  it("windows long notes hints around the matched token", () => {
+    const longNote = "prefix ".repeat(20) + "target-needle-token " + "suffix ".repeat(20);
+    const items = buildEntrySearchItems([{ id: "ln-1", name: "Long", notes: longNote }], [], []);
+    const hit = searchPalette("target-needle-token", { entries: items, settings }).entries[0];
+    expect(hit?.matchHint?.value).toContain("target-needle-token");
+    expect(hit?.matchHint?.value.startsWith("…")).toBe(true);
+  });
+
+  it("reports hasMoreEntries when matches exceed MAX_ENTRY_RESULTS", () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({
+      id: `m-${i}`,
+      name: `Service ${i}`,
+      type: "login",
+    }));
+    const items = buildEntrySearchItems(many, [], []);
+    const res = searchPalette("Service", { entries: items, settings });
+    expect(res.entries).toHaveLength(20);
+    expect(res.totalEntries).toBe(25);
+    expect(res.hasMoreEntries).toBe(true);
   });
 });
 
@@ -231,11 +300,12 @@ describe("shortcut matchers (e.code + platform modifier)", () => {
     expect(isOpenPaletteShortcut({ code: "KeyK", metaKey: false, ctrlKey: true, altKey: true, shiftKey: false }, false)).toBe(false);
   });
 
-  it("maps Cmd/Ctrl+U, P, T to username, password, totp", () => {
-    expect(quickCopyActionForEvent({ code: "KeyU", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("username");
-    expect(quickCopyActionForEvent({ code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("password");
-    expect(quickCopyActionForEvent({ code: "KeyT", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("totp");
-    expect(quickCopyActionForEvent({ code: "KeyU", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true)).toBe("username");
-    expect(quickCopyActionForEvent({ code: "KeyC", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBeNull();
+  it("maps Cmd/Ctrl+U, P, T using ASCII e.key (Dvorak/Colemak) with e.code fallback for non-Latin", () => {
+    expect(quickCopyActionForEvent({ key: "u", code: "KeyU", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("username");
+    expect(quickCopyActionForEvent({ key: "p", code: "KeyP", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("password");
+    expect(quickCopyActionForEvent({ key: "t", code: "KeyT", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("totp");
+    expect(quickCopyActionForEvent({ key: "u", code: "KeyF", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }, true)).toBe("username");
+    expect(quickCopyActionForEvent({ key: "г", code: "KeyU", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBe("username");
+    expect(quickCopyActionForEvent({ key: "c", code: "KeyC", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false }, false)).toBeNull();
   });
 });

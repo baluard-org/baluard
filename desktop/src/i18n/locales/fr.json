@@ -1744,6 +1744,7 @@
     "groupEntries": "Éléments",
     "groupSettings": "Réglages",
     "noResults": "Aucun élément ou réglage correspondant.",
+    "moreResults": "Affichage de {shown} sur {total} éléments. Continuez à saisir pour affiner.",
     "resultCountOne": "1 résultat disponible.",
     "resultCount": "{count} résultats disponibles.",
     "copyActionAria": "Copier {action} pour {name}",

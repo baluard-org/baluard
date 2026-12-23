@@ -1744,6 +1744,7 @@
     "groupEntries": "Elementos",
     "groupSettings": "Ajustes",
     "noResults": "No hay elementos ni ajustes que coincidan.",
+    "moreResults": "Mostrando {shown} de {total} elementos. Sigue escribiendo para filtrar.",
     "resultCountOne": "1 resultado disponible.",
     "resultCount": "{count} resultados disponibles.",
     "copyActionAria": "Copiar {action} de {name}",

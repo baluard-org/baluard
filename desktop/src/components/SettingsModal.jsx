@@ -217,9 +217,9 @@ export default function SettingsModal() {
     () => (vault.showSettingsModal() ? vault.settingsTarget?.() : null),
     (target) => {
       if (!target) return;
-      if (target.tab) setActiveTab(target.tab);
-      if (target.tab === "shared-vaults" && target.subTab) setSharedVaultTab(target.subTab);
-      if (target.tab === "direct-sharing" && target.subTab) setDirectSharingTab(target.subTab);
+      if (target.tab) handleTabChange(target.tab);
+      if (target.tab === "shared-vaults" && target.subTab) handleSharedVaultTabChange(target.subTab);
+      if (target.tab === "direct-sharing" && target.subTab) handleDirectSharingTabChange(target.subTab);
       vault.setSettingsTarget?.(null);
 
       requestAnimationFrame(() => {
@@ -511,7 +511,9 @@ export default function SettingsModal() {
       // daemon vault settings. Load failures fall back to on (default).
       try {
         const prefs = await getDesktopPrefs();
-        setRunInBackgroundSignal(prefs.run_in_background !== false);
+        const bg = prefs.run_in_background !== false;
+        setRunInBackgroundSignal(bg);
+        vault.setRunInBackgroundPref?.(bg);
         setCloseToTraySignal(!!prefs.close_to_tray);
         setStartHiddenSignal(!!prefs.start_hidden);
         setAllowScreenshotsSignal(!!prefs.allow_screenshots);
@@ -644,11 +646,13 @@ export default function SettingsModal() {
   async function toggleRunInBackground() {
     const next = !runInBackground();
     setRunInBackgroundSignal(next);
+    vault.setRunInBackgroundPref?.(next);
     try {
       await setRunInBackground(next);
       toastSuccess(t(next ? "settings.runInBackgroundEnabled" : "settings.runInBackgroundDisabled"));
     } catch (e) {
       setRunInBackgroundSignal(!next);
+      vault.setRunInBackgroundPref?.(!next);
       toastError(sanitizeError(e, t));
     }
   }
@@ -992,7 +996,7 @@ export default function SettingsModal() {
           class="fixed inset-0 bg-black/60 flex items-center justify-center z-[100]"
           onClick={() => vault.setShowSettingsModal(false)}
         >
-          <FocusTrap containerRef={dialogRef} onEscape={() => vault.setShowSettingsModal(false)} />
+          <FocusTrap containerRef={dialogRef} allowPalette={true} onEscape={() => vault.setShowSettingsModal(false)} />
           <div ref={modalBodyRef} class="bg-[var(--color-card)] border border-[var(--color-border)] rounded-2xl shadow-2xl w-[920px] max-w-[94vw] max-h-[90vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
             {/* Header */}
             <div class="p-6 pb-4 border-b border-[var(--color-border)] flex items-center justify-between shrink-0">

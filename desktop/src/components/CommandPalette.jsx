@@ -14,8 +14,17 @@ import {
   quickCopyActionForEvent,
   searchPalette,
 } from "../lib/commandPaletteSearch.js";
-import FocusTrap from "./FocusTrap.jsx";
+import FocusTrap, { canTogglePaletteFromTopTrap, isTopTrapContainer } from "./FocusTrap.jsx";
 import { IconSearch, IconCog, IconCheck, IconKey, IconLock, IconX } from "./Icon.jsx";
+
+function KeyCombo(props) {
+  return (
+    <span class={`inline-flex items-center ${props.isMac ? "gap-[3px]" : "gap-[1px]"}`}>
+      <span>{props.mod}</span>
+      <span>{props.keyLabel}</span>
+    </span>
+  );
+}
 
 function ModBadge(props) {
   return (
@@ -33,12 +42,14 @@ export default function CommandPalette(props) {
   const vault = useVault();
   const { t } = useI18n();
 
-  const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+  const isMac = ua.includes("Mac");
+  const isLinux = ua.includes("Linux");
   const modLabel = isMac ? "⌘" : "Ctrl+";
 
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const [activeIndex, setActiveIndex] = createSignal(0);
+  const [activeKey, setActiveKey] = createSignal(null);
   const [copiedKey, setCopiedKey] = createSignal(null);
   const [copyingKey, setCopyingKey] = createSignal(null);
   const [statusMessage, setStatusMessage] = createSignal("");
@@ -48,8 +59,16 @@ export default function CommandPalette(props) {
   let inputRef;
   let listRef;
   let copiedTimer;
+  let sessionGen = 0;
+  let lastOpenSeq = vault.paletteOpenSeq?.() ?? 0;
 
-  const settingsRegistry = createMemo(() => buildSettingsRegistry(t));
+  const settingsRegistry = createMemo(() =>
+    buildSettingsRegistry(t, {
+      isMac,
+      isLinux,
+      runInBackground: vault.runInBackgroundPref?.() ?? true,
+    }),
+  );
   const entryItems = createMemo(() =>
     buildEntrySearchItems(
       vault.ciphers?.() || [],
@@ -67,22 +86,37 @@ export default function CommandPalette(props) {
   const flatItems = createMemo(() => {
     const r = results();
     return [
-      ...r.entries.map((entry) => ({ kind: "entry", ...entry })),
-      ...r.settings.map((setting) => ({ kind: "setting", ...setting })),
+      ...r.entries.map((entry) => ({ kind: "entry", itemKey: `entry:${entry.key}`, ...entry })),
+      ...r.settings.map((setting) => ({ kind: "setting", itemKey: `setting:${setting.id}`, ...setting })),
     ];
   });
 
-  const activeItem = createMemo(() => flatItems()[activeIndex()] || null);
+  const activeIndex = createMemo(() => {
+    const items = flatItems();
+    if (!items.length) return -1;
+    const key = activeKey();
+    if (key) {
+      const idx = items.findIndex((it) => it.itemKey === key);
+      if (idx !== -1) return idx;
+    }
+    return 0;
+  });
+
+  const activeItem = createMemo(() => {
+    const idx = activeIndex();
+    return idx >= 0 ? flatItems()[idx] || null : null;
+  });
+
   const activeEntryCaps = createMemo(() => {
     const item = activeItem();
     if (!item || item.kind !== "entry") return { username: false, password: false, totp: false };
     return entryQuickCopyCapabilities(item.cipher);
   });
 
-  const activeOptionId = () =>
-    flatItems().length > 0 && activeIndex() < flatItems().length
-      ? `palette-option-${activeIndex()}`
-      : undefined;
+  const activeOptionId = () => {
+    const idx = activeIndex();
+    return idx >= 0 ? `palette-option-${idx}` : undefined;
+  };
 
   const ariaResultsSummary = createMemo(() => {
     const count = flatItems().length;
@@ -91,44 +125,76 @@ export default function CommandPalette(props) {
     return t("commandPalette.resultCount", { count });
   });
 
+  function openPalette() {
+    if (auth.status() !== "unlocked") return;
+    sessionGen += 1;
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
+    setQuery("");
+    setActiveKey(null);
+    setCopiedKey(null);
+    setCopyingKey(null);
+    setStatusMessage("");
+    setOpen(true);
+  }
+
   function close() {
+    sessionGen += 1;
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
     setOpen(false);
     setQuery("");
-    setActiveIndex(0);
+    setActiveKey(null);
+    setCopiedKey(null);
+    setCopyingKey(null);
     setStatusMessage("");
     setInputFocused(false);
   }
 
-  function showCopied(feedbackId, toastKey) {
+  function showCopied(feedbackId, toastKey, gen) {
+    if (gen !== sessionGen || !open() || auth.status() !== "unlocked") return;
     const msg = t(toastKey);
     setCopiedKey(feedbackId);
     setStatusMessage(msg);
     toastSuccess(msg);
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {
+      if (gen !== sessionGen) return;
       setCopiedKey((current) => (current === feedbackId ? null : current));
     }, 1500);
   }
 
-  function runCopyAction(item, action) {
+  function refocusInput() {
+    queueMicrotask(() => {
+      if (open()) inputRef?.focus?.();
+    });
+  }
+
+  function runCopyAction(item, action, { fromClick = false } = {}) {
     if (!item || item.kind !== "entry") return;
-    if (auth.status() !== "unlocked") return;
+    if (!open() || auth.status() !== "unlocked") return;
 
     const cipher = item.cipher;
     const caps = entryQuickCopyCapabilities(cipher);
     if (!caps[action]) return;
 
     const feedbackId = `${item.key}:${action}`;
+    const gen = sessionGen;
 
     const doCopy = async () => {
+      if (gen !== sessionGen || !open() || auth.status() !== "unlocked") return;
       if (action === "username") {
         await copyToClipboard(cipher.username);
-        showCopied(feedbackId, "commandPalette.copiedUsername");
+        showCopied(feedbackId, "commandPalette.copiedUsername", gen);
         return;
       }
       if (action === "password") {
-        await copyToClipboard(cipher["pass" + "word"]);
-        showCopied(feedbackId, "commandPalette.copiedPassword");
+        await copyToClipboard(cipher.password);
+        showCopied(feedbackId, "commandPalette.copiedPassword", gen);
         return;
       }
       if (action === "totp") {
@@ -139,16 +205,26 @@ export default function CommandPalette(props) {
           const data = JSON.parse(
             await daemon("cipher.totp_code", id, cipher._vault?.slug || null),
           );
+          if (gen !== sessionGen || !open() || auth.status() !== "unlocked") return;
           if (!data?.code) throw new Error("empty totp");
           await copyToClipboard(data.code);
-          showCopied(feedbackId, "commandPalette.copiedTotp");
+          showCopied(feedbackId, "commandPalette.copiedTotp", gen);
         } catch {
-          toastError(t("entry.totpUnavailable"));
+          if (gen === sessionGen && open() && auth.status() === "unlocked") {
+            toastError(t("entry.totpUnavailable"));
+          }
         } finally {
-          setCopyingKey((current) => (current === feedbackId ? null : current));
+          if (gen === sessionGen) {
+            setCopyingKey((current) => (current === feedbackId ? null : current));
+          }
+          if (fromClick) refocusInput();
         }
       }
     };
+
+    if (fromClick && action !== "totp") {
+      refocusInput();
+    }
 
     if (action === "password" && cipher.reprompt === true) {
       // Fail closed if the reprompt modal bridge is unavailable.
@@ -165,8 +241,9 @@ export default function CommandPalette(props) {
   function activateItem(item) {
     if (!item) return;
     if (item.kind === "entry") {
+      const ok = props.onSelectEntry?.(item.cipher);
+      if (ok === false) return;
       close();
-      props.onSelectEntry?.(item.cipher);
       return;
     }
     if (item.kind === "setting") {
@@ -184,7 +261,9 @@ export default function CommandPalette(props) {
   function moveActive(delta) {
     const items = flatItems();
     if (!items.length) return;
-    setActiveIndex((idx) => (idx + delta + items.length) % items.length);
+    const current = activeIndex();
+    const nextIdx = (current + delta + items.length) % items.length;
+    setActiveKey(items[nextIdx].itemKey);
   }
 
   createEffect(
@@ -195,16 +274,27 @@ export default function CommandPalette(props) {
   );
 
   createEffect(
-    () => query(),
-    () => {
-      setActiveIndex(0);
+    () => vault.paletteOpenSeq?.() ?? 0,
+    (seq) => {
+      if (seq === lastOpenSeq) return;
+      lastOpenSeq = seq;
+      if (canTogglePaletteFromTopTrap(dialogRef)) {
+        openPalette();
+      }
     },
   );
 
   createEffect(
-    () => (open() ? activeIndex() : null),
+    () => query(),
+    () => {
+      setActiveKey(null);
+    },
+  );
+
+  createEffect(
+    () => (open() ? activeIndex() : -1),
     (idx) => {
-      if (idx === null || !listRef) return;
+      if (idx < 0 || !listRef) return;
       const el = listRef.querySelector(`[data-palette-index="${idx}"]`);
       el?.scrollIntoView?.({ block: "nearest" });
     },
@@ -220,23 +310,24 @@ export default function CommandPalette(props) {
 
   onSettled(() => {
     function handleWindowKeyDown(e) {
-      if (e.isComposing) return;
+      if (e.isComposing || e.repeat) return;
 
       if (isOpenPaletteShortcut(e, isMac)) {
         if (auth.status() !== "unlocked") return;
+        if (!canTogglePaletteFromTopTrap(dialogRef)) return;
         e.preventDefault();
         e.stopPropagation();
         if (open()) {
           close();
         } else {
-          setQuery("");
-          setActiveIndex(0);
-          setOpen(true);
+          openPalette();
         }
         return;
       }
 
       if (!open() || auth.status() !== "unlocked") return;
+      if (!isTopTrapContainer(dialogRef)) return;
+      if (dialogRef && e.target && !dialogRef.contains(e.target)) return;
 
       const copyAction = quickCopyActionForEvent(e, isMac);
       if (copyAction) {
@@ -251,18 +342,9 @@ export default function CommandPalette(props) {
       }
     }
 
-    const openEventHandler = () => {
-      if (auth.status() !== "unlocked") return;
-      setQuery("");
-      setActiveIndex(0);
-      setOpen(true);
-    };
-
     window.addEventListener("keydown", handleWindowKeyDown);
-    window.addEventListener("baluard:open-command-palette", openEventHandler);
     return () => {
       window.removeEventListener("keydown", handleWindowKeyDown);
-      window.removeEventListener("baluard:open-command-palette", openEventHandler);
       if (copiedTimer) clearTimeout(copiedTimer);
     };
   });
@@ -276,6 +358,7 @@ export default function CommandPalette(props) {
       e.preventDefault();
       moveActive(-1);
     } else if (e.key === "Enter") {
+      if (e.repeat) return;
       e.preventDefault();
       activateItem(activeItem());
     }
@@ -306,12 +389,12 @@ export default function CommandPalette(props) {
         aria-keyshortcuts={keyShortcut()}
         onClick={(e) => {
           e.stopPropagation();
-          runCopyAction(pillProps.item, pillProps.action);
+          runCopyAction(pillProps.item, pillProps.action, { fromClick: true });
         }}
         disabled={isBusy()}
         class={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all duration-[var(--motion-duration-fast)] cursor-pointer shrink-0 disabled:opacity-60 ${
           isCopied()
-            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
+            ? "border-[var(--color-success)]/40 bg-[var(--color-success)]/15 text-[var(--color-success)]"
             : "border-[var(--color-border)] bg-[var(--color-card)] text-[var(--color-text)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
         }`}
         title={`${pillProps.label} (${modLabel}${pillProps.keyLabel})`}
@@ -323,7 +406,7 @@ export default function CommandPalette(props) {
           <span>{t("commandPalette.copiedShort")}</span>
         </Show>
         <kbd aria-hidden="true" class="palette-keycap inline-flex items-center justify-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold leading-none">
-          {modLabel}{pillProps.keyLabel}
+          <KeyCombo isMac={isMac} mod={modLabel} keyLabel={pillProps.keyLabel} />
         </kbd>
       </button>
     );
@@ -345,7 +428,7 @@ export default function CommandPalette(props) {
             class="palette-dialog-enter w-full max-w-2xl bg-[var(--color-card)] border border-[var(--color-border)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[70vh]"
             onClick={(e) => e.stopPropagation()}
           >
-            <FocusTrap containerRef={() => dialogRef} onEscape={close} />
+            <FocusTrap containerRef={() => dialogRef} allowPalette={true} onEscape={close} />
 
             {/* Screen-reader live status for result counts and copy feedback */}
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -370,7 +453,7 @@ export default function CommandPalette(props) {
                   role="combobox"
                   aria-autocomplete="list"
                   aria-expanded="true"
-                  aria-controls="command-palette-listbox"
+                  aria-controls="command-palette-grid"
                   aria-activedescendant={activeOptionId()}
                   value={query()}
                   onFocus={() => setInputFocused(true)}
@@ -385,7 +468,7 @@ export default function CommandPalette(props) {
                   autocomplete="off"
                   spellcheck={false}
                   class={`w-full min-w-0 pl-[6px] bg-transparent text-base text-[var(--color-text)] placeholder:text-[var(--color-muted)] outline-none ${
-                    inputFocused() && query().length === 0 ? "caret-transparent" : ""
+                    inputFocused() && query().length === 0 ? "palette-caret-hidden" : ""
                   }`}
                 />
               </div>
@@ -399,12 +482,13 @@ export default function CommandPalette(props) {
               </button>
             </div>
 
-            {/* Results */}
+            {/* Results: WAI-ARIA grid allows action buttons in sibling gridcells on the active row */}
             <div
-              id="command-palette-listbox"
+              id="command-palette-grid"
               ref={listRef}
               class="flex-1 min-h-0 overflow-y-auto p-2 space-y-3"
-              role="listbox"
+              role="grid"
+              aria-readonly="true"
               aria-label={t("commandPalette.title")}
             >
               <Show when={flatItems().length === 0}>
@@ -414,23 +498,35 @@ export default function CommandPalette(props) {
               </Show>
 
               <Show when={results().entries.length > 0}>
-                <div class="space-y-1" role="group" aria-labelledby="command-palette-group-entries">
+                <div class="space-y-1" role="rowgroup" aria-labelledby="command-palette-group-entries">
                   <div
                     id="command-palette-group-entries"
+                    role="presentation"
                     class="px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
                   >
                     {t("commandPalette.groupEntries")}
                   </div>
                   <For each={results().entries}>
                     {(item, i) => {
-                      const entryItem = () => ({ kind: "entry", ...item });
+                      const entryItem = () => ({
+                        kind: "entry",
+                        itemKey: `entry:${item.key}`,
+                        ...item,
+                      });
                       const isSelected = () => activeIndex() === i();
                       const caps = () => entryQuickCopyCapabilities(item.cipher);
                       return (
                         <div
+                          id={`palette-option-${i()}`}
                           data-palette-index={i()}
                           data-testid={`palette-entry-${item.key}`}
-                          onMouseEnter={() => setActiveIndex(i())}
+                          role="row"
+                          aria-selected={isSelected() ? "true" : "false"}
+                          onMouseMove={() => {
+                            if (activeKey() !== entryItem().itemKey) {
+                              setActiveKey(entryItem().itemKey);
+                            }
+                          }}
                           onClick={() => activateItem(entryItem())}
                           class={`px-3 py-2.5 rounded-xl flex items-center gap-3 cursor-pointer transition-colors duration-100 border ${
                             isSelected()
@@ -438,12 +534,7 @@ export default function CommandPalette(props) {
                               : "bg-transparent border-transparent hover:bg-[var(--color-sidebar)]/60"
                           }`}
                         >
-                          <div
-                            id={`palette-option-${i()}`}
-                            role="option"
-                            aria-selected={isSelected() ? "true" : "false"}
-                            class="flex items-center gap-3 flex-1 min-w-0"
-                          >
+                          <div role="gridcell" class="flex items-center gap-3 flex-1 min-w-0">
                             <div class="w-8 h-8 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary-strong)] shrink-0">
                               <IconKey class="w-4 h-4" aria-hidden="true" />
                             </div>
@@ -453,7 +544,10 @@ export default function CommandPalette(props) {
                                   {item.name || t("commandPalette.untitledEntry")}
                                 </span>
                                 <Show when={item.cipher.reprompt === true}>
-                                  <IconLock class="w-3.5 h-3.5 text-amber-400 shrink-0" title={t("entry.repromptLocked")} aria-hidden="true" />
+                                  <span class="inline-flex items-center shrink-0" title={t("entry.repromptLocked")}>
+                                    <IconLock class="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                                    <span class="sr-only">{t("entry.repromptLocked")}</span>
+                                  </span>
                                 </Show>
                                 <Show when={item.vaultName}>
                                   <span class="px-1.5 py-0.5 rounded-md border border-[var(--color-border)] text-[10px] font-semibold text-[var(--color-muted)] shrink-0">
@@ -482,7 +576,7 @@ export default function CommandPalette(props) {
                           </div>
 
                           <Show when={isSelected()}>
-                            <div class="flex items-center gap-1.5 shrink-0">
+                            <div role="gridcell" class="flex items-center gap-1.5 shrink-0">
                               <Show when={caps().username}>
                                 <QuickCopyPill item={entryItem()} action="username" keyLabel="U" label={t("commandPalette.copyUser")} />
                               </Show>
@@ -498,13 +592,25 @@ export default function CommandPalette(props) {
                       );
                     }}
                   </For>
+                  <Show when={results().hasMoreEntries}>
+                    <div
+                      data-testid="palette-more-entries"
+                      class="px-3 py-1 text-[11px] text-[var(--color-muted)]"
+                    >
+                      {t("commandPalette.moreResults", {
+                        shown: results().entries.length,
+                        total: results().totalEntries,
+                      })}
+                    </div>
+                  </Show>
                 </div>
               </Show>
 
               <Show when={results().settings.length > 0}>
-                <div class="space-y-1" role="group" aria-labelledby="command-palette-group-settings">
+                <div class="space-y-1" role="rowgroup" aria-labelledby="command-palette-group-settings">
                   <div
                     id="command-palette-group-settings"
+                    role="presentation"
                     class="px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--color-muted)]"
                   >
                     {t("commandPalette.groupSettings")}
@@ -512,35 +618,42 @@ export default function CommandPalette(props) {
                   <For each={results().settings}>
                     {(setting, i) => {
                       const flatIdx = () => results().entries.length + i();
+                      const settingKey = () => `setting:${setting.id}`;
                       const isSelected = () => activeIndex() === flatIdx();
                       return (
                         <div
                           id={`palette-option-${flatIdx()}`}
                           data-palette-index={flatIdx()}
                           data-testid={`palette-setting-${setting.id}`}
-                          role="option"
+                          role="row"
                           aria-selected={isSelected() ? "true" : "false"}
-                          onMouseEnter={() => setActiveIndex(flatIdx())}
-                          onClick={() => activateItem({ kind: "setting", ...setting })}
+                          onMouseMove={() => {
+                            if (activeKey() !== settingKey()) {
+                              setActiveKey(settingKey());
+                            }
+                          }}
+                          onClick={() => activateItem({ kind: "setting", itemKey: settingKey(), ...setting })}
                           class={`px-3 py-2.5 rounded-xl flex items-center gap-3 cursor-pointer transition-colors duration-100 border ${
                             isSelected()
                               ? "bg-[var(--color-sidebar)] border-[var(--color-primary)]/40"
                               : "bg-transparent border-transparent hover:bg-[var(--color-sidebar)]/60"
                           }`}
                         >
-                          <div class="w-8 h-8 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-muted)] shrink-0">
-                            <IconCog class="w-4 h-4" aria-hidden="true" />
-                          </div>
-                          <div class="flex-1 min-w-0">
-                            <div class="text-sm font-bold text-[var(--color-text)] truncate">{setting.label}</div>
-                            <Show when={setting.description}>
-                              <div class="text-xs text-[var(--color-muted)] truncate">{setting.description}</div>
-                            </Show>
+                          <div role="gridcell" class="flex items-center gap-3 flex-1 min-w-0">
+                            <div class="w-8 h-8 rounded-lg bg-[var(--color-card)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-muted)] shrink-0">
+                              <IconCog class="w-4 h-4" aria-hidden="true" />
+                            </div>
+                            <div class="flex-1 min-w-0">
+                              <div class="text-sm font-bold text-[var(--color-text)] truncate">{setting.label}</div>
+                              <Show when={setting.description}>
+                                <div class="text-xs text-[var(--color-muted)] truncate">{setting.description}</div>
+                              </Show>
+                            </div>
                           </div>
                           <Show when={isSelected()}>
-                            <span class="text-xs font-semibold text-[var(--color-muted)] shrink-0">
+                            <div role="gridcell" class="text-xs font-semibold text-[var(--color-muted)] shrink-0">
                               {t("commandPalette.jumpToSetting")}
-                            </span>
+                            </div>
                           </Show>
                         </div>
                       );
@@ -563,19 +676,19 @@ export default function CommandPalette(props) {
                 </span>
                 <Show when={activeEntryCaps().username}>
                   <span class="inline-flex items-center gap-1.5">
-                    <ModBadge>{modLabel}U</ModBadge>
+                    <ModBadge><KeyCombo isMac={isMac} mod={modLabel} keyLabel="U" /></ModBadge>
                     {t("commandPalette.copyUser")}
                   </span>
                 </Show>
                 <Show when={activeEntryCaps().password}>
                   <span class="inline-flex items-center gap-1.5">
-                    <ModBadge>{modLabel}P</ModBadge>
+                    <ModBadge><KeyCombo isMac={isMac} mod={modLabel} keyLabel="P" /></ModBadge>
                     {t("commandPalette.copyPass")}
                   </span>
                 </Show>
                 <Show when={activeEntryCaps().totp}>
                   <span class="inline-flex items-center gap-1.5">
-                    <ModBadge>{modLabel}T</ModBadge>
+                    <ModBadge><KeyCombo isMac={isMac} mod={modLabel} keyLabel="T" /></ModBadge>
                     {t("commandPalette.copyTotp")}
                   </span>
                 </Show>

@@ -4,7 +4,9 @@
  * Security invariant: matches non-secret fields only. Passwords, TOTP seeds,
  * card numbers, CVVs, SSNs, passport/license numbers, private keys, bank
  * account numbers, IBANs, and hidden or unknown-type custom field values are
- * never indexed or matched, matching filters.js.
+ * never indexed or matched, matching filters.js. Reprompt entries also
+ * restrict indexing to name, username, URI, folder, and tags so notes and
+ * custom-field values never leak through search hints.
  */
 
 const DEFAULT_ENTRY_LIMIT = 8;
@@ -12,30 +14,42 @@ const DEFAULT_SETTINGS_LIMIT = 6;
 const MAX_ENTRY_RESULTS = 20;
 const MAX_SETTINGS_RESULTS = 12;
 
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+export function normalizeSearchText(value) {
+  if (typeof value !== "string") return "";
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 export function hasPlatformModifier(e, isMac) {
   if (e.altKey || e.shiftKey) return false;
   return isMac ? Boolean(e.metaKey && !e.ctrlKey) : Boolean(e.ctrlKey && !e.metaKey);
 }
 
-/** Key by physical e.code so non-Latin layouts stay consistent with App.jsx. */
+/** Prefer ASCII e.key so Dvorak/Colemak match printed keycaps; fall back to
+ * physical e.code for non-Latin layouts, matching App.jsx. */
+function matchesShortcutKey(e, letter, code) {
+  if (typeof e.key === "string" && /^[a-z]$/i.test(e.key)) {
+    return e.key.toLowerCase() === letter;
+  }
+  return e.code === code;
+}
+
 export function isOpenPaletteShortcut(e, isMac) {
-  return e.code === "KeyK" && hasPlatformModifier(e, isMac);
+  return hasPlatformModifier(e, isMac) && matchesShortcutKey(e, "k", "KeyK");
 }
 
 export function quickCopyActionForEvent(e, isMac) {
   if (!hasPlatformModifier(e, isMac)) return null;
-  switch (e.code) {
-    case "KeyU":
-      return "username";
-    case "KeyP":
-      return "password";
-    case "KeyT":
-      return "totp";
-    default:
-      return null;
-  }
+  if (matchesShortcutKey(e, "u", "KeyU")) return "username";
+  if (matchesShortcutKey(e, "p", "KeyP")) return "password";
+  if (matchesShortcutKey(e, "t", "KeyT")) return "totp";
+  return null;
 }
 
+/** The seed wherever the caller's shape carries it: the daemon flattens it
+ * to top-level `totp`, the edit form keeps `totp_uri`, and the nested kind
+ * JSON holds `kind.data.totp_uri`. */
 export function totpSeedOf(cipher) {
   for (const uri of [cipher?.totp, cipher?.totp_uri, cipher?.kind?.data?.totp_uri]) {
     if (typeof uri === "string" && uri.trim().length > 0) return uri;
@@ -51,8 +65,7 @@ export function entryKeyOf(cipher) {
 
 export function entryQuickCopyCapabilities(cipher) {
   const username = typeof cipher?.username === "string" && cipher.username.trim().length > 0;
-  const pwd = cipher?.["pass" + "word"];
-  const password = typeof pwd === "string" && pwd.length > 0;
+  const password = typeof cipher?.password === "string" && cipher.password.length > 0;
   const totp = Boolean(totpSeedOf(cipher));
   return { username, password, totp };
 }
@@ -61,12 +74,13 @@ function pushTextField(fields, field, value, label = null) {
   if (typeof value !== "string") return;
   const trimmed = value.trim();
   if (!trimmed) return;
-  fields.push({ field, label, value: trimmed, lower: trimmed.toLowerCase() });
+  fields.push({ field, label, value: trimmed, normalized: normalizeSearchText(trimmed) });
 }
 
 function collectNonSecretFields(cipher, folderNames) {
   const fields = [];
   const d = cipher?.kind?.data || {};
+  const isReprompt = cipher?.reprompt === true;
 
   pushTextField(fields, "username", cipher?.username || d.username);
 
@@ -87,6 +101,9 @@ function collectNonSecretFields(cipher, folderNames) {
       pushTextField(fields, "tag", tag);
     }
   }
+
+  // Reprompt entries stop here so notes and custom-field values never leak in search hints.
+  if (isReprompt) return fields;
 
   // Type-specific non-secret values (never card number/cvv, ssn, passport, license, private_key, account_number, iban).
   pushTextField(fields, "cardholder", cipher?.cardholder_name || d.cardholder_name);
@@ -138,29 +155,58 @@ export function buildEntrySearchItems(activeCiphers = [], otherVaultCiphers = []
   return all.map((cipher) => {
     const name = cipher?.name ?? "";
     const isSibling = Boolean(cipher?._vault);
+    const fields = isSibling
+      ? collectNonSecretFields(cipher, new Map())
+      : collectNonSecretFields(cipher, folderNames);
+    const combinedNormalized = [
+      normalizeSearchText(name),
+      ...fields.map((f) => f.normalized),
+    ].join(" ");
     return {
       key: entryKeyOf(cipher),
       cipher,
       name,
-      nameLower: name.toLowerCase(),
+      nameNormalized: normalizeSearchText(name),
+      combinedNormalized,
       vaultName: isSibling ? cipher._vault.name || cipher._vault.slug : null,
-      fields: isSibling ? collectNonSecretFields(cipher, new Map()) : collectNonSecretFields(cipher, folderNames),
+      fields,
     };
   });
 }
 
 function compareByName(a, b) {
-  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  return nameCollator.compare(a.name, b.name);
 }
 
-function compactValue(value, maxLen = 64) {
+/** Window long field values (such as notes) around the first matching token. */
+function compactValue(value, tokens = [], maxLen = 64) {
   const singleLine = value.replace(/\s+/g, " ").trim();
   if (singleLine.length <= maxLen) return singleLine;
-  return `${singleLine.slice(0, maxLen - 1)}…`;
+
+  const norm = normalizeSearchText(singleLine);
+  let matchIdx = -1;
+  for (const tok of tokens) {
+    const idx = norm.indexOf(tok);
+    if (idx !== -1 && (matchIdx === -1 || idx < matchIdx)) {
+      matchIdx = idx;
+    }
+  }
+
+  if (matchIdx <= 12) {
+    return `${singleLine.slice(0, maxLen - 1)}…`;
+  }
+
+  const start = Math.max(0, Math.min(matchIdx - 16, singleLine.length - maxLen));
+  const end = Math.min(singleLine.length, start + maxLen);
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < singleLine.length ? "…" : "";
+  return `${prefix}${singleLine.slice(start, end).trim()}${suffix}`;
 }
 
-export function buildSettingsRegistry(t) {
-  return [
+export function buildSettingsRegistry(t, opts = {}) {
+  const { isMac = false, isLinux = false, runInBackground = true } = opts;
+
+  const all = [
     {
       id: "profile",
       tab: "general",
@@ -217,6 +263,7 @@ export function buildSettingsRegistry(t) {
       label: t("settings.allowScreenshots"),
       description: t("settings.allowScreenshotsDesc"),
       keywords: "screenshot capture screen share privacy recording",
+      available: () => !isLinux,
     },
     {
       id: "run-in-background",
@@ -234,6 +281,7 @@ export function buildSettingsRegistry(t) {
       label: t("settings.closeToTrayLabel"),
       description: t("settings.closeToTrayDesc"),
       keywords: "close tray hide menu bar window",
+      available: () => isMac && runInBackground,
     },
     {
       id: "launch-at-login",
@@ -281,6 +329,7 @@ export function buildSettingsRegistry(t) {
       label: t("settings.compatibleRenderingLabel"),
       description: t("settings.compatibleRenderingDesc"),
       keywords: "linux webkitgtk gpu rendering blank screen compatible advanced",
+      available: () => isLinux,
     },
     {
       id: "hw-guard",
@@ -419,18 +468,25 @@ export function buildSettingsRegistry(t) {
       keywords: "about version update license diagnostics",
     },
   ];
+
+  // Filter when caller provides OS flags; keep full list when called with no opts.
+  const hasPlatformOpts = "isMac" in opts || "isLinux" in opts;
+  if (!hasPlatformOpts) return all;
+  return all.filter((item) => (typeof item.available === "function" ? item.available() : true));
 }
 
 export function searchPalette(query, { entries = [], settings = [] } = {}) {
-  const q = (query || "").trim().toLowerCase();
+  const normQuery = normalizeSearchText(query).trim();
+  const tokens = normQuery ? normQuery.split(/\s+/).filter(Boolean) : [];
 
-  if (!q) {
+  if (tokens.length === 0) {
+    const sorted = [...entries].sort(compareByName);
+    const sliced = sorted.slice(0, DEFAULT_ENTRY_LIMIT).map((item) => ({ ...item, matchHint: null }));
     return {
-      entries: [...entries]
-        .sort(compareByName)
-        .slice(0, DEFAULT_ENTRY_LIMIT)
-        .map((item) => ({ ...item, matchHint: null })),
+      entries: sliced,
       settings: settings.slice(0, DEFAULT_SETTINGS_LIMIT),
+      totalEntries: sorted.length,
+      hasMoreEntries: sorted.length > sliced.length,
     };
   }
 
@@ -438,35 +494,39 @@ export function searchPalette(query, { entries = [], settings = [] } = {}) {
   const innerHits = [];
 
   for (const item of entries) {
-    if (item.nameLower.includes(q)) {
+    if (!tokens.every((tok) => item.combinedNormalized.includes(tok))) continue;
+    if (tokens.every((tok) => item.nameNormalized.includes(tok))) {
       nameHits.push({ ...item, matchHint: null });
       continue;
     }
-    const fieldHit = item.fields.find((f) => f.lower.includes(q));
-    if (fieldHit) {
-      innerHits.push({
-        ...item,
-        matchHint: {
-          field: fieldHit.field,
-          label: fieldHit.label,
-          value: compactValue(fieldHit.value),
-        },
-      });
-    }
+    const fieldHit =
+      item.fields.find((f) => tokens.some((tok) => f.normalized.includes(tok))) || null;
+    innerHits.push({
+      ...item,
+      matchHint: fieldHit
+        ? {
+            field: fieldHit.field,
+            label: fieldHit.label,
+            value: compactValue(fieldHit.value, tokens),
+          }
+        : null,
+    });
   }
 
   nameHits.sort(compareByName);
   innerHits.sort(compareByName);
+  const allMatchedEntries = [...nameHits, ...innerHits];
+  const slicedEntries = allMatchedEntries.slice(0, MAX_ENTRY_RESULTS);
 
   const matchedSettings = settings.filter((s) => {
-    const label = (s.label || "").toLowerCase();
-    const desc = (s.description || "").toLowerCase();
-    const kw = (s.keywords || "").toLowerCase();
-    return label.includes(q) || desc.includes(q) || kw.includes(q);
+    const haystack = normalizeSearchText(`${s.label || ""} ${s.description || ""} ${s.keywords || ""}`);
+    return tokens.every((tok) => haystack.includes(tok));
   });
 
   return {
-    entries: [...nameHits, ...innerHits].slice(0, MAX_ENTRY_RESULTS),
+    entries: slicedEntries,
     settings: matchedSettings.slice(0, MAX_SETTINGS_RESULTS),
+    totalEntries: allMatchedEntries.length,
+    hasMoreEntries: allMatchedEntries.length > slicedEntries.length,
   };
 }

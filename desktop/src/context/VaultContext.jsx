@@ -63,10 +63,16 @@ function VaultProvider(props) {
   // Settings modal (only accessible while unlocked)
   const [showSettingsModal, setShowSettingsModal] = createSignal(false);
   const [settingsTarget, setSettingsTarget] = createSignal(null);
+  const [paletteOpenSeq, setPaletteOpenSeq] = createSignal(0);
+  const [runInBackgroundPref, setRunInBackgroundPref] = createSignal(true);
 
   function openSettings(target = null) {
     setSettingsTarget(target);
     setShowSettingsModal(true);
+  }
+
+  function openPalette() {
+    setPaletteOpenSeq((n) => n + 1);
   }
 
   // Profile (loaded from settings)
@@ -484,6 +490,8 @@ function VaultProvider(props) {
     // Settings
     showSettingsModal, setShowSettingsModal,
     settingsTarget, setSettingsTarget, openSettings,
+    paletteOpenSeq, openPalette,
+    runInBackgroundPref, setRunInBackgroundPref,
     // Profile
     displayName, profileSubtitle, avatarB64, avatarExt,
     // Actions

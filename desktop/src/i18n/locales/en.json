@@ -1744,6 +1744,7 @@
     "groupEntries": "Entries",
     "groupSettings": "Settings",
     "noResults": "No matching entries or settings.",
+    "moreResults": "Showing {shown} of {total} entries. Keep typing to narrow.",
     "resultCountOne": "1 result available.",
     "resultCount": "{count} results available.",
     "copyActionAria": "Copy {action} for {name}",

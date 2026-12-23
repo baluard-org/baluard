@@ -7,12 +7,8 @@ import { IconCopy, IconCheck, IconRefresh } from "./Icon.jsx";
 /** The seed wherever the caller's shape carries it: the daemon flattens it
  * to top-level `totp`, the edit form keeps `totp_uri`, and the nested kind
  * JSON holds `kind.data.totp_uri`. */
-export function totpSeedOf(c) {
-  for (const uri of [c?.totp, c?.totp_uri, c?.kind?.data?.totp_uri]) {
-    if (typeof uri === "string" && uri.trim().length > 0) return uri;
-  }
-  return null;
-}
+import { totpSeedOf } from "../lib/commandPaletteSearch.js";
+export { totpSeedOf };
 
 /** Live TOTP card: code, countdown, depleting bar, copy. Mirrors the mobile
  * TotpWidget. Fetch failures render an error with a retry instead of

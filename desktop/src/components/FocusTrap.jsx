@@ -13,6 +13,20 @@ export function isTrapActive() {
   return escStack.length > 0;
 }
 
+/** True when the given container owns the top-most active FocusTrap. */
+export function isTopTrapContainer(el) {
+  if (!el || escStack.length === 0) return false;
+  return escStack[escStack.length - 1].container === el;
+}
+
+/** True when no blocking modal sits above the palette or settings layer. */
+export function canTogglePaletteFromTopTrap(ownContainer = null) {
+  if (escStack.length === 0) return true;
+  const top = escStack[escStack.length - 1];
+  if (ownContainer && top.container === ownContainer) return true;
+  return top.allowPalette === true;
+}
+
 /**
  * Trap keyboard focus inside a modal dialog.
  *
@@ -42,8 +56,10 @@ export default function FocusTrap(props) {
   function handleKeyDown(e) {
     // A sibling-mounted inner trap (not a DOM descendant) still owns the
     // stack top; this container must not consume its Escape first.
-    if (e.key === "Escape" && escStack[escStack.length - 1] !== trapId) return;
+    const top = escStack[escStack.length - 1];
+    if (e.key === "Escape" && top?.id !== trapId) return;
     if (e.key === "Escape") {
+      if (e.isComposing) return;
       e.stopPropagation();
       props.onEscape?.();
       return;
@@ -82,7 +98,7 @@ export default function FocusTrap(props) {
     // An Escape another handler already consumed, or one closing an IME
     // composition, must not close the dialog underneath it.
     if (e.defaultPrevented || e.isComposing) return;
-    if (e.key === "Escape" && escStack[escStack.length - 1] === trapId) {
+    if (e.key === "Escape" && escStack[escStack.length - 1]?.id === trapId) {
       props.onEscape?.();
     }
   }
@@ -91,12 +107,12 @@ export default function FocusTrap(props) {
 
   onSettled(() => {
     previouslyFocused = document.activeElement;
-    escStack.push(trapId);
-
     // Callers pass either an element ref or a getter (an id lookup
     // that only exists after render).
     const container =
       typeof props.containerRef === "function" ? props.containerRef() : props.containerRef;
+    escStack.push({ id: trapId, container: container || null, allowPalette: props.allowPalette === true });
+
     if (container) {
       container.addEventListener("keydown", handleKeyDown);
     }
@@ -117,7 +133,7 @@ export default function FocusTrap(props) {
         container.removeEventListener("keydown", handleKeyDown);
       }
       window.removeEventListener("keydown", handleWindowKeyDown);
-      const at = escStack.indexOf(trapId);
+      const at = escStack.findIndex((entry) => entry.id === trapId);
       if (at !== -1) escStack.splice(at, 1);
       // Restore focus to whatever had it before the modal opened
       if (previouslyFocused && typeof previouslyFocused.focus === "function") {
