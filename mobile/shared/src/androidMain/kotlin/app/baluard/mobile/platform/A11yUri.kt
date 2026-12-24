@@ -58,26 +58,45 @@ object A11yUri {
     private fun pinnedBrowserFingerprints(context: android.content.Context): Map<String, Set<String>> {
         synchronized(pinnedLock) { pinnedCache?.let { return it } }
         val out = mutableMapOf<String, MutableSet<String>>()
+        var complete = true
         for (asset in listOf("fido2_privileged_google.json", "fido2_privileged_community.json")) {
-            runCatching {
-                context.assets.open(asset).bufferedReader().use { it.readText() }
-            }.onSuccess { text ->
-                runCatching {
-                    val arr = org.json.JSONArray(text)
-                    for (i in 0 until arr.length()) {
-                        val info = arr.getJSONObject(i).optJSONObject("info") ?: continue
-                        val pn = info.optString("package_name")
-                        val sigs = info.optJSONArray("signatures") ?: continue
-                        val set = out.getOrPut(pn) { mutableSetOf() }
-                        for (j in 0 until sigs.length()) {
-                            val fp = sigs.getJSONObject(j).optString("cert_fingerprint_sha256")
-                            if (fp.isNotEmpty()) set.add(fp.replace(":", "").lowercase())
-                        }
-                    }
-                }
+            val parsed = runCatching {
+                val text = context.assets.open(asset).bufferedReader().use { it.readText() }
+                parsePinnedFingerprints(text)
+            }.getOrElse {
+                platformLogE("A11yUri", "cannot load $asset", it)
+                complete = false
+                continue
+            }
+            if (parsed.isEmpty()) {
+                platformLogE("A11yUri", "no pinned browsers in $asset")
+                complete = false
+                continue
+            }
+            for ((pkg, fps) in parsed) out.getOrPut(pkg) { mutableSetOf() }.addAll(fps)
+        }
+        // A partial parse must not stick: it would silently drop the failed asset's browsers until restart.
+        if (complete) synchronized(pinnedLock) { pinnedCache = out }
+        return out
+    }
+
+    /** Pure parser for the bundled privileged-app allowlists: {"apps":[{"info":{"package_name","signatures":[{"cert_fingerprint_sha256"}]}}]}. */
+    internal fun parsePinnedFingerprints(text: String): Map<String, Set<String>> {
+        val out = mutableMapOf<String, MutableSet<String>>()
+        val apps = org.json.JSONObject(text).optJSONArray("apps") ?: return out
+        for (i in 0 until apps.length()) {
+            val info = apps.getJSONObject(i).optJSONObject("info") ?: continue
+            val pn = info.optString("package_name").takeIf { it.isNotEmpty() } ?: continue
+            val sigs = info.optJSONArray("signatures") ?: continue
+            val set = out.getOrPut(pn) { mutableSetOf() }
+            for (j in 0 until sigs.length()) {
+                val sig = sigs.getJSONObject(j)
+                // userdebug keys are public test keys; pinning them lets a sideloaded app spoof a browser.
+                if (sig.optString("build") != "release") continue
+                val fp = sig.optString("cert_fingerprint_sha256")
+                if (fp.isNotEmpty()) set.add(fp.replace(":", "").lowercase())
             }
         }
-        synchronized(pinnedLock) { pinnedCache = out }
         return out
     }
 

@@ -1,7 +1,9 @@
 package app.baluard.mobile.platform
 
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -76,5 +78,73 @@ class A11yUriTest {
     @Test
     fun packageTargetForm() {
         assertEquals("androidapp://com.github.android", A11yUri.forPackage("com.github.android"))
+    }
+
+    @Test
+    fun bundledPrivilegedAllowlistParsesAsPinnedBrowserFingerprints() {
+        for (asset in listOf("fido2_privileged_google.json", "fido2_privileged_community.json")) {
+            val pinned = A11yUri.parsePinnedFingerprints(findAsset(asset).readText())
+            assertTrue(pinned.isNotEmpty(), "$asset parsed to no pinned packages")
+        }
+        val google = A11yUri.parsePinnedFingerprints(
+            findAsset("fido2_privileged_google.json").readText(),
+        )
+        assertTrue("com.brave.browser" in google, "com.brave.browser missing from pinned allowlist")
+        assertTrue(
+            google.getValue("com.brave.browser").contains("9c2db70513515fdbfbbc585b3edf3d7123d4dc67c94ffd306361c1d79bbf18ac"),
+            "Brave release fingerprint not normalized to lowercase hex",
+        )
+    }
+
+    @Test
+    fun malformedPrivilegedAllowlistFailsClosed() {
+        assertFailsWith<org.json.JSONException> { A11yUri.parsePinnedFingerprints("not json") }
+        assertFailsWith<org.json.JSONException> { A11yUri.parsePinnedFingerprints("[]") }
+        assertTrue(A11yUri.parsePinnedFingerprints("{}").isEmpty())
+        assertTrue(A11yUri.parsePinnedFingerprints("""{"apps":{}}""").isEmpty())
+    }
+
+    @Test
+    fun parserSkipsIncompleteEntriesAndNormalizesFingerprints() {
+        val parsed = A11yUri.parsePinnedFingerprints(
+            """
+            {"apps":[
+              {"type":"android","info":{"package_name":"com.example.a","signatures":[
+                {"build":"release","cert_fingerprint_sha256":"AA:BB:CC"},{"build":"release","cert_fingerprint_sha256":""}
+              ]}},
+              {"type":"android"},
+              {"type":"android","info":{"package_name":"","signatures":[{"cert_fingerprint_sha256":"DD"}]}},
+              {"type":"android","info":{"package_name":"com.example.b"}}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(setOf("aabbcc"), parsed["com.example.a"])
+        assertEquals(setOf("com.example.a"), parsed.keys)
+    }
+
+    @Test
+    fun parserIgnoresUserdebugSignatures() {
+        val parsed = A11yUri.parsePinnedFingerprints(
+            """
+            {"apps":[{"type":"android","info":{"package_name":"com.example.a","signatures":[
+              {"build":"userdebug","cert_fingerprint_sha256":"AA:BB"},
+              {"build":"release","cert_fingerprint_sha256":"CC:DD"}
+            ]}}]}
+            """.trimIndent(),
+        )
+        assertEquals(setOf("ccdd"), parsed["com.example.a"])
+    }
+
+    private fun findAsset(name: String): File {
+        var dir: File? = File(System.getProperty("user.dir") ?: ".")
+        repeat(6) {
+            val d = dir ?: return@repeat
+            val candidate = File(d, "mobile/androidApp/src/main/assets/$name")
+            if (candidate.isFile) return candidate
+            val direct = File(d, "androidApp/src/main/assets/$name")
+            if (direct.isFile) return direct
+            dir = d.parentFile
+        }
+        error("asset $name not found from ${System.getProperty("user.dir")}")
     }
 }

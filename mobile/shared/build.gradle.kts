@@ -61,6 +61,9 @@ kotlin {
             implementation(kotlin("test"))
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
         }
+        androidUnitTest.dependencies {
+            implementation("org.json:json:20240303")
+        }
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
             // B5 biometric quick unlock: BiometricPrompt ceremony over an
