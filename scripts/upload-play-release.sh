@@ -224,7 +224,13 @@ PY
 api -X PUT "$API_BASE/edits/$EDIT/tracks/$TRACK" -H 'Content-Type: application/json' \
   -d "$BODY" > "$SEC/track.json" || die "track assignment failed: $(head -c 300 "$SEC/track.json")"
 
-api -X POST -d '' "$API_BASE/edits/$EDIT:commit" > "$SEC/resp" \
+# Rejected apps refuse automatic review submission. Opt in to save the edit
+# as a pending change and send it from Play Console instead.
+COMMIT_QUERY=""
+if [[ "${BALUARD_PLAY_CHANGES_NOT_SENT_FOR_REVIEW:-0}" == "1" ]]; then
+  COMMIT_QUERY="?changesNotSentForReview=true"
+fi
+api -X POST -d '' "$API_BASE/edits/$EDIT:commit$COMMIT_QUERY" > "$SEC/resp" \
   || die "committing the edit failed; the discarded edit takes the uploaded bundle with it: $(head -c 300 "$SEC/resp" 2>/dev/null || echo 'no response')"
 
 echo "play/$TRACK: released $VER ($CODE)"
