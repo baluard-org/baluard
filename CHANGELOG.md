@@ -4,6 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 1.0.1 - 2026-12-25
+
+- Mobile (Android): added the required accessibility fill disclosure before enabling the AccessibilityService fallback, with a home setup card and updated store listing text.
+- Mobile (Android): accepted the paid Fellowship package (`app.baluard.mobile.thefellowship`) during the listing migration while keeping existing installs active.
+
 ## 1.0.0 - 2026-12-23
 
 - Desktop: added the command palette (`Cmd+K` on macOS, `Ctrl+K` on Windows and Linux) with entry search, non-secret detail matching, settings jump, and sequential quick copy (`Cmd/Ctrl+U`, `Cmd/Ctrl+P`, `Cmd/Ctrl+T`).
