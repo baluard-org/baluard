@@ -74,7 +74,13 @@ import app.baluard.mobile.data.VaultRepository
 import app.baluard.mobile.detail.normalizeTypeTag
 import app.baluard.mobile.detail.typeLabelKey
 import app.baluard.mobile.i18n.t
+import app.baluard.mobile.platform.AccessibilityFill
+import app.baluard.mobile.platform.AccessibilityFillConsent
+import app.baluard.mobile.platform.acceptDisclosure
+import app.baluard.mobile.platform.declineDisclosure
 import app.baluard.mobile.platform.BaluardBrandLock
+import app.baluard.mobile.platform.e2eBuild
+import app.baluard.mobile.ui.components.AccessibilityDisclosureDialog
 import app.baluard.mobile.ui.components.BaluardCard
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
 import app.baluard.mobile.ui.components.BaluardPrimaryButton
@@ -204,6 +210,72 @@ private fun SupporterMilestoneBanner(
     }
 }
 
+@Composable
+private fun AccessibilityFillHomeCard(
+    enabled: Boolean,
+    systemOn: Boolean,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val title = when {
+        !enabled -> t("home.a11yTitle")
+        !systemOn -> t("home.a11yFinishTitle")
+        else -> t("home.a11yTileTitle")
+    }
+    val body = when {
+        !enabled -> t("home.a11yBody")
+        !systemOn -> t("home.a11yFinishBody")
+        else -> t("home.a11yTileBody")
+    }
+    val cta = when {
+        !enabled -> t("home.a11yCta")
+        !systemOn -> t("home.a11yOpenSystem")
+        else -> t("common.done")
+    }
+    BaluardCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = t("common.close"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            BaluardOutlinedButton(
+                text = cta,
+                onClick = onClick,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultHomeScreen(
@@ -291,7 +363,24 @@ fun VaultHomeScreen(
     // The discovered list lives here so both dialogs share it.
     var pendingDetach by remember { mutableStateOf<DiscoveredVault?>(null) }
     var discovered by remember { mutableStateOf<List<DiscoveredVault>>(emptyList()) }
+    var a11yEnabled by remember { mutableStateOf(AccessibilityFill.enabled()) }
+    var a11ySystemOn by remember { mutableStateOf(AccessibilityFill.serviceEnabledInSystem()) }
+    var a11yCardDismissed by remember { mutableStateOf(AccessibilityFill.cardDismissed()) }
+    var showA11yDisclosure by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        if (!e2eBuild && AccessibilityFill.isSupported() &&
+            AccessibilityFill.consent() == AccessibilityFillConsent.UNASKED
+        ) {
+            showA11yDisclosure = true
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        a11yEnabled = AccessibilityFill.enabled()
+        a11ySystemOn = AccessibilityFill.serviceEnabledInSystem()
+        a11yCardDismissed = AccessibilityFill.cardDismissed()
+    }
 
     val favorites = ciphers.filter { it.favorite }
 
@@ -485,6 +574,26 @@ fun VaultHomeScreen(
                     SupporterMilestoneBanner(
                         onSupportClick = onSupportClick,
                         onDismiss = onDismissSupporterBanner,
+                    )
+                }
+                if (AccessibilityFill.isSupported() && !a11yCardDismissed) {
+                    AccessibilityFillHomeCard(
+                        enabled = a11yEnabled,
+                        systemOn = a11ySystemOn,
+                        onClick = {
+                            when {
+                                !a11yEnabled -> showA11yDisclosure = true
+                                !a11ySystemOn -> AccessibilityFill.openSystemA11ySettings()
+                                else -> {
+                                    AccessibilityFill.setCardDismissed(true)
+                                    a11yCardDismissed = true
+                                }
+                            }
+                        },
+                        onDismiss = {
+                            AccessibilityFill.setCardDismissed(true)
+                            a11yCardDismissed = true
+                        },
                     )
                 }
             }
@@ -1028,6 +1137,25 @@ fun VaultHomeScreen(
             vault = vault,
             listViewModel = listViewModel,
             onDismiss = { showAsk = false },
+        )
+    }
+
+    if (showA11yDisclosure) {
+        AccessibilityDisclosureDialog(
+            onAgree = {
+                AccessibilityFill.acceptDisclosure()
+                a11yEnabled = true
+                a11yCardDismissed = false
+                val systemOn = AccessibilityFill.serviceEnabledInSystem()
+                a11ySystemOn = systemOn
+                showA11yDisclosure = false
+                if (!systemOn) AccessibilityFill.openSystemA11ySettings()
+            },
+            onDecline = {
+                AccessibilityFill.declineDisclosure()
+                a11yEnabled = false
+                showA11yDisclosure = false
+            },
         )
     }
 }

@@ -121,6 +121,8 @@ import app.baluard.mobile.monetization.Entitlements
 import app.baluard.mobile.platform.AutofillRole
 import app.baluard.mobile.platform.AutofillSuggestions
 import app.baluard.mobile.platform.AccessibilityFill
+import app.baluard.mobile.platform.acceptDisclosure
+import app.baluard.mobile.platform.declineDisclosure
 import app.baluard.mobile.platform.Clock
 import app.baluard.mobile.platform.Biometric
 import app.baluard.mobile.platform.BrowserAutofillIntegration
@@ -144,6 +146,7 @@ import app.baluard.mobile.sync.parseP2pRunning
 import app.baluard.mobile.sync.syncOutcomeToast
 import app.baluard.mobile.sync.SyncPhase
 import app.baluard.mobile.sync.runSyncCycle
+import app.baluard.mobile.ui.components.AccessibilityDisclosureDialog
 import app.baluard.mobile.ui.components.BaluardCard
 import app.baluard.mobile.ui.components.BaluardDivider
 import app.baluard.mobile.ui.components.BaluardOutlinedButton
@@ -1743,22 +1746,17 @@ fun SettingsScreen(
 
                     // Enable disclosure (out-of-card, same composable scope).
                     if (showA11yDisclosure) {
-                        AlertDialog(
-                            onDismissRequest = { showA11yDisclosure = false },
-                            title = { Text(t("settings.a11yDisclosureTitle")) },
-                            text = { Text(t("settings.a11yDisclosureBody")) },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    AccessibilityFill.setEnabled(true)
-                                    a11yOn = true
-                                    AccessibilityFill.openSystemA11ySettings()
-                                    showA11yDisclosure = false
-                                }) { Text(t("settings.a11yDisclosureAccept")) }
+                        AccessibilityDisclosureDialog(
+                            onAgree = {
+                                AccessibilityFill.acceptDisclosure()
+                                a11yOn = true
+                                showA11yDisclosure = false
+                                if (!a11ySystemOn) AccessibilityFill.openSystemA11ySettings()
                             },
-                            dismissButton = {
-                                TextButton(onClick = { showA11yDisclosure = false }) {
-                                    Text(t("common.cancel"))
-                                }
+                            onDecline = {
+                                AccessibilityFill.declineDisclosure()
+                                a11yOn = false
+                                showA11yDisclosure = false
                             },
                         )
                     }

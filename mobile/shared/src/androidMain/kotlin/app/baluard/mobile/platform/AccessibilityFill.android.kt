@@ -17,11 +17,39 @@ import android.view.accessibility.AccessibilityManager
 actual object AccessibilityFill {
 
     private const val FLAG_FILE = "a11y_fill_enabled"
+    private const val CARD_DISMISSED_FILE = "a11y_fill_card_dismissed"
+    private const val CONSENT_KEY = "a11y_fill_consent"
+    // Versioned so a wording change re-asks users who accepted older text.
+    private const val CONSENT_GRANTED = "granted_v2"
+    private const val CONSENT_DECLINED = "declined_v2"
+
+    actual fun isSupported(): Boolean = true
 
     actual fun enabled(): Boolean = AutofillFlagFile.read(FLAG_FILE, default = false)
 
     actual fun setEnabled(enabled: Boolean) {
         AutofillFlagFile.write(FLAG_FILE, enabled)
+    }
+
+    actual fun consent(): AccessibilityFillConsent =
+        when (CrossProcessPrefs.read(CONSENT_KEY)) {
+            CONSENT_GRANTED -> AccessibilityFillConsent.GRANTED
+            CONSENT_DECLINED -> AccessibilityFillConsent.DECLINED
+            else -> AccessibilityFillConsent.UNASKED
+        }
+
+    actual fun setConsent(consent: AccessibilityFillConsent) {
+        when (consent) {
+            AccessibilityFillConsent.GRANTED -> CrossProcessPrefs.write(CONSENT_KEY, CONSENT_GRANTED)
+            AccessibilityFillConsent.DECLINED -> CrossProcessPrefs.write(CONSENT_KEY, CONSENT_DECLINED)
+            AccessibilityFillConsent.UNASKED -> CrossProcessPrefs.remove(CONSENT_KEY)
+        }
+    }
+
+    actual fun cardDismissed(): Boolean = AutofillFlagFile.read(CARD_DISMISSED_FILE, default = false)
+
+    actual fun setCardDismissed(dismissed: Boolean) {
+        AutofillFlagFile.write(CARD_DISMISSED_FILE, dismissed)
     }
 
     actual fun serviceEnabledInSystem(): Boolean = runCatching {

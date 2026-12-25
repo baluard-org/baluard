@@ -903,17 +903,22 @@ internal val PT: Map<String, String> = mapOf(
     "settings.a11ySummary" to
         "Preencha credenciais em aplicativos que não suportam o preenchimento " +
         "automático padrão.",
-    "settings.a11yDisclosureTitle" to "Por que o Baluard precisa deste serviço?",
-    "settings.a11yDisclosureBody" to
-        "O serviço de acessibilidade do Baluard serve apenas para preencher senhas " +
-        "em aplicativos onde o preenchimento automático padrão do sistema falha. Ele " +
-        "lê a tela somente quando você toca no atalho de preenchimento nas " +
-        "Configurações Rápidas. O Baluard nunca armazena nem envia dados de tela.",
-    "settings.a11yDisclosureAccept" to "Entendi e desejo ativar",
+    "settings.a11yDisclosureTitle" to "Divulgação do preenchimento por acessibilidade",
+    "settings.a11yDisclosureBody" to "O Baluard usa a API AccessibilityService do Android para preencher logins em aplicativos onde o preenchimento automático padrão não funciona. Este recurso é opcional e fica desativado por padrão.\n\nO que o Baluard acessa: Quando o aplicativo na tela muda, o Baluard lê o nome do pacote do aplicativo. Quando você toca no atalho do Baluard nas Configurações Rápidas, e novamente quando o Baluard preenche o login que você escolhe, o Baluard lê a tela à sua frente. Isso inclui o texto, os campos de entrada, os rótulos e IDs dos campos e o endereço web em navegadores compatíveis.\n\nComo o Baluard usa: O Baluard usa isso apenas para encontrar campos de login, mostrar seus logins correspondentes e preencher o que você escolher. O conteúdo da tela é processado no seu dispositivo e não é enviado ao Baluard nem a mais ninguém. Se você escolher Preencher e salvar, o Baluard salva o endereço web ou o ID do aplicativo nesse login no seu cofre criptografado, que sincroniza se a sincronização estiver ativada.\n\nVocê pode desativar isso a qualquer momento nas configurações do Baluard ou nas configurações de acessibilidade do Android.",
+    "settings.a11yDisclosureAccept" to "Concordar",
+    "settings.a11yDisclosureDecline" to "Agora não",
     "settings.a11yOpenSystem" to "Abrir configurações de acessibilidade",
     "settings.a11yTileHint" to
         "Adicione o atalho do Baluard às suas Configurações Rápidas para acionar o " +
         "preenchimento.",
+    "home.a11yTitle" to "Preenchimento por acessibilidade",
+    "home.a11yBody" to "Preencha logins em aplicativos onde o preenchimento automático padrão não funciona. Opcional, desativado por padrão.",
+    "home.a11yCta" to "Configurar",
+    "home.a11yFinishTitle" to "Concluir a configuração de acessibilidade",
+    "home.a11yFinishBody" to "Ative o Baluard nas configurações de acessibilidade do Android e depois volte aqui.",
+    "home.a11yOpenSystem" to "Abrir configurações de acessibilidade",
+    "home.a11yTileTitle" to "O preenchimento por acessibilidade está pronto",
+    "home.a11yTileBody" to "Adicione o atalho do Baluard às Configurações Rápidas e toque nele em uma tela de login.",
     "a11y.toastEnableBaluardFirst" to "Ative o serviço de acessibilidade do Baluard nas configurações primeiro.",
     "a11y.toastEnableSystem" to "Abra o Baluard para ativar o preenchimento por acessibilidade.",
     "a11y.toastNoFields" to "Nenhum campo de formulário encontrado nesta tela.",
