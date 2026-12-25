@@ -1,5 +1,5 @@
 # Dedicated test device only: clearState wipes Fellowship app data.
-appId: app.baluard.mobile.fellowship
+appId: app.baluard.mobile.thefellowship
 name: 00-fellowship-screen
 ---
 - launchApp:

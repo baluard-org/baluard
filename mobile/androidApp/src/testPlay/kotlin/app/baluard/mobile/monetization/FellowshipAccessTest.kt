@@ -77,6 +77,45 @@ class FellowshipAccessTest {
         )
     }
 
+    private fun signingOf(vararg certificates: String) = FellowshipSigning(
+        currentSigners = certificates.map(String::toByteArray),
+        signingHistory = certificates.map(String::toByteArray),
+        hasMultipleSigners = false,
+    )
+
+    @Test
+    fun `both the legacy and the paid fellowship package unlock`() {
+        val installed = mapOf(
+            "app.baluard.mobile.fellowship" to signingOf("123"),
+            "app.baluard.mobile.thefellowship" to signingOf("123"),
+        )
+
+        assertTrue(FELLOWSHIP_PACKAGES.contains("app.baluard.mobile.fellowship"))
+        assertTrue(FELLOWSHIP_PACKAGES.contains("app.baluard.mobile.thefellowship"))
+        assertTrue(fellowshipActive(FELLOWSHIP_PACKAGES, installed::get, certificateSha256))
+        assertTrue(
+            fellowshipActive(listOf("app.baluard.mobile.fellowship"), installed::get, certificateSha256),
+        )
+        assertTrue(
+            fellowshipActive(listOf("app.baluard.mobile.thefellowship"), installed::get, certificateSha256),
+        )
+    }
+
+    @Test
+    fun `an absent or wrongly signed fellowship package stays locked`() {
+        assertFalse(fellowshipActive(FELLOWSHIP_PACKAGES, { null }, certificateSha256))
+        assertFalse(
+            fellowshipActive(FELLOWSHIP_PACKAGES, { signingOf("not-fellowship") }, certificateSha256),
+        )
+        assertFalse(
+            fellowshipActive(
+                FELLOWSHIP_PACKAGES,
+                { throw RuntimeException("package not installed") },
+                certificateSha256,
+            ),
+        )
+    }
+
     @Test
     fun `fellowship falls back when play is unavailable but still checks play`() = runTest {
         var playCalled = false

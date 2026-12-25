@@ -6,24 +6,55 @@ import app.baluard.mobile.BuildConfig
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 
-private const val FELLOWSHIP_PACKAGE = "app.baluard.mobile.fellowship"
+// The free listing's package stays accepted while existing installs migrate to the paid one.
+internal val FELLOWSHIP_PACKAGES = listOf(
+    "app.baluard.mobile.fellowship",
+    "app.baluard.mobile.thefellowship",
+)
 private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
+
+internal class FellowshipSigning(
+    val currentSigners: List<ByteArray>,
+    val signingHistory: List<ByteArray>?,
+    val hasMultipleSigners: Boolean,
+)
+
+internal fun fellowshipActive(
+    packageNames: List<String>,
+    signingFor: (String) -> FellowshipSigning?,
+    expectedSha256: String,
+): Boolean = packageNames.any { packageName ->
+    val signing = try {
+        signingFor(packageName)
+    } catch (_: Exception) {
+        null
+    }
+    signing != null && fellowshipSigningMatches(
+        currentSigners = signing.currentSigners,
+        signingHistory = signing.signingHistory,
+        hasMultipleSigners = signing.hasMultipleSigners,
+        expectedSha256 = expectedSha256,
+    )
+}
 
 internal class FellowshipAccess(context: Context) {
     private val packageManager = context.packageManager
 
-    fun isActive(): Boolean = try {
+    fun isActive(): Boolean = fellowshipActive(
+        packageNames = FELLOWSHIP_PACKAGES,
+        signingFor = ::signingFor,
+        expectedSha256 = BuildConfig.FELLOWSHIP_CERTIFICATES_SHA256,
+    )
+
+    private fun signingFor(packageName: String): FellowshipSigning? {
         @Suppress("DEPRECATION")
-        val info = packageManager.getPackageInfo(FELLOWSHIP_PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
-        val signing = info.signingInfo
-        signing != null && fellowshipSigningMatches(
+        val info = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signing = info.signingInfo ?: return null
+        return FellowshipSigning(
             currentSigners = signing.apkContentsSigners.map { it.toByteArray() },
             signingHistory = signing.signingCertificateHistory?.map { it.toByteArray() },
             hasMultipleSigners = signing.hasMultipleSigners(),
-            expectedSha256 = BuildConfig.FELLOWSHIP_CERTIFICATES_SHA256,
         )
-    } catch (_: Exception) {
-        false
     }
 }
 

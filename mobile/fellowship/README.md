@@ -6,7 +6,7 @@ The companion has no network permission, accounts, activation, expiry, billing, 
 
 ## Signing
 
-The package name alone is not a credential. Baluard accepts only `app.baluard.mobile.fellowship` signed by a certificate pinned in the comma-separated `FELLOWSHIP_CERTIFICATES_SHA256` setting in `mobile/androidApp/build.gradle.kts`. The pinned fingerprints are public; private signing keys are not. A rotated certificate can match through signing history. If Play uses hybrid signing with multiple current signers, every current signer must match a pinned fingerprint.
+The package name alone is not a credential. Baluard accepts `app.baluard.mobile.thefellowship` (paid listing) and, during migration, the legacy free listing `app.baluard.mobile.fellowship`, both signed by a certificate pinned in the comma-separated `FELLOWSHIP_CERTIFICATES_SHA256` setting in `mobile/androidApp/build.gradle.kts`. The pinned fingerprints are public; private signing keys are not. A rotated certificate can match through signing history. If Play uses hybrid signing with multiple current signers, every current signer must match a pinned fingerprint.
 
 Keep the dedicated keystore and its passwords backed up off this machine. The current local path is `~/.baluard/fellowship/fellowship-upload-v2.keystore`. Never commit the keystore or passwords.
 
@@ -56,6 +56,6 @@ keytool -printcert -jarfile fellowship/build/outputs/bundle/release/fellowship-r
 
 Distribute the app through an invite-only Play internal-testing release, not a draft release. Internal testing supports up to 100 invited testers, and testers install a paid app free. No production release or promo codes are required. If closed testing is used instead, testers must purchase the paid app or redeem a paid-app promo code.
 
-Upload from the repository root with `scripts/upload-play-release.sh`. Set `BALUARD_PLAY_PACKAGE_NAME=app.baluard.mobile.fellowship`, `BALUARD_PLAY_VERSION_NAME` and `BALUARD_PLAY_VERSION_CODE` to the values from `mobile/fellowship/build.gradle.kts`, and `BALUARD_PLAY_TRACK=internal`; pass the Fellowship AAB as the script argument. These overrides prevent the script from using Baluard's workspace version. Individual tester emails are managed in Play Console because the API supports only Google Groups.
+Upload from the repository root with `scripts/upload-play-release.sh`. Set `BALUARD_PLAY_PACKAGE_NAME=app.baluard.mobile.thefellowship`, `BALUARD_PLAY_VERSION_NAME` and `BALUARD_PLAY_VERSION_CODE` to the values from `mobile/fellowship/build.gradle.kts`, and `BALUARD_PLAY_TRACK=internal`; pass the Fellowship AAB as the script argument. These overrides prevent the script from using Baluard's workspace version. Individual tester emails are managed in Play Console because the API supports only Google Groups.
 
 The icon masters are `assets/baluard-fellowship-appicon.svg` and `assets/baluard-fellowship-lock.svg`. They preserve the Baluard lock and B, with the complete lock rendered in gold.

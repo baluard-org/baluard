@@ -27,7 +27,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.baluard.mobile.fellowship"
+        applicationId = "app.baluard.mobile.thefellowship"
         minSdk = 32
         targetSdk = 36
         versionCode = 2
