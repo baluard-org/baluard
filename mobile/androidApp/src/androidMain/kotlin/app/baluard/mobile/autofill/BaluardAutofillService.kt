@@ -200,7 +200,8 @@ class BaluardAutofillService : AutofillService() {
                     // autofillValue carries the value the target app actually
                     // committed; blank values (password re-type prompts) are
                     // skipped so a confirm-password field cannot win.
-                    val value = node.autofillValue?.textValue?.toString()
+                    // Selects carry a list value; getTextValue() throws on it.
+                    val value = node.autofillValue?.takeIf { it.isText }?.textValue?.toString()
                         ?.takeIf { it.isNotBlank() }
                     if (value != null) {
                         when (kind) {

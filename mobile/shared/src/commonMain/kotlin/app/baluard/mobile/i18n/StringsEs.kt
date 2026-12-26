@@ -942,7 +942,7 @@ internal val ES: Map<String, String> = mapOf(
     "settings.browserIntegration.brave" to "Usar la integración de autocompletado de Brave",
     "settings.browserIntegration.chrome" to "Usar la integración de autocompletado de Chrome",
     "settings.browserIntegration.vivaldi" to "Usar la integración de autocompletado de Vivaldi",
-    "settings.browserIntegrationHint" to "Mejora el autocompletado de credenciales en sitios compatibles. Al tocar, se abren los ajustes de autocompletado del navegador.",
+    "settings.browserIntegrationHint" to "Mejora el autocompletado de credenciales en sitios compatibles. Configura el navegador para usar otro servicio de autocompletado y reinícialo. Al tocar, se abren los ajustes de autocompletado del navegador.",
 
     // Settings > Autofill accessibility fill (Phase 6.5, opcional, apagado).
     "settings.a11yTitle" to "Usar accesibilidad",

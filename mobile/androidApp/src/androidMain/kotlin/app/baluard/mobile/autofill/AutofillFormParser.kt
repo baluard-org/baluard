@@ -56,8 +56,12 @@ object AutofillFormParser {
     }
 
     internal fun isEditableInput(node: AssistStructure.ViewNode): Boolean =
-        node.autofillType != android.view.View.AUTOFILL_TYPE_NONE &&
-            node.className?.toString()?.contains("EditText") == true
+        FormParser.isEditableNode(
+            className = node.className?.toString(),
+            htmlTag = node.htmlInfo?.tag,
+            autofillType = node.autofillType,
+            visibility = node.visibility,
+        )
 
     /**
      * Hint-carrying container that cannot accept values itself (Material

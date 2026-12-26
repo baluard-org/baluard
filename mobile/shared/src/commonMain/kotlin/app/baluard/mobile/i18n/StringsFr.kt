@@ -929,7 +929,7 @@ internal val FR: Map<String, String> = mapOf(
     "settings.browserIntegration.brave" to "Brave Browser",
     "settings.browserIntegration.chrome" to "Google Chrome",
     "settings.browserIntegration.vivaldi" to "Vivaldi",
-    "settings.browserIntegrationHint" to "Améliore le remplissage sur les sites compatibles. Touchez pour ouvrir les paramètres du navigateur.",
+    "settings.browserIntegrationHint" to "Améliore le remplissage sur les sites compatibles. Configurez le navigateur pour utiliser un autre service de remplissage, puis redémarrez-le. Touchez pour ouvrir les paramètres du navigateur.",
 
     // Settings > Autofill accessibility fill (Phase 6.5, opt-in, default off).
     "settings.a11yTitle" to "Service d'accessibilité Baluard",

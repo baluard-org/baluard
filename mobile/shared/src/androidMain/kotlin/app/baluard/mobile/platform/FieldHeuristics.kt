@@ -56,6 +56,9 @@ object FieldHeuristics {
             "current-password", "new-password" -> return FieldKind.Password
             "username", "email", "login" -> return FieldKind.Username
         }
+        if (f.htmlTag?.lowercase() == "input" && f.htmlType?.lowercase() == "hidden") {
+            return FieldKind.Other
+        }
         if (f.htmlTag?.lowercase() == "input" && f.htmlType?.lowercase() == "password") {
             return FieldKind.Password
         }

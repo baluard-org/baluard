@@ -1,5 +1,7 @@
 package app.baluard.mobile.platform
 
+import android.view.View
+
 /**
  * Login-form decision logic over flat field rows, shared by the fill path
  * and the fallback-pick return path (the layering the autofill service and
@@ -11,6 +13,25 @@ package app.baluard.mobile.platform
 data class FlatField(val field: FieldView, val editable: Boolean)
 
 object FormParser {
+    /**
+     * Fill-target gate. Chromium virtual nodes carry htmlInfo tag "input" with
+     * no class name; compat and native views carry an EditText class name.
+     * Chromium marks non-focusable fields INVISIBLE; only it is gated on that,
+     * because compat structures derive visibility from accessibility.
+     */
+    fun isEditableNode(
+        className: String?,
+        htmlTag: String?,
+        autofillType: Int,
+        visibility: Int = View.VISIBLE,
+    ): Boolean {
+        if (htmlTag.equals("input", ignoreCase = true)) {
+            return visibility == View.VISIBLE && autofillType == View.AUTOFILL_TYPE_TEXT
+        }
+        return autofillType != View.AUTOFILL_TYPE_NONE &&
+            className?.contains("EditText") == true
+    }
+
     /** Parsed login form: the ids to fill plus the match target. */
     data class ParsedForm(
         val usernameId: Any?,

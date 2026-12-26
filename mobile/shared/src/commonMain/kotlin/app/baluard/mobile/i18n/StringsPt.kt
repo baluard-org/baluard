@@ -898,7 +898,7 @@ internal val PT: Map<String, String> = mapOf(
     "settings.browserIntegration.brave" to "Usar integração de preenchimento do Brave",
     "settings.browserIntegration.chrome" to "Usar integração de preenchimento do Chrome",
     "settings.browserIntegration.vivaldi" to "Usar integração de preenchimento do Vivaldi",
-    "settings.browserIntegrationHint" to "Melhora o preenchimento em sites compatíveis. Tocar abre as configurações de preenchimento do navegador.",
+    "settings.browserIntegrationHint" to "Melhora o preenchimento em sites compatíveis. Configure o navegador para usar outro serviço de preenchimento e reinicie-o. Tocar abre as configurações de preenchimento do navegador.",
     "settings.a11yTitle" to "Preenchimento por acessibilidade",
     "settings.a11ySummary" to
         "Preencha credenciais em aplicativos que não suportam o preenchimento " +

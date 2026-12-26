@@ -27,8 +27,8 @@ actual object BrowserAutofillIntegration {
 
     // Order = row order in Settings. Channel lists mirror Bitwarden's.
     private val specs = listOf(
-        Spec("brave", listOf("com.brave.browser", "com.brave.browser.beta", "com.brave.browser.nightly")),
-        Spec("chrome", listOf("com.android.chrome", "com.chrome.beta")),
+        Spec("brave", listOf("com.brave.browser", "com.brave.browser_beta", "com.brave.browser_nightly")),
+        Spec("chrome", listOf("com.android.chrome", "com.chrome.beta", "com.chrome.canary", "com.chrome.dev")),
         Spec("vivaldi", listOf("com.vivaldi.browser")),
     )
 

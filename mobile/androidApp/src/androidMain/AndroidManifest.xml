@@ -14,8 +14,8 @@
          probes always fail. -->
     <queries>
         <package android:name="com.brave.browser" />
-        <package android:name="com.brave.browser.beta" />
-        <package android:name="com.brave.browser.nightly" />
+        <package android:name="com.brave.browser_beta" />
+        <package android:name="com.brave.browser_nightly" />
         <package android:name="com.android.chrome" />
         <package android:name="com.chrome.beta" />
         <package android:name="com.chrome.canary" />

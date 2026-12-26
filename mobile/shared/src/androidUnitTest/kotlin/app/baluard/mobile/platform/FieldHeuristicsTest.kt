@@ -57,6 +57,16 @@ class FieldHeuristicsTest {
     }
 
     @Test
+    fun hiddenInputIsNeverACredentialField() {
+        assertEquals(
+            FieldKind.Other,
+            FieldHeuristics.classify(
+                field(htmlTag = "input", htmlType = "hidden", htmlName = "password"),
+            ),
+        )
+    }
+
+    @Test
     fun autofillHints() {
         assertEquals(
             FieldKind.Password,

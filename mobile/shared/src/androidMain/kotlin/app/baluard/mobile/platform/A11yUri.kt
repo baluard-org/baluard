@@ -31,6 +31,7 @@ object A11yUri {
         "com.android.browser", "org.mozilla.firefox", "org.mozilla.firefox_beta",
         "org.mozilla.fenix", "org.mozilla.focus", "com.microsoft.emmx",
         "com.opera.browser", "com.opera.mini.android", "com.brave.browser",
+        "com.brave.browser_beta", "com.brave.browser_nightly",
         "com.duckduckgo.mobile.android", "com.sec.android.app.sbrowser",
         "com.vivaldi.browser", "com.kiwibrowser.browser", "org.torproject.torbrowser",
         "com.heytap.browser", "com.lenovo.browser", "mark.via.gp", "com.flash.locator",

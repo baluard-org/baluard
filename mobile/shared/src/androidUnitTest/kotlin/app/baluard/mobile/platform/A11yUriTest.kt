@@ -97,6 +97,19 @@ class A11yUriTest {
     }
 
     @Test
+    fun braveBetaAndNightlyAreTrustedBrowserPackages() {
+        assertTrue(A11yUri.isBrowserPackage("com.brave.browser_beta"))
+        assertTrue(A11yUri.isBrowserPackage("com.brave.browser_nightly"))
+        val google = A11yUri.parsePinnedFingerprints(
+            findAsset("fido2_privileged_google.json").readText(),
+        )
+        assertTrue("com.brave.browser_beta" in google, "Brave beta missing from pinned allowlist")
+        assertTrue("com.brave.browser_nightly" in google, "Brave nightly missing from pinned allowlist")
+        assertTrue(google.getValue("com.brave.browser_beta").isNotEmpty(), "Brave beta has no fingerprint")
+        assertTrue(google.getValue("com.brave.browser_nightly").isNotEmpty(), "Brave nightly has no fingerprint")
+    }
+
+    @Test
     fun malformedPrivilegedAllowlistFailsClosed() {
         assertFailsWith<org.json.JSONException> { A11yUri.parsePinnedFingerprints("not json") }
         assertFailsWith<org.json.JSONException> { A11yUri.parsePinnedFingerprints("[]") }

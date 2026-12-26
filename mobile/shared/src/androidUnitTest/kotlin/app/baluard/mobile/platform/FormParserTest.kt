@@ -1,7 +1,9 @@
 package app.baluard.mobile.platform
 
+import android.view.View
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -145,6 +147,165 @@ class FormParserTest {
             field("search", idEntry = "search_box", text = "query"),
         )
         assertEquals(listOf<Any?>("search"), form?.ignoredIds)
+    }
+
+    @Test
+    fun chromiumVirtualInputIsEditableWithoutClassName() {
+        // Chromium FormData.fillViewStructure sends tag "input", no class name.
+        assertTrue(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "input",
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+            ),
+        )
+    }
+
+    @Test
+    fun chromiumInputTagIsCaseInsensitive() {
+        assertTrue(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "INPUT",
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+            ),
+        )
+    }
+
+    @Test
+    fun chromiumInputWithoutTextTypeIsNotEditable() {
+        assertFalse(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "input",
+                autofillType = View.AUTOFILL_TYPE_NONE,
+            ),
+        )
+    }
+
+    @Test
+    fun hiddenInputIsNotEditable() {
+        assertFalse(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "input",
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+                visibility = View.INVISIBLE,
+            ),
+        )
+        assertFalse(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "input",
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+                visibility = View.GONE,
+            ),
+        )
+    }
+
+    @Test
+    fun nativeEditTextKeepsWorkingRegardlessOfVisibility() {
+        // Compat structures derive visibility from accessibility; not a gate there.
+        assertTrue(
+            FormParser.isEditableNode(
+                className = "android.widget.EditText",
+                htmlTag = null,
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+                visibility = View.INVISIBLE,
+            ),
+        )
+    }
+
+    @Test
+    fun chromiumVirtualDropdownIsNotEditable() {
+        assertFalse(
+            FormParser.isEditableNode(
+                className = null,
+                htmlTag = "input",
+                autofillType = View.AUTOFILL_TYPE_LIST,
+            ),
+        )
+    }
+
+    @Test
+    fun nativeEditTextStaysEditable() {
+        assertTrue(
+            FormParser.isEditableNode(
+                className = "android.widget.EditText",
+                htmlTag = null,
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+            ),
+        )
+    }
+
+    @Test
+    fun nonEditableNodesStayRejected() {
+        assertFalse(
+            FormParser.isEditableNode(
+                className = "android.widget.TextView",
+                htmlTag = null,
+                autofillType = View.AUTOFILL_TYPE_TEXT,
+            ),
+        )
+        assertFalse(
+            FormParser.isEditableNode(
+                className = "android.widget.EditText",
+                htmlTag = null,
+                autofillType = View.AUTOFILL_TYPE_NONE,
+            ),
+        )
+    }
+
+    @Test
+    fun chromiumShapedRowsFillInBrowser() {
+        val editable = FormParser.isEditableNode(null, "input", View.AUTOFILL_TYPE_TEXT)
+        val form = parse(
+            field(
+                "u",
+                hints = listOf("username"),
+                htmlTag = "input",
+                htmlType = "email",
+                htmlName = "email",
+                editable = editable,
+            ),
+            field(
+                "p",
+                hints = listOf("current-password"),
+                htmlTag = "input",
+                htmlType = "password",
+                htmlName = "password",
+                webDomain = "login.example.org",
+                editable = editable,
+            ),
+            browser = true,
+        )
+        assertEquals("u", form?.usernameId)
+        assertEquals("p", form?.passwordId)
+        assertEquals("https://login.example.org", form?.target)
+    }
+
+    @Test
+    fun chromiumRowsWithoutAutocompleteHintsStillClassify() {
+        val editable = FormParser.isEditableNode(null, "input", View.AUTOFILL_TYPE_TEXT)
+        val form = parse(
+            field(
+                "u",
+                htmlTag = "input",
+                htmlType = "text",
+                htmlName = "user_login",
+                editable = editable,
+            ),
+            field(
+                "p",
+                htmlTag = "input",
+                htmlType = "password",
+                htmlName = "pass",
+                editable = editable,
+            ),
+            browser = true,
+        )
+        assertEquals("u", form?.usernameId)
+        assertEquals("p", form?.passwordId)
     }
 
     @Test
