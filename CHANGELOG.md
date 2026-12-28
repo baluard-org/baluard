@@ -4,8 +4,13 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 1.0.2 - 2026-12-28
+
+- Mobile (Android): fixed autofill in Chrome and Brave native third-party mode by accepting Chromium input nodes without a class name, and fixed Brave channel package names and compatibility caps.
+
 ## 1.0.1 - 2026-12-25
 
+- Mobile (Android): restored browser domain trust in autofill by parsing privileged-app allowlists as JSON objects and pinning release signatures only.
 - Mobile (Android): added the required accessibility fill disclosure before enabling the AccessibilityService fallback, with a home setup card and updated store listing text.
 - Mobile (Android): accepted the paid Fellowship package (`app.baluard.mobile.thefellowship`) during the listing migration while keeping existing installs active.
 
