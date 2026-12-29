@@ -747,7 +747,10 @@
     "p2pPeerNever": "Ainda não visto",
     "p2pSeenMinutes": "Visto há {minutes} min",
     "p2pSeenHours": "Visto há {hours} h",
-    "p2pSeenDays": "Visto há {days} d"
+    "p2pSeenDays": "Visto há {days} d",
+    "customRemote": "Servidor próprio",
+    "providerFolder": "Pasta",
+    "customProbeEmptyOk": "Conexão OK. O repositório está vazio; o primeiro envio criará o branch."
   },
   "autosync": {
     "upToDate": "Todas as alterações sincronizadas",
@@ -823,7 +826,8 @@
     "attachLegacy": "Algumas entradas foram salvas pela última vez em uma versão anterior do app. Atualize todos os dispositivos, salve novamente essas entradas e tente de novo.",
     "cleanupPending": "Baixe as últimas atualizações antes de fazer alterações: outro dispositivo limpou o armazenamento compartilhado.",
     "attachForeign": "O armazenamento compartilhado pertence a outro cofre; sincronize uma vez e tente de novo.",
-    "attachChanged": "O armazenamento de anexos mudou novamente enquanto você verificava. Confira mais uma vez."
+    "attachChanged": "O armazenamento de anexos mudou novamente enquanto você verificava. Confira mais uma vez.",
+    "syncAuth": "O servidor do repositório recusou o login. Verifique seu token de acesso ou chave SSH e tente novamente."
   },
   "categories": {
     "allItems": "Todos os itens",

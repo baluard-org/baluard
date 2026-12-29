@@ -97,6 +97,7 @@ const [customPubKey, setCustomPubKey] = createSignal("");
 const [customPassphrase, setCustomPassphrase] = createSignal("");
 const [customBusy, setCustomBusy] = createSignal(null);
 const [customProbeOk, setCustomProbeOk] = createSignal(false);
+const [customProbeEmpty, setCustomProbeEmpty] = createSignal(false);
 const [customTrust, setCustomTrust] = createSignal(null);
 const [customChanged, setCustomChanged] = createSignal(null);
 const [customError, setCustomError] = createSignal(null);
@@ -164,6 +165,8 @@ const [customError, setCustomError] = createSignal(null);
     setCustomPassphrase("");
     setCustomAck(false);
     setShowCustom(false);
+    setCustomProbeOk(false);
+    setCustomProbeEmpty(false);
     // Refresh from the now-active vault so the tab doesn't show stale remote
     // URL / status / sync badge from the previous vault.
     loadState();
@@ -211,20 +214,18 @@ const [customError, setCustomError] = createSignal(null);
 
       if (status.has_remote) {
         const inferredProvider = status.provider;
-        const pinfo = inferredProvider ? providers[inferredProvider] : null;
-        if (pinfo?.connected) {
+        if (!PROVIDER_KEYS.includes(inferredProvider)) {
+          // Custom or folder remote: no provider account is involved, so the
+          // remote is active whatever provider tokens exist on this device.
+          setTopState("C");
+        } else if (providers[inferredProvider]?.connected) {
           // Connected provider matches remote — but verify provider isn't a different account
           // by checking that the remote URL provider matches any connected provider
           setTopState("C");
         } else {
-          // A custom-server remote has no provider to compare against: the
-          // "different provider" banner must not fire just because any
-          // provider token exists on the device.
-          const anyOtherConnected = inferredProvider
-            ? Object.entries(providers).some(([key, val]) =>
-                val.connected && key !== inferredProvider,
-              )
-            : false;
+          const anyOtherConnected = Object.entries(providers).some(
+            ([key, val]) => val.connected && key !== inferredProvider,
+          );
           if (anyOtherConnected) {
             // Connected to a different provider than the remote uses
             setError(t("sync.warningDescription"));
@@ -494,6 +495,7 @@ const [customError, setCustomError] = createSignal(null);
   async function doCustomProbe() {
     setCustomBusy("probe");
     setCustomProbeOk(false);
+    setCustomProbeEmpty(false);
     setCustomTrust(null);
     setCustomChanged(null);
     setCustomError(null);
@@ -505,6 +507,10 @@ const [customError, setCustomError] = createSignal(null);
       const res = JSON.parse(raw);
       if (res.ok) {
         setCustomProbeOk(true);
+      } else if (res.kind === "empty") {
+        // An empty repository is the expected start for a first push: the
+        // connection (and host key, checked before the listing) works.
+        setCustomProbeEmpty(true);
       } else if (res.kind === "host-untrusted" || res.kind === "host-changed") {
         const info = customMarkerInfo(res.detail);
         if (info) {
@@ -719,7 +725,7 @@ const [customError, setCustomError] = createSignal(null);
       const raw = await daemon("sync.disconnect", JSON.stringify(payload));
       if (revokeToken()) {
         const provider = syncStatus()?.provider;
-        if (provider) {
+        if (PROVIDER_KEYS.includes(provider)) {
           try { await daemon("provider.disconnect", JSON.stringify({ provider })); } catch {}
         }
       }
@@ -771,10 +777,11 @@ const [customError, setCustomError] = createSignal(null);
     //   3. first globally connected — last resort; only correct when exactly
     //      one provider is authed. Without #2, a vault with a GitLab remote
     //      plus a stored GitHub token would show the GitHub username.
-    const key =
-      justConnectedProvider() ??
-      syncStatus()?.provider ??
-      PROVIDER_KEYS.find((k) => providers[k]?.connected);
+    // A vault with a remote must never borrow an unrelated connected
+    // provider's identity (custom and folder remotes have no provider at all).
+    const key = syncStatus()?.has_remote
+      ? syncStatus()?.provider
+      : (justConnectedProvider() ?? PROVIDER_KEYS.find((k) => providers[k]?.connected));
     if (!key || !providers[key]) return null;
     return { key, ...providers[key] };
   }
@@ -1125,6 +1132,11 @@ const [customError, setCustomError] = createSignal(null);
                           {t("sync.customProbeOk")}
                         </p>
                       </Show>
+                      <Show when={customProbeEmpty()}>
+                        <p class="text-[10px] text-[var(--color-primary-strong)]">
+                          {t("sync.customProbeEmptyOk")}
+                        </p>
+                      </Show>
                       <Show when={customTrust()}>
                         {(trust) => (
                           <div class="rounded-lg border border-[var(--color-warning)] p-3 space-y-1">
@@ -1333,7 +1345,7 @@ const [customError, setCustomError] = createSignal(null);
                 <div class="min-w-0">
                   <h4 class="text-xs font-bold text-[var(--color-text)]">{t("sync.title")}</h4>
                   <p class="text-[10px] text-[var(--color-muted)] mt-0.5 truncate">
-                    <Show when={getConnectedProviderInfo()} fallback={syncStatus()?.provider || ""}>
+                    <Show when={getConnectedProviderInfo()} fallback={syncStatus()?.provider ? providerLabel(syncStatus().provider) : t("sync.customRemote")}>
                       {t("sync.connectedAs", { username: getConnectedProviderInfo().username || "" })}{syncStatus()?.provider ? ` \u00B7 ${providerLabel(syncStatus().provider)}` : ""}
                     </Show>
                   </p>
@@ -1528,6 +1540,7 @@ const [customError, setCustomError] = createSignal(null);
                       if (prov) parts.push(providerLabel(prov));
                       const owner = repoOwnerName(syncStatus()?.remote_url);
                       if (owner) parts.push(owner);
+                      if (!prov && !owner && syncStatus()?.has_remote) parts.push(t("sync.customRemote"));
                       return parts.join(" \u00B7 ") || t("settings.enabled");
                     })()}
                   </Show>
@@ -1600,26 +1613,28 @@ const [customError, setCustomError] = createSignal(null);
                 </div>
 
                 <div class="space-y-3">
-                  <label class="p-3 bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl flex items-center gap-3 cursor-pointer select-none hover:bg-black/10 transition-all">
-                    <Toggle
-                      variant="danger"
-                      checked={revokeToken()}
-                      onChange={(e) => setRevokeToken(e.currentTarget.checked)}
-                      label={t("sync.disconnectRevokeToken")}
-                    />
-                  </label>
+                  <Show when={PROVIDER_KEYS.includes(syncStatus()?.provider)}>
+                    <label class="p-3 bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl flex items-center gap-3 cursor-pointer select-none hover:bg-black/10 transition-all">
+                      <Toggle
+                        variant="danger"
+                        checked={revokeToken()}
+                        onChange={(e) => setRevokeToken(e.currentTarget.checked)}
+                        label={t("sync.disconnectRevokeToken")}
+                      />
+                    </label>
 
-                  <label class="p-3 bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl flex items-center gap-3 cursor-pointer select-none hover:bg-black/10 transition-all">
-                    <Toggle
-                      variant="danger"
-                      checked={deleteRemote()}
-                      onChange={(e) => {
-                        setDeleteRemote(e.currentTarget.checked);
-                        if (!e.currentTarget.checked) setConfirmDeleteRemote(false);
-                      }}
-                      label={t("sync.disconnectDeleteRemote")}
-                    />
-                  </label>
+                    <label class="p-3 bg-[var(--color-bg)] border border-[var(--color-border)] rounded-xl flex items-center gap-3 cursor-pointer select-none hover:bg-black/10 transition-all">
+                      <Toggle
+                        variant="danger"
+                        checked={deleteRemote()}
+                        onChange={(e) => {
+                          setDeleteRemote(e.currentTarget.checked);
+                          if (!e.currentTarget.checked) setConfirmDeleteRemote(false);
+                        }}
+                        label={t("sync.disconnectDeleteRemote")}
+                      />
+                    </label>
+                  </Show>
 
                   <Show when={deleteRemote()}>
                     <label class="motion-dropdown p-3 border rounded-xl flex items-start gap-3 cursor-pointer select-none transition-all box-danger-warning">

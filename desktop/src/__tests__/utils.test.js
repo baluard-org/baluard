@@ -123,6 +123,29 @@ describe("sanitizeError", () => {
     );
   });
 
+  test("maps custom-remote SSH/HTTP auth refusals to a sync auth message", () => {
+    expect(
+      sanitizeError("sync error: git push: Permission denied (publickey).", t),
+    ).toBe("errors.syncAuth");
+    expect(sanitizeError("authentication required but no callback set", t)).toBe(
+      "errors.syncAuth",
+    );
+    expect(sanitizeError("could not read Username for 'https://forge.example'", t)).toBe(
+      "errors.syncAuth",
+    );
+    expect(
+      sanitizeError("First push failed: git push: Permission denied (publickey).", t),
+    ).toBe("errors.syncAuth");
+    expect(
+      sanitizeError("Failed to authenticate SSH session: Unable to open public key file", t),
+    ).toBe("errors.syncAuth");
+    // Provider sign-in failures that wrap "authentication failed" keep their
+    // own copy instead of the custom-remote auth message.
+    expect(
+      sanitizeError("Token validation failed: authentication failed: bad credentials", t),
+    ).toBe("errors.providerSignin");
+  });
+
   test("matches security-key touch outcomes with specific copy", () => {
     expect(
       sanitizeError("the security key was not tapped in time; try again", t),

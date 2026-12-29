@@ -212,6 +212,153 @@ describe("SyncTab", () => {
     expect(gitRow.textContent).toContain("team/vault");
   });
 
+  it("treats a custom remote as active sync, not a disconnected provider", async () => {
+    mockDaemonRoutes({
+      "sync.status_json": () =>
+        JSON.stringify({
+          has_remote: true,
+          provider: null,
+          remote_url: "ssh://git@git.example.com/team/vault.git",
+          dirty: false,
+          last_synced: null,
+        }),
+      "provider.list": () =>
+        JSON.stringify({
+          github: { connected: true, username: "alice" },
+          gitlab: { connected: false },
+          bitbucket: { connected: false },
+          codeberg: { connected: false },
+        }),
+    });
+
+    const { getByRole, getByText, queryByText } = render(() => <SyncTab />);
+    await waitFor(() => expect(getByRole("tab", { name: "sync.tabGit" })).toBeTruthy());
+    fireEvent.click(getByRole("tab", { name: "sync.tabGit" }));
+
+    await waitFor(() => expect(getByText("sync.syncNow")).toBeTruthy());
+    expect(queryByText("sync.warningTitle")).toBeNull();
+    expect(getByText("sync.customRemote")).toBeTruthy();
+    // Another vault's connected provider must not leak into this header.
+    expect(document.body.textContent).not.toContain("alice");
+  });
+
+  it("treats a folder remote as active sync, not a disconnected provider", async () => {
+    mockDaemonRoutes({
+      "sync.status_json": () =>
+        JSON.stringify({
+          has_remote: true,
+          provider: "folder",
+          remote_url: "file:///tmp/vault-folder.git",
+          dirty: false,
+        }),
+      "provider.list": () =>
+        JSON.stringify({
+          github: { connected: true, username: "alice" },
+          gitlab: { connected: false },
+          bitbucket: { connected: false },
+          codeberg: { connected: false },
+        }),
+    });
+
+    const { getByRole, getByText, queryByText } = render(() => <SyncTab />);
+    await waitFor(() => expect(getByRole("tab", { name: "sync.tabGit" })).toBeTruthy());
+    fireEvent.click(getByRole("tab", { name: "sync.tabGit" }));
+
+    await waitFor(() => expect(getByText("sync.syncNow")).toBeTruthy());
+    expect(queryByText("sync.warningTitle")).toBeNull();
+    expect(document.body.textContent).not.toContain("alice");
+  });
+
+  it("names a custom ssh:// remote in the mode card", async () => {
+    mockDaemonRoutes({
+      "sync.status_json": () =>
+        JSON.stringify({
+          has_remote: true,
+          provider: null,
+          remote_url: "ssh://git@git.example.com/team/vault.git",
+          dirty: false,
+        }),
+    });
+
+    const { getByTestId } = render(() => <SyncTab />);
+    await waitFor(() => expect(getByTestId("sync-mode-git-row")).toBeTruthy());
+    await waitFor(() =>
+      expect(getByTestId("sync-mode-git-row").textContent).toContain("sync.customRemote"),
+    );
+  });
+
+  it("still warns when a known provider remote is disconnected", async () => {
+    mockDaemonRoutes({
+      "sync.status_json": () =>
+        JSON.stringify({
+          has_remote: true,
+          provider: "github",
+          remote_url: "https://github.com/alice/vault.git",
+          dirty: false,
+        }),
+    });
+
+    const { getByRole, getByText, queryByText } = render(() => <SyncTab />);
+    await waitFor(() => expect(getByRole("tab", { name: "sync.tabGit" })).toBeTruthy());
+    fireEvent.click(getByRole("tab", { name: "sync.tabGit" }));
+
+    await waitFor(() => expect(getByText("sync.warningTitle")).toBeTruthy());
+    expect(queryByText("sync.syncNow")).toBeNull();
+  });
+
+  it("hides provider-only disconnect toggles for a custom remote", async () => {
+    mockDaemonRoutes({
+      "sync.status_json": () =>
+        JSON.stringify({
+          has_remote: true,
+          provider: null,
+          remote_url: "ssh://git@git.example.com/team/vault.git",
+          dirty: false,
+        }),
+    });
+
+    const { getByRole, getByText, queryByText } = render(() => <SyncTab />);
+    await waitFor(() => expect(getByRole("tab", { name: "sync.tabGit" })).toBeTruthy());
+    fireEvent.click(getByRole("tab", { name: "sync.tabGit" }));
+    await waitFor(() => expect(getByText("sync.disconnect")).toBeTruthy());
+    fireEvent.click(getByText("sync.disconnect"));
+
+    await waitFor(() => expect(getByText("sync.disconnectConfirmTitle")).toBeTruthy());
+    expect(queryByText("sync.disconnectRevokeToken")).toBeNull();
+    expect(queryByText("sync.disconnectDeleteRemote")).toBeNull();
+  });
+
+  it("treats an empty custom remote as a passing connection probe", async () => {
+    mockDaemonRoutes({
+      "git.git_probe": () =>
+        JSON.stringify({
+          ok: false,
+          kind: "empty",
+          detail: "remote repository is empty",
+        }),
+    });
+
+    const { getByRole, getByText, getByTestId, queryByText, container } = render(() => (
+      <SyncTab />
+    ));
+    await waitFor(() => expect(getByRole("tab", { name: "sync.tabGit" })).toBeTruthy());
+    fireEvent.click(getByRole("tab", { name: "sync.tabGit" }));
+
+    await waitFor(() => expect(getByText("sync.customToggle")).toBeTruthy());
+    fireEvent.click(getByText("sync.customToggle"));
+    await waitFor(() => expect(getByTestId("custom-url")).toBeTruthy());
+    const ack = getByText("sync.customAck").closest("label").querySelector("input");
+    fireEvent.click(ack);
+    fireEvent.input(getByTestId("custom-url"), {
+      target: { value: "ssh://git@git.example.com/team/vault.git" },
+    });
+    await Promise.resolve();
+    fireEvent.click(container.querySelector('[data-testid="custom-probe"]'));
+
+    await waitFor(() => expect(getByText("sync.customProbeEmptyOk")).toBeTruthy());
+    expect(queryByText("remote repository is empty")).toBeNull();
+  });
+
   it("agrees on p2pStatus().running between mode-card pill and P2pPanel button", async () => {
     mockDaemonRoutes({
       "sync.p2p.status": () =>

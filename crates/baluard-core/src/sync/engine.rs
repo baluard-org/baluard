@@ -8208,6 +8208,15 @@ impl SyncEngine {
         ));
         std::fs::create_dir_all(&probe_dir)
             .map_err(|e| SyncError::Git(format!("probe dir: {e}")))?;
+        // Declared before the repo/remote so it drops last, after their
+        // handles close: every early return still removes the throwaway dir.
+        struct ProbeDirGuard(std::path::PathBuf);
+        impl Drop for ProbeDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _probe_guard = ProbeDirGuard(probe_dir.clone());
         let probe_repo = git2::Repository::init(&probe_dir)
             .map_err(|e| SyncError::Git(format!("probe init: {e}")))?;
         Self::pin_remote_url(&probe_repo, url)?;
@@ -8221,11 +8230,10 @@ impl SyncEngine {
             .list()
             .map_err(|e| SyncError::Git(format!("list: {e}")))?;
         if heads.is_empty() {
-            return Err(SyncError::Git("the remote is empty (no branches)".into()).into());
+            return Err(SyncError::RemoteEmpty.into());
         }
         drop(remote);
         drop(probe_repo);
-        let _ = std::fs::remove_dir_all(&probe_dir);
         Ok(())
     }
 

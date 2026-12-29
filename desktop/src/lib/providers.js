@@ -6,6 +6,7 @@ const LABEL_KEYS = {
   gitlab: "providerGitLab",
   bitbucket: "providerBitbucket",
   codeberg: "providerCodeberg",
+  folder: "providerFolder",
 };
 
 export function providerLabel(t, key) {

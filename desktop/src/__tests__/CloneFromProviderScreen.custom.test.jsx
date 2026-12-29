@@ -191,6 +191,30 @@ describe("CloneFromProviderScreen custom git server", () => {
 		expect(() => getByText("clone.customProbeOk")).toThrow();
 	});
 
+	it("still rejects an empty repository when cloning", async () => {
+		responses["git.git_probe"] = JSON.stringify({
+			ok: false,
+			kind: "empty",
+			detail: "remote repository is empty",
+		});
+		const { container, getByPlaceholderText, getByText, queryByText } = render(() => (
+			<CloneFromProviderScreen onCancel={() => {}} />
+		));
+
+		fireEvent.click(container.querySelector(".clone-screen__custom-toggle"));
+		await waitFor(() =>
+			expect(container.querySelector(".clone-screen__custom-form")).not.toBeNull(),
+		);
+		fireEvent.input(getByPlaceholderText("clone.customUrlPlaceholder"), {
+			target: { value: "ssh://git@git.example.com/esteban/empty.git" },
+		});
+		await Promise.resolve();
+		fireEvent.click(container.querySelector(".clone-screen__custom-probe"));
+
+		await waitFor(() => expect(getByText("remote repository is empty")).toBeTruthy());
+		expect(queryByText("clone.customProbeOk")).toBeNull();
+	});
+
 	it("rejects embedded URL credentials and unsupported schemes", async () => {
 		const { container, getByPlaceholderText, getByText } = render(() => (
 			<CloneFromProviderScreen onCancel={() => {}} />

@@ -439,7 +439,8 @@
     "attachLegacy": "Des entrées ont été enregistrées pour la dernière fois par une version antérieure de l'app. Mettez à jour tous les appareils, enregistrez à nouveau ces entrées, puis réessayez.",
     "cleanupPending": "Récupérez les dernières mises à jour avant d'apporter des modifications : un autre appareil a nettoyé le stockage partagé.",
     "attachForeign": "Le stockage partage appartient a un autre coffre; synchronisez une fois puis reessayez.",
-    "attachChanged": "Le stockage des pièces jointes a encore changé pendant votre vérification. Revérifiez."
+    "attachChanged": "Le stockage des pièces jointes a encore changé pendant votre vérification. Revérifiez.",
+    "syncAuth": "L’hôte du dépôt a refusé la connexion. Vérifiez votre jeton d’accès ou votre clé SSH et réessayez."
   },
   "sync": {
     "title": "Synchronisation du coffre",
@@ -611,7 +612,10 @@
     "p2pPeerNever": "Pas encore vu",
     "p2pSeenMinutes": "Vu il y a {minutes} min",
     "p2pSeenHours": "Vu il y a {hours} h",
-    "p2pSeenDays": "Vu il y a {days} j"
+    "p2pSeenDays": "Vu il y a {days} j",
+    "customRemote": "Serveur personnalisé",
+    "providerFolder": "Dossier",
+    "customProbeEmptyOk": "Connexion OK. Le dépôt est vide ; le premier envoi créera la branche."
   },
   "settings": {
     "faviconLabel": "Afficher les icônes des sites web",

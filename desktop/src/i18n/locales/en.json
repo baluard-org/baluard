@@ -747,7 +747,10 @@
     "p2pPeerNever": "Not seen yet",
     "p2pSeenMinutes": "Last seen {minutes} min ago",
     "p2pSeenHours": "Last seen {hours} h ago",
-    "p2pSeenDays": "Last seen {days} d ago"
+    "p2pSeenDays": "Last seen {days} d ago",
+    "customRemote": "Custom server",
+    "providerFolder": "Folder",
+    "customProbeEmptyOk": "Connection OK. The repository is empty; the first push will create the branch."
   },
   "autosync": {
     "upToDate": "All changes synced",
@@ -823,7 +826,8 @@
     "attachLegacy": "Some entries were last saved by an older app version. Update every device and re-save those entries, then free up space again.",
     "cleanupPending": "Get the latest updates before making changes: another device cleaned up shared storage.",
     "attachForeign": "The shared storage belongs to a different vault; sync once and try again.",
-    "attachChanged": "The attachment storage changed again while you were reviewing. Check once more."
+    "attachChanged": "The attachment storage changed again while you were reviewing. Check once more.",
+    "syncAuth": "The repository host rejected the sign-in. Check your access token or SSH key and try again."
   },
   "categories": {
     "allItems": "All items",

@@ -18,6 +18,13 @@ export const ERROR_PATTERNS = [
   // Sync setup outcomes (daemon strings: "First push failed", "Commit
   // failed", "Git open/init failed", registry failures). Git terms stay
   // out of the user-visible copy.
+  // Provider sign-in failures (which may wrap "authentication failed: ...")
+  // must win over the generic auth row below.
+  { pattern: /Token validation failed|invalid_client/i, key: "errors.providerSignin" },
+  // Custom-remote push/fetch auth refusals (libgit2 SSH/HTTP text) must not
+  // fall through to the generic "unexpected" copy — and must precede the
+  // "First push failed" row so setup auth failures keep their real cause.
+  { pattern: /Permission denied \(publickey\)|failed to authenticate|authentication (required|rejected|failed)|could not read (Username|Password)/i, key: "errors.syncAuth" },
   { pattern: /First push failed|Failed to add remote|Remote 'origin' already set/i, key: "errors.syncPush" },
   { pattern: /Commit failed|UnsignedCommitRefused/i, key: "errors.syncCommit" },
   { pattern: /post-quantum recipient key was stripped|HybridDowngradeRefused/i, key: "errors.pqDowngradeRefused" },
@@ -31,7 +38,6 @@ export const ERROR_PATTERNS = [
   // Clone wizard runs with no vault open; these daemon strings surface
   // on the welcome screen.
   { pattern: /No active vault/i, key: "errors.noVault" },
-  { pattern: /Token validation failed|invalid_client/i, key: "errors.providerSignin" },
   { pattern: /Cloned repository has no .baluard marker/i, key: "errors.cloneFailed" },
   { pattern: /Cloned, but storing the credentials failed/i, key: "errors.cloneFailed" },
   // Discard-arm refusals: wrong-target guards, delete failures, races.

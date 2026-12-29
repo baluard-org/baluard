@@ -314,7 +314,7 @@ mod imp {
         })
     }
 
-    fn classify_probe_error(err: &BaluardError, url: &str) -> ProbeOutcome {
+    pub(super) fn classify_probe_error(err: &BaluardError, url: &str) -> ProbeOutcome {
         let detail = format_sync_error_for(err, Some(url));
         // The host_key_untrusted marker carries changed keys too (the
         // observation records changed:true), so the changed check must run
@@ -499,6 +499,9 @@ mod imp {
         if url.contains("codeberg.org") {
             return Some("codeberg".to_string());
         }
+        if url.contains("bitbucket.org") {
+            return Some("bitbucket".to_string());
+        }
         if let Ok(state) = baluard_core::providers::token::ProvidersState::load() {
             for provider in Provider::all() {
                 if let Some(info) = state.get(*provider) {
@@ -512,15 +515,40 @@ mod imp {
         None
     }
 
+    /// Provider for a vault's status row. The registry entry is authoritative
+    /// while it still describes this exact remote: it records what setup
+    /// chose (custom deploy key even on github.com, self-hosted instance,
+    /// folder), which URL inference cannot recover. A hand-edited origin
+    /// leaves the old entry behind, so a URL mismatch falls back to inference.
+    pub(super) fn resolve_status_provider(
+        remote_url: Option<&str>,
+        registry_remote_url: Option<&str>,
+        registry_provider: Option<&str>,
+    ) -> Option<String> {
+        if let (Some(origin), Some(reg_url)) = (remote_url, registry_remote_url)
+            && origin == reg_url
+        {
+            return match registry_provider {
+                // Custom remotes carry no provider ("custom" is the clone
+                // wizard's registry tag); nothing to connect a token to.
+                None | Some("custom") => None,
+                Some(p) => Some(p.to_string()),
+            };
+        }
+        remote_url.and_then(infer_provider_from_url)
+    }
+
     pub fn status(vault_path: &Path) -> Result<SyncStatus, BaluardError> {
-        let last_synced = baluard_core::vault::registry::VaultRegistry::load_locked()
-            .ok()
-            .and_then(|reg| {
-                reg.vaults
-                    .values()
-                    .find(|e| e.path == vault_path)
-                    .and_then(|e| e.last_synced)
-            });
+        let (last_synced, registry_provider, registry_remote_url) =
+            baluard_core::vault::registry::VaultRegistry::load_locked()
+                .ok()
+                .and_then(|reg| {
+                    reg.vaults
+                        .values()
+                        .find(|e| e.path == vault_path)
+                        .map(|e| (e.last_synced, e.provider.clone(), e.remote_url.clone()))
+                })
+                .unwrap_or((None, None, None));
 
         if !vault_path.join(".git").exists() {
             return Ok(SyncStatus {
@@ -544,7 +572,11 @@ mod imp {
             .find_remote("origin")
             .ok()
             .and_then(|r| r.url().ok().map(str::to_string));
-        let provider = remote_url.as_deref().and_then(infer_provider_from_url);
+        let provider = resolve_status_provider(
+            remote_url.as_deref(),
+            registry_remote_url.as_deref(),
+            registry_provider.as_deref(),
+        );
         let recent_commits = engine
             .log(&repo, 5)
             .unwrap_or_default()
@@ -1005,6 +1037,63 @@ mod tests {
         let removed = remove_remote(vault_b.path()).unwrap();
         assert_eq!(removed, remote_out.url);
         assert!(!has_remote(vault_b.path()).unwrap());
+    }
+
+    #[test]
+    fn status_provider_trusts_registry_only_for_the_same_remote() {
+        let folder = "file:///tmp/folder-vault.git";
+        let forge = "ssh://git@forge.example/me/vault.git";
+        // Folder remotes have file:// origins: only the registry names them.
+        assert_eq!(
+            resolve_status_provider(Some(folder), Some(folder), Some("folder")),
+            Some("folder".to_string())
+        );
+        // A custom deploy key on github.com stays custom: setup recorded no
+        // provider, and inference must not turn it into a "disconnected" one.
+        let gh = "git@github.com:me/vault.git";
+        assert_eq!(resolve_status_provider(Some(gh), Some(gh), None), None);
+        assert_eq!(
+            resolve_status_provider(Some(gh), Some(gh), Some("custom")),
+            None
+        );
+        // Self-hosted provider remotes are only named by the registry.
+        assert_eq!(
+            resolve_status_provider(
+                Some("https://git.example.com/me/vault.git"),
+                Some("https://git.example.com/me/vault.git"),
+                Some("gitlab")
+            ),
+            Some("gitlab".to_string())
+        );
+        // A hand-edited origin leaves a stale registry entry behind: the
+        // mismatch falls back to URL inference.
+        assert_eq!(
+            resolve_status_provider(Some(forge), Some(gh), Some("github")),
+            None
+        );
+        assert_eq!(
+            resolve_status_provider(
+                Some("https://github.com/me/vault.git"),
+                Some(forge),
+                Some("folder")
+            ),
+            Some("github".to_string())
+        );
+        // No registry entry (older vaults): inference still labels providers.
+        assert_eq!(resolve_status_provider(Some(forge), None, None), None);
+        assert_eq!(
+            resolve_status_provider(Some("https://alice@bitbucket.org/me/vault.git"), None, None),
+            Some("bitbucket".to_string())
+        );
+    }
+
+    #[test]
+    fn probe_error_maps_remote_empty() {
+        let err: BaluardError = BaluardError::Sync(SyncError::RemoteEmpty);
+        match classify_probe_error(&err, "ssh://git@forge.example/me/vault.git") {
+            ProbeOutcome::Failed { kind, .. } => assert_eq!(kind, ProbeFailureKind::Empty),
+            ProbeOutcome::Reachable => panic!("empty remote must not read as reachable"),
+        }
     }
 
     #[test]
