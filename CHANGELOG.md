@@ -4,6 +4,8 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+- Desktop: returning focus to the window now pulls remote changes (at most once every 10 minutes per attempt) instead of logging an unknown action warning.
+
 ## 1.0.2 - 2026-12-28
 
 - Mobile (Android): fixed autofill in Chrome and Brave native third-party mode by accepting Chromium input nodes without a class name, and fixed Brave channel package names and compatibility caps.

@@ -1179,6 +1179,7 @@ pub const READ_ACTIONS: &[&str] = &[
     "space.kit_status",
     "space.settings",
     "space.status",
+    "sync.autosync_nudge_pull",
     "sync.autosync_status",
     "sync.conflict",
     "sync.diagnostics",

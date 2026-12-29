@@ -1548,6 +1548,14 @@ impl<'a> WireAdapter<'a> {
                     Err(e) => Err(RuntimeError::Internal(format!("JSON error: {e}"))),
                 }
             }
+            "sync.autosync_nudge_pull" => {
+                if self.0.autosync.focus_pull_due().await {
+                    hooks.before_sync_network().await;
+                    let dn = self.0.device_id().await;
+                    self.0.autosync.on_foreground(dn).await;
+                }
+                Ok(WireReply { body: "{}".into() })
+            }
             "sync.p2p.enable" => match self.0.sync().p2p_enable().await {
                 Ok(st) => serde_json::to_string(&st)
                     .map(|body| WireReply { body })
@@ -2713,6 +2721,59 @@ impl<'a> WireAdapter<'a> {
 mod tests {
     use super::*;
     use crate::state::VaultState;
+
+    #[tokio::test]
+    async fn dispatch_autosync_nudge_pull_is_wired() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingHooks(Arc<AtomicUsize>);
+        impl WireHooks for CountingHooks {
+            fn before_sync_network(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = VaultState::new(dir.path().to_path_buf());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hooks = CountingHooks(Arc::clone(&calls));
+
+        let mut payload = String::new();
+        let reply = state
+            .wire()
+            .dispatch("sync.autosync_nudge_pull", &mut payload, &hooks)
+            .await
+            .expect("sync.autosync_nudge_pull should be wired");
+        assert_eq!(reply.body, "{}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "inactive coordinator skips hook");
+
+        state
+            .autosync
+            .activate("test-device".to_string(), None, None)
+            .await;
+
+        let mut payload = String::new();
+        let reply = state
+            .wire()
+            .dispatch("sync.autosync_nudge_pull", &mut payload, &hooks)
+            .await
+            .expect("sync.autosync_nudge_pull should succeed when active");
+        assert_eq!(reply.body, "{}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "active focus pull runs hook once");
+
+        let mut payload = String::new();
+        let reply = state
+            .wire()
+            .dispatch("sync.autosync_nudge_pull", &mut payload, &hooks)
+            .await
+            .expect("second nudge in cooldown should succeed");
+        assert_eq!(reply.body, "{}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "cooldown skips repeat hook");
+
+        state.autosync.deactivate().await;
+    }
 
     #[tokio::test]
     async fn dispatch_takes_payload_on_success_and_unknown_action() {

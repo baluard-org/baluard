@@ -16,9 +16,6 @@ const HANDLER_FILES = [
   path.join(REPO_ROOT, "crates/baluard-daemon/src/agents.rs"),
 ];
 
-// Best-effort focus-pull hook in AutoSyncContext.jsx; not yet wired in runtime.
-const KNOWN_UNWIRED = new Set(["sync.autosync_nudge_pull"]);
-
 function collectUiRoutes(dir, out = new Set()) {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === "__tests__") continue;
@@ -60,9 +57,7 @@ describe("desktop daemon() route coverage", () => {
 
     expect(uiRoutes.size).toBeGreaterThan(50);
 
-    const missing = [...uiRoutes].filter(
-      (route) => !handlerArms.has(route) && !KNOWN_UNWIRED.has(route),
-    );
+    const missing = [...uiRoutes].filter((route) => !handlerArms.has(route));
     expect(missing).toEqual([]);
   });
 });

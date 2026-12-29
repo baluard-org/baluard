@@ -286,6 +286,10 @@ struct Inner {
     nudge_network_metered: bool,
     state: AutoSyncState,
     last_sync: Option<u64>,
+    /// Unix seconds of the last focus-triggered pull attempt. Gates
+    /// `nudge_focus_pull` alongside `last_sync` so repeated focus after a
+    /// failed pull cannot hammer the remote or inflate `access_denied_streak`.
+    last_focus_pull_attempt: Option<u64>,
     pending: u32,
     conflicts_resolved: u32,
     pull_seq: u64,
@@ -418,6 +422,7 @@ impl AutoSyncHandle {
                 nudge_network_metered: false,
                 state: AutoSyncState::Idle,
                 last_sync: None,
+                last_focus_pull_attempt: None,
                 pending: 0,
                 conflicts_resolved: 0,
                 pull_seq: 0,
@@ -885,9 +890,10 @@ impl AutoSyncHandle {
         g.state = AutoSyncState::Idle;
         self.clear_paused();
         g.pending = 0;
-        // A fresh session starts with a clean slate: a denial streak from
-        // the previous unlock must not survive a lock/relock (review F6).
+        // A fresh session starts with a clean slate: a denial streak or focus
+        // cooldown from the previous unlock must not survive a lock/relock.
         g.access_denied_streak = 0;
+        g.last_focus_pull_attempt = None;
         g.pending_conflicts.clear();
         // C1: the Zeroizing seal subkey wipes itself on drop.
         g.devkey_seal = None;
@@ -1098,24 +1104,35 @@ impl AutoSyncHandle {
         g.state == AutoSyncState::NeedsDecision
     }
 
-    /// Focus-triggered pull. Silently skips if the last sync was within
-    /// [`FOCUS_PULL_MIN_GAP_SECS`], so rapid focus flicker doesn't spam the
-    /// remote. Otherwise delegates to [`pull_only`]. Called from the desktop's
-    /// window-focus / visibilitychange hooks via the `sync.autosync_nudge_pull`
-    /// IPC route.
+    fn focus_pull_due_locked(g: &Inner, now: u64) -> bool {
+        if !g.active || !g.auto_enabled {
+            return false;
+        }
+        let recent = |t: u64| now.saturating_sub(t) < FOCUS_PULL_MIN_GAP_SECS;
+        !g.last_sync.is_some_and(recent) && !g.last_focus_pull_attempt.is_some_and(recent)
+    }
+
+    /// Whether a focus-triggered pull would run right now. Lets callers skip
+    /// pre-flight work (e.g. token refresh) when inactive or in cooldown.
+    pub async fn focus_pull_due(&self) -> bool {
+        let g = self.inner.lock().await;
+        Self::focus_pull_due_locked(&g, now_secs())
+    }
+
+    /// Focus-triggered pull. Silently skips if the last sync or focus-pull
+    /// attempt was within [`FOCUS_PULL_MIN_GAP_SECS`], so rapid focus flicker
+    /// (including after failures) doesn't spam the remote or inflate
+    /// `access_denied_streak`. Otherwise delegates to [`pull_only`]. Called
+    /// from the desktop's window-focus / visibilitychange hooks via the
+    /// `sync.autosync_nudge_pull` IPC route.
     pub async fn nudge_focus_pull(&self, device_id: String) {
-        let skip = {
-            let g = self.inner.lock().await;
-            if !g.active || !g.auto_enabled {
+        {
+            let mut g = self.inner.lock().await;
+            let now = now_secs();
+            if !Self::focus_pull_due_locked(&g, now) {
                 return;
             }
-            match g.last_sync {
-                Some(t) => now_secs().saturating_sub(t) < FOCUS_PULL_MIN_GAP_SECS,
-                None => false,
-            }
-        };
-        if skip {
-            return;
+            g.last_focus_pull_attempt = Some(now);
         }
         let _ = self.pull_only(device_id).await;
     }
@@ -2341,6 +2358,27 @@ mod tests {
         );
 
         h.deactivate().await;
+    }
+
+    #[tokio::test]
+    async fn nudge_focus_pull_throttles_after_unsuccessful_attempt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = AutoSyncHandle::new(tmp.path());
+        h.activate("test-device".to_string(), None, None).await;
+        assert!(h.focus_pull_due().await);
+
+        h.nudge_focus_pull("test-device".to_string()).await;
+        assert!(
+            h.last_sync_secs().await.is_none(),
+            "tempdir has no remote, so last_sync stays None"
+        );
+        assert!(
+            !h.focus_pull_due().await,
+            "cooldown must block repeat focus pulls even when the attempt did not sync"
+        );
+
+        h.deactivate().await;
+        assert!(h.inner.lock().await.last_focus_pull_attempt.is_none());
     }
 
     #[test]
