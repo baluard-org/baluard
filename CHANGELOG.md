@@ -4,7 +4,11 @@ Notable user-facing changes per release.
 
 ## [UNRELEASED]
 
+## 1.0.3 - 2026-12-29
+
 - Desktop: returning focus to the window now pulls remote changes (at most once every 10 minutes per attempt) instead of logging an unknown action warning.
+- Desktop: custom SSH and folder remotes now show as active instead of disconnected, empty remotes are recognized for first-push setup, and SSH auth refusals map to clearer copy.
+- Mobile: shares the foreground pull cooldown and empty-remote probe fixes from desktop.
 
 ## 1.0.2 - 2026-12-28
 

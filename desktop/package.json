@@ -1,6 +1,6 @@
 {
   "name": "baluard-desktop",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Baluard desktop app",
   "type": "module",
   "scripts": {
