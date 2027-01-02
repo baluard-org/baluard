@@ -22,6 +22,7 @@
 //! desktop keychain glue — those stay in `baluard-daemon`.
 
 pub mod agents;
+pub mod audit_reporter;
 pub mod autosync;
 pub mod bridge;
 pub mod bridge_policy;

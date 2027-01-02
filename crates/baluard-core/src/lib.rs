@@ -3,6 +3,7 @@
 //! Git-native password manager. Crypto, vault format, sync, key lifecycle.
 //! See docs/adr/ for full design rationale.
 
+pub mod audit_client;
 pub mod biometric;
 pub mod bridge;
 pub mod crypto;

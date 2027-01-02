@@ -1044,6 +1044,7 @@ impl<'a> SyncHandle<'a> {
             .run_blocking_sync(|vp, auth| crate::sync::push(&vp, &auth))
             .await?;
         crate::autosync::stamp_last_synced(&self.0.vault_path);
+        let _ = self.0.audit_reporter.flush_now().await;
         Ok(out)
     }
 
@@ -1056,6 +1057,7 @@ impl<'a> SyncHandle<'a> {
             .await?;
         crate::autosync::stamp_last_synced(&self.0.vault_path);
         self.refresh_p2p_roster().await;
+        let _ = self.0.audit_reporter.flush_now().await;
         Ok(out)
     }
 
@@ -1133,6 +1135,7 @@ impl<'a> SyncHandle<'a> {
             )));
         }
         self.refresh_p2p_roster().await;
+        let _ = self.0.audit_reporter.flush_now().await;
         Ok(report)
     }
 
@@ -1145,6 +1148,7 @@ impl<'a> SyncHandle<'a> {
             )));
         }
         self.refresh_p2p_roster().await;
+        let _ = self.0.audit_reporter.flush_now().await;
         Ok(report)
     }
 

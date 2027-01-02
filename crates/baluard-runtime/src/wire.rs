@@ -1651,6 +1651,66 @@ impl<'a> WireAdapter<'a> {
                 }
             }
 
+            // ── Enterprise audit reporting (token required, disabled by default) ──
+            "audit.config.get" => {
+                let status = self.0.audit_reporter.status();
+                serde_json::to_string(&status)
+                    .map(|body| WireReply { body })
+                    .map_err(|e| RuntimeError::Internal(format!("JSON error: {e}")))
+            }
+            "audit.config.set" => {
+                let trimmed = payload.trim();
+                let parsed: Option<baluard_core::audit_client::AuditServerConfig> =
+                    if trimmed.is_empty() || trimmed == "null" {
+                        None
+                    } else {
+                        Some(
+                            serde_json::from_str(trimmed)
+                                .map_err(|e| RuntimeError::Internal(format!("Invalid JSON: {e}")))?,
+                        )
+                    };
+                match self.0.audit_reporter.configure_and_save(parsed).await {
+                    Ok(status) => serde_json::to_string(&status)
+                        .map(|body| WireReply { body })
+                        .map_err(|e| RuntimeError::Internal(format!("JSON error: {e}"))),
+                    Err(e) => Err(RuntimeError::Internal(e)),
+                }
+            }
+            "audit.flush" => {
+                let outcome = self.0.audit_reporter.flush_now().await;
+                let body = match outcome {
+                    baluard_core::audit_client::FlushOutcome::Disabled => {
+                        serde_json::json!({ "status": "disabled", "queued_events": self.0.audit_reporter.queue_len() })
+                    }
+                    baluard_core::audit_client::FlushOutcome::Empty => {
+                        serde_json::json!({ "status": "empty", "queued_events": 0 })
+                    }
+                    baluard_core::audit_client::FlushOutcome::Flushed {
+                        accepted,
+                        duplicate,
+                        rejected,
+                    } => {
+                        serde_json::json!({
+                            "status": "flushed",
+                            "accepted": accepted,
+                            "duplicate": duplicate,
+                            "rejected": rejected,
+                            "queued_events": self.0.audit_reporter.queue_len(),
+                        })
+                    }
+                    baluard_core::audit_client::FlushOutcome::Deferred { reason } => {
+                        serde_json::json!({
+                            "status": "deferred",
+                            "reason": reason,
+                            "queued_events": self.0.audit_reporter.queue_len(),
+                        })
+                    }
+                };
+                Ok(WireReply {
+                    body: body.to_string(),
+                })
+            }
+
             // ── Favicon (token required) ──
             "favicon.get" => match self.0.ciphers().fetch_favicon(payload.as_str()).await {
                 Ok(data) => Ok(WireReply { body: (data) }),

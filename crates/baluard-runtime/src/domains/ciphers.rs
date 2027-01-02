@@ -2232,6 +2232,17 @@ impl<'a> CiphersHandle<'a> {
             .ciphers_mut()
             .add_cipher_in_collection(&input, collection_id)
             .map_err(|e| format!("{e}"))?;
+        self.0.audit_reporter.record_for_vault(
+            &self.0.vault_path,
+            handle.device_id,
+            baluard_core::audit_client::AuditEventDraft {
+                event_type: baluard_core::audit_client::event_types::ITEM_CREATED,
+                phase: baluard_core::audit_client::EventPhase::Outcome,
+                item_id: Some(cipher_id.to_string()),
+                collection_id: collection_id.map(|id| id.to_string()),
+                ..Default::default()
+            },
+        );
         let _ = handle.ciphers().rebuild_tag_index();
 
         Ok(cipher_id.to_string())
@@ -2407,6 +2418,16 @@ impl<'a> CiphersHandle<'a> {
             .ciphers_mut()
             .update_cipher(cipher_id, &input)
             .map_err(|e| format!("{e}"))?;
+        self.0.audit_reporter.record_for_vault(
+            &self.0.vault_path,
+            handle.device_id,
+            baluard_core::audit_client::AuditEventDraft {
+                event_type: baluard_core::audit_client::event_types::ITEM_UPDATED,
+                phase: baluard_core::audit_client::EventPhase::Outcome,
+                item_id: Some(cipher_id.to_string()),
+                ..Default::default()
+            },
+        );
         let _ = handle.ciphers().rebuild_tag_index();
         Ok(())
     }
@@ -3138,7 +3159,18 @@ impl<'a> CiphersHandle<'a> {
         handle
             .ciphers()
             .delete_cipher(cipher_id)
-            .map_err(|e| format!("{e}"))
+            .map_err(|e| format!("{e}"))?;
+        self.0.audit_reporter.record_for_vault(
+            &self.0.vault_path,
+            handle.device_id,
+            baluard_core::audit_client::AuditEventDraft {
+                event_type: baluard_core::audit_client::event_types::ITEM_DELETED,
+                phase: baluard_core::audit_client::EventPhase::Outcome,
+                item_id: Some(cipher_id.to_string()),
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     /// List all trash cipher IDs.
@@ -3232,7 +3264,18 @@ impl<'a> CiphersHandle<'a> {
         handle
             .ciphers()
             .restore_cipher(cipher_id)
-            .map_err(|e| format!("{e}"))
+            .map_err(|e| format!("{e}"))?;
+        self.0.audit_reporter.record_for_vault(
+            &self.0.vault_path,
+            handle.device_id,
+            baluard_core::audit_client::AuditEventDraft {
+                event_type: baluard_core::audit_client::event_types::ITEM_RESTORED,
+                phase: baluard_core::audit_client::EventPhase::Outcome,
+                item_id: Some(cipher_id.to_string()),
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 
     /// Purge trash older than configurable days.

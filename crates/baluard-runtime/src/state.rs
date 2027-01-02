@@ -169,6 +169,8 @@ pub struct VaultState {
     /// Auto-sync coordinator. Activated on unlock when the vault has a remote
     /// + connected provider. Cheap clone (Arc inside).
     pub autosync: crate::autosync::AutoSyncHandle,
+    /// Optional enterprise audit event queue/reporter (disabled by default).
+    pub audit_reporter: crate::audit_reporter::AuditReporter,
     /// Optional P2P sync lifecycle manager (ADR 0113).
     #[cfg(feature = "p2p")]
     pub p2p: crate::p2p::P2pManager,
@@ -291,6 +293,7 @@ impl VaultState {
     /// daemon allowlist from birth.
     pub fn with_contact_view(vault_path: PathBuf, contact_view: bool) -> Self {
         let autosync = crate::autosync::AutoSyncHandle::new(&vault_path);
+        let audit_reporter = crate::audit_reporter::AuditReporter::for_vault(&vault_path);
         Self {
             vault_path,
             icon_backfill: Default::default(),
@@ -315,6 +318,7 @@ impl VaultState {
             pin_failures: std::sync::atomic::AtomicU32::new(0),
             agent_grants: crate::agents::AgentGrants::new(),
             autosync,
+            audit_reporter,
             #[cfg(feature = "p2p")]
             p2p: crate::p2p::P2pManager::new(),
             autosync_allowed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -733,6 +737,21 @@ impl VaultState {
                 Ok(wrote) => heartbeat_wrote = wrote,
                 Err(e) => log::warn!("[state] legacy heartbeat deferred: {e}"),
             }
+            self.audit_reporter.record_for_vault(
+                &self.vault_path,
+                handle.device_id,
+                baluard_core::audit_client::AuditEventDraft {
+                    event_type: baluard_core::audit_client::event_types::VAULT_UNLOCKED,
+                    phase: baluard_core::audit_client::EventPhase::Outcome,
+                    ..Default::default()
+                },
+            );
+        }
+        if self.audit_reporter.is_enabled() {
+            let reporter = self.audit_reporter.clone();
+            tokio::spawn(async move {
+                reporter.start_periodic_flush().await;
+            });
         }
 
         // M2 fix: activate the auto-sync coordinator immediately on unlock if
@@ -1089,11 +1108,21 @@ impl VaultState {
         // Stop cover timer + auto-sync first
         self.stop_cover_timer().await;
         self.autosync.deactivate().await;
+        self.audit_reporter.stop_periodic_flush().await;
         self.cover_pending.store(false, Ordering::Relaxed);
         self.cover_session.fetch_add(1, Ordering::Relaxed);
 
         let mut guard = self.inner.write().await;
         if let Some(ref mut handle) = *guard {
+            self.audit_reporter.record_for_vault(
+                &self.vault_path,
+                handle.device_id,
+                baluard_core::audit_client::AuditEventDraft {
+                    event_type: baluard_core::audit_client::event_types::VAULT_LOCKED,
+                    phase: baluard_core::audit_client::EventPhase::Outcome,
+                    ..Default::default()
+                },
+            );
             handle.lock();
         }
 
@@ -1118,6 +1147,8 @@ impl VaultState {
         self.session_token_created.store(0, Ordering::Relaxed);
         self.session_token_generation.store(0, Ordering::Relaxed);
         self.last_activity.store(0, Ordering::Relaxed);
+        // Best-effort flush of already-signed events after keys are zeroized.
+        let _ = self.audit_reporter.flush_now().await;
         Ok(())
     }
 
