@@ -418,6 +418,10 @@ const DESKTOP_ALLOWED_ACTIONS: &[&str] = &[
     "agent.policy.get",
     "agent.policy.set",
     "agents.audit",
+    // Enterprise audit server reporting (device-local, disabled by default).
+    "audit.config.get",
+    "audit.config.set",
+    "audit.flush",
     "vaults.register_local",
     "vaults.discard_orphan",
     "vault.enroll_with_phrase",
@@ -1320,9 +1324,9 @@ fn restore_dock(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn show_macos_about_panel(app: &AppHandle) {
+    use objc2::MainThreadMarker;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::MainThreadMarker;
     use objc2_app_kit::{
         NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion,
         NSAboutPanelOptionCredits, NSAboutPanelOptionKey, NSApplication, NSLinkAttributeName,

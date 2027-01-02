@@ -377,6 +377,12 @@ enum Commands {
         action: SettingsAction,
     },
 
+    /// Configure or flush enterprise audit server reporting.
+    Audit {
+        #[command(subcommand)]
+        action: AuditAction,
+    },
+
     /// Active-vault operations.
     Vault {
         #[command(subcommand)]
@@ -765,6 +771,40 @@ enum SettingsAction {
         /// Knob key and value (e.g., guest_enabled=true).
         kv: String,
     },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum AuditAction {
+    /// Show enterprise audit reporter status and configuration.
+    Status,
+    /// Configure the enterprise audit server endpoint.
+    Set {
+        /// Audit collector base URL (https:// or loopback http://).
+        #[arg(long)]
+        endpoint_url: String,
+        /// Enterprise org ID.
+        #[arg(long)]
+        org_id: String,
+        /// Actor/member ID reported with events.
+        #[arg(long)]
+        actor_id: String,
+        /// Enrolled device ID matching org_roster_keys.
+        #[arg(long)]
+        device_id: String,
+        /// Save configuration in disabled state.
+        #[arg(long)]
+        disabled: bool,
+        /// Maximum events per POST batch (1-100).
+        #[arg(long, default_value_t = 100)]
+        batch_size: usize,
+        /// Background flush interval in seconds.
+        #[arg(long, default_value_t = 60)]
+        flush_interval_secs: u64,
+    },
+    /// Disable reporting and delete the saved audit configuration.
+    Clear,
+    /// Flush queued audit events to the configured server now.
+    Flush,
 }
 
 #[derive(Subcommand)]
@@ -2465,6 +2505,31 @@ fn main() {
             SettingsAction::SpaceSet { kv } => {
                 commands::handle_space_settings_set(mode, cli.socket.as_deref(), &kv)
             }
+        },
+
+        Commands::Audit { action } => match action {
+            AuditAction::Status => commands::handle_audit_status(mode, cli.socket.as_deref()),
+            AuditAction::Set {
+                endpoint_url,
+                org_id,
+                actor_id,
+                device_id,
+                disabled,
+                batch_size,
+                flush_interval_secs,
+            } => commands::handle_audit_set(
+                mode,
+                cli.socket.as_deref(),
+                &endpoint_url,
+                &org_id,
+                &actor_id,
+                &device_id,
+                !disabled,
+                batch_size,
+                flush_interval_secs,
+            ),
+            AuditAction::Clear => commands::handle_audit_clear(mode, cli.socket.as_deref()),
+            AuditAction::Flush => commands::handle_audit_flush(mode, cli.socket.as_deref()),
         },
 
         Commands::Credential { action } => {

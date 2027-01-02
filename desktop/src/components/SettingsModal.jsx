@@ -19,6 +19,7 @@ import IconInfo from "./IconInfo.jsx";
 import FocusTrap from "./FocusTrap.jsx";
 import UpdateSettingsRow from "./UpdateSettingsRow.jsx";
 import AgentSettingsRow from "./AgentSettingsRow.jsx";
+import AuditSettingsSection from "./AuditSettingsSection.jsx";
 import McpPairingsSection from "./McpPairingsSection.jsx";
 import DeviceFleetPanel from "./DeviceFleetPanel.jsx";
 import SyncTab from "./SyncTab.jsx";
@@ -1697,6 +1698,7 @@ export default function SettingsModal() {
                     <DataFeedbackBanner feedback={exportFeedback()} testId="export-feedback" />
                   </Show>
                 </div>
+                <AuditSettingsSection />
               </Show>
 
               <Show when={activeTab() === "sync"}>

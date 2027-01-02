@@ -4889,6 +4889,120 @@ pub fn handle_settings_get(
     }
 }
 
+fn audit_set_payload(
+    endpoint_url: &str,
+    org_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    enabled: bool,
+    batch_size: usize,
+    flush_interval_secs: u64,
+) -> String {
+    serde_json::json!({
+        "endpoint_url": endpoint_url,
+        "org_id": org_id,
+        "actor_id": actor_id,
+        "device_id": device_id,
+        "enabled": enabled,
+        "batch_size": batch_size,
+        "flush_interval_secs": flush_interval_secs,
+    })
+    .to_string()
+}
+
+pub fn handle_audit_status(
+    mode: ConnectMode,
+    socket: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        ConnectMode::Daemon => {
+            let resp = client::request_to("audit.config.get", "", socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            println!("{}", resp.payload);
+            Ok(())
+        }
+        ConnectMode::Direct => Err(
+            "Audit configuration requires daemon mode. Use --socket or start the daemon.".into(),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn handle_audit_set(
+    mode: ConnectMode,
+    socket: Option<&str>,
+    endpoint_url: &str,
+    org_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    enabled: bool,
+    batch_size: usize,
+    flush_interval_secs: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        ConnectMode::Daemon => {
+            let payload = audit_set_payload(
+                endpoint_url,
+                org_id,
+                actor_id,
+                device_id,
+                enabled,
+                batch_size,
+                flush_interval_secs,
+            );
+            let resp = client::request_to("audit.config.set", &payload, socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            println!("{}", resp.payload);
+            Ok(())
+        }
+        ConnectMode::Direct => Err(
+            "Audit configuration requires daemon mode. Use --socket or start the daemon.".into(),
+        ),
+    }
+}
+
+pub fn handle_audit_clear(
+    mode: ConnectMode,
+    socket: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        ConnectMode::Daemon => {
+            let resp = client::request_to("audit.config.set", "null", socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            println!("{}", resp.payload);
+            Ok(())
+        }
+        ConnectMode::Direct => Err(
+            "Audit configuration requires daemon mode. Use --socket or start the daemon.".into(),
+        ),
+    }
+}
+
+pub fn handle_audit_flush(
+    mode: ConnectMode,
+    socket: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match mode {
+        ConnectMode::Daemon => {
+            let resp = client::request_to("audit.flush", "", socket)?;
+            if !resp.success {
+                return Err(resp.error_message.into());
+            }
+            println!("{}", resp.payload);
+            Ok(())
+        }
+        ConnectMode::Direct => {
+            Err("Audit flush requires daemon mode. Use --socket or start the daemon.".into())
+        }
+    }
+}
+
 pub fn handle_settings_set(
     mode: ConnectMode,
     socket: Option<&str>,
@@ -7096,5 +7210,26 @@ mod extract_output_tests {
             unsafe { std::env::remove_var("BALUARD_NO_PROMPT") };
         }
         assert!(res.is_err(), "H11: BALUARD_NO_PROMPT must fail closed");
+    }
+
+    #[test]
+    fn audit_set_payload_builds_expected_json() {
+        let payload = super::audit_set_payload(
+            "https://audit.example.com",
+            "org-1",
+            "alice",
+            "dev-1",
+            true,
+            50,
+            30,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&payload).expect("valid json");
+        assert_eq!(parsed["endpoint_url"], "https://audit.example.com");
+        assert_eq!(parsed["org_id"], "org-1");
+        assert_eq!(parsed["actor_id"], "alice");
+        assert_eq!(parsed["device_id"], "dev-1");
+        assert_eq!(parsed["enabled"], true);
+        assert_eq!(parsed["batch_size"], 50);
+        assert_eq!(parsed["flush_interval_secs"], 30);
     }
 }
