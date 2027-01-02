@@ -402,4 +402,160 @@ mod tests {
         assert!(!cleared.configured);
         assert!(!cpath.exists());
     }
+
+    #[tokio::test]
+    #[ignore = "requires live baluard-server via BALUARD_AUDIT_E2E_URL, BALUARD_AUDIT_E2E_ORG_ID, BALUARD_AUDIT_E2E_TOKEN"]
+    async fn cross_repo_live_server_roundtrip() {
+        use baluard_core::audit_client::{event_types, sign_audit_event};
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD as BASE64;
+
+        let url = std::env::var("BALUARD_AUDIT_E2E_URL").expect("BALUARD_AUDIT_E2E_URL");
+        let org_id = std::env::var("BALUARD_AUDIT_E2E_ORG_ID").expect("BALUARD_AUDIT_E2E_ORG_ID");
+        let token = std::env::var("BALUARD_AUDIT_E2E_TOKEN").expect("BALUARD_AUDIT_E2E_TOKEN");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let qpath = dir.path().join("e2e-queue.json");
+        let reporter = AuditReporter::new(qpath);
+        let key = SigningKey::from_bytes(&[42u8; 32]);
+        let pubkey_b64 = BASE64.encode(key.verifying_key().to_bytes());
+        let device_id = "dev-e2e-1";
+        let actor_id = "alice-e2e";
+
+        // 1. Register enrolled device Ed25519 key via POST /v1/roster.
+        let http = reqwest::Client::new();
+        let roster_resp = http
+            .post(format!("{}/v1/roster", url.trim_end_matches('/')))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "keys": [{
+                    "device_id": device_id,
+                    "member_id": actor_id,
+                    "ed25519_pubkey_b64": pubkey_b64,
+                }]
+            }))
+            .send()
+            .await
+            .expect("POST /v1/roster");
+        assert!(
+            roster_resp.status().is_success(),
+            "roster failed: {}",
+            roster_resp.status()
+        );
+
+        let cfg = AuditServerConfig {
+            endpoint_url: url.clone(),
+            org_id: org_id.clone(),
+            actor_id: actor_id.to_owned(),
+            device_id: device_id.to_owned(),
+            enabled: true,
+            batch_size: 100,
+            flush_interval_secs: 0,
+        };
+        reporter.configure(Some(cfg.clone()));
+
+        // 2. Record 4 client events across the lifecycle and flush to live server.
+        assert!(reporter.record(
+            &key,
+            AuditEventDraft {
+                event_type: event_types::VAULT_UNLOCKED,
+                phase: EventPhase::Outcome,
+                ..Default::default()
+            }
+        ));
+        assert!(reporter.record(
+            &key,
+            AuditEventDraft {
+                event_type: event_types::ITEM_CREATED,
+                phase: EventPhase::Outcome,
+                item_id: Some("item-e2e-1".to_owned()),
+                collection_id: Some("col-e2e-1".to_owned()),
+                ..Default::default()
+            }
+        ));
+        assert!(reporter.record(
+            &key,
+            AuditEventDraft {
+                event_type: event_types::ITEM_UPDATED,
+                phase: EventPhase::Outcome,
+                item_id: Some("item-e2e-1".to_owned()),
+                ..Default::default()
+            }
+        ));
+        assert!(reporter.record(
+            &key,
+            AuditEventDraft {
+                event_type: event_types::VAULT_LOCKED,
+                phase: EventPhase::Outcome,
+                ..Default::default()
+            }
+        ));
+        assert_eq!(reporter.queue_len(), 4);
+
+        let first_flush = reporter.flush_now().await;
+        assert_eq!(
+            first_flush,
+            FlushOutcome::Flushed {
+                accepted: 4,
+                duplicate: 0,
+                rejected: 0,
+            }
+        );
+        assert_eq!(reporter.queue_len(), 0);
+
+        // 3. Verify idempotency by replaying a signed event twice.
+        let now = format_rfc3339_utc_micros(SystemTime::now());
+        let dup_event = sign_audit_event(
+            AuditEventDraft {
+                event_type: event_types::ITEM_DELETED,
+                phase: EventPhase::Outcome,
+                item_id: Some("item-e2e-2".to_owned()),
+                ..Default::default()
+            },
+            &cfg,
+            &key,
+            Some(now),
+        )
+        .expect("sign dup");
+        reporter
+            .inner
+            .queue
+            .enqueue(dup_event.clone())
+            .expect("enqueue 1");
+        assert_eq!(
+            reporter.flush_now().await,
+            FlushOutcome::Flushed {
+                accepted: 1,
+                duplicate: 0,
+                rejected: 0,
+            }
+        );
+        reporter
+            .inner
+            .queue
+            .enqueue(dup_event)
+            .expect("enqueue 2");
+        assert_eq!(
+            reporter.flush_now().await,
+            FlushOutcome::Flushed {
+                accepted: 0,
+                duplicate: 1,
+                rejected: 0,
+            }
+        );
+
+        // 4. Verify the server hash chain over the whole org history.
+        let verify_resp = http
+            .get(format!("{}/v1/events/verify", url.trim_end_matches('/')))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("GET /v1/events/verify");
+        assert!(verify_resp.status().is_success());
+        let verify: serde_json::Value = verify_resp.json().await.expect("verify json");
+        assert_eq!(verify["valid"], true, "verify={verify}");
+        // 1 bootstrap token created + 1 roster update + 5 distinct client events.
+        assert_eq!(verify["head_seq"], 7, "verify={verify}");
+        assert!(verify["first_broken_seq"].is_null(), "verify={verify}");
+    }
 }
